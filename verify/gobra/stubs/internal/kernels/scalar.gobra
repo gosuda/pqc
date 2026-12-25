@@ -1,0 +1,18 @@
+// Auto-generated from spec/lean4/Spec/Scalar.lean (Layer 0 -> Layer 1 bridge)
+// Do not edit by hand; validated against Layer 2 pqctv and Layer 3 CryptoLine.
+package kernels
+
+// requires -109084672 <= a && a < 109084672
+// ensures  -3329 < r && r < 3329
+pure func MontgomeryReduce(a int32) (r int16)
+
+// ensures -1664 <= r && r <= 1664
+pure func BarrettReduce(a int16) (r int16)
+
+// requires 0 <= x && x < 3329
+// ensures  0 <= r && r < 16
+pure func Compress4(x uint16) (r uint8)
+
+// requires acc(dst) && acc(src) && dst != src
+// ensures  acc(dst) && acc(src)
+func GF2XorBlock8(dst, src *[8]uint64)

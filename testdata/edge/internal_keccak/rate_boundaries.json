@@ -1,0 +1,22 @@
+{
+  "package": "internal_keccak",
+  "predicate": "rate_boundaries",
+  "values": [
+    0,
+    1,
+    71,
+    72,
+    73,
+    135,
+    136,
+    137,
+    167,
+    168,
+    169,
+    335,
+    336,
+    337,
+    4095,
+    4096
+  ]
+}

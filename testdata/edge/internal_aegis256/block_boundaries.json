@@ -1,0 +1,21 @@
+{
+  "package": "internal_aegis256",
+  "predicate": "block_boundaries",
+  "values": [
+    0,
+    1,
+    14,
+    15,
+    16,
+    17,
+    31,
+    32,
+    33,
+    47,
+    48,
+    64,
+    65,
+    255,
+    256
+  ]
+}

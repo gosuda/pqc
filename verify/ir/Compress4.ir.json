@@ -1,0 +1,99 @@
+{
+  "name": "Compress4",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "x",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 3328
+      }
+    }
+  ],
+  "return_type": "uint8",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "x32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "x"
+      ]
+    },
+    {
+      "dst": "s",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "x32"
+      ],
+      "imm": 4
+    },
+    {
+      "dst": "half",
+      "op": "const",
+      "type": "uint32",
+      "imm": 1665
+    },
+    {
+      "dst": "d",
+      "op": "add",
+      "type": "uint32",
+      "args": [
+        "s",
+        "half"
+      ]
+    },
+    {
+      "dst": "mulc",
+      "op": "const",
+      "type": "uint32",
+      "imm": 40317
+    },
+    {
+      "dst": "p",
+      "op": "mul",
+      "type": "uint32",
+      "args": [
+        "d",
+        "mulc"
+      ]
+    },
+    {
+      "dst": "q",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "p"
+      ],
+      "imm": 27
+    },
+    {
+      "dst": "mask",
+      "op": "const",
+      "type": "uint32",
+      "imm": 15
+    },
+    {
+      "dst": "m",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "q",
+        "mask"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint8",
+      "args": [
+        "m"
+      ]
+    }
+  ]
+}

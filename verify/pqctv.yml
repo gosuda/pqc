@@ -1,0 +1,59 @@
+version: 1
+spec_smt: spec/generated/scalar_mvp.smt2
+c_harness: verify/c_harness/mlkem_scalar.c
+kernels:
+  - name: MontgomeryReduce
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MontgomeryReduce
+    c_symbol: mlkem_c_montgomery_reduce
+    smt_spec: spec_montgomery_reduce
+    secret_args: [a]
+    public_args: []
+    preconds: ["-109084672 <= a < 109084672"]
+    wrap_allowed_ops: ["mul:int16"]
+  - name: BarrettReduce
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: BarrettReduce
+    c_symbol: mlkem_c_barrett_reduce
+    smt_spec: spec_barrett_reduce
+    secret_args: [a]
+    public_args: []
+    preconds: ["-32768 <= a <= 32767"]
+    wrap_allowed_ops: []
+  - name: Compress4
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Compress4
+    c_symbol: mlkem_c_compress4
+    smt_spec: spec_compress4
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x < 3329"]
+    wrap_allowed_ops: []
+  - name: KeccakF1600Round
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: KeccakF1600Round
+    c_symbol: keccak_c_f1600_round
+    smt_spec: spec_keccak_f1600_round_ok
+    secret_args: [a]
+    public_args: [rc]
+    preconds: []
+    wrap_allowed_ops: []
+  - name: GF2XorBlock8PureGo
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: GF2XorBlock8PureGo
+    c_symbol: gf2_c_xor_block8
+    smt_spec: spec_gf2_xor_lane
+    secret_args: [dst, src]
+    public_args: []
+    disjoint_ptrs: [["dst", "src"]]
+    wrap_allowed_ops: []
+  - name: GF2XorBlock8
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: GF2XorBlock8
+    c_symbol: gf2_c_xor_block8
+    smt_spec: spec_gf2_xor_lane
+    secret_args: [dst, src]
+    public_args: []
+    disjoint_ptrs: [["dst", "src"]]
+    tier_b_unsafe: true
+    wrap_allowed_ops: []

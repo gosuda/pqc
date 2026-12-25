@@ -1,0 +1,92 @@
+{
+  "name": "MontgomeryReduce",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "int32",
+      "label": "secret",
+      "range": {
+        "min": -109084672,
+        "max": 109084671
+      }
+    }
+  ],
+  "return_type": "int16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "a16",
+      "op": "cast",
+      "type": "int16",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "qinv",
+      "op": "const",
+      "type": "int16",
+      "imm": -3327
+    },
+    {
+      "dst": "t",
+      "op": "mul",
+      "type": "int16",
+      "args": [
+        "a16",
+        "qinv"
+      ]
+    },
+    {
+      "dst": "t32",
+      "op": "cast",
+      "type": "int32",
+      "args": [
+        "t"
+      ]
+    },
+    {
+      "dst": "q32",
+      "op": "const",
+      "type": "int32",
+      "imm": 3329
+    },
+    {
+      "dst": "prod",
+      "op": "mul",
+      "type": "int32",
+      "args": [
+        "t32",
+        "q32"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "int32",
+      "args": [
+        "a",
+        "prod"
+      ]
+    },
+    {
+      "dst": "shifted",
+      "op": "ashr",
+      "type": "int32",
+      "args": [
+        "diff"
+      ],
+      "imm": 16
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "int16",
+      "args": [
+        "shifted"
+      ]
+    }
+  ]
+}
