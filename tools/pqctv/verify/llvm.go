@@ -414,21 +414,77 @@ func isUnflaggedWrapMul(inst LLVMInst) bool {
 	return inst.Op == "mul" && !slices.Contains(inst.Flags, "nsw") && !slices.Contains(inst.Flags, "nuw")
 }
 
+func extractSextMulArgs(args []string, absSextBits map[string]int64) (int64, *big.Int, bool) {
+	if len(args) != 2 {
+		return 0, nil, false
+	}
+	for _, pair := range [2][2]string{{args[0], args[1]}, {args[1], args[0]}} {
+		if k, found := absSextBits[pair[0]]; found {
+			if v, isConst := new(big.Int).SetString(pair[1], 10); isConst && v.Sign() != 0 {
+				return k, v, true
+			}
+		}
+	}
+	return 0, nil, false
+}
+
+// soundSextMulInterval checks whether inst is a signed `mul nsw` of a sign-extended
+// abstracted value (known to lie in [-2^(k-1), 2^(k-1)-1]) by a non-zero constant c
+// whose entire image [loProd, hiProd] fits within signed inst.Bits range.
+func soundSextMulInterval(inst LLVMInst, absSextBits map[string]int64) (loProd, hiProd *big.Int, ok bool) {
+	if inst.Op != "mul" || !slices.Contains(inst.Flags, "nsw") {
+		return nil, nil, false
+	}
+	srcBits, cVal, ok := extractSextMulArgs(inst.Args, absSextBits)
+	if !ok {
+		return nil, nil, false
+	}
+	inHalf := new(big.Int).Lsh(big.NewInt(1), uint(srcBits-1)) //nolint:gosec // LLVM bit width is 1..128
+	p1 := new(big.Int).Mul(new(big.Int).Neg(inHalf), cVal)
+	p2 := new(big.Int).Mul(new(big.Int).Sub(inHalf, big.NewInt(1)), cVal)
+	loProd, hiProd = p1, p2
+	if loProd.Cmp(hiProd) > 0 {
+		loProd, hiProd = hiProd, loProd
+	}
+	outHalf := new(big.Int).Lsh(big.NewInt(1), uint(inst.Bits-1)) //nolint:gosec // LLVM bit width is 1..128
+	if loProd.Cmp(new(big.Int).Neg(outHalf)) < 0 || hiProd.Cmp(new(big.Int).Sub(outHalf, big.NewInt(1))) > 0 {
+		return nil, nil, false
+	}
+	return loProd, hiProd, true
+}
+
 func lowerLLVMScalarBody(fn *LLVMFunc, exprs map[string]string, abstractWrapMul bool) (defs, ubConds []string, err error) {
+	absWrap := make(map[string]bool)
+	absSextBits := make(map[string]int64)
 	for i, inst := range fn.Insts {
 		vName := fmt.Sprintf("cv_%d", i)
 		if abstractWrapMul && isUnflaggedWrapMul(inst) {
 			defs = append(defs, fmt.Sprintf("(declare-const %s (_ BitVec %d))", vName, inst.Bits))
 			exprs[inst.Dst] = vName
+			absWrap[inst.Dst] = true
 			continue
 		}
 		rhs, ubs, err := lowerLLVMInstSMT(inst, exprs)
 		if err != nil {
 			return nil, nil, fmt.Errorf("@%s inst %d: %w", fn.Name, i, err)
 		}
+		ubConds = append(ubConds, ubs...)
+		if abstractWrapMul {
+			if inst.Op == "sext" && absWrap[inst.Args[0]] {
+				absSextBits[inst.Dst] = inst.SrcBits
+			}
+			if loProd, hiProd, ok := soundSextMulInterval(inst, absSextBits); ok {
+				defs = append(defs,
+					fmt.Sprintf("(declare-const %s (_ BitVec %d))", vName, inst.Bits),
+					fmt.Sprintf("(assert (bvsle %s %s))", formatBVConstBig(loProd, inst.Bits), vName),
+					fmt.Sprintf("(assert (bvsle %s %s))", vName, formatBVConstBig(hiProd, inst.Bits)),
+				)
+				exprs[inst.Dst] = vName
+				continue
+			}
+		}
 		defs = append(defs, fmt.Sprintf("(define-fun %s () (_ BitVec %d) %s)", vName, inst.Bits, rhs))
 		exprs[inst.Dst] = vName
-		ubConds = append(ubConds, ubs...)
 	}
 	return defs, ubConds, nil
 }
