@@ -47,6 +47,9 @@ func TestDefaultUsesVerifiedCore(t *testing.T) {
 }
 
 func TestFIPS140UsesStdlib(t *testing.T) {
+	if !stdMLDSAAvailable {
+		t.Skip("stdlib crypto/mldsa requires Go 1.27+")
+	}
 	if !fips140.Enabled() {
 		t.Skip("run with GODEBUG=fips140=on to verify stdlib FIPS 140 delegation")
 	}

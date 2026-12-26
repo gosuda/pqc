@@ -8,6 +8,8 @@ import (
 	"gosuda.org/pqc"
 )
 
+const stdMLDSAAvailable = false
+
 type stdPublicBackend struct{}
 type stdPrivateBackend struct{}
 

@@ -39,7 +39,7 @@ Transport frame AAD is `GPCT_Header(30B) || uint64_be(len(userAAD)) || userAAD`.
 
 ## Handshake patterns and security guarantees
 
-Key schedule constants and transcript mixing functions are generated directly from `spec/protocol/cascade_pqs.yml` alongside 7 CascadePQS ProVerif models in `verify/proverif/generated/` (out of 16 total generated models across IES and CascadePQS), covering 2-stage `C-IK`, 2-stage and 3-stage `C-XX` under normal, CRQC Stage-0, and Stage-0+PQ1 compromise, plus 2-epoch PCS KEM ratcheting.
+Key schedule constants and transcript mixing functions are generated directly from `spec/protocol/cascade_pqs.yml` alongside 9 CascadePQS ProVerif models in `verify/proverif/generated/` (out of 18 total generated models across IES and CascadePQS), covering 2-stage `C-IK`, 2-stage and 3-stage `C-XX` under normal, CRQC Stage-0, PQ1-broken, and Stage-0+PQ1 compromise (verifying both phase-1 forward secrecy and active mutual authentication/key confirmation), plus 2-epoch PCS KEM ratcheting.
 
 ### `PatternCIK` (`0x01`, 1-RTT, 2 flights)
 

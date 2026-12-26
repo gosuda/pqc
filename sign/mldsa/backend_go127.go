@@ -11,6 +11,8 @@ import (
 	"gosuda.org/pqc"
 )
 
+const stdMLDSAAvailable = true
+
 type stdPublicBackend struct {
 	pk *stdmldsa.PublicKey
 }

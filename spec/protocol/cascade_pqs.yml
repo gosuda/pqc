@@ -43,7 +43,9 @@ security_scenarios:
   - cascade_pqs_cik_normal_fs
   - cascade_pqs_cik_crqc_stage0
   - cascade_pqs_cxx_normal_fs
+  - cascade_pqs_cxx_normal_auth
   - cascade_pqs_cxx_crqc_stage0
   - cascade_pqs_cxx_pq1_broken
+  - cascade_pqs_cxx_pq1_broken_auth
   - cascade_pqs_cxx_3stage_crqc_and_pq1
   - cascade_pqs_pcs_2epoch
