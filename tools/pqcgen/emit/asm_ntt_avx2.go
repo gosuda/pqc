@@ -124,20 +124,17 @@ func emitMLKEMBarrettReg(buf *bytes.Buffer, reg string) {
 func emitMLKEMNTTAMD64(buf *bytes.Buffer) {
 	buf.WriteString("TEXT ·mlkemNTTAsm(SB), NOSPLIT, $0-8\n")
 	buf.WriteString("\tMOVQ f+0(FP), DI\n")
-	buf.WriteString("\tLEAQ ·nttC<>(SB), R11\n")
-	buf.WriteString("\tLEAQ ·mlkemZ<>(SB), R8\n")
-	buf.WriteString("\tLEAQ ·mlkemZQ<>(SB), R9\n")
-	buf.WriteString("\tVPBROADCASTW 0(R11), Y12\n")
-	buf.WriteString("\tVPBROADCASTW 2(R11), Y13\n")
-	buf.WriteString("\tVPBROADCASTW 4(R11), Y14\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+0(SB), Y12\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+2(SB), Y13\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+4(SB), Y14\n")
 
 	// Layers 128, 64, 32, 16 (16-lane Y).
 	for _, length := range []int{128, 64, 32, 16} {
 		blocks := 128 / length
 		for b := range blocks {
 			zOff := (blocks + b) * 2
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R8), Y10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R9), Y11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZ<>+%d(SB), Y10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZQ<>+%d(SB), Y11\n", zOff)
 			base := b * 2 * length
 			for j := 0; j < length; j += 16 {
 				off0, off1 := (base+j)*2, (base+j+length)*2
@@ -175,8 +172,8 @@ func emitMLKEMNTTSmallAMD64(buf *bytes.Buffer) {
 		blocks := 128 / sp.length
 		for b := range blocks {
 			zOff := (blocks + b) * 2
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R8), X10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R9), X11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZ<>+%d(SB), X10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZQ<>+%d(SB), X11\n", zOff)
 			off0, off1 := (b*2*sp.length)*2, (b*2*sp.length+sp.length)*2
 			fmt.Fprintf(buf, "\t%s %d(DI), X0\n\t%s %d(DI), X1\n", sp.loadOp, off0, sp.loadOp, off1)
 			emitMLKEMMontMulY(buf, "X")
@@ -189,16 +186,13 @@ func emitMLKEMNTTSmallAMD64(buf *bytes.Buffer) {
 func emitMLKEMINTTAMD64(buf *bytes.Buffer) {
 	buf.WriteString("TEXT ·mlkemINTTAsm(SB), NOSPLIT, $0-8\n")
 	buf.WriteString("\tMOVQ f+0(FP), DI\n")
-	buf.WriteString("\tLEAQ ·nttC<>(SB), R11\n")
-	buf.WriteString("\tLEAQ ·mlkemZ<>(SB), R8\n")
-	buf.WriteString("\tLEAQ ·mlkemZQ<>(SB), R9\n")
-	buf.WriteString("\tVPBROADCASTW 0(R11), Y12\n")
-	buf.WriteString("\tVPBROADCASTW 2(R11), Y13\n")
-	buf.WriteString("\tVPBROADCASTW 4(R11), Y14\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+0(SB), Y12\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+2(SB), Y13\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+4(SB), Y14\n")
 	emitMLKEMINTTSmallAMD64(buf)
 	emitMLKEMINTTWideAMD64(buf)
-	buf.WriteString("\tVPBROADCASTW 6(R11), Y10\n")
-	buf.WriteString("\tVPBROADCASTW 8(R11), Y11\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+6(SB), Y10\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+8(SB), Y11\n")
 	for i := range 16 {
 		fmt.Fprintf(buf, "\tVMOVDQU %d(DI), Y1\n", i*32)
 		emitMLKEMMontMulY(buf, "Y")
@@ -218,8 +212,8 @@ func emitMLKEMINTTSmallAMD64(buf *bytes.Buffer) {
 		zTop := 2*blocks - 1
 		for b := range blocks {
 			zOff := (zTop - b) * 2
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R8), X10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R9), X11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZ<>+%d(SB), X10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZQ<>+%d(SB), X11\n", zOff)
 			off0, off1 := (b*2*sp.length)*2, (b*2*sp.length+sp.length)*2
 			fmt.Fprintf(buf, "\t%s %d(DI), X0\n\t%s %d(DI), X1\n", sp.loadOp, off0, sp.loadOp, off1)
 			buf.WriteString("\tVPSUBW X0, X1, X6\n\tVPADDW X1, X0, X0\n")
@@ -237,8 +231,8 @@ func emitMLKEMINTTWideAMD64(buf *bytes.Buffer) {
 		zTop := 2*blocks - 1
 		for b := range blocks {
 			zOff := (zTop - b) * 2
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R8), Y10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTW %d(R9), Y11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZ<>+%d(SB), Y10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTW ·mlkemZQ<>+%d(SB), Y11\n", zOff)
 			base := b * 2 * length
 			for j := 0; j < length; j += 16 {
 				off0, off1 := (base+j)*2, (base+j+length)*2
@@ -266,12 +260,11 @@ func emitMLKEMBaseMulAMD64(buf *bytes.Buffer) {
 	buf.WriteString("TEXT ·mlkemBaseMulAccumAsm(SB), NOSPLIT, $0-24\n")
 	buf.WriteString("\tMOVQ acc+0(FP), DI\n\tMOVQ a+8(FP), SI\n\tMOVQ b+16(FP), DX\n")
 	buf.WriteString("\tLEAQ ·mlkemBMZ<>(SB), R8\n\tLEAQ ·mlkemBMZQ<>(SB), R9\n")
-	buf.WriteString("\tLEAQ ·shufSwap<>(SB), R10\n\tLEAQ ·nttC<>(SB), R11\n")
-	buf.WriteString("\tVPBROADCASTW 0(R11), Y12\n")
-	buf.WriteString("\tVPBROADCASTW 2(R11), Y13\n")
-	buf.WriteString("\tVPBROADCASTW 4(R11), Y14\n")
-	buf.WriteString("\tVPBROADCASTW 28(R11), Y15\n")
-	buf.WriteString("\tVMOVDQU 0(R10), Y9\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+0(SB), Y12\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+2(SB), Y13\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+4(SB), Y14\n")
+	buf.WriteString("\tVPBROADCASTW ·nttC<>+28(SB), Y15\n")
+	buf.WriteString("\tVMOVDQU ·shufSwap<>(SB), Y9\n")
 
 	// 16 iterations x 8 degree-2 pairs (16 int16 coeffs) = 128 pairs (256 coeffs).
 	for i := range 16 {
@@ -322,18 +315,15 @@ func emitMLDSAMontMulReg(buf *bytes.Buffer, reg string) {
 func emitMLDSANTTAMD64(buf *bytes.Buffer) {
 	buf.WriteString("TEXT ·mldsaNTTAsm(SB), NOSPLIT, $0-8\n")
 	buf.WriteString("\tMOVQ f+0(FP), DI\n")
-	buf.WriteString("\tLEAQ ·nttC<>(SB), R11\n")
-	buf.WriteString("\tLEAQ ·mldsaZ<>(SB), R8\n")
-	buf.WriteString("\tLEAQ ·mldsaZQ<>(SB), R9\n")
-	buf.WriteString("\tVPBROADCASTD 12(R11), Y12\n")
+	buf.WriteString("\tVPBROADCASTD ·nttC<>+12(SB), Y12\n")
 
 	// Layers 128, 64, 32, 16, 8 (8-lane Y).
 	for _, length := range []int{128, 64, 32, 16, 8} {
 		blocks := 128 / length
 		for b := range blocks {
 			zOff := (blocks + b) * 4
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R8), Y10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R9), Y11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaZ<>+%d(SB), Y10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaZQ<>+%d(SB), Y11\n", zOff)
 			base := b * 2 * length
 			for j := 0; j < length; j += 8 {
 				off0, off1 := (base+j)*4, (base+j+length)*4
@@ -364,8 +354,8 @@ func emitMLDSANTTSmallAMD64(buf *bytes.Buffer) {
 		blocks := 128 / sp.length
 		for b := range blocks {
 			zOff := (blocks + b) * 4
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R8), X10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R9), X11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaZ<>+%d(SB), X10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaZQ<>+%d(SB), X11\n", zOff)
 			off0, off1 := (b*2*sp.length)*4, (b*2*sp.length+sp.length)*4
 			fmt.Fprintf(buf, "\t%s %d(DI), X0\n\t%s %d(DI), X1\n", sp.loadOp, off0, sp.loadOp, off1)
 			emitMLDSAMontMulReg(buf, "X")
@@ -378,10 +368,7 @@ func emitMLDSANTTSmallAMD64(buf *bytes.Buffer) {
 func emitMLDSAINTTAMD64(buf *bytes.Buffer) {
 	buf.WriteString("TEXT ·mldsaINTTAsm(SB), NOSPLIT, $0-8\n")
 	buf.WriteString("\tMOVQ f+0(FP), DI\n")
-	buf.WriteString("\tLEAQ ·nttC<>(SB), R11\n")
-	buf.WriteString("\tLEAQ ·mldsaNZ<>(SB), R8\n")
-	buf.WriteString("\tLEAQ ·mldsaNZQ<>(SB), R9\n")
-	buf.WriteString("\tVPBROADCASTD 12(R11), Y12\n")
+	buf.WriteString("\tVPBROADCASTD ·nttC<>+12(SB), Y12\n")
 
 	specs := [3]struct {
 		length int
@@ -396,8 +383,8 @@ func emitMLDSAINTTAMD64(buf *bytes.Buffer) {
 		zTop := 2*blocks - 1
 		for b := range blocks {
 			zOff := (zTop - b) * 4
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R8), X10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R9), X11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaNZ<>+%d(SB), X10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaNZQ<>+%d(SB), X11\n", zOff)
 			off0, off1 := (b*2*sp.length)*4, (b*2*sp.length+sp.length)*4
 			fmt.Fprintf(buf, "\t%s %d(DI), X0\n\t%s %d(DI), X1\n", sp.loadOp, off0, sp.loadOp, off1)
 			buf.WriteString("\tVPSUBD X1, X0, X7\n\tVPADDD X1, X0, X0\n\tVMOVDQA X7, X1\n")
@@ -411,8 +398,8 @@ func emitMLDSAINTTAMD64(buf *bytes.Buffer) {
 		zTop := 2*blocks - 1
 		for b := range blocks {
 			zOff := (zTop - b) * 4
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R8), Y10\n", zOff)
-			fmt.Fprintf(buf, "\tVPBROADCASTD %d(R9), Y11\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaNZ<>+%d(SB), Y10\n", zOff)
+			fmt.Fprintf(buf, "\tVPBROADCASTD ·mldsaNZQ<>+%d(SB), Y11\n", zOff)
 			base := b * 2 * length
 			for j := 0; j < length; j += 8 {
 				off0, off1 := (base+j)*4, (base+j+length)*4
@@ -425,8 +412,8 @@ func emitMLDSAINTTAMD64(buf *bytes.Buffer) {
 	}
 
 	// Final multiply by fMont = 41978.
-	buf.WriteString("\tVPBROADCASTD 20(R11), Y10\n")
-	buf.WriteString("\tVPBROADCASTD 24(R11), Y11\n")
+	buf.WriteString("\tVPBROADCASTD ·nttC<>+20(SB), Y10\n")
+	buf.WriteString("\tVPBROADCASTD ·nttC<>+24(SB), Y11\n")
 	for i := range 32 {
 		fmt.Fprintf(buf, "\tVMOVDQU %d(DI), Y1\n", i*32)
 		emitMLDSAMontMulReg(buf, "Y")
@@ -439,9 +426,8 @@ func emitMLDSAINTTAMD64(buf *bytes.Buffer) {
 func emitMLDSAPointwiseAMD64(buf *bytes.Buffer) {
 	buf.WriteString("TEXT ·mldsaPointwiseMontAccumAsm(SB), NOSPLIT, $0-24\n")
 	buf.WriteString("\tMOVQ dst+0(FP), DI\n\tMOVQ a+8(FP), SI\n\tMOVQ b+16(FP), DX\n")
-	buf.WriteString("\tLEAQ ·nttC<>(SB), R11\n")
-	buf.WriteString("\tVPBROADCASTD 12(R11), Y12\n")
-	buf.WriteString("\tVPBROADCASTD 16(R11), Y13\n")
+	buf.WriteString("\tVPBROADCASTD ·nttC<>+12(SB), Y12\n")
+	buf.WriteString("\tVPBROADCASTD ·nttC<>+16(SB), Y13\n")
 
 	for i := range 32 {
 		off := i * 32
