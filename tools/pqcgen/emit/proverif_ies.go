@@ -260,7 +260,7 @@ process
 `
 
 const pvPSK2StageTemplate = `%s
-free sync : channel [private].
+free done_ch : channel [private].
 free payload : bitstring [private].
 free psk : bitstring [private].
 free pskID : bitstring.
@@ -314,13 +314,13 @@ let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   let nf = kdf_n(ck2, h1, (psk, pskID)) in
   let pt = aead_dec(dem, kf, nf, h1) in
   event PSKRecipientAccepted(pskID, pt);
-  out(sync, DOM_PSK).
+  out(done_ch, DOM_PSK).
 
 process
   new r_sk0 : dh_sk;
   new r_sk1 : kem_sk;
   out(c, (pk_dh(r_sk0), kem_pk_of(r_sk1)));
-%s  ((!Sender(pk_dh(r_sk0), kem_pk_of(r_sk1))) | Recipient(r_sk0, r_sk1) | (in(sync, done : bitstring); phase 1; out(c, psk)))
+%s  ((!Sender(pk_dh(r_sk0), kem_pk_of(r_sk1))) | Recipient(r_sk0, r_sk1) | (in(done_ch, done : bitstring); phase 1; out(c, psk)))
 `
 
 func emitSealBox2Stage(name string, leakStage0, leakStage1 bool) ProVerifArtifact {

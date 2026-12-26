@@ -155,7 +155,9 @@ func r3Recip(p Parameters, out, in *[maxP]int8) bool {
 	st.f[n-1] = -1
 	st.f[n] = -1
 	for i := range n {
-		st.g[n-1-i] = in[i]
+		if idx := uint(n - 1 - i); idx < maxP {
+			st.g[idx] = in[i]
+		}
 	}
 	delta := int32(1)
 	for range 2*n - 1 {
@@ -163,7 +165,9 @@ func r3Recip(p Parameters, out, in *[maxP]int8) bool {
 	}
 	sign := int16(st.f[0])
 	for i := range n {
-		out[i] = f3ToI8(kernels.F3Freeze(sign * int16(st.v[n-1-i])))
+		if idx := uint(n - 1 - i); idx < maxP {
+			out[i] = f3ToI8(kernels.F3Freeze(sign * int16(st.v[idx])))
+		}
 	}
 	ok := sntrupRecipCheck(delta)
 	clear(st.f[:])

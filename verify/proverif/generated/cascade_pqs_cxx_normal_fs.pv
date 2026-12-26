@@ -57,7 +57,7 @@ fun n_of(bitstring) : nonce.
 (* Domain separation tags *)
 const DOM_H0, DOM_CK0, DOM_HI, DOM_STEP, DOM_PSK, DOM_SIG, DOM_PQS, DOM_RATCHET : bitstring.
 
-free sync : channel [private].
+free done_ch : channel [private].
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
 
@@ -202,7 +202,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk) =
   in(c, ct_i2r : bitstring);
   let pt_i2r = aead_dec(ct_i2r, ki2r, n_of(h8p), h8p) in
   event RespConfirmedInit(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
-  out(sync, DOM_PQS).
+  out(done_ch, DOM_PQS).
 
 process
   new is0 : dh_sk;
@@ -210,4 +210,4 @@ process
   new rs0 : dh_sk;
   new rs1 : kem_sk;
   out(c, (pk_dh(is0), kem_pk_of(is1), pk_dh(rs0), kem_pk_of(rs1)));
-  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)) | (in(sync, done : bitstring); phase 1; out(c, (is0, is1, rs0, rs1))))
+  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)) | (in(done_ch, done : bitstring); phase 1; out(c, (is0, is1, rs0, rs1))))

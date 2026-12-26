@@ -44,6 +44,9 @@ func BenchmarkHQC(b *testing.B) {
 }
 
 func TestZeroAllocHotPath(t *testing.T) {
+	if raceEnabled {
+		t.Skip("race detector instrumentation adds heap allocations")
+	}
 	params := hqc.HQC1()
 	sk, err := hqc.GenerateKey(params)
 	if err != nil {

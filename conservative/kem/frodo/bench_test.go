@@ -43,6 +43,9 @@ func BenchmarkFrodo640SHAKE(b *testing.B) {
 }
 
 func TestZeroAllocHotPath(t *testing.T) {
+	if raceEnabled {
+		t.Skip("race detector instrumentation adds heap allocations")
+	}
 	params := frodo.FrodoKEM640SHAKE()
 	sk, err := frodo.GenerateKey(params)
 	if err != nil {

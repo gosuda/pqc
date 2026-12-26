@@ -43,6 +43,9 @@ func BenchmarkSNTRUP761(b *testing.B) {
 }
 
 func TestZeroAllocHotPath(t *testing.T) {
+	if raceEnabled {
+		t.Skip("race detector instrumentation adds heap allocations")
+	}
 	params := sntrup.SNTRUP761()
 	sk, err := sntrup.GenerateKey(params)
 	if err != nil {

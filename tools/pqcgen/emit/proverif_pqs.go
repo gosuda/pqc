@@ -3,7 +3,7 @@ package emit
 import "fmt"
 
 const pvCascadeCIKTemplate = `%s
-free sync : channel [private].
+free done_ch : channel [private].
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
 
@@ -123,7 +123,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk) =
   in(c, ct_i2r : bitstring);
   let pt_i2r = aead_dec(ct_i2r, ki2r, n_of(h5p), h5p) in
   event RespConfirmedInit(ispk0, ispk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
-  out(sync, DOM_PQS).
+  out(done_ch, DOM_PQS).
 
 process
   new is0 : dh_sk;
@@ -131,11 +131,11 @@ process
   new rs0 : dh_sk;
   new rs1 : kem_sk;
   out(c, (pk_dh(is0), kem_pk_of(is1), pk_dh(rs0), kem_pk_of(rs1)));
-%s  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)) | (in(sync, done : bitstring); phase 1; out(c, (is0, is1, rs0, rs1))))
+%s  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)) | (in(done_ch, done : bitstring); phase 1; out(c, (is0, is1, rs0, rs1))))
 `
 
 const pvCascadeCXXTemplate = `%s
-free sync : channel [private].
+free done_ch : channel [private].
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
 
@@ -280,7 +280,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk) =
   in(c, ct_i2r : bitstring);
   let pt_i2r = aead_dec(ct_i2r, ki2r, n_of(h8p), h8p) in
   event RespConfirmedInit(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
-  out(sync, DOM_PQS).
+  out(done_ch, DOM_PQS).
 
 process
   new is0 : dh_sk;
@@ -288,11 +288,11 @@ process
   new rs0 : dh_sk;
   new rs1 : kem_sk;
   out(c, (pk_dh(is0), kem_pk_of(is1), pk_dh(rs0), kem_pk_of(rs1)));
-%s  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)) | (in(sync, done : bitstring); phase 1; out(c, (is0, is1, rs0, rs1))))
+%s  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)) | (in(done_ch, done : bitstring); phase 1; out(c, (is0, is1, rs0, rs1))))
 `
 
 const pvCascadeCXX3StageTemplate = `%s
-free sync : channel [private].
+free done_ch : channel [private].
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
 
@@ -488,7 +488,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, rs2 : kem_sk, ipk0_exp : dh_pk, ipk1_ex
   in(c, ct_i2r : bitstring);
   let pt_i2r = aead_dec(ct_i2r, ki2r, n_of(h8p), h8p) in
   event RespConfirmedInit(ipk0, ipk1, ipk2, pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2), ki2r, kr2i);
-  out(sync, DOM_PQS).
+  out(done_ch, DOM_PQS).
 
 process
   new is0 : dh_sk;
@@ -500,7 +500,7 @@ process
   out(c, (pk_dh(is0), kem_pk_of(is1), kem_pk_of(is2), pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2)));
   (* Stage 0 classical AND Stage 1 PQ (static + ephemeral) compromised; Stage 2 Cat. 5 PQ (HQC-5) honest *)
   out(c, (is0, is1, rs0, rs1));
-  (Initiator(is0, is1, is2, pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2)) | Responder(rs0, rs1, rs2, pk_dh(is0), kem_pk_of(is1), kem_pk_of(is2)) | (in(sync, done : bitstring); phase 1; out(c, (is2, rs2))))
+  (Initiator(is0, is1, is2, pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2)) | Responder(rs0, rs1, rs2, pk_dh(is0), kem_pk_of(is1), kem_pk_of(is2)) | (in(done_ch, done : bitstring); phase 1; out(c, (is2, rs2))))
 `
 
 const pvCascadePCS2EpochTemplate = `%s
