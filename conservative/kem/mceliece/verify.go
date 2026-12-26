@@ -33,11 +33,12 @@ type polyElimTerm struct {
 }
 
 func polyElimLead(p Parameters, a, b *[maxT + 1]uint16, term polyElimTerm) {
-	degB := int(term.degB)
+	degB := min(int(term.degB), maxT)
 	shift := int(term.shift)
-	for j := 0; j <= degB && j <= maxT; j++ {
-		if idx := j + shift; idx >= 0 && idx <= maxT {
-			a[idx] ^= gfMul(p, term.coef, b[j])
+	bSlice := b[:degB+1]
+	for j, bj := range bSlice {
+		if idx := uint(j + shift); idx < uint(len(a)) {
+			a[idx] ^= gfMul(p, term.coef, bj)
 		}
 	}
 }
@@ -48,7 +49,10 @@ func reducePolyMod(p Parameters, a, b *[maxT + 1]uint16, degB int) int {
 		return degA
 	}
 	invLead := gfInv(p, b[degB])
-	for degA >= degB && degA <= maxT {
+	for degA >= degB {
+		if uint(degA) >= uint(len(a)) {
+			break
+		}
 		polyElimLead(p, a, b, polyElimTerm{
 			shift: uint16((degA - degB) & 0xFF),
 			degB:  uint16(degB & 0xFF),
@@ -63,8 +67,15 @@ func copyGoppaDeriv(dst, g *[maxT + 1]uint16, t int) {
 	if t <= 0 || t > maxT {
 		return
 	}
-	for i := 1; i <= t && i <= maxT; i += 2 {
-		dst[i-1] = g[i]
+	src := g[1 : t+1]
+	out := dst[:len(src)]
+	if len(out) < len(src) {
+		return
+	}
+	for i, v := range src {
+		if i&1 == 0 {
+			out[i] = v
+		}
 	}
 }
 

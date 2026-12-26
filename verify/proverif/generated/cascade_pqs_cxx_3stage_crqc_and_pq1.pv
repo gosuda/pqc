@@ -64,8 +64,11 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-(* Domain separation tags *)
+(* Domain separation tags: per-flight/per-stage tagging enforces ProVerif termination (Blanchet-Podelski) *)
 const DOM_H0, DOM_CK0, DOM_HI, DOM_STEP, DOM_PSK, DOM_SIG, DOM_PQS, DOM_RATCHET : bitstring.
+const TAG_F1_S0, TAG_F1_S1, TAG_F1_P1, TAG_F2_S0, TAG_F2_S1, TAG_F2_S2 : bitstring.
+const TAG_F3_S0, TAG_F3_S1, TAG_F3_S2, TAG_F4_S0, TAG_F4_S1, TAG_F4_S2 : bitstring.
+const TAG_TR_I2R, TAG_TR_R2I : bitstring.
 
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
@@ -82,7 +85,6 @@ query ipk0 : dh_pk, ipk1 : kem_pk, ipk2 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, r
   event(RespConfirmedInit(ipk0, ipk1, ipk2, rpk0, rpk1, rpk2, k1, k2)) ==> event(InitFinished(ipk0, ipk1, ipk2, rpk0, rpk1, rpk2, k1, k2)).
 
 let Initiator(is0 : dh_sk, is1 : kem_sk, is2 : kem_sk, rpk0_exp : dh_pk, rpk1_exp : kem_pk, rpk2_exp : kem_pk) =
-  (* Ephemeral keys and KEM randomness sampled upfront (independent of peer messages) *)
   new ie0 : dh_sk;
   out(c, ie0);
   new ie1 : kem_sk;
@@ -100,76 +102,77 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, is2 : kem_sk, rpk0_exp : dh_pk, rpk1_ex
 
   (* F2 *)
   in(c, (repk0 : dh_pk, f2_enc0 : bitstring));
-  let h1 = h2(h0, dpk2bs(repk0)) in
+  let h1 = h3(TAG_F2_S0, h0, dpk2bs(repk0)) in
   let ss_f2_0 = dh(ie0, repk0) in
-  let ck1 = kdf_ck(ck0, dpk2bs(repk0), ss_f2_0) in
+  let ck1 = kdf_ck(ck0, (TAG_F2_S0, repk0), ss_f2_0) in
   let k_f2_0 = derive_k(ck1) in
-  let n_f2_0 = n_of(h1) in
-  let (ct_ie1 : bitstring, f2_env1 : bitstring) = aead_dec(f2_enc0, k_f2_0, n_f2_0, h1) in
+  let n_f2_0 = n_of((TAG_F2_S0, h1)) in
+  let (ct_ie1 : bitstring, f2_env1 : bitstring) = aead_dec(f2_enc0, k_f2_0, n_f2_0, (TAG_F2_S0, h1)) in
   let ss_f2_1 = kem_dec(ct_ie1, ie1) in
-  let h2a = h2(h1, ct_ie1) in
-  let ck2a = kdf_ck(ck1, ct_ie1, ss_f2_1) in
+  let h2a = h3(TAG_F2_S1, h1, ct_ie1) in
+  let ck2a = kdf_ck(ck1, (TAG_F2_S1, ct_ie1), ss_f2_1) in
   let k_f2_1 = derive_k(ck2a) in
-  let n_f2_1 = n_of(h2a) in
-  let (ct_ie2 : bitstring, f2_enc2 : bitstring) = aead_dec(f2_env1, k_f2_1, n_f2_1, h2a) in
+  let n_f2_1 = n_of((TAG_F2_S1, h2a)) in
+  let (ct_ie2 : bitstring, f2_enc2 : bitstring) = aead_dec(f2_env1, k_f2_1, n_f2_1, (TAG_F2_S1, h2a)) in
   let ss_f2_2 = kem_dec(ct_ie2, ie2) in
-  let h2b = h2(h2a, ct_ie2) in
-  let ck2b = kdf_ck(ck2a, ct_ie2, ss_f2_2) in
+  let h2b = h3(TAG_F2_S2, h2a, ct_ie2) in
+  let ck2b = kdf_ck(ck2a, (TAG_F2_S2, ct_ie2), ss_f2_2) in
   let k_f2_2 = derive_k(ck2b) in
-  let n_f2_2 = n_of(h2b) in
-  let (rpk0 : dh_pk, rpk1 : kem_pk, rpk2 : kem_pk) = aead_dec(f2_enc2, k_f2_2, n_f2_2, h2b) in
+  let n_f2_2 = n_of((TAG_F2_S2, h2b)) in
+  let (rpk0 : dh_pk, rpk1 : kem_pk, rpk2 : kem_pk) = aead_dec(f2_enc2, k_f2_2, n_f2_2, (TAG_F2_S2, h2b)) in
   if rpk0 = rpk0_exp && rpk1 = rpk1_exp && rpk2 = rpk2_exp then
-  let h3v = h4(h2b, dpk2bs(rpk0), kpk2bs(rpk1), kpk2bs(rpk2)) in
+  let h3v = h4(TAG_F2_S2, h2b, (rpk0, rpk1), kpk2bs(rpk2)) in
 
   (* F3 *)
-  let h4v = h2(h3v, dpk2bs(pk_dh(ie20))) in
+  let h4v = h3(TAG_F3_S0, h3v, dpk2bs(pk_dh(ie20))) in
   let ss_f3_0 = (dh(ie20, repk0), dh(ie20, rpk0)) in
-  let ck3 = kdf_ck(ck2b, dpk2bs(pk_dh(ie20)), ss_f3_0) in
+  let ck3 = kdf_ck(ck2b, (TAG_F3_S0, pk_dh(ie20)), ss_f3_0) in
   let k_f3_0 = derive_k(ck3) in
-  let n_f3_0 = n_of(h4v) in
+  let n_f3_0 = n_of((TAG_F3_S0, h4v)) in
   let ct_rs1 = kem_ct(rpk1, r_rs1) in
   let ss_f3_1 = kem_ss(rpk1, r_rs1) in
-  let h5a = h2(h4v, ct_rs1) in
-  let ck4a = kdf_ck(ck3, ct_rs1, ss_f3_1) in
+  let h5a = h3(TAG_F3_S1, h4v, ct_rs1) in
+  let ck4a = kdf_ck(ck3, (TAG_F3_S1, ct_rs1), ss_f3_1) in
   let k_f3_1 = derive_k(ck4a) in
-  let n_f3_1 = n_of(h5a) in
+  let n_f3_1 = n_of((TAG_F3_S1, h5a)) in
   let ct_rs2 = kem_ct(rpk2, r_rs2) in
   let ss_f3_2 = kem_ss(rpk2, r_rs2) in
-  let h5b = h2(h5a, ct_rs2) in
-  let ck4b = kdf_ck(ck4a, ct_rs2, ss_f3_2) in
+  let h5b = h3(TAG_F3_S2, h5a, ct_rs2) in
+  let ck4b = kdf_ck(ck4a, (TAG_F3_S2, ct_rs2), ss_f3_2) in
   let k_f3_2 = derive_k(ck4b) in
-  let n_f3_2 = n_of(h5b) in
-  let f3_enc2 = aead_enc(k_f3_2, n_f3_2, h5b, (pk_dh(is0), kem_pk_of(is1), kem_pk_of(is2))) in
-  let f3_env1 = aead_enc(k_f3_1, n_f3_1, h5a, (ct_rs2, f3_enc2)) in
-  let f3_enc0 = aead_enc(k_f3_0, n_f3_0, h4v, (ct_rs1, f3_env1)) in
-  let h6v = h4(h5b, dpk2bs(pk_dh(is0)), kpk2bs(kem_pk_of(is1)), kpk2bs(kem_pk_of(is2))) in
+  let n_f3_2 = n_of((TAG_F3_S2, h5b)) in
+  let f3_enc2 = aead_enc(k_f3_2, n_f3_2, (TAG_F3_S2, h5b), (pk_dh(is0), kem_pk_of(is1), kem_pk_of(is2))) in
+  let f3_env1 = aead_enc(k_f3_1, n_f3_1, (TAG_F3_S1, h5a), (ct_rs2, f3_enc2)) in
+  let f3_enc0 = aead_enc(k_f3_0, n_f3_0, (TAG_F3_S0, h4v), (ct_rs1, f3_env1)) in
+  let h6v = h4(TAG_F3_S2, h5b, (pk_dh(is0), kem_pk_of(is1)), kpk2bs(kem_pk_of(is2))) in
   out(c, (pk_dh(ie20), f3_enc0));
 
   (* F4 *)
   in(c, (re2pk0 : dh_pk, f4_enc0 : bitstring));
-  let h7v = h2(h6v, dpk2bs(re2pk0)) in
+  let h7v = h3(TAG_F4_S0, h6v, dpk2bs(re2pk0)) in
   let ss_f4_0 = (dh(ie20, re2pk0), dh(is0, re2pk0)) in
-  let ck5 = kdf_ck(ck4b, dpk2bs(re2pk0), ss_f4_0) in
+  let ck5 = kdf_ck(ck4b, (TAG_F4_S0, re2pk0), ss_f4_0) in
   let k_f4_0 = derive_k(ck5) in
-  let n_f4_0 = n_of(h7v) in
-  let (ct_is1 : bitstring, f4_env1 : bitstring) = aead_dec(f4_enc0, k_f4_0, n_f4_0, h7v) in
+  let n_f4_0 = n_of((TAG_F4_S0, h7v)) in
+  let (ct_is1 : bitstring, f4_env1 : bitstring) = aead_dec(f4_enc0, k_f4_0, n_f4_0, (TAG_F4_S0, h7v)) in
   let ss_f4_1 = kem_dec(ct_is1, is1) in
-  let h8a = h2(h7v, ct_is1) in
-  let ck6a = kdf_ck(ck5, ct_is1, ss_f4_1) in
+  let h8a = h3(TAG_F4_S1, h7v, ct_is1) in
+  let ck6a = kdf_ck(ck5, (TAG_F4_S1, ct_is1), ss_f4_1) in
   let k_f4_1 = derive_k(ck6a) in
-  let n_f4_1 = n_of(h8a) in
-  let (ct_is2 : bitstring, f4_enc2 : bitstring) = aead_dec(f4_env1, k_f4_1, n_f4_1, h8a) in
+  let n_f4_1 = n_of((TAG_F4_S1, h8a)) in
+  let (ct_is2 : bitstring, f4_enc2 : bitstring) = aead_dec(f4_env1, k_f4_1, n_f4_1, (TAG_F4_S1, h8a)) in
   let ss_f4_2 = kem_dec(ct_is2, is2) in
-  let h8b = h2(h8a, ct_is2) in
-  let ck6b = kdf_ck(ck6a, ct_is2, ss_f4_2) in
+  let h8b = h3(TAG_F4_S2, h8a, ct_is2) in
+  let ck6b = kdf_ck(ck6a, (TAG_F4_S2, ct_is2), ss_f4_2) in
   let k_f4_2 = derive_k(ck6b) in
-  let n_f4_2 = n_of(h8b) in
-  let p4 = aead_dec(f4_enc2, k_f4_2, n_f4_2, h8b) in
-  let h8p = h2(h8b, DOM_PQS) in
+  let n_f4_2 = n_of((TAG_F4_S2, h8b)) in
+  let p4 = aead_dec(f4_enc2, k_f4_2, n_f4_2, (TAG_F4_S2, h8b)) in
+  if p4 = DOM_PQS then
+  let h8p = h3(TAG_F4_S2, h8b, DOM_PQS) in
   let ki2r = kdf_split1(ck6b, h8p) in
   let kr2i = kdf_split2(ck6b, h8p) in
   event InitFinished(pk_dh(is0), kem_pk_of(is1), kem_pk_of(is2), rpk0, rpk1, rpk2, ki2r, kr2i);
-  out(c, aead_enc(ki2r, n_of(h8p), h8p, m_i2r)).
+  out(c, aead_enc(ki2r, n_of((TAG_TR_I2R, h8p)), (TAG_TR_I2R, h8p), m_i2r)).
 
 let Responder(rs0 : dh_sk, rs1 : kem_sk, rs2 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk, ipk2_exp : kem_pk) =
   new re0 : dh_sk;
@@ -187,82 +190,83 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, rs2 : kem_sk, ipk0_exp : dh_pk, ipk1_ex
   let ck0 = h2(DOM_CK0, h0) in
 
   (* F2 *)
-  let h1 = h2(h0, dpk2bs(pk_dh(re0))) in
+  let h1 = h3(TAG_F2_S0, h0, dpk2bs(pk_dh(re0))) in
   let ss_f2_0 = dh(re0, iepk0) in
-  let ck1 = kdf_ck(ck0, dpk2bs(pk_dh(re0)), ss_f2_0) in
+  let ck1 = kdf_ck(ck0, (TAG_F2_S0, pk_dh(re0)), ss_f2_0) in
   let k_f2_0 = derive_k(ck1) in
-  let n_f2_0 = n_of(h1) in
+  let n_f2_0 = n_of((TAG_F2_S0, h1)) in
   let ct_ie1 = kem_ct(iepk1, r_ie1) in
   let ss_f2_1 = kem_ss(iepk1, r_ie1) in
-  let h2a = h2(h1, ct_ie1) in
-  let ck2a = kdf_ck(ck1, ct_ie1, ss_f2_1) in
+  let h2a = h3(TAG_F2_S1, h1, ct_ie1) in
+  let ck2a = kdf_ck(ck1, (TAG_F2_S1, ct_ie1), ss_f2_1) in
   let k_f2_1 = derive_k(ck2a) in
-  let n_f2_1 = n_of(h2a) in
+  let n_f2_1 = n_of((TAG_F2_S1, h2a)) in
   let ct_ie2 = kem_ct(iepk2, r_ie2) in
   let ss_f2_2 = kem_ss(iepk2, r_ie2) in
-  let h2b = h2(h2a, ct_ie2) in
-  let ck2b = kdf_ck(ck2a, ct_ie2, ss_f2_2) in
+  let h2b = h3(TAG_F2_S2, h2a, ct_ie2) in
+  let ck2b = kdf_ck(ck2a, (TAG_F2_S2, ct_ie2), ss_f2_2) in
   let k_f2_2 = derive_k(ck2b) in
-  let n_f2_2 = n_of(h2b) in
-  let f2_enc2 = aead_enc(k_f2_2, n_f2_2, h2b, (pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2))) in
-  let f2_env1 = aead_enc(k_f2_1, n_f2_1, h2a, (ct_ie2, f2_enc2)) in
-  let f2_enc0 = aead_enc(k_f2_0, n_f2_0, h1, (ct_ie1, f2_env1)) in
-  let h3v = h4(h2b, dpk2bs(pk_dh(rs0)), kpk2bs(kem_pk_of(rs1)), kpk2bs(kem_pk_of(rs2))) in
+  let n_f2_2 = n_of((TAG_F2_S2, h2b)) in
+  let f2_enc2 = aead_enc(k_f2_2, n_f2_2, (TAG_F2_S2, h2b), (pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2))) in
+  let f2_env1 = aead_enc(k_f2_1, n_f2_1, (TAG_F2_S1, h2a), (ct_ie2, f2_enc2)) in
+  let f2_enc0 = aead_enc(k_f2_0, n_f2_0, (TAG_F2_S0, h1), (ct_ie1, f2_env1)) in
+  let h3v = h4(TAG_F2_S2, h2b, (pk_dh(rs0), kem_pk_of(rs1)), kpk2bs(kem_pk_of(rs2))) in
   out(c, (pk_dh(re0), f2_enc0));
 
   (* F3 *)
   in(c, (ie2pk0 : dh_pk, f3_enc0 : bitstring));
-  let h4v = h2(h3v, dpk2bs(ie2pk0)) in
+  let h4v = h3(TAG_F3_S0, h3v, dpk2bs(ie2pk0)) in
   let ss_f3_0 = (dh(re0, ie2pk0), dh(rs0, ie2pk0)) in
-  let ck3 = kdf_ck(ck2b, dpk2bs(ie2pk0), ss_f3_0) in
+  let ck3 = kdf_ck(ck2b, (TAG_F3_S0, ie2pk0), ss_f3_0) in
   let k_f3_0 = derive_k(ck3) in
-  let n_f3_0 = n_of(h4v) in
-  let (ct_rs1 : bitstring, f3_env1 : bitstring) = aead_dec(f3_enc0, k_f3_0, n_f3_0, h4v) in
+  let n_f3_0 = n_of((TAG_F3_S0, h4v)) in
+  let (ct_rs1 : bitstring, f3_env1 : bitstring) = aead_dec(f3_enc0, k_f3_0, n_f3_0, (TAG_F3_S0, h4v)) in
   let ss_f3_1 = kem_dec(ct_rs1, rs1) in
-  let h5a = h2(h4v, ct_rs1) in
-  let ck4a = kdf_ck(ck3, ct_rs1, ss_f3_1) in
+  let h5a = h3(TAG_F3_S1, h4v, ct_rs1) in
+  let ck4a = kdf_ck(ck3, (TAG_F3_S1, ct_rs1), ss_f3_1) in
   let k_f3_1 = derive_k(ck4a) in
-  let n_f3_1 = n_of(h5a) in
-  let (ct_rs2 : bitstring, f3_enc2 : bitstring) = aead_dec(f3_env1, k_f3_1, n_f3_1, h5a) in
+  let n_f3_1 = n_of((TAG_F3_S1, h5a)) in
+  let (ct_rs2 : bitstring, f3_enc2 : bitstring) = aead_dec(f3_env1, k_f3_1, n_f3_1, (TAG_F3_S1, h5a)) in
   let ss_f3_2 = kem_dec(ct_rs2, rs2) in
-  let h5b = h2(h5a, ct_rs2) in
-  let ck4b = kdf_ck(ck4a, ct_rs2, ss_f3_2) in
+  let h5b = h3(TAG_F3_S2, h5a, ct_rs2) in
+  let ck4b = kdf_ck(ck4a, (TAG_F3_S2, ct_rs2), ss_f3_2) in
   let k_f3_2 = derive_k(ck4b) in
-  let n_f3_2 = n_of(h5b) in
-  let (ipk0 : dh_pk, ipk1 : kem_pk, ipk2 : kem_pk) = aead_dec(f3_enc2, k_f3_2, n_f3_2, h5b) in
+  let n_f3_2 = n_of((TAG_F3_S2, h5b)) in
+  let (ipk0 : dh_pk, ipk1 : kem_pk, ipk2 : kem_pk) = aead_dec(f3_enc2, k_f3_2, n_f3_2, (TAG_F3_S2, h5b)) in
   if ipk0 = ipk0_exp && ipk1 = ipk1_exp && ipk2 = ipk2_exp then
-  let h6v = h4(h5b, dpk2bs(ipk0), kpk2bs(ipk1), kpk2bs(ipk2)) in
+  let h6v = h4(TAG_F3_S2, h5b, (ipk0, ipk1), kpk2bs(ipk2)) in
 
   (* F4 *)
-  let h7v = h2(h6v, dpk2bs(pk_dh(re20))) in
+  let h7v = h3(TAG_F4_S0, h6v, dpk2bs(pk_dh(re20))) in
   let ss_f4_0 = (dh(re20, ie2pk0), dh(re20, ipk0)) in
-  let ck5 = kdf_ck(ck4b, dpk2bs(pk_dh(re20)), ss_f4_0) in
+  let ck5 = kdf_ck(ck4b, (TAG_F4_S0, pk_dh(re20)), ss_f4_0) in
   let k_f4_0 = derive_k(ck5) in
-  let n_f4_0 = n_of(h7v) in
+  let n_f4_0 = n_of((TAG_F4_S0, h7v)) in
   let ct_is1 = kem_ct(ipk1, r_is1) in
   let ss_f4_1 = kem_ss(ipk1, r_is1) in
-  let h8a = h2(h7v, ct_is1) in
-  let ck6a = kdf_ck(ck5, ct_is1, ss_f4_1) in
+  let h8a = h3(TAG_F4_S1, h7v, ct_is1) in
+  let ck6a = kdf_ck(ck5, (TAG_F4_S1, ct_is1), ss_f4_1) in
   let k_f4_1 = derive_k(ck6a) in
-  let n_f4_1 = n_of(h8a) in
+  let n_f4_1 = n_of((TAG_F4_S1, h8a)) in
   let ct_is2 = kem_ct(ipk2, r_is2) in
   let ss_f4_2 = kem_ss(ipk2, r_is2) in
-  let h8b = h2(h8a, ct_is2) in
-  let ck6b = kdf_ck(ck6a, ct_is2, ss_f4_2) in
+  let h8b = h3(TAG_F4_S2, h8a, ct_is2) in
+  let ck6b = kdf_ck(ck6a, (TAG_F4_S2, ct_is2), ss_f4_2) in
   let k_f4_2 = derive_k(ck6b) in
-  let n_f4_2 = n_of(h8b) in
-  let f4_enc2 = aead_enc(k_f4_2, n_f4_2, h8b, m_r2i) in
-  let f4_env1 = aead_enc(k_f4_1, n_f4_1, h8a, (ct_is2, f4_enc2)) in
-  let f4_enc0 = aead_enc(k_f4_0, n_f4_0, h7v, (ct_is1, f4_env1)) in
-  let h8p = h2(h8b, DOM_PQS) in
+  let n_f4_2 = n_of((TAG_F4_S2, h8b)) in
+  let f4_enc2 = aead_enc(k_f4_2, n_f4_2, (TAG_F4_S2, h8b), DOM_PQS) in
+  let f4_env1 = aead_enc(k_f4_1, n_f4_1, (TAG_F4_S1, h8a), (ct_is2, f4_enc2)) in
+  let f4_enc0 = aead_enc(k_f4_0, n_f4_0, (TAG_F4_S0, h7v), (ct_is1, f4_env1)) in
+  let h8p = h3(TAG_F4_S2, h8b, DOM_PQS) in
   let ki2r = kdf_split1(ck6b, h8p) in
   let kr2i = kdf_split2(ck6b, h8p) in
   event RespFinished(ipk0, ipk1, ipk2, pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2), ki2r, kr2i);
   out(c, (pk_dh(re20), f4_enc0));
 
   in(c, ct_i2r : bitstring);
-  let pt_i2r = aead_dec(ct_i2r, ki2r, n_of(h8p), h8p) in
-  event RespConfirmedInit(ipk0, ipk1, ipk2, pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2), ki2r, kr2i).
+  let pt_i2r = aead_dec(ct_i2r, ki2r, n_of((TAG_TR_I2R, h8p)), (TAG_TR_I2R, h8p)) in
+  event RespConfirmedInit(ipk0, ipk1, ipk2, pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2), ki2r, kr2i);
+  out(c, aead_enc(kr2i, n_of((TAG_TR_R2I, h8p)), (TAG_TR_R2I, h8p), m_r2i)).
 
 process
   new is0 : dh_sk;

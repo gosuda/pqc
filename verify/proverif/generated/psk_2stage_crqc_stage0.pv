@@ -64,8 +64,11 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-(* Domain separation tags *)
+(* Domain separation tags: per-flight/per-stage tagging enforces ProVerif termination (Blanchet-Podelski) *)
 const DOM_H0, DOM_CK0, DOM_HI, DOM_STEP, DOM_PSK, DOM_SIG, DOM_PQS, DOM_RATCHET : bitstring.
+const TAG_F1_S0, TAG_F1_S1, TAG_F1_P1, TAG_F2_S0, TAG_F2_S1, TAG_F2_S2 : bitstring.
+const TAG_F3_S0, TAG_F3_S1, TAG_F3_S2, TAG_F4_S0, TAG_F4_S1, TAG_F4_S2 : bitstring.
+const TAG_TR_I2R, TAG_TR_R2I : bitstring.
 
 free payload : bitstring [private].
 free psk : bitstring [private].
