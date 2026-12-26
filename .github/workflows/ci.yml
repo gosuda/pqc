@@ -1,0 +1,364 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  GO_BUILD_FLAGS: -trimpath -buildvcs=false -ldflags="-buildid="
+
+jobs:
+  lint-and-hygiene:
+    name: Lint & Hygiene
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+            test/diffuzz/go.sum
+            tools/pqcgen/go.sum
+            tools/pqctv/go.sum
+            tools/ctaudit/go.sum
+
+      - name: Cache linters
+        id: cache-linters
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pqc-linters
+          key: pqc-linters-linux-amd64-gglint-v0.1.5-sloplint-v0.2.0-go1.27
+
+      - name: Install gglint and sloplint
+        if: steps.cache-linters.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/pqc-linters
+          GOBIN="$HOME/.local/pqc-linters" go install -trimpath -buildvcs=false -ldflags="-buildid=" github.com/gosuda/gglint/cmd/gglint@v0.1.5
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"' EXIT
+          curl -fsSL -o "$TMPD/sloplint.tar.gz" \
+            https://github.com/gosuda/sloplint/releases/download/v0.2.0/sloplint-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL -o "$TMPD/sloplint.tar.gz.sha256" \
+            https://github.com/gosuda/sloplint/releases/download/v0.2.0/sloplint-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+          (cd "$TMPD" && printf "%s  sloplint.tar.gz\n" "$(awk '{print $1}' sloplint.tar.gz.sha256)" | sha256sum -c -)
+          tar -xzf "$TMPD/sloplint.tar.gz" -C "$TMPD"
+          find "$TMPD" -type f -name sloplint -exec install -m 0755 {} "$HOME/.local/pqc-linters/sloplint" \;
+
+      - name: Run sloplint
+        run: |
+          export PATH="$HOME/.local/pqc-linters:$PATH"
+          sloplint check .
+
+      - name: Run strict gglint across all 7 modules
+        run: |
+          export PATH="$HOME/.local/pqc-linters:$PATH"
+          for d in . conservative exp test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit; do
+            echo "=== gglint $d ==="
+            (cd "$d" && gglint run -mode strict ./...)
+          done
+
+      - name: Hygiene scan (zero em-dashes and zero embedded local paths)
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          em_dash = b"\xe2\x80\x94"
+          bad_prefixes = [b"/" + b"Users/", b"C:\\" + b"Users\\"]
+          em_hits, path_hits = [], []
+          for dp, dns, fns in os.walk("."):
+              dns[:] = [d for d in dns if d not in (".git", ".lake")]
+              for fn in fns:
+                  p = os.path.join(dp, fn)
+                  data = open(p, "rb").read()
+                  if em_dash in data:
+                      em_hits.append(p)
+                  if any(pref in data for pref in bad_prefixes):
+                      path_hits.append(p)
+          if em_hits or path_hits:
+              print("HYGIENE FAIL:", {"em_dashes": em_hits, "local_paths": path_hits}, file=sys.stderr)
+              sys.exit(1)
+          print("HYGIENE PASS: 0 em-dashes, 0 local paths")
+          PY
+
+  test-linux-amd64:
+    name: Test Linux amd64 (Go ${{ matrix.go-version }})
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ["1.26.x", "1.27.x"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+            test/diffuzz/go.sum
+            tools/pqcgen/go.sum
+            tools/pqctv/go.sum
+            tools/ctaudit/go.sum
+
+      - name: Install clang for C23/UBSan diffuzz
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang
+
+      - name: Build and test all modules (default + purego + race)
+        run: |
+          make build
+          make test
+          make test-purego
+          make test-race
+
+      - name: C23/UBSan differential harness tests
+        run: |
+          cd test/diffuzz
+          CGO_ENABLED=1 CC=clang go test -tags=diffuzz -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+
+      - name: FIPS 140 mode tests
+        run: |
+          GODEBUG=fips140=on CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" \
+            ./kem/... ./hpke/... ./secretbox/... ./sealbox/... ./authbox/...
+
+      - name: Linux amd64 runtimesecret, GOEXPERIMENT=simd, and session race fuzz (Go 1.27)
+        if: matrix.go-version == '1.27.x'
+        run: |
+          GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+          GOEXPERIMENT=simd CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          (cd exp && PQC_SESSION_FUZZ_ITERS=200000 go test -race -count=1 -trimpath -buildvcs=false -ldflags="-buildid=" -run TestConcurrentRaceFuzz ./session)
+
+  test-linux-arm64:
+    name: Test Linux arm64 (native)
+    runs-on: depot-ubuntu-24.04-arm-8
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+            test/diffuzz/go.sum
+            tools/pqcgen/go.sum
+            tools/pqctv/go.sum
+            tools/ctaudit/go.sum
+
+      - name: Build and test native arm64 (default + purego + runtimesecret)
+        run: |
+          make build
+          make test
+          make test-purego
+          GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+
+  test-windows-amd64:
+    name: Test Windows amd64
+    runs-on: depot-windows-2025-4
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+
+      - name: Build and test root, conservative, and exp on Windows
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "0"
+          go test -trimpath -buildvcs=false '-ldflags=-buildid=' ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location conservative
+          go test -trimpath -buildvcs=false '-ldflags=-buildid=' ./...
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { exit $rc }
+          Push-Location exp
+          go test -trimpath -buildvcs=false '-ldflags=-buildid=' ./...
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -ne 0) { exit $rc }
+
+  cross-compile-and-docs:
+    name: 10-Target Cross-Compile & README Verification
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+
+      - name: Cross-compile root, conservative, and exp across 10 targets
+        run: |
+          for target in \
+            linux/amd64 linux/arm64 linux/386 linux/riscv64 linux/s390x linux/ppc64 \
+            darwin/arm64 darwin/amd64 windows/amd64 wasip1/wasm; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            echo "=== cross-build $target ==="
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+            (cd conservative && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+            (cd exp && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+          done
+
+      - name: Verify README links and compile/run all Go snippets
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, tempfile, shutil
+          root = os.getcwd()
+          readme = open(os.path.join(root, "README.md")).read()
+          for lnk in re.findall(r'\[[^\]]+\]\(([^)]+)\)', readme):
+              if lnk.startswith("http") or lnk.startswith("#"):
+                  continue
+              target = os.path.normpath(os.path.join(root, lnk.split("#")[0]))
+              assert os.path.exists(target), f"broken link: {lnk}"
+          blocks = re.findall(r'```go\n(.*?)```', readme, re.S)
+          assert len(blocks) == 4, f"expected 4 Go blocks, got {len(blocks)}"
+          tmp = tempfile.mkdtemp(prefix="pqc-readme-")
+          try:
+              with open(os.path.join(tmp, "go.mod"), "w") as f:
+                  f.write(
+                      f"module readmecheck\n\ngo 1.26.0\n\n"
+                      f"require (\n\tgosuda.org/pqc v0.0.0\n\tgosuda.org/pqc/conservative v0.0.0\n)\n\n"
+                      f"replace (\n\tgosuda.org/pqc => {root}\n\tgosuda.org/pqc/conservative => {root}/conservative\n)\n"
+                  )
+              for idx, blk in enumerate(blocks):
+                  code = blk if "package main" in blk else 'package main\n\nimport "gosuda.org/pqc/secretbox"\n\nfunc main() {\n' + blk + '\n\t_ = pt\n}\n'
+                  os.makedirs(os.path.join(tmp, f"ex{idx}"))
+                  open(os.path.join(tmp, f"ex{idx}/main.go"), "w").write(code)
+              subprocess.run(["go", "mod", "tidy"], cwd=tmp, check=True)
+              for idx in range(len(blocks)):
+                  subprocess.run(["go", "run", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", f"./ex{idx}"], cwd=tmp, check=True)
+              print("README check PASS: all links and 4 Go snippets verified")
+          finally:
+              shutil.rmtree(tmp)
+          PY
+
+  formal-pqctv-and-audit:
+    name: Formal Verification (pqctv Bitwuzla+Z3+Clang) & Audit Bundle
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+            tools/pqcgen/go.sum
+            tools/pqctv/go.sum
+            tools/ctaudit/go.sum
+
+      - name: Install clang and z3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang z3 unzip
+
+      - name: Cache Bitwuzla
+        id: cache-bitwuzla
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bitwuzla
+          key: bitwuzla-linux-x86_64-0.11.1
+
+      - name: Install Bitwuzla 0.11.1 static binary
+        if: steps.cache-bitwuzla.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/bitwuzla
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"' EXIT
+          curl -fsSL -o "$TMPD/bitwuzla.zip" \
+            https://github.com/bitwuzla/bitwuzla/releases/download/0.11.1/Bitwuzla-Linux-x86_64-static.zip
+          unzip -q "$TMPD/bitwuzla.zip" -d "$TMPD"
+          find "$TMPD" -type f -name bitwuzla -exec install -m 0755 {} "$HOME/.local/bitwuzla/bitwuzla" \;
+
+      - name: Run live Layer 2 tools/pqctv-ci (Bitwuzla + Z3 + Clang)
+        run: |
+          export PATH="$HOME/.local/bitwuzla:$PATH"
+          bitwuzla --version
+          z3 --version
+          clang --version
+          make pqctv-ci
+
+      - name: Run full audit reproduction bundle
+        run: |
+          export PATH="$HOME/.local/bitwuzla:$PATH"
+          ./scripts/reproduce_audit.sh --out audit-bundle
+          cat audit-bundle/audit-summary.txt
+
+      - name: Upload audit bundle manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-bundle
+          path: audit-bundle/
+          retention-days: 14
+
+  formal-lean4:
+    name: Formal Verification (Lean 4 Live Proofs)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache elan and Lean 4 toolchain
+        id: cache-elan
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain') }}
+
+      - name: Install elan and Lean 4 toolchain
+        if: steps.cache-elan.outputs.cache-hit != 'true'
+        run: |
+          TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "$TOOLCHAIN"
+
+      - name: Run live Lean 4 proofs, axiom gate, and artifact export
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          lean --version
+          make lean4-ci
+          git diff --exit-code spec/generated/ verify/gobra/stubs/
