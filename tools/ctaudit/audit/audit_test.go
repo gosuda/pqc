@@ -12,30 +12,55 @@ import (
 func TestRepoPassesAllGates(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join("..", "..", "..")
-	bcePkgs := []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+	consRoot := filepath.Join(root, "conservative")
+	bcePkgs := append([]string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
-	}
-	objdumpPkgs := bcePkgs
-	allCorePkgs := []string{
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+	}, optionalGo127Pkgs()...)
+	allCorePkgs := append([]string{
 		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/ed448",
 		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",
+	}, optionalGo127Pkgs()...)
+	consAllPkgs := []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
+		"./internal/cpu", "./internal/secretmem", "./internal/slicealias", "./internal/kemdet",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
+		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./sign/stateful", "./sign/stateful/lms", "./sign/stateful/xmss", "./suite",
 	}
 
-	if err := audit.CheckBCE(ctx, root, bcePkgs); err != nil {
+	assertAuditGates(t, ctx, repoGateCfg{root: root, bcePkgs: bcePkgs, allCorePkgs: allCorePkgs})
+	if err := audit.CheckGlobals(ctx, consRoot, consAllPkgs); err != nil {
+		t.Fatalf("CheckGlobals(conservative) failed: %v", err)
+	}
+	if err := audit.CheckModuleIsolation(ctx, root); err != nil {
+		t.Fatalf("CheckModuleIsolation failed: %v", err)
+	}
+}
+
+type repoGateCfg struct {
+	root        string
+	bcePkgs     []string
+	allCorePkgs []string
+}
+
+func assertAuditGates(t *testing.T, ctx context.Context, cfg repoGateCfg) {
+	t.Helper()
+	if err := audit.CheckBCE(ctx, cfg.root, cfg.bcePkgs); err != nil {
 		t.Fatalf("CheckBCE failed on repo: %v", err)
 	}
-	if err := audit.CheckObjdump(ctx, root, objdumpPkgs); err != nil {
+	if err := audit.CheckObjdump(ctx, cfg.root, cfg.bcePkgs); err != nil {
 		t.Fatalf("CheckObjdump failed on repo: %v", err)
 	}
-	if err := audit.CheckGlobals(ctx, root, allCorePkgs); err != nil {
+	if err := audit.CheckGlobals(ctx, cfg.root, cfg.allCorePkgs); err != nil {
 		t.Fatalf("CheckGlobals failed on repo: %v", err)
 	}
-	if err := audit.CheckFixedWidth(ctx, root, bcePkgs); err != nil {
+	if err := audit.CheckFixedWidth(ctx, cfg.root, cfg.bcePkgs); err != nil {
 		t.Fatalf("CheckFixedWidth failed on repo: %v", err)
 	}
 	for _, rel := range []string{
@@ -45,8 +70,9 @@ func TestRepoPassesAllGates(t *testing.T) {
 		"sign/mldsa/META.yml",
 		"sign/slhdsa/META.yml",
 		"sign/hybrid/mldsaed25519/META.yml",
+		"sign/hybrid/mldsaed448/META.yml",
 	} {
-		if err := audit.ValidateMetaFile(filepath.Join(root, rel)); err != nil {
+		if err := audit.ValidateMetaFile(filepath.Join(cfg.root, rel)); err != nil {
 			t.Fatalf("ValidateMetaFile(%s) failed: %v", rel, err)
 		}
 	}

@@ -1,0 +1,125 @@
+package psk_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"testing"
+
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/authbox/psk"
+	"gosuda.org/pqc/sealbox"
+)
+
+func ExamplePSK_Seal() {
+	s := psk.SuiteXWingAEGIS256()
+	k, err := psk.GeneratePSK(s)
+	if err != nil {
+		panic(err)
+	}
+	defer k.Destroy()
+	recipSK, err := psk.GenerateRecipientKey(s)
+	if err != nil {
+		panic(err)
+	}
+	defer recipSK.Destroy()
+
+	ct, err := k.Seal(recipSK.PublicKey(), []byte("peer-1"), []byte("deniable message"), []byte("aad"))
+	if err != nil {
+		panic(err)
+	}
+	pt, err := k.Open(recipSK, []byte("peer-1"), ct, []byte("aad"))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("%s\n", pt)
+	// Output:
+	// deniable message
+}
+
+func TestAuthBoxPSKRoundTripIsolationAndFailures(t *testing.T) {
+	s := psk.SuiteXWingAEGIS256()
+	k1, err := psk.GeneratePSK(s)
+	if err != nil {
+		t.Fatalf("GeneratePSK: %v", err)
+	}
+	defer k1.Destroy()
+	k2, err := psk.GeneratePSK(s)
+	if err != nil {
+		t.Fatalf("GeneratePSK k2: %v", err)
+	}
+	defer k2.Destroy()
+	rsk, err := psk.GenerateRecipientKey(s)
+	if err != nil {
+		t.Fatalf("GenerateRecipientKey: %v", err)
+	}
+	defer rsk.Destroy()
+
+	k1Parsed := verifyPSKKeyIsolation(t, s, k1, rsk)
+	defer k1Parsed.Destroy()
+	verifyPSKSealOpenCases(t, rsk, k1Parsed, k2)
+}
+
+func verifyPSKKeyIsolation(t *testing.T, s psk.Suite, k1 *psk.PSK, rsk *psk.RecipientPrivateKey) *psk.PSK {
+	t.Helper()
+	pskBin, err := k1.MarshalBinary()
+	if err != nil {
+		t.Fatalf("k1 MarshalBinary: %v", err)
+	}
+	k1Parsed, err := s.UnmarshalPSK(pskBin)
+	if err != nil || !k1Parsed.Equal(k1) {
+		t.Fatalf("UnmarshalPSK: %v", err)
+	}
+	rpkBin, err := rsk.PublicKey().MarshalBinary()
+	if err != nil {
+		t.Fatalf("rpk MarshalBinary: %v", err)
+	}
+	if _, err := sealbox.SuiteXWingAEGIS256().UnmarshalPublicKey(rpkBin); err == nil {
+		t.Fatalf("authbox/psk RecipientPublicKey accepted by sealbox")
+	}
+	if _, err := s.UnmarshalPSK(rpkBin); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("recipPK accepted as PSK: %v", err)
+	}
+	return k1Parsed
+}
+
+func verifyPSKSealOpenCases(t *testing.T, rsk *psk.RecipientPrivateKey, k1, k2 *psk.PSK) {
+	t.Helper()
+	msg := []byte("compact deniable pq payload")
+	aad := []byte("psk-aad")
+	pskID := []byte("session-psk-01")
+	ct, err := k1.Seal(rsk.PublicKey(), pskID, msg, aad)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if overhead := len(ct) - len(msg); overhead != 1161 {
+		t.Fatalf("overhead = %d bytes, want 1161", overhead)
+	}
+	pt, err := k1.Open(rsk, pskID, ct, aad)
+	if err != nil || !bytes.Equal(pt, msg) {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := k2.Open(rsk, pskID, ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong PSK err = %v, want ErrOpenFailed", err)
+	}
+	if _, err := k1.Open(rsk, []byte("other-id"), ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong pskID err = %v, want ErrOpenFailed", err)
+	}
+	if _, err := k1.Seal(rsk.PublicKey(), nil, msg, aad); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("empty pskID err = %v, want ErrInvalidInput", err)
+	}
+	verifyPSKZeroAndDestroyed(t, rsk, pskID, msg)
+}
+
+func verifyPSKZeroAndDestroyed(t *testing.T, rsk *psk.RecipientPrivateKey, pskID, msg []byte) {
+	t.Helper()
+	var zeroPSK psk.PSK
+	if _, err := zeroPSK.Seal(rsk.PublicKey(), pskID, msg, nil); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PSK Seal err = %v, want ErrInvalidKey", err)
+	}
+	deadPSK, _ := psk.GeneratePSK(psk.SuiteXWingAEGIS256())
+	deadPSK.Destroy()
+	if _, err := deadPSK.Open(rsk, pskID, []byte("short"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed PSK Open err = %v, want ErrKeyDestroyed", err)
+	}
+}

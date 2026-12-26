@@ -11,28 +11,29 @@ import (
 )
 
 var (
-	bcePkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash", "./internal/ed448",
+	bcePkgs = append([]string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}
-	fixedWidthPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash", "./internal/ed448",
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+	}, optionalGo127Pkgs()...)
+	fixedWidthPkgs = append([]string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}
-	objdumpPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash", "./internal/ed448",
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+	}, optionalGo127Pkgs()...)
+	objdumpPkgs = append([]string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}
-	allCorePkgs = []string{
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+	}, optionalGo127Pkgs()...)
+	allCorePkgs = append([]string{
 		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/ed448",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/ed448",
 		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",
+	}, optionalGo127Pkgs()...)
 
 	consBcePkgs = []string{
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
@@ -58,6 +59,7 @@ var (
 		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
 		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
 		"./sign/stateful", "./sign/stateful/lms", "./sign/stateful/xmss",
+		"./suite",
 	}
 )
 

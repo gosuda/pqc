@@ -1,0 +1,510 @@
+package hpke
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/fips140"
+	stdhpke "crypto/hpke"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"math"
+	"testing"
+
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/kem/hybrid/xwing"
+)
+
+func mustDecodeHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatalf("bad hex %q: %v", s, err)
+	}
+	return b
+}
+
+// TestHPKEPQDraftVectors verifies our key schedule, encryption, and export against
+// all 9 PQ test vectors from draft-ietf-hpke-pq (ML-KEM-512/768/1024, MLKEM768-P256,
+// MLKEM1024-P384, X-Wing x HKDF-SHA256/384, SHAKE128/256, TurboSHAKE256).
+func TestHPKEPQDraftVectors(t *testing.T) {
+	const (
+		infoHex   = "34663634363532303666366532303631323034373732363536333639363136653230353537323665"
+		aad0Hex   = "436f756e742d30"
+		pt0Hex    = "34323635363137353734373932303639373332303734373237353734363832633230373437323735373436383230363236353631373537343739"
+		expCtxHex = "70736575646f72616e646f6d30"
+	)
+	vectors := []struct {
+		name      string
+		kemID     uint16
+		kdf       KDF
+		aead      AEAD
+		ss        string
+		baseNonce string
+		expSecret string
+		ct0       string
+		expVal0   string
+	}{
+		{
+			name: "MLKEM512_HKDFSHA256_AES128GCM", kemID: pqc.KEMIDMLKEM512, kdf: HKDFSHA256(), aead: AES128GCM(),
+			ss: "2fc9533e0ba8e59f0753280bc099674320bae39a0d4f817b6271789b2f4aef33", baseNonce: "388be5ab975de38b6b63492e",
+			expSecret: "51885fdc6e31c3628f35b26fcfbc232d904d7f4b6e22e6ede588c6e0aad60f90",
+			ct0:       "7b2cbf3267568e7658d5f142438a320203d93dcc4da7c35cc6160cd3155d27476e84b45c97b8e99b4a4fdde2a4646f0fe22c126d95671b1eb02841aa6171843f901956d704ac203c16bb",
+			expVal0:   "9a6166b51568ad9c72f80a718dff2b6bb3894b7b5dcac4c2323d1fbe1c8e80f8",
+		},
+		{
+			name: "MLKEM768_HKDFSHA256_AES128GCM", kemID: pqc.KEMIDMLKEM768, kdf: HKDFSHA256(), aead: AES128GCM(),
+			ss: "02a5ae918c2061093153b64a9ab0e7fd0557b83c525ae40b5105445562acf451", baseNonce: "4b26a28723c323f51bfe6e7c",
+			expSecret: "e0fad26021e07668d9a455daa43aa39e21fe0fcb46cb479b1c71a44fc4f64cdd",
+			ct0:       "f46dae7e4b18a6c14d9d8758d84997e74766bd1f79d59f28e53ee3fd610bbe4616ce1da84f186da448a6b9990c9cb7e299cc744d371116da846aa0346adc53474903e1ce604e7bbeea8a",
+			expVal0:   "9f0882a3779fd74998b9c8ee1009e8bb00ef576b71cda1f0b3ce2a29df7872df",
+		},
+		{
+			name: "MLKEM1024_HKDFSHA384_AES256GCM", kemID: pqc.KEMIDMLKEM1024, kdf: HKDFSHA384(), aead: AES256GCM(),
+			ss: "82e39853d199735aa5bf8fb3fbee412de8b39ae39cbad0bd7326c3cf1f6c6232", baseNonce: "013887149dbdbc55d7839b50",
+			expSecret: "8935fca4f779223c22ab972fe8a502fdf2a900679dfc2043daec923a367bb10b294386eaf52196dde82773c914c94f37",
+			ct0:       "ba95e8b9f0e4379e073383af32ee83594859e83f2ccb767886fc9af7e7610181e6245a732465884ceecbfdb9301b6865e05cc45e3587d0655bddcaf72459649c92db3d0a40f343f9d344",
+			expVal0:   "e35760f027e72a66915f5fa27d59383295a42242af91511563e6f0bd135fce81",
+		},
+		{
+			name: "MLKEM768P256_HKDFSHA256_AES128GCM", kemID: pqc.KEMIDMLKEM768P256, kdf: HKDFSHA256(), aead: AES128GCM(),
+			ss: "3688931682c215e9e06ad620eba7faa70dd0d38081b4ea3d5b636ee062578991", baseNonce: "3285a52336faa9bd2d1dc154",
+			expSecret: "1109e3cdb4b327d00442091b96fdcf11d589d7b51485eaeef46a1969eb78d3ff",
+			ct0:       "7be7af12b6976de87ef38a5454e94dbca114430bc8ebf32bd81a631b2c5c7fe67fe01acc69197d53dcb207c48073b9b3ea9fb5e1d20f817b48c7b3257291ae26742bba1be707d78202d6",
+			expVal0:   "8ccc068f1e0364d9dfcd6f138f0f964e7d30275fa300548bd45b4022dc884851",
+		},
+		{
+			name: "XWing_HKDFSHA256_ChaCha20Poly1305", kemID: pqc.KEMIDXWing, kdf: HKDFSHA256(), aead: ChaCha20Poly1305(),
+			ss: "b90cf181d95351d1091569487caaf6c3434eeb181a2c4c04631980ce139afa67", baseNonce: "5ddfaaee10a4dfd0d8e1b49f",
+			expSecret: "145e4b99cabeaa6f5a380367d140d308746ea25d96f937288f85403b5c4384ae",
+			ct0:       "ac355d192158cd54250e1702be51e9d2eafe5f9292a9f153e02a2323e1ff071a30947836c38c63c986c28ccf05e00d4e5fe066a48ab8d5b39c69d32da80c93dc868daa0f853a6cbdd640",
+			expVal0:   "74e80a263b1c880d6d71a7525e6ba39ddf1024e53e32765d91db4924d44baff1",
+		},
+		{
+			name: "MLKEM1024P384_HKDFSHA384_AES256GCM", kemID: pqc.KEMIDMLKEM1024P384, kdf: HKDFSHA384(), aead: AES256GCM(),
+			ss: "295f5c336824d9726e2d92b0f6c4bbc689038071ac6a61bd9427d6779e5ef3f6", baseNonce: "9860c77b82a05e053d4a27bf",
+			expSecret: "8c9e05ea5fabd826b79fffb7af5024973728298ae7246b9b387333f5a26996cc2e203748fff2108dfaa79e71a236e1df",
+			ct0:       "58d7c48ed3f702c537ee4329993917013a02c4bb4c6d859cf2a8babfcab3c1837af507b25ac10909742c0b8aa5f664879b0cce8714ab264767cc258514e950058a8b9fdfbaf4d00c5d19",
+			expVal0:   "80c72970a944788041845d9e25708627692c7d3f0ecd1f4d5062a0c279e18b7d",
+		},
+		{
+			name: "MLKEM768P256_SHAKE128_AES256GCM", kemID: pqc.KEMIDMLKEM768P256, kdf: SHAKE128(), aead: AES256GCM(),
+			ss: "d429a36ef033a91f0d903b5bcb0b1a9c7e35ab0f071cce04e8e46ba60f5a1d44", baseNonce: "0e06b572ff5668e108569efd",
+			expSecret: "60ae531b37a85f374827b7c1a5553548d6bdff998ff949d2b7a2df58dcb42ad1",
+			ct0:       "04fce9b3e43bb7cede542dacf54e08ecc47097a30cefe707c9d8fbdec5f67ba33121a0ffed0a68abda27a8b536d7cc5dca6fa8e493c3e1c5106541ced45e52c8f69d333b0fe82121950f",
+			expVal0:   "8461aca597f1e1eb0ea51f9ea5b08002cf6fed3a9c380ad232688e2c7a7d3bb1",
+		},
+		{
+			name: "XWing_SHAKE256_ChaCha20Poly1305", kemID: pqc.KEMIDXWing, kdf: SHAKE256(), aead: ChaCha20Poly1305(),
+			ss: "123e5d533b9b848e8a99543aa042a9a28cbae017a3d7730c5b6adcb23dfbc27f", baseNonce: "57bd1f0b8f5dd860e69d1f70",
+			expSecret: "84512f28ef61a222be1cac276c4751c89bc3c6318ee548e713dd940f8e1d8066589b922674736919f42053b03451b97ac8a0ebabdcfe3df67260be07cd57b0a7",
+			ct0:       "47178a0360cb65c161cc69702a7c8875827cfe17345d5d6048c4b964010b9291108b022107ebba751f76b571a46fd9357097fbb9a43ee985b5b9d889b364ea02e91cc37d847c0a890456",
+			expVal0:   "fb85fd013ee7b6cbf28ab09a2e20af5621349fafa549baa292a90d8e51e83cb2",
+		},
+		{
+			name: "MLKEM1024_TurboSHAKE256_AES128GCM", kemID: pqc.KEMIDMLKEM1024, kdf: TurboSHAKE256(), aead: AES128GCM(),
+			ss: "c2575ffa4d3ac41eb1b7e31cff87172128a33a0f3065313351cb8e556e13a9b1", baseNonce: "310a20009a7d1a664530eafd",
+			expSecret: "f8da246a278b45236e0f139a7d565a7a86981f0251996a2a8320aeb94ef09cf3917b54007e23bc3f6cd902716ddcdf5ca39f69884263020b06995939bd528d2c",
+			ct0:       "356251f31223c1de2adeb0e15789fdda984b39a140d7cc979afc67cc1b336768678e48edb73a31aa4aa7fa38fd2f351aae8f772373a8c7027993b1d7bf8ec762afa26ac12e6cbad02304",
+			expVal0:   "191181ed02b2f817fa25ded3752b71d8d61c34c051c362cc283f58002974c225",
+		},
+	}
+
+	info := mustDecodeHex(t, infoHex)
+	aad0 := mustDecodeHex(t, aad0Hex)
+	pt0 := mustDecodeHex(t, pt0Hex)
+	expCtx := string(mustDecodeHex(t, expCtxHex))
+
+	for _, tc := range vectors {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, err := newContext(keyScheduleArgs{
+				mode: ModeBase, sharedSecret: mustDecodeHex(t, tc.ss), kemID: tc.kemID,
+				suite: Suite{KDF: tc.kdf, AEAD: tc.aead}, info: info,
+			})
+			if err != nil {
+				t.Fatalf("newContext: %v", err)
+			}
+			defer ctx.destroy()
+			ctx.mu.Lock()
+			gotNonce := append([]byte(nil), ctx.baseNonce[:ctx.nonceLen]...)
+			gotExpSec := append([]byte(nil), ctx.exporterSecret...)
+			ctx.mu.Unlock()
+			if !bytes.Equal(gotNonce, mustDecodeHex(t, tc.baseNonce)) {
+				t.Fatalf("baseNonce mismatch")
+			}
+			if !bytes.Equal(gotExpSec, mustDecodeHex(t, tc.expSecret)) {
+				t.Fatalf("exporterSecret mismatch")
+			}
+			s := &Sender{ctx: ctx}
+			gotCT, err := s.Seal(aad0, pt0)
+			if err != nil || !bytes.Equal(gotCT, mustDecodeHex(t, tc.ct0)) {
+				t.Fatalf("ct0 mismatch: %v", err)
+			}
+			gotExp, err := s.Export(expCtx, 32)
+			if err != nil || !bytes.Equal(gotExp, mustDecodeHex(t, tc.expVal0)) {
+				t.Fatalf("exported value mismatch: %v", err)
+			}
+		})
+	}
+}
+
+// TestHPKEModePSKRFC9180Vector verifies RFC 9180 Section 5.1 (mode_psk) key schedule derivation.
+func TestHPKEModePSKRFC9180Vector(t *testing.T) {
+	ctx, err := newContext(keyScheduleArgs{
+		mode:         ModePSK,
+		sharedSecret: mustDecodeHex(t, "fe0e18c9f024ce43799ae393c7e8fe8fce9d218875e8227b0187c04e7d2ea1fc"),
+		kemID:        0x0020,
+		suite:        Suite{KDF: HKDFSHA256(), AEAD: AES128GCM()},
+		info:         mustDecodeHex(t, "4f6465206f6e2061204772656369616e2055726e"),
+		psk: PSK{
+			Key: mustDecodeHex(t, "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82"),
+			ID:  mustDecodeHex(t, "456e6e796e20447572696e204172616e204d6f726961"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("newContext ModePSK: %v", err)
+	}
+	defer ctx.destroy()
+	ctx.mu.Lock()
+	gotExpSec := append([]byte(nil), ctx.exporterSecret...)
+	gotNonce := append([]byte(nil), ctx.baseNonce[:ctx.nonceLen]...)
+	ctx.mu.Unlock()
+	if !bytes.Equal(gotExpSec, mustDecodeHex(t, "1a83b75e2a55c7e6113bd383cce52e5e06c5513deaf2031587efc61e9afaf2b5")) {
+		t.Fatalf("exporterSecret mismatch")
+	}
+	if !bytes.Equal(gotNonce, mustDecodeHex(t, "cacaed3281f31e15ce485cf7")) {
+		t.Fatalf("baseNonce mismatch")
+	}
+}
+
+type parityBundle struct {
+	sk    *PrivateKey
+	stdPK stdhpke.PublicKey
+	stdSK stdhpke.PrivateKey
+}
+
+func makeParityBundles(t *testing.T) []parityBundle {
+	t.Helper()
+	kems := []KEM{MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), XWing()}
+	bundles := make([]parityBundle, len(kems))
+	for i, k := range kems {
+		sk, err := k.GenerateKey()
+		if err != nil {
+			t.Fatalf("GenerateKey(%s): %v", k.Name(), err)
+		}
+		t.Cleanup(sk.Destroy)
+		stdPK, err := sk.PublicKey().ToStdlibHPKEKey()
+		if err != nil {
+			t.Fatalf("ToStdlibHPKEKey pub: %v", err)
+		}
+		stdSK, err := sk.ToStdlibHPKEKey()
+		if err != nil {
+			t.Fatalf("ToStdlibHPKEKey priv: %v", err)
+		}
+		bundles[i] = parityBundle{sk: sk, stdPK: stdPK, stdSK: stdSK}
+	}
+	return bundles
+}
+
+type parityInput struct {
+	suite Suite
+	info  []byte
+	aad   []byte
+	msg   []byte
+}
+
+// TestStdlibParity10000 runs 10,000 bidirectional random rounds (200 in -short mode)
+// verifying byte-for-byte parity between gosuda.org/pqc/hpke and Go stdlib crypto/hpke.
+func TestStdlibParity10000(t *testing.T) {
+	bundles := makeParityBundles(t)
+	kdfs := []KDF{HKDFSHA256(), HKDFSHA384(), HKDFSHA512(), SHAKE128(), SHAKE256()}
+	aeads := []AEAD{AES256GCM(), ChaCha20Poly1305(), ExportOnly()}
+
+	rounds := 10000
+	if testing.Short() {
+		rounds = 200
+	}
+	var info [16]byte
+	var aad [12]byte
+	var msg [37]byte
+	for i := range rounds {
+		b := bundles[i%len(bundles)]
+		s := Suite{KDF: kdfs[(i/len(bundles))%len(kdfs)], AEAD: aeads[(i/(len(bundles)*len(kdfs)))%len(aeads)]}
+		_, _ = rand.Read(info[:])
+		_, _ = rand.Read(aad[:])
+		_, _ = rand.Read(msg[:])
+		in := parityInput{suite: s, info: info[:], aad: aad[:], msg: msg[:]}
+		verifyOurToStd(t, b, in)
+		verifyStdToOur(t, b, in)
+	}
+}
+
+func verifyOurToStd(t *testing.T, b parityBundle, in parityInput) {
+	t.Helper()
+	skdf, _ := stdlibKDF(in.suite.KDF.ID())
+	saead, _ := stdlibAEAD(in.suite.AEAD.ID())
+	enc, sender, err := in.suite.NewSender(b.sk.PublicKey(), in.info)
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	defer sender.Destroy()
+	stdR, err := stdhpke.NewRecipient(enc, b.stdSK, skdf, saead, in.info)
+	if err != nil {
+		t.Fatalf("std NewRecipient: %v", err)
+	}
+	assertExportEqual(t, [2]exportFn{sender.Export, stdR.Export}, "parity-ctx", 32)
+	if in.suite.AEAD.isExportOnly() {
+		return
+	}
+	ct, err := sender.Seal(in.aad, in.msg)
+	if err != nil {
+		t.Fatalf("our Seal: %v", err)
+	}
+	pt, err := stdR.Open(in.aad, ct)
+	if err != nil || !bytes.Equal(pt, in.msg) {
+		t.Fatalf("std Open failed: %v", err)
+	}
+}
+
+func verifyStdToOur(t *testing.T, b parityBundle, in parityInput) {
+	t.Helper()
+	skdf, _ := stdlibKDF(in.suite.KDF.ID())
+	saead, _ := stdlibAEAD(in.suite.AEAD.ID())
+	enc, stdS, err := stdhpke.NewSender(b.stdPK, skdf, saead, in.info)
+	if err != nil {
+		t.Fatalf("std NewSender: %v", err)
+	}
+	ourR, err := in.suite.NewRecipient(enc, b.sk, in.info)
+	if err != nil {
+		t.Fatalf("our NewRecipient: %v", err)
+	}
+	defer ourR.Destroy()
+	assertExportEqual(t, [2]exportFn{stdS.Export, ourR.Export}, "parity-ctx-2", 48)
+	if in.suite.AEAD.isExportOnly() {
+		return
+	}
+	ct, err := stdS.Seal(in.aad, in.msg)
+	if err != nil {
+		t.Fatalf("std Seal: %v", err)
+	}
+	pt, err := ourR.Open(in.aad, ct)
+	if err != nil || !bytes.Equal(pt, in.msg) {
+		t.Fatalf("our Open failed: %v", err)
+	}
+}
+
+type exportFn func(string, int) ([]byte, error)
+
+func assertExportEqual(t *testing.T, fns [2]exportFn, ctx string, n int) {
+	t.Helper()
+	a, err := fns[0](ctx, n)
+	if err != nil {
+		t.Fatalf("Export A: %v", err)
+	}
+	b, err := fns[1](ctx, n)
+	if err != nil || !bytes.Equal(a, b) {
+		t.Fatalf("exporter mismatch: %v", err)
+	}
+}
+
+func TestFIPS140Delegation(t *testing.T) {
+	sk, err := MLKEM768P256().GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+
+	s := Suite{KDF: HKDFSHA256(), AEAD: ExportOnly()}
+	enc, sender, err := s.NewSender(sk.PublicKey(), []byte("fips-test"))
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	defer sender.Destroy()
+	r, err := s.NewRecipient(enc, sk, []byte("fips-test"))
+	if err != nil {
+		t.Fatalf("NewRecipient: %v", err)
+	}
+	defer r.Destroy()
+
+	if fips140.Enabled() && (!sender.usesStdlib() || !r.usesStdlib()) {
+		t.Fatalf("expected stdlib crypto/hpke delegation when fips140 is enabled")
+	}
+	assertExportEqual(t, [2]exportFn{sender.Export, r.Export}, "key", 32)
+}
+
+func TestModePSKAllKDFsAndValidation(t *testing.T) {
+	sk, err := XWing().GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+
+	pskKey := make([]byte, 32)
+	for i := range pskKey {
+		pskKey[i] = byte(i + 1)
+	}
+	cred := PSK{Key: pskKey, ID: []byte("peer-psk-id")}
+	for _, kdf := range []KDF{HKDFSHA256(), HKDFSHA384(), HKDFSHA512(), SHAKE128(), SHAKE256(), TurboSHAKE128(), TurboSHAKE256()} {
+		verifyPSKRoundTrip(t, sk, kdf, cred)
+	}
+	s := Suite{KDF: SHAKE256(), AEAD: ExportOnly()}
+	if _, _, err := s.NewSenderPSK(sk.PublicKey(), PSK{Key: pskKey[:16], ID: cred.ID}, nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("short PSK err = %v, want ErrInvalidInput", err)
+	}
+	if _, _, err := s.NewSenderPSK(sk.PublicKey(), PSK{Key: pskKey, ID: nil}, nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("empty pskID err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func verifyPSKRoundTrip(t *testing.T, sk *PrivateKey, kdf KDF, cred PSK) {
+	t.Helper()
+	s := Suite{KDF: kdf, AEAD: AES256GCM()}
+	ct, err := s.SealPSK(sk.PublicKey(), cred, []byte("info-binding"), []byte("authenticated via PSK"))
+	if err != nil {
+		t.Fatalf("SealPSK(%x): %v", kdf.ID(), err)
+	}
+	pt, err := s.OpenPSK(sk, cred, []byte("info-binding"), ct)
+	if err != nil || string(pt) != "authenticated via PSK" {
+		t.Fatalf("OpenPSK(%x): %v", kdf.ID(), err)
+	}
+	badKey := append([]byte(nil), cred.Key...)
+	badKey[0] ^= 0xFF
+	if _, err := s.OpenPSK(sk, PSK{Key: badKey, ID: cred.ID}, []byte("info-binding"), ct); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong PSK(%x) err = %v, want ErrOpenFailed", kdf.ID(), err)
+	}
+}
+
+func TestPrivateKEMDomainSeparationAndNonceOverflow(t *testing.T) {
+	privKEM, err := NewKEM(KEMDesc{
+		ID: 0xFF99, Name: "TestPrivateKEM",
+		PublicKeySize: xwing.PublicKeySize, PrivateKeySize: xwing.SeedSize,
+		EncSize: xwing.CiphertextSize, SharedSecretSize: xwing.SharedKeySize,
+		GenerateKey:   func() (crypto.Decapsulator, error) { return xwing.GenerateKey() },
+		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return xwing.NewPublicKey(b) },
+		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return xwing.NewPrivateKey(b) },
+	})
+	if err != nil {
+		t.Fatalf("NewKEM: %v", err)
+	}
+	if _, err := NewKEM(KEMDesc{ID: 0x0041, Name: "spoof"}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("standard ID custom KEM err = %v, want ErrUnsupportedSuite", err)
+	}
+	verifyPrivateKEMSession(t, privKEM)
+}
+
+func verifyPrivateKEMSession(t *testing.T, privKEM KEM) {
+	t.Helper()
+	sk, err := privKEM.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+	s := Suite{KDF: SHAKE256(), AEAD: AES256GCM()}
+	enc, sender, err := s.NewSender(sk.PublicKey(), []byte("priv"))
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	defer sender.Destroy()
+	sender.ctx.mu.Lock()
+	gotSID := append([]byte(nil), sender.ctx.suiteID...)
+	sender.ctx.mu.Unlock()
+	if !bytes.HasPrefix(gotSID, []byte(privateSuitePrefix)) {
+		t.Fatalf("suiteID = %q, want prefix %q", gotSID, privateSuitePrefix)
+	}
+	r, err := s.NewRecipient(enc, sk, []byte("priv"))
+	if err != nil {
+		t.Fatalf("NewRecipient: %v", err)
+	}
+	defer r.Destroy()
+	verifySessionSealOpenAndOverflow(t, sender, r)
+}
+
+func verifySessionSealOpenAndOverflow(t *testing.T, sender *Sender, r *Recipient) {
+	t.Helper()
+	ct, err := sender.Seal([]byte("aad"), []byte("payload"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	pt, err := r.Open([]byte("aad"), ct)
+	if err != nil || string(pt) != "payload" {
+		t.Fatalf("Open: %q, %v", pt, err)
+	}
+	sender.ctx.mu.Lock()
+	sender.ctx.seqNum = math.MaxUint64
+	sender.ctx.mu.Unlock()
+	if _, err := sender.Seal(nil, []byte("x")); !errors.Is(err, pqc.ErrMessageTooLarge) {
+		t.Fatalf("overflow Seal err = %v, want ErrMessageTooLarge", err)
+	}
+	r.ctx.mu.Lock()
+	r.ctx.seqNum = math.MaxUint64
+	r.ctx.mu.Unlock()
+	if _, err := r.Open(nil, ct); !errors.Is(err, pqc.ErrMessageTooLarge) {
+		t.Fatalf("overflow Open err = %v, want ErrMessageTooLarge", err)
+	}
+}
+
+func TestValidationAndFIPSErrorNormalization(t *testing.T) {
+	verifyNewKEMAndZeroKeyValidation(t)
+
+	sk, err := MLKEM768P256().GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+
+	s := Suite{KDF: HKDFSHA256(), AEAD: ExportOnly()}
+	enc, sender, err := s.NewSender(sk.PublicKey(), []byte("norm"))
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	defer sender.Destroy()
+	verifyExportOnlyErrors(t, s, sk, enc)
+	if _, err := sender.Seal(nil, []byte("x")); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("ExportOnly Seal err = %v, want ErrUnsupportedSuite", err)
+	}
+	if _, err := sender.Export("too-big", 255*32+1); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("oversized HKDF Export err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func verifyNewKEMAndZeroKeyValidation(t *testing.T) {
+	t.Helper()
+	if _, err := NewKEM(KEMDesc{
+		ID: 0xFF98, Name: "NegPriv", PublicKeySize: 32, PrivateKeySize: -1, EncSize: 32, SharedSecretSize: 32,
+		GenerateKey:   func() (crypto.Decapsulator, error) { return xwing.GenerateKey() },
+		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return xwing.NewPublicKey(b) },
+		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return xwing.NewPrivateKey(b) },
+	}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("negative PrivateKeySize err = %v, want ErrInvalidInput", err)
+	}
+	var zeroSK PrivateKey
+	if _, err := zeroSK.Bytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PrivateKey.Bytes err = %v, want ErrInvalidKey", err)
+	}
+	if _, err := (Suite{KDF: HKDFSHA256(), AEAD: AES256GCM()}).Open(&zeroSK, nil, []byte("short")); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PrivateKey Open err = %v, want ErrInvalidKey", err)
+	}
+	deadSK, _ := MLKEM768P256().GenerateKey()
+	deadSK.Destroy()
+	if _, err := (Suite{KDF: HKDFSHA256(), AEAD: AES256GCM()}).Open(deadSK, nil, []byte("short")); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed PrivateKey Open err = %v, want ErrKeyDestroyed", err)
+	}
+	if _, err := (Suite{KDF: HKDFSHA256(), AEAD: ExportOnly()}).NewRecipient([]byte("short"), deadSK, nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed PrivateKey NewRecipient err = %v, want ErrKeyDestroyed", err)
+	}
+}
+
+func verifyExportOnlyErrors(t *testing.T, s Suite, sk *PrivateKey, enc []byte) {
+	t.Helper()
+	if _, err := s.NewRecipient([]byte("short"), sk, []byte("norm")); !errors.Is(err, pqc.ErrInvalidCiphertext) {
+		t.Fatalf("malformed enc err = %v, want ErrInvalidCiphertext", err)
+	}
+	rec, err := s.NewRecipient(enc, sk, []byte("norm"))
+	if err != nil {
+		t.Fatalf("NewRecipient: %v", err)
+	}
+	defer rec.Destroy()
+	if _, err := rec.Open(nil, []byte("x")); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("ExportOnly Open err = %v, want ErrUnsupportedSuite", err)
+	}
+}

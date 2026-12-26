@@ -142,6 +142,7 @@ verified_files = (
     ("sign/mldsa/core_verified.go", 5, 1),
     ("sign/mldsa/core_verified_sign.go", 5, 1),
     ("conservative/sign/stateful/reservation_core.go", 6, 0),
+    ("authbox/statemachine_core.go", 8, 0),
 )
 for rel, min_fns, min_loops in verified_files:
     txt = (root / rel).read_text(encoding="utf-8")
@@ -188,6 +189,16 @@ for must in (
     if must not in res_txt:
         raise SystemExit(f"conservative/sign/stateful/reservation_core.go missing contract {must!r}")
 
+# Verify authbox/statemachine_core.go enforces AEAD-first, monotonic ChunkSeq, and Rekey invariance.
+auth_sm = (root / "authbox/statemachine_core.go").read_text(encoding="utf-8")
+for must in (
+    "!aeadOK ==> (!res.CallVerify && res.ZeroizePT && res.ErrCode == errCodeOpenFailed)",
+    "next.ChunkSeq == st.ChunkSeq + 1",
+    "next.ChunkSeq == st.ChunkSeq",
+):
+    if must not in auth_sm:
+        raise SystemExit(f"authbox/statemachine_core.go missing contract {must!r}")
+
 # Verify sampleMatrixA loop invariants and polyAdd overflow preconditions exist.
 mlkem_txt = (root / "kem/mlkem/core_verified.go").read_text(encoding="utf-8")
 if "-16383 <= a[i] && a[i] <= 16383" not in mlkem_txt:
@@ -209,5 +220,6 @@ fi
 
 gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
 gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
+gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/authbox/statemachine_core.go"
 gobra --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/reservation_core.go"
 echo "gobra PASS"

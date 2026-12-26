@@ -7,4 +7,6 @@ require (
 	gosuda.org/pqc v0.0.0
 )
 
+require golang.org/x/crypto v0.62.0 // indirect
+
 replace gosuda.org/pqc => ..

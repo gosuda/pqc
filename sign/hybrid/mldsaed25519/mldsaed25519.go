@@ -119,7 +119,11 @@ type PrivateKey struct {
 	// +checklocks:mu
 	destroyed bool
 	// +checklocks:mu
+	hasRootSeed bool
+	// +checklocks:mu
 	seed [SeedSize]byte
+	// +checklocks:mu
+	pqSeed [mldsa.SeedSize]byte
 	// +checklocks:mu
 	pq *mldsa.PrivateKey
 	// +checklocks:mu
@@ -153,13 +157,28 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	xof.Zeroize()
 	defer subtleext.ClearBytes(expanded[:])
 
-	pqSK, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), expanded[:32])
+	sk, err := newFromComponentSeeds(expanded[:32], expanded[32:64], seed)
+	return sk, err
+}
+
+// NewPrivateKeyFromComponentSeeds constructs a composite key from standard RFC 10073 component seeds
+// (32-byte ML-DSA-65 seed and 32-byte Ed25519 seed).
+func NewPrivateKeyFromComponentSeeds(mldsaSeed, ed25519Seed []byte) (*PrivateKey, error) {
+	return newFromComponentSeeds(mldsaSeed, ed25519Seed, nil)
+}
+
+func newFromComponentSeeds(mldsaSeed, ed25519Seed, rootSeed []byte) (*PrivateKey, error) {
+	if len(mldsaSeed) != mldsa.SeedSize || len(ed25519Seed) != ed25519.SeedSize {
+		return nil, pqc.ErrInvalidKey
+	}
+	pqSK, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), mldsaSeed)
 	if err != nil {
 		return nil, err
 	}
-	edSK := ed25519.NewKeyFromSeed(expanded[32:64])
+	edSK := ed25519.NewKeyFromSeed(ed25519Seed)
 	defer subtleext.ClearBytes(edSK)
 	if len(edSK) != ed25519.PrivateKeySize {
+		pqSK.Destroy()
 		return nil, pqc.ErrInvalidKey
 	}
 
@@ -170,13 +189,13 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	pub := &PublicKey{pq: pqSK.PublicKey(), raw: rawPK, ok: true}
 	pub.ed = ed25519.PublicKey(pub.raw[mldsa.MLDSA65PublicKeySize:])
 
-	var seedBuf [SeedSize]byte
-	var edBuf [ed25519.PrivateKeySize]byte
-	copy(seedBuf[:], seed)
-	copy(edBuf[:], edSK)
-	sk := &PrivateKey{seed: seedBuf, pq: pqSK, ed: edBuf, pub: pub}
-	subtleext.Clear32(&seedBuf)
-	subtleext.ClearBytes(edBuf[:])
+	sk := &PrivateKey{pq: pqSK, pub: pub}
+	copy(sk.pqSeed[:], mldsaSeed)
+	copy(sk.ed[:], edSK)
+	if len(rootSeed) == SeedSize {
+		copy(sk.seed[:], rootSeed)
+		sk.hasRootSeed = true
+	}
 	return sk, nil
 }
 
@@ -197,19 +216,39 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return pk
 }
 
-// Bytes returns a fresh copy of the 32-byte master seed, or nil if uninitialized or destroyed.
+// Bytes returns a fresh copy of the 32-byte master seed, or nil if component-only, uninitialized, or destroyed.
 func (sk *PrivateKey) Bytes() []byte {
 	if sk == nil {
 		return nil
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pq == nil || sk.pub == nil {
+	if sk.destroyed || sk.pq == nil || sk.pub == nil || !sk.hasRootSeed {
 		return nil
 	}
 	out := make([]byte, SeedSize)
 	copy(out, sk.seed[:])
 	return out
+}
+
+// ComponentSeeds returns fresh copies of the RFC 10073 component seeds (32-byte ML-DSA-65 seed, 32-byte Ed25519 seed).
+func (sk *PrivateKey) ComponentSeeds() (mldsaSeed, ed25519Seed []byte, err error) {
+	if sk == nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, nil, pqc.ErrKeyDestroyed
+	}
+	if sk.pq == nil || sk.pub == nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	pqOut := make([]byte, mldsa.SeedSize)
+	edOut := make([]byte, ed25519.SeedSize)
+	copy(pqOut, sk.pqSeed[:])
+	copy(edOut, sk.ed[:ed25519.SeedSize])
+	return pqOut, edOut, nil
 }
 
 // Sign implements crypto.Signer.
@@ -305,11 +344,13 @@ func (sk *PrivateKey) Destroy() {
 		return
 	}
 	subtleext.Clear32(&sk.seed)
+	subtleext.Clear32(&sk.pqSeed)
 	subtleext.ClearBytes(sk.ed[:])
 	if sk.pq != nil {
 		sk.pq.Destroy()
 		sk.pq = nil
 	}
+	sk.hasRootSeed = false
 	sk.destroyed = true
 }
 
@@ -325,21 +366,22 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		sk.mu.RUnlock()
 		return alive
 	}
-	var a, b [SeedSize]byte
-	okA := sk.copySeedSnapshot(&a)
-	okB := other.copySeedSnapshot(&b)
-	eq := okA && okB && subtleext.Equal32(&a, &b) == 1
-	subtleext.Clear32(&a)
-	subtleext.Clear32(&b)
+	var a, b [mldsa.SeedSize + ed25519.SeedSize]byte
+	okA := sk.copyComponentSnapshot(&a)
+	okB := other.copyComponentSnapshot(&b)
+	eq := okA && okB && subtle.ConstantTimeCompare(a[:], b[:]) == 1
+	subtleext.ClearBytes(a[:])
+	subtleext.ClearBytes(b[:])
 	return eq
 }
 
-func (sk *PrivateKey) copySeedSnapshot(dst *[SeedSize]byte) bool {
+func (sk *PrivateKey) copyComponentSnapshot(dst *[mldsa.SeedSize + ed25519.SeedSize]byte) bool {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
 	if sk.destroyed || sk.pq == nil || sk.pub == nil {
 		return false
 	}
-	*dst = sk.seed
+	copy(dst[:mldsa.SeedSize], sk.pqSeed[:])
+	copy(dst[mldsa.SeedSize:], sk.ed[:ed25519.SeedSize])
 	return true
 }

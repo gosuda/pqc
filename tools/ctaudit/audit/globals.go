@@ -599,7 +599,7 @@ func checkNMSymbolLine(impPath, line string, allowedNames map[string]bool) error
 }
 
 func isSyntheticGoSymbol(sym string) bool {
-	synthetic := []string{"..inittask", "..dict", "..stmp_", "type:", "go:", "..eq", "..hash", "gclocals", ".statictmp_"}
+	synthetic := []string{"..inittask", "..dict", "..stmp_", "..typeAssert.", "..interfaceSwitch.", "type:", "go:", "..eq", "..hash", "gclocals", ".statictmp_"}
 	return slices.ContainsFunc(synthetic, func(pat string) bool {
 		return strings.Contains(sym, pat)
 	})

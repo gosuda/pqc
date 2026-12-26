@@ -1,0 +1,119 @@
+package hpke
+
+import (
+	"crypto/fips140"
+	stdhpke "crypto/hpke"
+
+	"gosuda.org/pqc"
+)
+
+func stdlibKEM(id uint16) (stdhpke.KEM, bool) {
+	switch id {
+	case pqc.KEMIDMLKEM768:
+		return stdhpke.MLKEM768(), true
+	case pqc.KEMIDMLKEM1024:
+		return stdhpke.MLKEM1024(), true
+	case pqc.KEMIDMLKEM768P256:
+		return stdhpke.MLKEM768P256(), true
+	case pqc.KEMIDMLKEM1024P384:
+		return stdhpke.MLKEM1024P384(), true
+	case pqc.KEMIDXWing:
+		return stdhpke.MLKEM768X25519(), true
+	default:
+		return nil, false
+	}
+}
+
+func stdlibKDF(id uint16) (stdhpke.KDF, bool) {
+	switch id {
+	case pqc.KDFIDHKDFSHA256:
+		return stdhpke.HKDFSHA256(), true
+	case pqc.KDFIDHKDFSHA384:
+		return stdhpke.HKDFSHA384(), true
+	case pqc.KDFIDHKDFSHA512:
+		return stdhpke.HKDFSHA512(), true
+	case pqc.KDFIDSHAKE128:
+		return stdhpke.SHAKE128(), true
+	case pqc.KDFIDSHAKE256:
+		return stdhpke.SHAKE256(), true
+	default:
+		return nil, false
+	}
+}
+
+func stdlibAEAD(id uint16) (stdhpke.AEAD, bool) {
+	switch id {
+	case aeadIDAES128GCM:
+		return stdhpke.AES128GCM(), true
+	case aeadIDAES256GCM:
+		return stdhpke.AES256GCM(), true
+	case aeadIDChaCha20Poly1305:
+		return stdhpke.ChaCha20Poly1305(), true
+	case aeadIDExportOnly:
+		return stdhpke.ExportOnly(), true
+	default:
+		return nil, false
+	}
+}
+
+func canDelegateFIPS(kemID uint16, s Suite) (stdhpke.KDF, stdhpke.AEAD, bool) {
+	if !fips140.Enabled() {
+		return nil, nil, false
+	}
+	if _, ok := stdlibKEM(kemID); !ok {
+		return nil, nil, false
+	}
+	skdf, ok := stdlibKDF(s.KDF.id)
+	if !ok {
+		return nil, nil, false
+	}
+	saead, ok := stdlibAEAD(s.AEAD.id)
+	if !ok {
+		return nil, nil, false
+	}
+	return skdf, saead, true
+}
+
+func tryFIPSSender(pk *PublicKey, s Suite, info []byte) ([]byte, *stdhpke.Sender, bool, error) {
+	skdf, saead, ok := canDelegateFIPS(pk.kem.desc.ID, s)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	if s.KDF.OneStage() && len(info) > maxExportLen {
+		return nil, nil, true, pqc.ErrInvalidInput
+	}
+	stdPK, err := pk.ToStdlibHPKEKey()
+	if err != nil {
+		return nil, nil, true, err
+	}
+	enc, sender, err := stdhpke.NewSender(stdPK, skdf, saead, info)
+	if err != nil {
+		return nil, nil, true, pqc.ErrInvalidInput
+	}
+	return enc, sender, true, nil
+}
+
+func tryFIPSRecipient(enc []byte, sk *PrivateKey, s Suite, info []byte) (*stdhpke.Recipient, bool, error) {
+	skdf, saead, ok := canDelegateFIPS(sk.kem.desc.ID, s)
+	if !ok {
+		return nil, false, nil
+	}
+	if err := sk.checkAlive(); err != nil {
+		return nil, true, err
+	}
+	if len(enc) != sk.kem.desc.EncSize {
+		return nil, true, pqc.ErrInvalidCiphertext
+	}
+	if s.KDF.OneStage() && len(info) > maxExportLen {
+		return nil, true, pqc.ErrInvalidInput
+	}
+	stdSK, err := sk.ToStdlibHPKEKey()
+	if err != nil {
+		return nil, true, err
+	}
+	r, err := stdhpke.NewRecipient(enc, stdSK, skdf, saead, info)
+	if err != nil {
+		return nil, true, pqc.ErrInvalidCiphertext
+	}
+	return r, true, nil
+}

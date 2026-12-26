@@ -28,15 +28,109 @@ func CheckModuleIsolation(ctx context.Context, repoRoot string) error {
 		{consDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
 	}
 	for _, c := range checks {
+		if c[1] == "gosuda.org/pqc/internal/" {
+			if err := checkImportsPrefix(ctx, c[0], c[1]); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := checkDepsPrefix(ctx, c[0], c[1]); err != nil {
 			return err
 		}
 	}
+	if err := checkRootRuntimeModules(ctx, repoRoot); err != nil {
+		return err
+	}
 	return checkXWingBinaryIsolation(ctx, repoRoot)
 }
 
+func checkRootRuntimeModules(ctx context.Context, repoRoot string) error {
+	if err := checkRootDirectRequires(ctx, repoRoot); err != nil {
+		return err
+	}
+	if err := checkRootRuntimeDepModules(ctx, repoRoot); err != nil {
+		return err
+	}
+	return checkRootXCryptoImports(ctx, repoRoot)
+}
+
+func checkRootDirectRequires(ctx context.Context, repoRoot string) error {
+	cmd := exec.CommandContext(ctx, "go", "list", "-m", "-f", "{{if not .Indirect}}{{.Path}}{{end}}", "all")
+	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("isolation direct requires: %w\n%s", err, string(out))
+	}
+	for mod := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		mod = strings.TrimSpace(mod)
+		if mod == "" {
+			continue
+		}
+		if mod != "gosuda.org/pqc" && mod != "golang.org/x/sys" && mod != "golang.org/x/crypto" {
+			return fmt.Errorf("isolation violation: unexpected root direct require %q", mod)
+		}
+	}
+	return nil
+}
+
+func checkRootRuntimeDepModules(ctx context.Context, repoRoot string) error {
+	cmd := exec.CommandContext(ctx, "go", "list", "-f", "{{if .Module}}{{.Module.Path}}{{end}}", "-deps", "./...")
+	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("isolation runtime deps: %w\n%s", err, string(out))
+	}
+	for mod := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		mod = strings.TrimSpace(mod)
+		if mod == "" {
+			continue
+		}
+		if mod != "gosuda.org/pqc" && mod != "golang.org/x/sys" && mod != "golang.org/x/crypto" {
+			return fmt.Errorf("isolation violation: unexpected root runtime dep module %q", mod)
+		}
+	}
+	return nil
+}
+
+func checkRootXCryptoImports(ctx context.Context, repoRoot string) error {
+	cmd := exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Imports ","}}`, "./...")
+	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("isolation x/crypto imports: %w\n%s", err, string(out))
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		pkg, imps, ok := strings.Cut(line, "|")
+		if !ok || imps == "" {
+			continue
+		}
+		for imp := range strings.SplitSeq(imps, ",") {
+			if strings.HasPrefix(imp, "golang.org/x/crypto/") && imp != "golang.org/x/crypto/chacha20poly1305" {
+				return fmt.Errorf("isolation violation: %s imports disallowed x/crypto package %q", pkg, imp)
+			}
+		}
+	}
+	return nil
+}
+
+func checkImportsPrefix(ctx context.Context, modDir, forbiddenPrefix string) error {
+	return checkListFieldPrefix(ctx, modDir, true, forbiddenPrefix)
+}
+
 func checkDepsPrefix(ctx context.Context, modDir, forbiddenPrefix string) error {
-	cmd := exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Deps ","}}`, "./...")
+	return checkListFieldPrefix(ctx, modDir, false, forbiddenPrefix)
+}
+
+func checkListFieldPrefix(ctx context.Context, modDir string, directOnly bool, forbiddenPrefix string) error {
+	var cmd *exec.Cmd
+	if directOnly {
+		cmd = exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`, "./...")
+	} else {
+		cmd = exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Deps ","}}`, "./...")
+	}
 	cmd.Dir = modDir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -57,7 +151,7 @@ func checkDepsPrefix(ctx context.Context, modDir, forbiddenPrefix string) error 
 }
 
 func writeXWingIsoProject(tmpDir, absRoot string) error {
-	goMod := fmt.Sprintf("module iso\ngo 1.26.0\nrequire (\n\tgolang.org/x/sys v0.51.0\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", filepath.ToSlash(absRoot))
+	goMod := fmt.Sprintf("module iso\ngo 1.26.0\nrequire (\n\tgolang.org/x/crypto v0.62.0\n\tgolang.org/x/sys v0.51.0\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", filepath.ToSlash(absRoot))
 	const mainGo = `package main
 import (
 	"fmt"
@@ -98,7 +192,7 @@ func checkXWingBinaryIsolation(ctx context.Context, repoRoot string) error {
 	binPath := filepath.Join(tmpDir, "xwing_iso")
 	buildCmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", binPath, ".") //nolint:gosec // temp isolation binary
 	buildCmd.Dir = tmpDir
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("isolation build xwing binary: %w\n%s", err, string(out))
 	}
@@ -107,7 +201,7 @@ func checkXWingBinaryIsolation(ctx context.Context, repoRoot string) error {
 	if err != nil {
 		return fmt.Errorf("isolation nm xwing binary: %w\n%s", err, string(nmOut))
 	}
-	for _, forbidden := range []string{"gosuda.org/pqc/conservative", "/sntrup.", "/hqc.", "/frodo.", "/mceliece.", "/lms.", "/xmss."} {
+	for _, forbidden := range []string{"gosuda.org/pqc/conservative", "/slhdsa.", "/sntrup.", "/hqc.", "/frodo.", "/mceliece.", "/lms.", "/xmss."} {
 		if strings.Contains(string(nmOut), forbidden) {
 			return fmt.Errorf("isolation violation: xwing-only binary links forbidden symbol %q", forbidden)
 		}
