@@ -9,7 +9,6 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/conservative/kem/frodo"
-	"gosuda.org/pqc/conservative/kem/kemtest"
 )
 
 type frodoTestCase struct {
@@ -54,11 +53,28 @@ func checkFrodoSetRoundTrip(t *testing.T, tc frodoTestCase) {
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip failed: %v", err)
 	}
-	sk2, err := frodo.NewPrivateKey(p, sk.Bytes())
+	seed, err := sk.Seed()
+	if err != nil || len(seed) != p.SeedSize() {
+		t.Fatalf("Seed failed: err=%v", err)
+	}
+	skSeed, err := frodo.NewPrivateKey(p, seed)
+	if err != nil || !skSeed.Equal(sk) {
+		t.Fatalf("NewPrivateKey(seed) round-trip failed: %v", err)
+	}
+	defer skSeed.Destroy()
+
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("ExpandedBytes: %v", err)
+	}
+	sk2, err := frodo.NewPrivateKeyFromExpanded(p, exp)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKey round-trip failed: %v", err)
+		t.Fatalf("NewPrivateKeyFromExpanded round-trip failed: %v", err)
 	}
 	defer sk2.Destroy()
+	if _, err := sk2.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
+	}
 
 	checkFrodoEncapDecap(t, pk2, sk2, tc.ctLen)
 }
@@ -66,6 +82,10 @@ func checkFrodoSetRoundTrip(t *testing.T, tc frodoTestCase) {
 func checkFrodoEncapDecap(t *testing.T, pk *frodo.PublicKey, sk *frodo.PrivateKey, ctLen int) {
 	t.Helper()
 	p := pk.Parameters()
+	overlap := make([]byte, ctLen)
+	if err := pk.EncapsulateTo(overlap[:p.SharedKeySize()], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
+	}
 	ss1, ct := pk.Encapsulate()
 	if len(ss1) != p.SharedKeySize() || len(ct) != ctLen {
 		t.Fatalf("ss/ct len mismatch: %d/%d", len(ss1), len(ct))
@@ -93,13 +113,41 @@ func checkFrodoRejectAndAlias(t *testing.T, sk *frodo.PrivateKey, ss1, ct []byte
 	}
 }
 
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var zeroPK frodo.PublicKey
+	var nilPK *frodo.PublicKey
+	if err := zeroPK.EncapsulateTo(make([]byte, 16), make([]byte, 9752)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroPK.EncapsulateTo err = %v", err)
+	}
+	if err := nilPK.EncapsulateTo(make([]byte, 16), make([]byte, 9752)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilPK.EncapsulateTo err = %v", err)
+	}
+	var zeroSK frodo.PrivateKey
+	var nilSK *frodo.PrivateKey
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Seed err = %v", err)
+	}
+	if _, err := nilSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.ExpandedBytes err = %v", err)
+	}
+	if _, err := zeroSK.Decapsulate(make([]byte, 9752)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Decapsulate err = %v", err)
+	}
+	zeroSK.Destroy()
+	nilSK.Destroy()
+}
+
 func TestFrodoConcurrencyAndErrors(t *testing.T) {
 	p := frodo.FrodoKEM640SHAKE()
 	sk1, err := frodo.GenerateKey(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := frodo.NewPrivateKey(p, sk1.Bytes())
+	exp, err := sk1.ExpandedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := frodo.NewPrivateKeyFromExpanded(p, exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,18 +194,5 @@ func checkFrodoZeroAlloc(t *testing.T, p frodo.Parameters) {
 func TestFrodoZeroAllocSHAKE(t *testing.T) {
 	for _, p := range []frodo.Parameters{frodo.FrodoKEM640SHAKE(), frodo.FrodoKEM976SHAKE()} {
 		checkFrodoZeroAlloc(t, p)
-	}
-}
-
-func TestFrodoMetaDigest(t *testing.T) {
-	p := frodo.FrodoKEM640SHAKE()
-	got, err := kemtest.ComputeKEMTestVectorsSHA256(p.String(), func(seed []byte) (crypto.Decapsulator, error) {
-		return frodo.NewPrivateKeyFromSeed(p, seed)
-	}, p.SeedSize(), p.EncapsSeedSize())
-	if err != nil {
-		t.Fatalf("ComputeKEMTestVectorsSHA256: %v", err)
-	}
-	if err := kemtest.VerifyMetaDigest("META.yml", got); err != nil {
-		t.Fatal(err)
 	}
 }

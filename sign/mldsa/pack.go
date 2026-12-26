@@ -9,6 +9,7 @@ const (
 
 type poly [256]int32
 
+// nopanic:allow-internal-bce
 func packT1(dst []byte, a *poly) {
 	if len(dst) < polyT1Bytes {
 		panic("mldsa: short packT1 buffer")
@@ -25,6 +26,7 @@ func packT1(dst []byte, a *poly) {
 	}
 }
 
+// nopanic:allow-internal-bce
 func unpackT1(dst *poly, src []byte) {
 	if len(src) < polyT1Bytes {
 		panic("mldsa: short unpackT1 buffer")
@@ -40,6 +42,7 @@ func unpackT1(dst *poly, src []byte) {
 	}
 }
 
+// nopanic:allow-internal-bce
 func packT0(dst []byte, a *poly) {
 	if len(dst) < polyT0Bytes {
 		panic("mldsa: short packT0 buffer")
@@ -56,6 +59,7 @@ func packT0(dst []byte, a *poly) {
 	}
 }
 
+// nopanic:allow-internal-bce
 func pack13Block(dst []byte, t *[8]uint32) {
 	if len(dst) < 13 {
 		panic("mldsa: short pack13Block buffer")
@@ -75,6 +79,7 @@ func pack13Block(dst []byte, t *[8]uint32) {
 	dst[12] = byte((t[7] >> 5) & 0xFF)
 }
 
+// nopanic:allow-internal-bce
 func unpackT0(dst *poly, src []byte) {
 	if len(src) < polyT0Bytes {
 		panic("mldsa: short unpackT0 buffer")
@@ -91,6 +96,7 @@ func unpackT0(dst *poly, src []byte) {
 	}
 }
 
+// nopanic:allow-internal-bce
 func unpack13Block(t *[8]uint32, b []byte) {
 	if len(b) < 13 {
 		panic("mldsa: short unpack13Block buffer")
@@ -105,6 +111,7 @@ func unpack13Block(t *[8]uint32, b []byte) {
 	t[7] = ((uint32(b[11]) >> 3) | uint32(b[12])<<5) & 0x1FFF
 }
 
+// nopanic:allow-internal-bce
 func packEta(dst []byte, a *poly, eta int32) {
 	if eta == 4 {
 		if len(dst) < 128 {
@@ -195,6 +202,7 @@ func packZ(dst []byte, a *poly, gamma1 int32) {
 	packZ20(dst, a)
 }
 
+// nopanic:allow-internal-bce
 func packZ18(dst []byte, a *poly) {
 	if len(dst) < 576 {
 		panic("mldsa: short packZ18 buffer")
@@ -219,6 +227,7 @@ func packZ18(dst []byte, a *poly) {
 	}
 }
 
+// nopanic:allow-internal-bce
 func packZ20(dst []byte, a *poly) {
 	if len(dst) < 640 {
 		panic("mldsa: short packZ20 buffer")
@@ -245,6 +254,7 @@ func unpackZ(dst *poly, src []byte, gamma1 int32) {
 	unpackZ20(dst, src)
 }
 
+// nopanic:allow-internal-bce
 func unpackZ18(dst *poly, src []byte) {
 	if len(src) < 576 {
 		panic("mldsa: short unpackZ18 buffer")
@@ -264,6 +274,7 @@ func unpackZ18(dst *poly, src []byte) {
 	}
 }
 
+// nopanic:allow-internal-bce
 func unpackZ20(dst *poly, src []byte) {
 	if len(src) < 640 {
 		panic("mldsa: short unpackZ20 buffer")
@@ -279,6 +290,7 @@ func unpackZ20(dst *poly, src []byte) {
 	}
 }
 
+// nopanic:allow-internal-bce
 func packW1(dst []byte, a *[256]uint32, gamma2 int32) {
 	if gamma2 == 95232 {
 		if len(dst) < 192 {
@@ -318,6 +330,7 @@ func packPolyHints(dst []byte, h *[256]uint8, idx, omega int) int {
 	return idx
 }
 
+// nopanic:allow-internal-bce
 func packHints(dst []byte, h *[maxK][256]uint8, k, omega int) {
 	if !validHintBounds(k, omega, len(dst)) || omega > len(dst) {
 		panic("mldsa: invalid packHints bounds")

@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/conservative/kem/kemtest"
 	"gosuda.org/pqc/conservative/kem/sntrup"
 )
 
@@ -51,17 +50,38 @@ func checkSNTRUPSetRoundTrip(t *testing.T, tc sntrupTestCase) {
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip failed: %v", err)
 	}
-	sk2, err := sntrup.NewPrivateKey(p, sk.Bytes())
+	seed, err := sk.Seed()
+	if err != nil || len(seed) != sntrup.SeedSize {
+		t.Fatalf("Seed failed: err=%v", err)
+	}
+	skSeed, err := sntrup.NewPrivateKey(p, seed)
+	if err != nil || !skSeed.Equal(sk) {
+		t.Fatalf("NewPrivateKey(seed) round-trip failed: %v", err)
+	}
+	defer skSeed.Destroy()
+
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("ExpandedBytes: %v", err)
+	}
+	sk2, err := sntrup.NewPrivateKeyFromExpanded(p, exp)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKey round-trip failed: %v", err)
+		t.Fatalf("NewPrivateKeyFromExpanded round-trip failed: %v", err)
 	}
 	defer sk2.Destroy()
+	if _, err := sk2.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
+	}
 
 	checkSNTRUPEncapDecap(t, pk2, sk2, tc.ctLen)
 }
 
 func checkSNTRUPEncapDecap(t *testing.T, pk *sntrup.PublicKey, sk *sntrup.PrivateKey, ctLen int) {
 	t.Helper()
+	overlap := make([]byte, ctLen)
+	if err := pk.EncapsulateTo(overlap[:sntrup.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
+	}
 	ss1, ct := pk.Encapsulate()
 	if len(ss1) != sntrup.SharedKeySize || len(ct) != ctLen {
 		t.Fatalf("ss/ct len mismatch: %d / %d", len(ss1), len(ct))
@@ -88,14 +108,36 @@ func checkSNTRUPRejectAndAlias(t *testing.T, sk *sntrup.PrivateKey, ss1, ct []by
 	}
 }
 
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var zeroPK sntrup.PublicKey
+	var nilPK *sntrup.PublicKey
+	if err := zeroPK.EncapsulateTo(make([]byte, 32), make([]byte, 1039)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroPK.EncapsulateTo err = %v", err)
+	}
+	if err := nilPK.EncapsulateTo(make([]byte, 32), make([]byte, 1039)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilPK.EncapsulateTo err = %v", err)
+	}
+	var zeroSK sntrup.PrivateKey
+	var nilSK *sntrup.PrivateKey
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Seed err = %v", err)
+	}
+	if _, err := nilSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.ExpandedBytes err = %v", err)
+	}
+	if _, err := zeroSK.Decapsulate(make([]byte, 1039)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Decapsulate err = %v", err)
+	}
+	zeroSK.Destroy()
+	nilSK.Destroy()
+}
+
 func TestSNTRUPInvalidInputsAndConcurrency(t *testing.T) {
 	p := sntrup.SNTRUP761()
-	// Non-canonical all-0xFF public key must be rejected.
 	badPK := bytes.Repeat([]byte{0xFF}, p.PublicKeySize())
 	if _, err := sntrup.NewPublicKey(p, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("all-0xFF pk err = %v, want ErrInvalidKey", err)
 	}
-	// Wrong lengths.
 	if _, err := sntrup.NewPublicKey(p, badPK[:10]); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("short pk err = %v", err)
 	}
@@ -106,7 +148,11 @@ func TestSNTRUPInvalidInputsAndConcurrency(t *testing.T) {
 	if _, err := sk.Decapsulate(make([]byte, p.CiphertextSize()-1)); !errors.Is(err, pqc.ErrInvalidCiphertext) {
 		t.Fatalf("short ct err = %v, want ErrInvalidCiphertext", err)
 	}
-	sk2, err := sntrup.NewPrivateKey(p, sk.Bytes())
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := sntrup.NewPrivateKeyFromExpanded(p, exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,17 +164,5 @@ func TestSNTRUPInvalidInputsAndConcurrency(t *testing.T) {
 	sk2.Destroy()
 	if _, err := sk.Decapsulate(make([]byte, p.CiphertextSize())); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Decapsulate err = %v, want ErrKeyDestroyed", err)
-	}
-}
-
-func TestSNTRUPMetaDigest(t *testing.T) {
-	got, err := kemtest.ComputeKEMTestVectorsSHA256("sntrup761", func(seed []byte) (crypto.Decapsulator, error) {
-		return sntrup.NewPrivateKeyFromSeed(sntrup.SNTRUP761(), seed)
-	}, sntrup.SeedSize, sntrup.EncapsSeedSize)
-	if err != nil {
-		t.Fatalf("ComputeKEMTestVectorsSHA256: %v", err)
-	}
-	if err := kemtest.VerifyMetaDigest("META.yml", got); err != nil {
-		t.Fatal(err)
 	}
 }

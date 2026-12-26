@@ -97,3 +97,17 @@ func (b *stdPublicBackend) verifyPure(msg, sig []byte, ctxStr string) (bool, err
 func isStdExternalMuHash(h crypto.Hash) bool {
 	return h == crypto.MLDSAMu
 }
+
+func resolveStdSignerOpts(opts crypto.SignerOpts) (resolvedSignOpts, error) {
+	so, ok := opts.(*stdmldsa.Options)
+	if !ok {
+		return resolvedSignOpts{}, pqc.ErrInvalidInput
+	}
+	if so == nil {
+		return resolvedSignOpts{}, nil
+	}
+	if len(so.Context) > pqc.MaxContextLength {
+		return resolvedSignOpts{}, pqc.ErrInvalidInput
+	}
+	return resolvedSignOpts{ctx: so.Context}, nil
+}

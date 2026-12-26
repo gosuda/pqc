@@ -104,13 +104,13 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	var seed [3 * maxN]byte
 	seedSlice := seed[:3*n]
 	_, _ = rand.Read(seedSlice)
-	sk, err := NewPrivateKeyFromSeed(params, seedSlice)
+	sk, err := NewPrivateKey(params, seedSlice)
 	subtleext.ClearBytes(seed[:])
 	return sk, err
 }
 
-// NewPrivateKeyFromSeed derives an SLH-DSA keypair deterministically from 3*n bytes (SK.seed || SK.prf || PK.seed).
-func NewPrivateKeyFromSeed(params Parameters, seed []byte) (*PrivateKey, error) {
+// NewPrivateKey derives an SLH-DSA keypair deterministically from 3*n bytes (SK.seed || SK.prf || PK.seed).
+func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	spec, err := params.spec()
 	if err != nil {
 		return nil, err
@@ -131,9 +131,9 @@ func NewPrivateKeyFromSeed(params Parameters, seed []byte) (*PrivateKey, error) 
 	return sk, nil
 }
 
-// NewPrivateKey loads a 4*n-byte FIPS 205 SLH-DSA private key (SK.seed || SK.prf || PK.seed || PK.root)
+// NewPrivateKeyFromExpanded loads a 4*n-byte FIPS 205 SLH-DSA private key (SK.seed || SK.prf || PK.seed || PK.root)
 // and verifies PK.root consistency against SK.seed and PK.seed.
-func NewPrivateKey(params Parameters, encoding []byte) (*PrivateKey, error) {
+func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey, error) {
 	spec, err := params.spec()
 	if err != nil {
 		return nil, err
@@ -142,7 +142,7 @@ func NewPrivateKey(params Parameters, encoding []byte) (*PrivateKey, error) {
 	if n <= 0 || n > maxN || len(encoding) != 4*n {
 		return nil, pqc.ErrInvalidKey
 	}
-	sk, err := NewPrivateKeyFromSeed(params, sliceRange(encoding, 0, 3*n))
+	sk, err := NewPrivateKey(params, sliceRange(encoding, 0, 3*n))
 	if err != nil {
 		return nil, err
 	}
@@ -187,23 +187,65 @@ func (sk *PrivateKey) rawBytesLocked() []byte {
 	return sk.raw[:n]
 }
 
-// Bytes returns a fresh copy of the 4*n-byte FIPS 205 private key, or nil if destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 3*n-byte FIPS 205 seed (SK.seed || SK.prf || PK.seed).
+func (sk *PrivateKey) Seed() ([]byte, error) {
 	if sk == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
+	}
+	spec, err := sk.params.spec()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 3*spec.n)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 3*n-byte FIPS 205 seed (SK.seed || SK.prf || PK.seed) into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
+	if sk == nil {
+		return pqc.ErrInvalidKey
+	}
+	spec, err := sk.params.spec()
+	if err != nil {
+		return err
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
 	if sk.destroyed {
-		return nil
+		return pqc.ErrKeyDestroyed
+	}
+	raw := sk.rawBytesLocked()
+	seedLen := 3 * spec.n
+	if raw == nil || seedLen <= 0 || seedLen > len(raw) {
+		return pqc.ErrInvalidKey
+	}
+	if len(dst) != seedLen {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, raw[:seedLen])
+	return nil
+}
+
+// ExpandedBytes returns a fresh copy of the 4*n-byte FIPS 205 private key (SK.seed || SK.prf || PK.seed || PK.root).
+func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
 	}
 	raw := sk.rawBytesLocked()
 	if raw == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, len(raw))
 	copy(out, raw)
-	return out
+	return out, nil
 }
 
 type resolvedOpts struct {
@@ -212,30 +254,33 @@ type resolvedOpts struct {
 }
 
 func resolveOpts(opts crypto.SignerOpts) (resolvedOpts, error) {
-	if opts == nil {
+	switch o := opts.(type) {
+	case nil:
 		return resolvedOpts{}, nil
-	}
-	if so, ok := opts.(*pqc.SignOptions); ok {
-		if so == nil {
+	case *pqc.SignOptions:
+		if o == nil {
 			return resolvedOpts{}, nil
 		}
-		if so.ExternalMu {
+		if o.ExternalMu {
 			return resolvedOpts{}, pqc.ErrInvalidInput
 		}
-		ph, err := so.Validate()
+		ph, err := o.Validate()
 		if err != nil {
 			return resolvedOpts{}, err
 		}
-		if so.Hash != 0 && ph == pqc.PreHashNone {
+		if o.Hash != 0 && ph == pqc.PreHashNone {
 			return resolvedOpts{}, pqc.ErrInvalidInput
 		}
-		return resolvedOpts{ctx: so.Context, ph: ph}, nil
+		return resolvedOpts{ctx: o.Context, ph: ph}, nil
+	case crypto.Hash:
+		ph, err := pqc.PreHashFromCryptoHash(o)
+		if err != nil {
+			return resolvedOpts{}, err
+		}
+		return resolvedOpts{ph: ph}, nil
+	default:
+		return resolvedOpts{}, pqc.ErrInvalidInput
 	}
-	ph, err := pqc.PreHashFromCryptoHash(opts.HashFunc())
-	if err != nil {
-		return resolvedOpts{}, err
-	}
-	return resolvedOpts{ph: ph}, nil
 }
 
 func buildDomainPrefix(dst *[2 + pqc.MaxContextLength + prehash.OIDSize]byte, ro resolvedOpts) ([]byte, error) {
@@ -286,7 +331,7 @@ func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpt
 }
 
 // SignDeterministic produces a deterministic FIPS 205 signature (opt_rand = PK.seed).
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
 	ro, err := resolveOpts(opts)
 	if err != nil {
 		return nil, err

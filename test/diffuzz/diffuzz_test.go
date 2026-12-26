@@ -1,3 +1,5 @@
+//go:build pqckat
+
 package diffuzz_test
 
 import (
@@ -15,9 +17,9 @@ import (
 	"time"
 
 	"gosuda.org/pqc/internal/aegis256"
+	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/kem/hybrid/mlkemecdh"
 	"gosuda.org/pqc/kem/hybrid/xwing"
-	"gosuda.org/pqc/kem/kemtest"
 	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sign/mldsa"
 	"gosuda.org/pqc/sign/slhdsa"
@@ -97,7 +99,11 @@ func checkMLKEM768DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	cleanSK, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), ourSK.ExpandedBytes())
+	exp, err := ourSK.ExpandedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanSK, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +155,11 @@ func checkMLKEM1024DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	cleanSK, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM1024(), ourSK.ExpandedBytes())
+	exp, err := ourSK.ExpandedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanSK, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM1024(), exp)
 	if err != nil {
 		t.Fatal(err)
 	}

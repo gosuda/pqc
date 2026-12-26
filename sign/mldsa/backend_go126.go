@@ -2,7 +2,11 @@
 
 package mldsa
 
-import "crypto"
+import (
+	"crypto"
+
+	"gosuda.org/pqc"
+)
 
 type stdPublicBackend struct{}
 type stdPrivateBackend struct{}
@@ -31,4 +35,8 @@ func (b *stdPublicBackend) verifyPure(_, _ []byte, _ string) (bool, error) {
 
 func isStdExternalMuHash(_ crypto.Hash) bool {
 	return false
+}
+
+func resolveStdSignerOpts(_ crypto.SignerOpts) (resolvedSignOpts, error) {
+	return resolvedSignOpts{}, pqc.ErrInvalidInput
 }

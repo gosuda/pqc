@@ -1,3 +1,5 @@
+//go:build pqckat
+
 package diffuzz_test
 
 import (
@@ -8,16 +10,16 @@ import (
 	"testing"
 
 	"gosuda.org/pqc/conservative/kem/frodo"
-	"gosuda.org/pqc/conservative/kem/frodohybrid"
 	"gosuda.org/pqc/conservative/kem/hqc"
 	"gosuda.org/pqc/conservative/kem/mceliece"
 	"gosuda.org/pqc/conservative/kem/openssh"
 	"gosuda.org/pqc/conservative/kem/sntrup"
-	"gosuda.org/pqc/conservative/kem/sntruphqc"
 	"gosuda.org/pqc/conservative/sign/stateful"
 	"gosuda.org/pqc/conservative/sign/stateful/lms"
 	"gosuda.org/pqc/conservative/sign/stateful/statefultest"
 	"gosuda.org/pqc/conservative/sign/stateful/xmss"
+	"gosuda.org/pqc/conservative/suite"
+	"gosuda.org/pqc/sealbox"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 )
 
@@ -76,15 +78,22 @@ func checkHQCAndFlagship(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hSK.Destroy()
-	assertKEMRoundTrip(t, kemRoundTripSpec{"hqc128", hSK.PublicKey().Encapsulate, hSK.Decapsulate, -1})
+	assertKEMRoundTrip(t, kemRoundTripSpec{"hqc-1", hSK.PublicKey().Encapsulate, hSK.Decapsulate, -1})
 
-	fSK, err := sntruphqc.GenerateKey(sntruphqc.SNTRUP761HQC192Draft2025X448())
+	s3 := suite.SealBoxX448SNTRUP1013HQC5()
+	sk3, err := sealbox.GenerateKey(s3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer fSK.Destroy()
-	ctLen := fSK.PublicKey().Parameters().CiphertextSize()
-	assertKEMRoundTrip(t, kemRoundTripSpec{"sntrup761+HQC192+X448", fSK.PublicKey().Encapsulate, fSK.Decapsulate, ctLen - 1})
+	defer sk3.Destroy()
+	ct3, err := sealbox.Seal(sk3.PublicKey(), []byte("3-stage-cat5-diffuzz"), []byte("aad"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pt3, err := sealbox.Open(sk3, ct3, []byte("aad"))
+	if err != nil || string(pt3) != "3-stage-cat5-diffuzz" {
+		t.Fatalf("3-stage sealbox round-trip failed: %v", err)
+	}
 }
 
 func checkFrodoAndMcEliece(t *testing.T) {
@@ -95,13 +104,6 @@ func checkFrodoAndMcEliece(t *testing.T) {
 	}
 	defer frSK.Destroy()
 	assertKEMRoundTrip(t, kemRoundTripSpec{"frodo640", frSK.PublicKey().Encapsulate, frSK.Decapsulate, -1})
-
-	fhSK, err := frodohybrid.GenerateKey(frodohybrid.Frodo640SHAKEX25519())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fhSK.Destroy()
-	assertKEMRoundTrip(t, kemRoundTripSpec{"frodohybrid", fhSK.PublicKey().Encapsulate, fhSK.Decapsulate, -1})
 
 	ws, err := mceliece.NewWorkspace(mceliece.McEliece348864())
 	if err != nil {
@@ -187,7 +189,7 @@ func TestPhase2DudectWelchT(t *testing.T) {
 		domain:  "gosuda.pqc.dudect.sntrup761",
 		seedLen: sntrup.SeedSize,
 		initKEM: func(seed []byte) (func() []byte, func([]byte, []byte) error, func(), error) {
-			sk, err := sntrup.NewPrivateKeyFromSeed(sntrup.SNTRUP761(), seed)
+			sk, err := sntrup.NewPrivateKey(sntrup.SNTRUP761(), seed)
 			if err != nil {
 				return nil, nil, nil, err
 			}

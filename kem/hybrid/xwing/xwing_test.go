@@ -2,155 +2,13 @@ package xwing_test
 
 import (
 	"bytes"
-	"crypto"
-	stdhpke "crypto/hpke"
-	"crypto/sha3"
-	"encoding/binary"
 	"errors"
 	"sync"
 	"testing"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/kem/hybrid/xwing"
-	"gosuda.org/pqc/kem/kemtest"
 )
-
-type hpkeExportReq struct {
-	kemID        uint16
-	sharedSecret []byte
-	info         []byte
-	exporterCtx  string
-	length       uint16
-}
-
-func hpkeSHAKE256Export(req hpkeExportReq) []byte {
-	var sid [10]byte
-	copy(sid[:4], "HPKE")
-	binary.BigEndian.PutUint16(sid[4:6], req.kemID)
-	binary.BigEndian.PutUint16(sid[6:8], 0x0011) // SHAKE256
-	binary.BigEndian.PutUint16(sid[8:10], 0xFFFF)
-
-	labeledDerive := func(ikm []byte, label string, ctx []byte, outLen uint16) []byte {
-		h := sha3.NewSHAKE256()
-		_, _ = h.Write(ikm)
-		_, _ = h.Write([]byte("HPKE-v1"))
-		_, _ = h.Write(sid[:])
-		var lBuf [2]byte
-		binary.BigEndian.PutUint16(lBuf[:], uint16(len(label)))
-		_, _ = h.Write(lBuf[:])
-		_, _ = h.Write([]byte(label))
-		binary.BigEndian.PutUint16(lBuf[:], outLen)
-		_, _ = h.Write(lBuf[:])
-		_, _ = h.Write(ctx)
-		out := make([]byte, outLen)
-		_, _ = h.Read(out)
-		return out
-	}
-	secrets := make([]byte, 0, 4+len(req.sharedSecret))
-	secrets = binary.BigEndian.AppendUint16(secrets, 0)
-	secrets = binary.BigEndian.AppendUint16(secrets, uint16(len(req.sharedSecret)))
-	secrets = append(secrets, req.sharedSecret...)
-
-	ksCtx := make([]byte, 0, 5+len(req.info))
-	ksCtx = append(ksCtx, 0)
-	ksCtx = binary.BigEndian.AppendUint16(ksCtx, 0)
-	ksCtx = binary.BigEndian.AppendUint16(ksCtx, uint16(len(req.info)))
-	ksCtx = append(ksCtx, req.info...)
-
-	expSecret := labeledDerive(secrets, "secret", ksCtx, 64)
-	return labeledDerive(expSecret, "sec", []byte(req.exporterCtx), req.length)
-}
-
-func TestXWingRoundTripAndStdlibHPKEInterop(t *testing.T) {
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte("gosuda.pqc.xwing.stdlib.interop.v1"))
-	var seed [xwing.SeedSize]byte
-	var encSeed [xwing.EncapsulationSeedSize]byte
-
-	for range 25 {
-		_, _ = xof.Read(seed[:])
-		_, _ = xof.Read(encSeed[:])
-		verifyXWingInteropRound(t, seed[:], encSeed[:])
-	}
-}
-
-func verifyXWingInteropRound(t *testing.T, seed, encSeed []byte) {
-	t.Helper()
-	sk, err := xwing.NewPrivateKey(seed)
-	if err != nil {
-		t.Fatalf("NewPrivateKey: %v", err)
-	}
-	defer sk.Destroy()
-	var _ crypto.Decapsulator = sk
-	var _ crypto.Encapsulator = sk.PublicKey()
-
-	stdPriv, err := stdhpke.MLKEM768X25519().NewPrivateKey(seed)
-	if err != nil {
-		t.Fatalf("stdlib NewPrivateKey: %v", err)
-	}
-	if !bytes.Equal(sk.PublicKey().Bytes(), stdPriv.PublicKey().Bytes()) {
-		t.Fatal("X-Wing public key mismatch vs Go stdlib crypto/hpke.MLKEM768X25519")
-	}
-
-	ss1, ct, err := kemtest.EncapsulateDeterministic(sk.PublicKey(), encSeed)
-	if err != nil {
-		t.Fatalf("EncapsulateDeterministic: %v", err)
-	}
-	ss2, err := sk.Decapsulate(ct)
-	if err != nil || !bytes.Equal(ss1, ss2) {
-		t.Fatalf("Decapsulate mismatch: err=%v", err)
-	}
-	verifyStdlibHPKEBidirectionalParity(t, xwingParityCtx{sk: sk, stdPriv: stdPriv, ourSS: ss1, ourCT: ct})
-}
-
-type xwingParityCtx struct {
-	sk      *xwing.PrivateKey
-	stdPriv stdhpke.PrivateKey
-	ourSS   []byte
-	ourCT   []byte
-}
-
-func verifyStdlibHPKEBidirectionalParity(t *testing.T, p xwingParityCtx) {
-	t.Helper()
-	info := []byte("interop")
-	kemID := stdhpke.MLKEM768X25519().ID()
-
-	// Direction 1: stdlib Sender -> our Decapsulate -> RFC 9180 Export equality.
-	stdPK, err := stdhpke.MLKEM768X25519().NewPublicKey(p.sk.PublicKey().Bytes())
-	if err != nil {
-		t.Fatalf("stdlib NewPublicKey: %v", err)
-	}
-	enc, sender, err := stdhpke.NewSender(stdPK, stdhpke.SHAKE256(), stdhpke.ExportOnly(), info)
-	if err != nil {
-		t.Fatalf("stdlib NewSender: %v", err)
-	}
-	expStdS, err := sender.Export("label", 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotSS, err := p.sk.Decapsulate(enc)
-	if err != nil {
-		t.Fatalf("our Decapsulate on stdlib enc failed: %v", err)
-	}
-	expOurR := hpkeSHAKE256Export(hpkeExportReq{kemID: kemID, sharedSecret: gotSS, info: info, exporterCtx: "label", length: 32})
-	if !bytes.Equal(expStdS, expOurR) {
-		t.Fatal("stdlib Sender -> our Decapsulate shared secret divergence")
-	}
-
-	// Direction 2: our Encapsulate -> stdlib Recipient -> RFC 9180 Export equality.
-	recip, err := stdhpke.NewRecipient(p.ourCT, p.stdPriv, stdhpke.SHAKE256(), stdhpke.ExportOnly(), info)
-	if err != nil {
-		t.Fatalf("stdlib NewRecipient on our ct failed: %v", err)
-	}
-	expStdR, err := recip.Export("label", 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expOurS := hpkeSHAKE256Export(hpkeExportReq{kemID: kemID, sharedSecret: p.ourSS, info: info, exporterCtx: "label", length: 32})
-	if !bytes.Equal(expOurS, expStdR) {
-		t.Fatal("our Encapsulate -> stdlib Recipient shared secret divergence")
-	}
-}
 
 func TestXWingRejectLowOrderPublicKeysAndCiphertexts(t *testing.T) {
 	sk, err := xwing.GenerateKey()
@@ -187,22 +45,60 @@ func TestXWingRejectLowOrderPublicKeysAndCiphertexts(t *testing.T) {
 		}
 	}
 
-	// 1-bit ML-KEM ct flip yields different shared secret (implicit reject).
 	badCT := append([]byte(nil), ct...)
 	badCT[0] ^= 0x01
 	ssBad, err := sk.Decapsulate(badCT)
 	if err != nil || bytes.Equal(ssBad, ss) {
 		t.Fatalf("tampered ML-KEM ct: err=%v equal=%v", err, bytes.Equal(ssBad, ss))
 	}
+
+	overlap := make([]byte, xwing.CiphertextSize)
+	if err := sk.PublicKey().EncapsulateTo(overlap[:xwing.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
+	}
 }
 
-func TestXWingZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
-	verifyXWingZeroKey(t)
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var nilSK *xwing.PrivateKey
+	var zeroSK xwing.PrivateKey
+	if nilSK.Encapsulator() != nil || zeroSK.Encapsulator() != nil {
+		t.Fatal("nil or zero PrivateKey.Encapsulator() returned non-nil interface")
+	}
+	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nil Seed err = %v", err)
+	}
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero Seed err = %v", err)
+	}
+	if zeroSK.Equal(&zeroSK) {
+		t.Fatal("zero PrivateKey.Equal returned true")
+	}
+	zeroSK.Destroy()
+	if _, err := zeroSK.Decapsulate(make([]byte, xwing.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PrivateKey.Decapsulate err = %v, want ErrInvalidKey", err)
+	}
+	var zeroPK xwing.PublicKey
+	if err := zeroPK.EncapsulateTo(make([]byte, xwing.SharedKeySize), make([]byte, xwing.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PublicKey.EncapsulateTo err = %v, want ErrInvalidKey", err)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("zero PublicKey.Encapsulate did not panic")
+		}
+	}()
+	_, _ = zeroPK.Encapsulate()
+}
+
+func TestXWingConcurrentDestroyEqual(t *testing.T) {
 	sk1, err := xwing.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := xwing.NewPrivateKey(sk1.Bytes())
+	seed1, err := sk1.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := xwing.NewPrivateKey(seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,39 +117,7 @@ func TestXWingZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	if _, err := sk1.Decapsulate(ct); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Decapsulate = %v, want ErrKeyDestroyed", err)
 	}
-}
-
-func verifyXWingZeroKey(t *testing.T) {
-	t.Helper()
-	var nilSK *xwing.PrivateKey
-	var zeroSK xwing.PrivateKey
-	if nilSK.Encapsulator() != nil || zeroSK.Encapsulator() != nil {
-		t.Fatal("nil or zero PrivateKey.Encapsulator() returned non-nil interface")
-	}
-	if zeroSK.Bytes() != nil || zeroSK.Equal(&zeroSK) {
-		t.Fatal("zero PrivateKey returned unexpected bytes or equality")
-	}
-	zeroSK.Destroy()
-	if _, err := zeroSK.Decapsulate(make([]byte, xwing.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero PrivateKey.Decapsulate err = %v, want ErrInvalidKey", err)
-	}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("zero PublicKey.Encapsulate did not panic")
-		}
-	}()
-	var zeroPK xwing.PublicKey
-	_, _ = zeroPK.Encapsulate()
-}
-
-func TestXWingMetaDigest(t *testing.T) {
-	got, err := kemtest.ComputeKEMTestVectorsSHA256("MLKEM768-X25519", func(seed []byte) (crypto.Decapsulator, error) {
-		return xwing.NewPrivateKey(seed)
-	}, xwing.SeedSize, xwing.EncapsulationSeedSize)
-	if err != nil {
-		t.Fatalf("ComputeKEMTestVectorsSHA256: %v", err)
-	}
-	if err := kemtest.VerifyMetaDigest("META.yml", got); err != nil {
-		t.Fatal(err)
+	if _, err := sk1.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed Seed = %v, want ErrKeyDestroyed", err)
 	}
 }

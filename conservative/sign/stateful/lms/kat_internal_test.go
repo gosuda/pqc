@@ -8,19 +8,25 @@ import (
 	"testing"
 
 	"gosuda.org/pqc/conservative/internal/keccak"
-	"gosuda.org/pqc/conservative/kem/kemtest"
+	"gosuda.org/pqc/conservative/internal/kemtest"
 	"gosuda.org/pqc/conservative/sign/stateful"
+	"gosuda.org/pqc/conservative/sign/stateful/statefultest"
 )
 
 func TestLMSForkDetectionAndMetaDigest(t *testing.T) {
-	// 1. Verify fork PID detection aborts signing immediately.
-	sk := &PrivateKey{createdPID: -1}
+	// 1. Verify fork PID detection aborts signing immediately on an initialized key.
+	p := LMSSHA256M32H5W8()
+	sk := &PrivateKey{
+		params:     p,
+		pub:        &PublicKey{params: p, ok: true},
+		store:      statefultest.NewMemStateStore(),
+		createdPID: -1,
+	}
 	if _, err := sk.SignContext(context.Background(), []byte("forked")); !errors.Is(err, stateful.ErrForkDetected) {
 		t.Fatalf("forked SignContext err = %v, want ErrForkDetected", err)
 	}
 
 	// 2. Deterministic internal KAT transcript for META.yml testvectors-sha256 (100 rounds).
-	p := LMSSHA256M32H5W8()
 	stream := keccak.NewSHAKE256()
 	stream.Write([]byte("gosuda.pqc.tv.v1"))
 	var lp [2]byte

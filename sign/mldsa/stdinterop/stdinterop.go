@@ -80,13 +80,9 @@ func ToStdlibPrivateKey(sk *mldsa.PrivateKey) (*stdmldsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	seed := sk.Bytes()
-	if seed == nil {
-		if exp := sk.ExpandedBytes(); exp != nil {
-			clearSeedSlice(exp)
-			return nil, pqc.ErrInvalidKey
-		}
-		return nil, pqc.ErrKeyDestroyed
+	seed, err := sk.Seed()
+	if err != nil {
+		return nil, err
 	}
 	defer clearSeedSlice(seed)
 	return stdmldsa.NewPrivateKey(sp, seed)

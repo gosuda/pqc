@@ -56,11 +56,11 @@ func checkCrossModuleRules(ctx context.Context, repoRoot, consDir, expDir string
 	}
 	// Production packages must never depend on test-helper packages (tests may import them).
 	prodHelperChecks := [][2]string{
-		{repoRoot, "gosuda.org/pqc/kem/kemtest"},
-		{consDir, "gosuda.org/pqc/kem/kemtest"},
-		{consDir, "gosuda.org/pqc/conservative/kem/kemtest"},
+		{repoRoot, "gosuda.org/pqc/internal/kemtest"},
+		{consDir, "gosuda.org/pqc/internal/kemtest"},
+		{consDir, "gosuda.org/pqc/conservative/internal/kemtest"},
 		{consDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
-		{expDir, "gosuda.org/pqc/kem/kemtest"},
+		{expDir, "gosuda.org/pqc/internal/kemtest"},
 		{expDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
 		{expDir, "gosuda.org/pqc/exp/internal/sigtest"},
 	}

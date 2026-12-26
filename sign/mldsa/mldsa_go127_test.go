@@ -56,7 +56,11 @@ func verifyMLDSAParityRound(t *testing.T, tc mldsaParityCase, seed []byte, round
 	if !bytes.Equal(stdSK.PublicKey().Bytes(), ourSK.PublicKey().Bytes()) {
 		t.Fatalf("PK mismatch vs Go 1.27 stdlib at round %d", round)
 	}
-	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(tc.p, ourSK.ExpandedBytes())
+	exp, err := ourSK.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("ExpandedBytes: %v", err)
+	}
+	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(tc.p, exp)
 	if err != nil {
 		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
 	}

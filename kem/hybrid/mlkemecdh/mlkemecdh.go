@@ -4,15 +4,14 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	stdmlkem "crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
 	"crypto/rand"
 	"crypto/subtle"
 	"sync"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
-	"gosuda.org/pqc/internal/kemdet"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -216,7 +215,10 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(a, b) == 1
 }
 
-func (pk *PublicKey) mustInit() paramSpec {
+// Encapsulate generates a combined shared secret and ciphertext, implementing crypto.Encapsulator.
+//
+// nopanic:allow-stdlib-encapsulator
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || pk.rawLen == 0 {
 		panic("pqc: uninitialized public key")
 	}
@@ -224,12 +226,6 @@ func (pk *PublicKey) mustInit() paramSpec {
 	if err != nil {
 		panic("pqc: uninitialized public key")
 	}
-	return spec
-}
-
-// Encapsulate generates a combined shared secret and ciphertext, implementing crypto.Encapsulator.
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
-	spec := pk.mustInit()
 	sharedKey = make([]byte, SharedKeySize)
 	ciphertext = make([]byte, spec.ctSize)
 	if err := pk.EncapsulateTo(sharedKey, ciphertext); err != nil {
@@ -260,9 +256,18 @@ func writeHybridCT(dst, ctPQ, ctT []byte, spec paramSpec) {
 
 // EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	spec := pk.mustInit()
+	if pk == nil || pk.rawLen == 0 {
+		return pqc.ErrInvalidKey
+	}
+	spec, err := pk.params.spec()
+	if err != nil {
+		return err
+	}
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != spec.ctSize {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	pkT, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
 	if !ok || !spec.validCTBounds() {
@@ -291,80 +296,6 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	copy(ciphertext, ctBuf[:])
 	subtleext.Clear32(&ss)
 	return nil
-}
-
-// EncapsulateWithSeed implements internal/kemdet.Encapsulator for deterministic KATs via kem/kemtest.
-func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || pk.rawLen == 0 {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	spec, err := pk.params.spec()
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(seed) != spec.encSeedSize || len(seed) < 32 {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	pkT, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
-	if !ok || !spec.validCTBounds() {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	return pk.encapsulateSeedValidated(spec, pkT, seed)
-}
-
-func (pk *PublicKey) encapsulateSeedValidated(spec paramSpec, pkT, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if len(seed) < 32 {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	ssPQ, ctPQ, err := encapsPQDeterministic(pk.pq, seed[:32])
-	if err != nil {
-		return nil, nil, err
-	}
-	ephT := deriveECDHKeyFromSeed(pk.t.Curve(), seed[32:])
-	ssT, err := ephT.ECDH(pk.t)
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	ctT := ephT.PublicKey().Bytes()
-	ss := spec.combineSharedSecret(ssPQ, ssT, ctT, pkT)
-	subtleext.ClearBytes(ssPQ)
-	subtleext.ClearBytes(ssT)
-
-	ct := make([]byte, spec.ctSize)
-	writeHybridCT(ct, ctPQ, ctT, spec)
-	out := append([]byte(nil), ss[:]...)
-	subtleext.Clear32(&ss)
-	return out, ct, nil
-}
-
-func encapsPQDeterministic(pq crypto.Encapsulator, seed []byte) ([]byte, []byte, error) {
-	switch k := pq.(type) {
-	case *stdmlkem.EncapsulationKey768:
-		return mlkemtest.Encapsulate768(k, seed)
-	case *stdmlkem.EncapsulationKey1024:
-		return mlkemtest.Encapsulate1024(k, seed)
-	default:
-		return nil, nil, pqc.ErrInvalidKey
-	}
-}
-
-func deriveECDHKeyFromSeed(curve ecdh.Curve, raw []byte) *ecdh.PrivateKey {
-	if k, err := curve.NewPrivateKey(raw); err == nil {
-		return k
-	}
-	// Deterministic rejection fallback if raw >= curve order N.
-	xof := keccak.NewSHAKE256()
-	xof.Write(raw)
-	defer xof.Zeroize()
-	var buf [48]byte
-	defer subtleext.ClearBytes(buf[:])
-	n := min(len(raw), len(buf))
-	for {
-		xof.Read(buf[:n])
-		if k, err := curve.NewPrivateKey(buf[:n]); err == nil {
-			return k
-		}
-	}
 }
 
 // PrivateKey is an ML-KEM + NIST ECDH hybrid decapsulation key implementing crypto.Decapsulator.
@@ -415,7 +346,10 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	tPriv := sampleECDHPrivateKey(params.curve(), &xof, spec.ecdhSize)
+	tPriv, err := sampleECDHPrivateKey(params.curve(), &xof, spec.ecdhSize)
+	if err != nil {
+		return nil, err
+	}
 
 	pqPKSize, pkSize := spec.pqPKSize, spec.pkSize
 	if pqPKSize < 0 || pqPKSize > pkSize || pkSize > MLKEM1024P384PublicKeySize {
@@ -440,16 +374,16 @@ func newPQPrivateKey(id paramID, seed []byte) (crypto.Decapsulator, error) {
 	return stdmlkem.NewDecapsulationKey768(seed)
 }
 
-func sampleECDHPrivateKey(curve ecdh.Curve, xof *keccak.Sponge, seedSize int) *ecdh.PrivateKey {
+func sampleECDHPrivateKey(curve ecdh.Curve, xof *keccak.Sponge, seedSize int) (*ecdh.PrivateKey, error) {
 	var buf [48]byte
 	defer subtleext.ClearBytes(buf[:])
 	if seedSize <= 0 || seedSize > len(buf) {
-		panic("pqc: invalid ecdh seed size")
+		return nil, pqc.ErrInvalidInput
 	}
 	for {
 		xof.Read(buf[:seedSize])
 		if k, err := curve.NewPrivateKey(buf[:seedSize]); err == nil {
-			return k
+			return k, nil
 		}
 	}
 }
@@ -484,19 +418,33 @@ func (sk *PrivateKey) isInitLocked() bool {
 	return sk.pq != nil && sk.t != nil && sk.pub != nil
 }
 
-// Bytes returns a fresh copy of the 32-byte master seed, or nil if uninitialized or destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte master seed.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte master seed into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || !sk.isInitLocked() {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
 	}
-	out := make([]byte, SeedSize)
-	copy(out, sk.seed[:])
-	return out
+	if !sk.isInitLocked() {
+		return pqc.ErrInvalidKey
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
 }
 
 // Decapsulate derives the combined 32-byte shared secret from ciphertext.

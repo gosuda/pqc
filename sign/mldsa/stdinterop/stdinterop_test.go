@@ -53,13 +53,17 @@ func verifyStdInteropErrors(t *testing.T, p mldsa.Parameters, sk, sk2 *mldsa.Pri
 	if _, err := stdinterop.ToStdlibPrivateKey(sk2); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("ToStdlibPrivateKey(destroyed %s) err = %v, want ErrKeyDestroyed", p, err)
 	}
-	expSK, err := mldsa.NewPrivateKeyFromExpanded(p, sk.ExpandedBytes())
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("ExpandedBytes(%s): %v", p, err)
+	}
+	expSK, err := mldsa.NewPrivateKeyFromExpanded(p, exp)
 	if err != nil {
 		t.Fatalf("NewPrivateKeyFromExpanded(%s): %v", p, err)
 	}
 	defer expSK.Destroy()
-	if _, err := stdinterop.ToStdlibPrivateKey(expSK); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("ToStdlibPrivateKey(expanded-only %s) err = %v, want ErrInvalidKey", p, err)
+	if _, err := stdinterop.ToStdlibPrivateKey(expSK); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("ToStdlibPrivateKey(expanded-only %s) err = %v, want ErrNoSeed", p, err)
 	}
 }
 

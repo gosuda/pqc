@@ -1,4 +1,4 @@
-package stateful
+package statecore
 
 import (
 	"crypto/aes"

@@ -1,40 +1,21 @@
 package lms
 
-// LMSType identifies a NIST SP 800-208 / RFC 8554 LMS Merkle tree parameter set.
+// LMSType identifies a supported NIST SP 800-208 / RFC 8554 LMS Merkle tree parameter set.
 type LMSType uint32
 
-// LMOTSType identifies a NIST SP 800-208 / RFC 8554 LM-OTS one-time signature parameter set.
+// LMOTSType identifies a supported NIST SP 800-208 / RFC 8554 LM-OTS one-time signature parameter set.
 type LMOTSType uint32
 
 const (
-	LMSSHA256M32H5    LMSType = 5
-	LMSSHA256M32H10   LMSType = 6
-	LMSSHA256M32H15   LMSType = 7
-	LMSSHA256M32H20   LMSType = 8
-	LMSSHA256M32H25   LMSType = 9
-	LMSSHA256M24H5    LMSType = 10
-	LMSSHA256M24H10   LMSType = 11
-	LMSSHAKE256M32H5  LMSType = 15
-	LMSSHAKE256M32H10 LMSType = 16
-	LMSSHAKE256M24H5  LMSType = 20
-	LMSSHAKE256M24H10 LMSType = 21
+	LMSSHA256M32H5   LMSType = 5
+	LMSSHA256M32H10  LMSType = 6
+	LMSSHA256M24H5   LMSType = 10
+	LMSSHAKE256M32H5 LMSType = 15
 
-	LMOTSSHA256N32W1   LMOTSType = 1
-	LMOTSSHA256N32W2   LMOTSType = 2
 	LMOTSSHA256N32W4   LMOTSType = 3
 	LMOTSSHA256N32W8   LMOTSType = 4
-	LMOTSSHA256N24W1   LMOTSType = 5
-	LMOTSSHA256N24W2   LMOTSType = 6
-	LMOTSSHA256N24W4   LMOTSType = 7
 	LMOTSSHA256N24W8   LMOTSType = 8
-	LMOTSSHAKE256N32W1 LMOTSType = 9
-	LMOTSSHAKE256N32W2 LMOTSType = 10
 	LMOTSSHAKE256N32W4 LMOTSType = 11
-	LMOTSSHAKE256N32W8 LMOTSType = 12
-	LMOTSSHAKE256N24W1 LMOTSType = 13
-	LMOTSSHAKE256N24W2 LMOTSType = 14
-	LMOTSSHAKE256N24W4 LMOTSType = 15
-	LMOTSSHAKE256N24W8 LMOTSType = 16
 )
 
 // Parameters configures an LMS (Levels == 1) or HSS (1 <= Levels <= 8) stateful signer.
@@ -51,7 +32,7 @@ type Parameters struct {
 	useSHAKE bool
 }
 
-// LMS_SHA256_M32_H5_W8 returns a fast SP 800-208 LMS parameter set (32 signatures, SHA-256, m=32, h=5, w=8).
+// LMSSHA256M32H5W8 returns a fast SP 800-208 LMS parameter set (32 signatures, SHA-256, m=32, h=5, w=8).
 func LMSSHA256M32H5W8() Parameters {
 	return Parameters{
 		lmsType: LMSSHA256M32H5, otsType: LMOTSSHA256N32W8, levels: 1,
@@ -115,11 +96,19 @@ func lookupParamsByID(id uint32) (Parameters, bool) {
 	return Parameters{}, false
 }
 
-// String returns the canonical parameter set name.
-func (p Parameters) String() string { return p.name }
+// String returns the canonical parameter set name, or "lms-invalid" for zero values.
+func (p Parameters) String() string {
+	if !p.valid() {
+		return "lms-invalid"
+	}
+	return p.name
+}
 
-// MaxSignatures returns the total number of one-time signatures supported by p.
+// MaxSignatures returns the total number of one-time signatures supported by p, or 0 for zero values.
 func (p Parameters) MaxSignatures() uint64 {
+	if !p.valid() {
+		return 0
+	}
 	totalH := p.h * p.levels
 	if totalH >= 64 {
 		return ^uint64(0)
@@ -127,16 +116,22 @@ func (p Parameters) MaxSignatures() uint64 {
 	return uint64(1) << uint8(totalH&63)
 }
 
-// PublicKeySize returns the RFC 8554 encoded public key size in bytes.
+// PublicKeySize returns the RFC 8554 encoded public key size in bytes, or 0 for zero values.
 func (p Parameters) PublicKeySize() int {
+	if !p.valid() {
+		return 0
+	}
 	if p.levels > 1 {
 		return 4 + 24 + p.m
 	}
 	return 24 + p.m
 }
 
-// SignatureSize returns the RFC 8554 encoded signature size in bytes.
+// SignatureSize returns the RFC 8554 encoded signature size in bytes, or 0 for zero values.
 func (p Parameters) SignatureSize() int {
+	if !p.valid() {
+		return 0
+	}
 	singleSig := 4 + (4 + p.m + p.p*p.m) + 4 + p.h*p.m
 	if p.levels == 1 {
 		return singleSig

@@ -327,23 +327,23 @@ func rmAccumulateWords(w *[128]int16, words []uint64, mult int) {
 //ct:strict
 //go:noinline
 func rmHadamardTransform(dst, src *[128]int16) {
-	var tmp [128]int16
-	p1 := src
-	p2 := dst
-	for pass := range 7 { // ct:public-loop
+	for i := range 64 { // ct:public-loop
+		packed := kernels.HQCRMHadamardStep(src[2*i], src[2*i+1])
+		dst[i] = subtleext.ToI16(uint16((packed >> 16) & 0xFFFF))
+		dst[i+64] = subtleext.ToI16(uint16(packed & 0xFFFF))
+	}
+	for range 3 { // ct:public-loop
 		for i := range 64 { // ct:public-loop
-			packed := kernels.HQCRMHadamardStep(p1[2*i], p1[2*i+1])
-			p2[i] = subtleext.ToI16(uint16((packed >> 16) & 0xFFFF))
-			p2[i+64] = subtleext.ToI16(uint16(packed & 0xFFFF))
+			packed := kernels.HQCRMHadamardStep(dst[2*i], dst[2*i+1])
+			src[i] = subtleext.ToI16(uint16((packed >> 16) & 0xFFFF))
+			src[i+64] = subtleext.ToI16(uint16(packed & 0xFFFF))
 		}
-		if pass == 0 {
-			p1 = dst
-			p2 = &tmp
-		} else {
-			p1, p2 = p2, p1
+		for i := range 64 { // ct:public-loop
+			packed := kernels.HQCRMHadamardStep(src[2*i], src[2*i+1])
+			dst[i] = subtleext.ToI16(uint16((packed >> 16) & 0xFFFF))
+			dst[i+64] = subtleext.ToI16(uint16(packed & 0xFFFF))
 		}
 	}
-	clear(tmp[:])
 }
 
 //ct:strict

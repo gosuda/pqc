@@ -23,23 +23,23 @@ func TestRepoPassesAllGates(t *testing.T) {
 	}, optionalGo127Pkgs()...)
 	allCorePkgs := append([]string{
 		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/ed448",
-		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/cascade", "./internal/ed448",
+		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash",
 		"./x448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",
 	}, optionalGo127Pkgs()...)
 	consAllPkgs := []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
-		"./internal/cpu", "./internal/secretmem", "./internal/slicealias", "./internal/kemdet",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
-		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/lms", "./sign/stateful/xmss", "./suite",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
+		"./internal/cpu", "./internal/secretmem", "./internal/slicealias",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
+		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./suite",
 	}
 	expRoot := filepath.Join(root, "exp")
 	expAllPkgs := []string{
-		".", "./internal/voleith", "./internal/sigtest", "./session",
+		".", "./internal/voleith", "./internal/sigtest", "./internal/slicealias", "./cascade",
 		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
 	}
 
@@ -49,6 +49,15 @@ func TestRepoPassesAllGates(t *testing.T) {
 	}
 	if err := audit.CheckGlobals(ctx, expRoot, expAllPkgs); err != nil {
 		t.Fatalf("CheckGlobals(exp) failed: %v", err)
+	}
+	if err := audit.CheckNoPanic(ctx, root, allCorePkgs); err != nil {
+		t.Fatalf("CheckNoPanic(root) failed: %v", err)
+	}
+	if err := audit.CheckNoPanic(ctx, consRoot, consAllPkgs); err != nil {
+		t.Fatalf("CheckNoPanic(conservative) failed: %v", err)
+	}
+	if err := audit.CheckNoPanic(ctx, expRoot, expAllPkgs); err != nil {
+		t.Fatalf("CheckNoPanic(exp) failed: %v", err)
 	}
 	if err := audit.CheckModuleIsolation(ctx, root); err != nil {
 		t.Fatalf("CheckModuleIsolation failed: %v", err)
@@ -86,9 +95,7 @@ func assertAuditGates(t *testing.T, ctx context.Context, cfg repoGateCfg) {
 		"conservative/kem/sntrup/META.yml",
 		"conservative/kem/openssh/META.yml",
 		"conservative/kem/hqc/META.yml",
-		"conservative/kem/sntruphqc/META.yml",
 		"conservative/kem/frodo/META.yml",
-		"conservative/kem/frodohybrid/META.yml",
 		"conservative/kem/mceliece/META.yml",
 		"conservative/sign/stateful/lms/META.yml",
 		"conservative/sign/stateful/xmss/META.yml",
@@ -164,6 +171,29 @@ func makeTempModule(t *testing.T, files map[string]string) string {
 		}
 	}
 	return dir
+}
+
+func TestNegativeNoPanic(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dirBad := makeTempModule(t, map[string]string{
+		"bad.go": "package ctneg\nfunc Boom() { panic(\"nope\") }\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirBad, []string{"."}); err == nil {
+		t.Fatal("forbidden panic() in public package unexpectedly passed CheckNoPanic")
+	}
+	dirUnannotatedEncap := makeTempModule(t, map[string]string{
+		"bad.go": "package ctneg\ntype PK struct{}\nfunc (p *PK) Encapsulate() ([]byte, []byte) { panic(\"unannotated\") }\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirUnannotatedEncap, []string{"."}); err == nil {
+		t.Fatal("unannotated Encapsulate panic() unexpectedly passed CheckNoPanic")
+	}
+	dirGoodEncap := makeTempModule(t, map[string]string{
+		"good.go": "package ctneg\ntype PK struct{}\n// nopanic:allow-stdlib-encapsulator\nfunc (p *PK) Encapsulate() ([]byte, []byte) { panic(\"ok\") }\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirGoodEncap, []string{"."}); err != nil {
+		t.Fatalf("annotated Encapsulate failed CheckNoPanic: %v", err)
+	}
 }
 
 func TestNegativeBCEAndStaleAnnotation(t *testing.T) {

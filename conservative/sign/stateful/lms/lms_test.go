@@ -41,6 +41,7 @@ func checkLMSParamLifecycle(t *testing.T, p lms.Parameters, wrapKey []byte) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	var _ crypto.Signer = sk
+	var _ crypto.MessageSigner = sk
 
 	pk, err := lms.NewPublicKey(p, sk.PublicKey().Bytes())
 	if err != nil || !pk.Equal(sk.PublicKey()) {
@@ -64,22 +65,32 @@ func checkLMSReopenAndFence(t *testing.T, sk *lms.PrivateKey, store stateful.Sta
 	blob, wrapKey := blobWrap[0], blobWrap[1]
 	ctx := context.Background()
 	msg := []byte("sp800-208-lms-message")
-	if _, err := lms.OpenPrivateKey(ctx, blob, wrapKey, statefultest.NewMemStateStore()); !errors.Is(err, pqc.ErrStateNotFound) {
+	if _, err := lms.OpenPrivateKey(ctx, blob, statefultest.NewMemStateStore(), wrapKey); !errors.Is(err, pqc.ErrStateNotFound) {
 		t.Fatalf("OpenPrivateKey on empty store err = %v, want ErrStateNotFound", err)
 	}
-	sk2, err := lms.OpenPrivateKey(ctx, blob, wrapKey, store)
+	sk2, err := lms.OpenPrivateKey(ctx, blob, store, wrapKey)
 	if err != nil {
 		t.Fatalf("OpenPrivateKey: %v", err)
 	}
 	defer sk2.Destroy()
+	if !sk2.Equal(sk2) {
+		t.Fatalf("sk2.Equal(sk2) = false")
+	}
+	if _, err := sk2.RenewLease(ctx, 1); err != nil {
+		t.Fatalf("RenewLease: %v", err)
+	}
 	if _, err := sk.SignContext(ctx, msg); !errors.Is(err, stateful.ErrInvalidLease) {
 		t.Fatalf("fenced old sk err = %v, want ErrInvalidLease", err)
 	}
 	sk.Destroy()
 
-	sig2, err := sk2.Sign(nil, msg, nil)
+	sig2, err := sk2.SignMessage(nil, msg, nil)
 	if err != nil || lms.Verify(sk2.PublicKey(), msg, sig2) != nil {
-		t.Fatalf("Sign/Verify 2 failed: %v", err)
+		t.Fatalf("SignMessage/Verify 2 failed: %v", err)
+	}
+	var zeroSK lms.PrivateKey
+	if _, err := zeroSK.SignContext(ctx, msg); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PrivateKey SignContext = %v, want ErrInvalidKey", err)
 	}
 	rem, err := sk2.Remaining(ctx)
 	if err != nil || rem != sk2.PublicKey().Parameters().MaxSignatures()-2 {

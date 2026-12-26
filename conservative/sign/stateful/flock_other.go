@@ -4,6 +4,7 @@ package stateful
 
 import "os"
 
-func lockFileExclusive(_ *os.File) error { return nil }
-func unlockFile(_ *os.File) error        { return nil }
-func syncDirectory(_ string) error       { return nil }
+func lockFileExclusive(_ *os.File) error { return ErrUnsupportedStateStore }
+func unlockFile(_ *os.File) error        { return ErrUnsupportedStateStore }
+func syncDirectory(_ string) error       { return ErrUnsupportedStateStore }
+func syncFileDurable(_ *os.File) error   { return ErrUnsupportedStateStore }

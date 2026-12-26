@@ -3,17 +3,28 @@
 package stateful
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
 
 func lockFileExclusive(f *os.File) error {
-	return unix.Flock(int(f.Fd()), unix.LOCK_EX)
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
 }
 
 func unlockFile(f *os.File) error {
-	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	for {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_UN)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
 }
 
 func syncDirectory(dir string) error {
@@ -21,7 +32,7 @@ func syncDirectory(dir string) error {
 	if err != nil {
 		return err
 	}
-	syncErr := df.Sync()
+	syncErr := syncFileDurable(df)
 	closeErr := df.Close()
 	if syncErr != nil {
 		return syncErr

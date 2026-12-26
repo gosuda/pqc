@@ -4,15 +4,14 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	stdmlkem "crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
 	"crypto/rand"
 	"crypto/subtle"
 	"sync"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
-	"gosuda.org/pqc/internal/kemdet"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -108,15 +107,13 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw[:], other.raw[:]) == 1
 }
 
-func (pk *PublicKey) mustInit() {
+// Encapsulate generates a combined X-Wing shared secret and ciphertext, implementing crypto.Encapsulator.
+//
+// nopanic:allow-stdlib-encapsulator
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || !pk.ok {
 		panic("pqc: uninitialized public key")
 	}
-}
-
-// Encapsulate generates a combined X-Wing shared secret and ciphertext, implementing crypto.Encapsulator.
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
-	pk.mustInit()
 	sharedKey = make([]byte, SharedKeySize)
 	ciphertext = make([]byte, CiphertextSize)
 	if err := pk.EncapsulateTo(sharedKey, ciphertext); err != nil {
@@ -127,9 +124,14 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 
 // EncapsulateTo writes the X-Wing shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	pk.mustInit()
+	if pk == nil || !pk.ok {
+		return pqc.ErrInvalidKey
+	}
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != CiphertextSize {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	ephX, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -155,39 +157,6 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	copy(ciphertext, ctBuf[:])
 	subtleext.Clear32(&ss)
 	return nil
-}
-
-// EncapsulateWithSeed implements internal/kemdet.Encapsulator for deterministic KATs via kem/kemtest.
-func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	if len(seed) != EncapsulationSeedSize {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	ssPQ, ctPQ, err := mlkemtest.Encapsulate768(pk.pq, seed[:32])
-	if err != nil {
-		return nil, nil, err
-	}
-	ephX, err := ecdh.X25519().NewPrivateKey(seed[32:64])
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	ssX, err := ephX.ECDH(pk.x)
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	ctX := ephX.PublicKey().Bytes()
-	ss := combineSharedSecret(ssPQ, ssX, ctX, pk.raw[stdmlkem.EncapsulationKeySize768:])
-	subtleext.ClearBytes(ssPQ)
-	subtleext.ClearBytes(ssX)
-
-	ct := make([]byte, CiphertextSize)
-	copy(ct[:stdmlkem.CiphertextSize768], ctPQ)
-	copy(ct[stdmlkem.CiphertextSize768:], ctX)
-	out := append([]byte(nil), ss[:]...)
-	subtleext.Clear32(&ss)
-	return out, ct, nil
 }
 
 // PrivateKey is an X-Wing (MLKEM768-X25519) decapsulation key implementing crypto.Decapsulator.
@@ -267,19 +236,33 @@ func (sk *PrivateKey) isInitLocked() bool {
 	return sk.pq != nil && sk.x != nil && sk.pub != nil
 }
 
-// Bytes returns a fresh copy of the 32-byte master seed, or nil if uninitialized or destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte X-Wing master seed.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte X-Wing master seed into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || !sk.isInitLocked() {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
 	}
-	out := make([]byte, SeedSize)
-	copy(out, sk.seed[:])
-	return out
+	if !sk.isInitLocked() {
+		return pqc.ErrInvalidKey
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
 }
 
 // Decapsulate derives the combined 32-byte shared secret from ciphertext.

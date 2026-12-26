@@ -70,14 +70,25 @@ func checkUOVZeroValue(t *testing.T) {
 	t.Helper()
 	var zsk uov.PrivateKey
 	var zpk uov.PublicKey
-	if zsk.Bytes() != nil || zpk.Bytes() != nil {
-		t.Fatal("zero-value UOV key returned non-nil Bytes")
+	if _, err := zsk.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value UOV Seed err = %v", err)
+	}
+	if zpk.Bytes() != nil {
+		t.Fatal("zero-value UOV pk returned non-nil Bytes")
 	}
 	if _, err := zsk.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Sign err = %v, want ErrInvalidKey", err)
 	}
 	if err := uov.Verify(&zpk, []byte("x"), nil, nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Verify err = %v, want ErrInvalidKey", err)
+	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	checkUOVZeroValue(t)
+	var zp uov.Parameters
+	if zp.String() != "uov-invalid" || zp.PublicKeySize() != 0 {
+		t.Fatalf("zero Parameters = %+v", zp)
 	}
 }
 
@@ -93,7 +104,11 @@ func genAndRoundTripUOV(t *testing.T, p uov.Parameters) (*uov.PrivateKey, *uov.P
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip: %v", err)
 	}
-	sk2, err := uov.NewPrivateKey(p, sk.Bytes())
+	seed, err := sk.Seed()
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	sk2, err := uov.NewPrivateKey(p, seed)
 	if err != nil || !sk2.Equal(sk) {
 		t.Fatalf("NewPrivateKey round-trip: %v", err)
 	}

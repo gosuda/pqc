@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/kem/kemtest"
+	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 )
 
@@ -88,12 +88,31 @@ func checkZeroPrivateKey(t *testing.T) {
 	if nilSK.Public() != nil || zeroSK.Public() != nil {
 		t.Fatal("nil or zero PrivateKey.Public() returned non-nil interface")
 	}
-	if zeroSK.Bytes() != nil || zeroSK.Equal(&zeroSK) {
-		t.Fatal("zero PrivateKey returned unexpected bytes or equality")
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero Seed err = %v", err)
+	}
+	if zeroSK.Equal(&zeroSK) {
+		t.Fatal("zero PrivateKey returned unexpected equality")
 	}
 	zeroSK.Destroy()
 	if _, err := zeroSK.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.SignDeterministic err = %v, want ErrInvalidKey", err)
+	}
+}
+
+type badSignerOpts struct{}
+
+func (badSignerOpts) HashFunc() crypto.Hash { return 0 }
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	checkZeroPrivateKey(t)
+	sk, err := mldsaed448.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	if _, err := sk.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("unknown SignerOpts err = %v, want ErrInvalidInput", err)
 	}
 }
 
@@ -103,7 +122,11 @@ func TestComposite448ZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := mldsaed448.NewPrivateKey(sk1.Bytes())
+	seed1, err := sk1.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := mldsaed448.NewPrivateKey(seed1)
 	if err != nil {
 		t.Fatal(err)
 	}

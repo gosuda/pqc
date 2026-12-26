@@ -9,8 +9,8 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/conservative/internal/keccak"
-	"gosuda.org/pqc/conservative/internal/kemdet"
 	"gosuda.org/pqc/conservative/internal/secretmem"
+	"gosuda.org/pqc/conservative/internal/slicealias"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 )
 
@@ -76,6 +76,8 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 }
 
 // Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
+//
+// nopanic:allow-stdlib-encapsulator
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || !pk.ok {
 		panic("pqc: uninitialized public key")
@@ -91,33 +93,19 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 // EncapsulateTo writes the shared secret and ciphertext into exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return pqc.ErrInvalidKey
 	}
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != pk.params.ctBytes {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	var seed [EncapsSeedSize]byte
 	_, _ = rand.Read(seed[:])
 	pk.encapsFromSeed(sharedKey, ciphertext, &seed)
 	subtleext.Clear32(&seed)
 	return nil
-}
-
-// EncapsulateWithSeed implements conservative/internal/kemdet.Encapsulator for KATs.
-func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	if len(seed) != EncapsSeedSize {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	var seedArr [EncapsSeedSize]byte
-	copy(seedArr[:], seed)
-	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, pk.params.ctBytes)
-	pk.encapsFromSeed(ss, ct, &seedArr)
-	subtleext.Clear32(&seedArr)
-	return ss, ct, nil
 }
 
 func (pk *PublicKey) encapsFromSeed(sharedKey, ciphertext []byte, seed *[EncapsSeedSize]byte) {
@@ -149,6 +137,10 @@ type PrivateKey struct {
 	destroyed bool
 	params    Parameters
 	// +checklocks:mu
+	hasSeed bool
+	// +checklocks:mu
+	seed [SeedSize]byte
+	// +checklocks:mu
 	g [maxT + 1]uint16
 	// +checklocks:mu
 	cbits []byte
@@ -177,7 +169,23 @@ func GenerateKeyWithWorkspace(ws *Workspace) (*PrivateKey, error) {
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
 	defer subtleext.Clear32(&seed)
-	return NewPrivateKeyFromSeedWithWorkspace(ws, seed[:])
+	return NewPrivateKeyWithWorkspace(ws, seed[:])
+}
+
+// NewPrivateKey derives a Classic McEliece keypair from a 32-byte seed using a temporary workspace.
+func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	if len(seed) != SeedSize {
+		return nil, pqc.ErrInvalidKey
+	}
+	ws, err := NewWorkspace(params)
+	if err != nil {
+		return nil, err
+	}
+	defer ws.Destroy()
+	return NewPrivateKeyWithWorkspace(ws, seed)
 }
 
 // GenerateKeyBytesWithWorkspace derives raw (pk, sk) bytes from seed directly into caller buffers
@@ -201,8 +209,8 @@ func GenerateKeyBytesWithWorkspace(ws *Workspace, seed, pkDst, skDst []byte) err
 	return ws.generateSeededLocked(seed, pkDst, skDst)
 }
 
-// NewPrivateKeyFromSeedWithWorkspace derives a Classic McEliece keypair from a 32-byte delta seed.
-func NewPrivateKeyFromSeedWithWorkspace(ws *Workspace, seed []byte) (*PrivateKey, error) {
+// NewPrivateKeyWithWorkspace derives a Classic McEliece keypair from a 32-byte delta seed reusing ws.
+func NewPrivateKeyWithWorkspace(ws *Workspace, seed []byte) (*PrivateKey, error) {
 	if ws == nil || !ws.params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -223,6 +231,8 @@ func NewPrivateKeyFromSeedWithWorkspace(ws *Workspace, seed []byte) (*PrivateKey
 	if err != nil {
 		return nil, err
 	}
+	copy(sk.seed[:], seed)
+	sk.hasSeed = true
 	return sk, nil
 }
 
@@ -457,8 +467,8 @@ func newPrivateKeyFromParts(params Parameters, skRaw []byte, pub *PublicKey) (*P
 	return sk, nil
 }
 
-// NewPrivateKey parses a Classic McEliece private key paired with its public key.
-func NewPrivateKey(params Parameters, skEncoding, pkEncoding []byte) (*PrivateKey, error) {
+// NewPrivateKeyFromExpanded parses an expanded Classic McEliece private key paired with its public key.
+func NewPrivateKeyFromExpanded(params Parameters, skEncoding, pkEncoding []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -493,19 +503,54 @@ func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
 	return sk.pub
 }
 
-// Bytes returns a fresh copy of the expanded private key, or nil if destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte input seed, or pqc.ErrNoSeed if loaded from expanded bytes.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte input seed into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil || !sk.params.valid() {
+		return pqc.ErrInvalidKey
+	}
+	if !sk.hasSeed {
+		return pqc.ErrNoSeed
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
+}
+
+// ExpandedBytes returns a fresh copy of the expanded Classic McEliece private key.
+func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil {
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, len(sk.raw))
 	copy(out, sk.raw)
-	return out
+	return out, nil
 }
 
 // Decapsulate implements crypto.Decapsulator.
@@ -567,6 +612,7 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed || sk.pub == nil {
 		return
 	}
+	subtleext.Clear32(&sk.seed)
 	clear(sk.g[:])
 	subtleext.ClearBytes(sk.cbits)
 	subtleext.ClearBytes(sk.s[:])

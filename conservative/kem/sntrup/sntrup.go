@@ -12,7 +12,6 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/conservative/internal/keccak"
-	"gosuda.org/pqc/conservative/internal/kemdet"
 	"gosuda.org/pqc/conservative/internal/kernels"
 	"gosuda.org/pqc/conservative/internal/secretmem"
 	"gosuda.org/pqc/conservative/internal/slicealias"
@@ -153,6 +152,8 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 }
 
 // Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
+//
+// nopanic:allow-stdlib-encapsulator
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || !pk.ok {
 		panic("pqc: uninitialized public key")
@@ -168,11 +169,14 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 // EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return pqc.ErrInvalidKey
 	}
 	n := pk.params.p
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != pk.params.ctBytes || n <= 0 || n > maxP {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	var raw [maxP * 4]byte
 	_, _ = rand.Read(raw[:n*4])
@@ -184,38 +188,6 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	pk.encapsulateFromList(sharedKey, ciphertext, &list)
 	clear(list[:])
 	return nil
-}
-
-// EncapsulateWithSeed implements conservative/internal/kemdet.Encapsulator for deterministic KATs.
-func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	n := pk.params.p
-	if len(seed) != EncapsSeedSize || n <= 0 || n > maxP {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	var raw [maxP * 4]byte
-	xof := keccak.NewSHAKE256()
-	xof.Write([]byte(sntrupEncapsDomain))
-	var lp [2]byte
-	binary.BigEndian.PutUint16(lp[:], uint16(len(pk.params.name)&0xFFFF))
-	xof.Write(lp[:])
-	xof.Write([]byte(pk.params.name))
-	xof.Write(seed)
-	xof.Read(raw[:n*4])
-	xof.Zeroize()
-
-	var list [maxP]uint32
-	for i := range n {
-		list[i] = binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
-	}
-	subtleext.ClearBytes(raw[:])
-	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, pk.params.ctBytes)
-	pk.encapsulateFromList(ss, ct, &list)
-	clear(list[:])
-	return ss, ct, nil
 }
 
 func (pk *PublicKey) encapsulateFromList(sharedKey, ciphertext []byte, list *[maxP]uint32) {
@@ -250,6 +222,10 @@ type PrivateKey struct {
 	destroyed bool
 	params    Parameters
 	// +checklocks:mu
+	hasSeed bool
+	// +checklocks:mu
+	seed [SeedSize]byte
+	// +checklocks:mu
 	f [maxP]int8
 	// +checklocks:mu
 	v [maxP]int8
@@ -267,7 +243,7 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
-	sk, err := NewPrivateKeyFromSeed(params, seed[:])
+	sk, err := NewPrivateKey(params, seed[:])
 	subtleext.Clear32(&seed)
 	return sk, err
 }
@@ -329,9 +305,9 @@ func buildSNTRUPPubAndRaw(params Parameters, kp *keyPolys, h *[maxP]int16, rho *
 	return pub, raw
 }
 
-// NewPrivateKeyFromSeed derives a deterministic sntrup private key from a 32-byte seed
+// NewPrivateKey derives a deterministic sntrup private key from a 32-byte seed
 // using SHAKE256("gosuda.pqc.sntrup.keygen.v1" || LP16(paramName) || seed).
-func NewPrivateKeyFromSeed(params Parameters, seed []byte) (*PrivateKey, error) {
+func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -370,7 +346,10 @@ func NewPrivateKeyFromSeed(params Parameters, seed []byte) (*PrivateKey, error) 
 	if !invOK || pub == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	sk := &PrivateKey{params: params, f: kp.f, v: kp.v, rho: rho, raw: raw, pub: pub}
+	var seedBuf [SeedSize]byte
+	copy(seedBuf[:], seed)
+	sk := &PrivateKey{params: params, hasSeed: true, seed: seedBuf, f: kp.f, v: kp.v, rho: rho, raw: raw, pub: pub}
+	subtleext.Clear32(&seedBuf)
 	return sk, nil
 }
 
@@ -420,8 +399,8 @@ func splitExpandedSK(p Parameters, encoding []byte) (parts [5][]byte, ok bool) {
 	return splitSKLayout(encoding, smB, pkB)
 }
 
-// NewPrivateKey parses a libntruprime-encoded expanded sntrup private key.
-func NewPrivateKey(params Parameters, encoding []byte) (*PrivateKey, error) {
+// NewPrivateKeyFromExpanded parses a libntruprime-encoded expanded sntrup private key.
+func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -473,20 +452,55 @@ func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
 	return sk.pub
 }
 
-// Bytes returns a fresh copy of the expanded libntruprime private key, or nil if destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte key generation seed, or pqc.ErrNoSeed if loaded from expanded bytes.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte key generation seed into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil || !sk.params.valid() {
+		return pqc.ErrInvalidKey
+	}
+	if !sk.hasSeed {
+		return pqc.ErrNoSeed
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
+}
+
+// ExpandedBytes returns a fresh copy of the expanded libntruprime private key.
+func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
 	skB := sk.params.skBytes
-	if sk.destroyed || sk.pub == nil || skB <= 0 || skB > maxSKBytes {
-		return nil
+	if sk.pub == nil || skB <= 0 || skB > maxSKBytes {
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, skB)
 	copy(out, sk.raw[:skB])
-	return out
+	return out, nil
 }
 
 // Decapsulate implements crypto.Decapsulator.
@@ -621,6 +635,7 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed || sk.pub == nil {
 		return
 	}
+	subtleext.Clear32(&sk.seed)
 	clear(sk.f[:])
 	clear(sk.v[:])
 	subtleext.ClearBytes(sk.rho[:])

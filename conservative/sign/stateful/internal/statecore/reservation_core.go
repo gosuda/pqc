@@ -1,4 +1,4 @@
-package stateful
+package statecore
 
 // RangeState captures the pure, lock-free state machine of a single stateful signature key's
 // monotonic leaf-index range [NextIndex, MaxIndex) and fencing lease epoch.

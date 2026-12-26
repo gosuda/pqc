@@ -1,3 +1,5 @@
+//go:build cryptoline_harness
+
 package main
 
 import (

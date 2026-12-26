@@ -133,6 +133,14 @@ check_ctaudit() {
 	(cd "$REPO_ROOT" && make ctaudit)
 }
 
+check_proverif() {
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		(cd "$REPO_ROOT" && make proverif-ci)
+	else
+		(cd "$REPO_ROOT" && make proverif)
+	fi
+}
+
 verify_binary_privacy_and_repro() {
 	local label="$1"
 	local bin_a="$2"
@@ -215,18 +223,18 @@ import (
 	"fmt"
 
 	"gosuda.org/pqc/authbox"
-	"gosuda.org/pqc/conservative/kem/sntruphqc"
-	"gosuda.org/pqc/exp/session"
+	"gosuda.org/pqc/conservative/suite"
+	"gosuda.org/pqc/exp/cascade"
 	"gosuda.org/pqc/exp/sign/fndsa"
-	"gosuda.org/pqc/kem/hybrid/xwing"
+	"gosuda.org/pqc/x448"
 )
 
 func main() {
 	fmt.Println(
-		xwing.PublicKeySize,
-		authbox.SuiteMLDSA65Ed25519XWing().Spec().ID,
-		sntruphqc.SNTRUP761HQC192Draft2025X448().PublicKeySize(),
-		session.SuiteXWingAES256GCMCTX().ID(),
+		x448.PublicKeySize,
+		authbox.SuiteMLDSA87Ed448X448MLKEM1024().Spec().ID,
+		suite.SealBoxX448MLKEM1024HQC5().Spec().ID,
+		cascade.SuiteX448MLKEM1024AEGIS256().ID(),
 		fndsa.FNDSA512().PublicKeySize(),
 	)
 }
@@ -267,6 +275,7 @@ run_or_fail "Layer 2 tools/pqctv" check_pqctv
 run_or_fail "Layer 1 Gobra" check_gobra
 run_or_fail "Layer 3 CryptoLine" check_cryptoline
 run_or_fail "Binsec/Rel ABIInternal" check_binsec
+run_or_fail "Layer 4 ProVerif" check_proverif
 run_or_fail "tools/ctaudit all" check_ctaudit
 run_or_fail "Two-path reproducible privacy builds" check_reproducible_privacy_build
 

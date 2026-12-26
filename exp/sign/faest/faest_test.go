@@ -71,14 +71,25 @@ func checkFAESTZeroValue(t *testing.T) {
 	t.Helper()
 	var zsk faest.PrivateKey
 	var zpk faest.PublicKey
-	if zsk.Bytes() != nil || zpk.Bytes() != nil {
-		t.Fatal("zero-value FAEST key returned non-nil Bytes")
+	if _, err := zsk.Bytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value FAEST Bytes err = %v", err)
+	}
+	if zpk.Bytes() != nil {
+		t.Fatal("zero-value FAEST pk returned non-nil Bytes")
 	}
 	if _, err := zsk.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Sign err = %v, want ErrInvalidKey", err)
 	}
 	if err := faest.Verify(&zpk, []byte("x"), nil, nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Verify err = %v, want ErrInvalidKey", err)
+	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	checkFAESTZeroValue(t)
+	var zp faest.Parameters
+	if zp.String() != "faest-invalid" || zp.PublicKeySize() != 0 {
+		t.Fatalf("zero Parameters = %+v", zp)
 	}
 }
 
@@ -94,7 +105,11 @@ func genAndRoundTripFAEST(t *testing.T, p faest.Parameters) (*faest.PrivateKey, 
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip: %v", err)
 	}
-	sk2, err := faest.NewPrivateKey(p, sk.Bytes())
+	raw, err := sk.Bytes()
+	if err != nil {
+		t.Fatalf("Bytes: %v", err)
+	}
+	sk2, err := faest.NewPrivateKey(p, raw)
 	if err != nil || !sk2.Equal(sk) {
 		t.Fatalf("NewPrivateKey round-trip: %v", err)
 	}

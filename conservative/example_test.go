@@ -7,7 +7,7 @@ import (
 )
 
 func Example() {
-	fmt.Println(suite.KEMSNTRUP761HQC192Draft2025X448().Name())
+	fmt.Println(suite.SealBoxX448MLKEM1024HQC5().Name())
 	// Output:
-	// sntrup761+HQC-192-Draft2025+X448
+	// SealBox-X448-MLKEM1024-HQC5-AEGIS256-CMT
 }

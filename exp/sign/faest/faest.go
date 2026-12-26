@@ -82,8 +82,13 @@ func (p Parameters) voleCfg() voleith.Config {
 	}
 }
 
-func (p Parameters) valid() bool    { return p.id >= 1 && p.id <= 4 }
-func (p Parameters) String() string { return p.name }
+func (p Parameters) valid() bool { return p.id >= 1 && p.id <= 4 }
+func (p Parameters) String() string {
+	if !p.valid() {
+		return "faest-invalid"
+	}
+	return p.name
+}
 
 // PublicKeySize returns len(x) + len(y) = 2 * blocks * 16 bytes.
 func (p Parameters) PublicKeySize() int {
@@ -498,26 +503,29 @@ func hashMu(p Parameters, pkRaw []byte, ctxStr string, msg []byte) []byte {
 }
 
 func resolveContext(opts crypto.SignerOpts) (string, error) {
-	if opts == nil {
+	switch o := opts.(type) {
+	case nil:
 		return "", nil
-	}
-	if so, ok := opts.(*pqc.SignOptions); ok {
-		if so == nil {
+	case *pqc.SignOptions:
+		if o == nil {
 			return "", nil
 		}
-		ph, err := so.Validate()
+		ph, err := o.Validate()
 		if err != nil {
 			return "", err
 		}
-		if so.ExternalMu || ph != pqc.PreHashNone || so.Hash != 0 {
+		if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
 			return "", pqc.ErrInvalidInput
 		}
-		return so.Context, nil
-	}
-	if opts.HashFunc() != 0 {
+		return o.Context, nil
+	case crypto.Hash:
+		if o != 0 {
+			return "", pqc.ErrInvalidInput
+		}
+		return "", nil
+	default:
 		return "", pqc.ErrInvalidInput
 	}
-	return "", nil
 }
 
 // PublicKey is an immutable FAEST AES-OWF public key (x || y).
@@ -631,18 +639,22 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return sk.pub
 }
 
-func (sk *PrivateKey) Bytes() []byte {
+// Bytes returns a fresh copy of the raw FAEST private key (k || x).
+func (sk *PrivateKey) Bytes() ([]byte, error) {
 	if sk == nil || !sk.params.valid() {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil {
-		return nil
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil {
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, 0, sk.params.PrivateKeySize())
 	out = append(out, sk.key...)
-	return append(out, sk.x...)
+	return append(out, sk.x...), nil
 }
 
 func (sk *PrivateKey) Destroy() {
@@ -676,10 +688,11 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		sk.mu.RUnlock()
 		return alive
 	}
-	a, b := sk.Bytes(), other.Bytes()
+	a, errA := sk.Bytes()
+	b, errB := other.Bytes()
 	defer clearBytes(a)
 	defer clearBytes(b)
-	return len(a) > 0 && len(b) > 0 && subtle.ConstantTimeCompare(a, b) == 1
+	return errA == nil && errB == nil && len(a) > 0 && len(b) > 0 && subtle.ConstantTimeCompare(a, b) == 1
 }
 
 func (sk *PrivateKey) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
@@ -690,7 +703,7 @@ func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpt
 	return sk.signCore(r, msg, opts, false)
 }
 
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
 	return sk.signCore(nil, msg, opts, true)
 }
 

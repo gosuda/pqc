@@ -56,30 +56,30 @@ func stdlibAEAD(id uint16) (stdhpke.AEAD, bool) {
 	}
 }
 
-func canDelegateFIPS(kemID uint16, s Suite) (stdhpke.KDF, stdhpke.AEAD, bool) {
+func canDelegateFIPS(kemID uint16, kdf KDF, aead AEAD) (stdhpke.KDF, stdhpke.AEAD, bool) {
 	if !fips140.Enabled() {
 		return nil, nil, false
 	}
 	if _, ok := stdlibKEM(kemID); !ok {
 		return nil, nil, false
 	}
-	skdf, ok := stdlibKDF(s.KDF.id)
+	skdf, ok := stdlibKDF(kdf.id)
 	if !ok {
 		return nil, nil, false
 	}
-	saead, ok := stdlibAEAD(s.AEAD.id)
+	saead, ok := stdlibAEAD(aead.id)
 	if !ok {
 		return nil, nil, false
 	}
 	return skdf, saead, true
 }
 
-func tryFIPSSender(pk *PublicKey, s Suite, info []byte) ([]byte, *stdhpke.Sender, bool, error) {
-	skdf, saead, ok := canDelegateFIPS(pk.kem.desc.ID, s)
+func tryFIPSSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) ([]byte, *stdhpke.Sender, bool, error) {
+	skdf, saead, ok := canDelegateFIPS(pk.kem.desc.ID, kdf, aead)
 	if !ok {
 		return nil, nil, false, nil
 	}
-	if s.KDF.OneStage() && len(info) > maxExportLen {
+	if kdf.OneStage() && len(info) > maxExportLen {
 		return nil, nil, true, pqc.ErrInvalidInput
 	}
 	stdPK, err := pk.ToStdlibHPKEKey()
@@ -93,8 +93,8 @@ func tryFIPSSender(pk *PublicKey, s Suite, info []byte) ([]byte, *stdhpke.Sender
 	return enc, sender, true, nil
 }
 
-func tryFIPSRecipient(enc []byte, sk *PrivateKey, s Suite, info []byte) (*stdhpke.Recipient, bool, error) {
-	skdf, saead, ok := canDelegateFIPS(sk.kem.desc.ID, s)
+func tryFIPSRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (*stdhpke.Recipient, bool, error) {
+	skdf, saead, ok := canDelegateFIPS(sk.kem.desc.ID, kdf, aead)
 	if !ok {
 		return nil, false, nil
 	}
@@ -104,7 +104,7 @@ func tryFIPSRecipient(enc []byte, sk *PrivateKey, s Suite, info []byte) (*stdhpk
 	if len(enc) != sk.kem.desc.EncSize {
 		return nil, true, pqc.ErrInvalidCiphertext
 	}
-	if s.KDF.OneStage() && len(info) > maxExportLen {
+	if kdf.OneStage() && len(info) > maxExportLen {
 		return nil, true, pqc.ErrInvalidInput
 	}
 	stdSK, err := sk.ToStdlibHPKEKey()

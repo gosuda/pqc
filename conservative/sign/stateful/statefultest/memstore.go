@@ -11,6 +11,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/conservative/sign/stateful"
+	"gosuda.org/pqc/conservative/sign/stateful/internal/statecore"
 )
 
 // ErrInjectedIO is returned by FaultStateStore to simulate storage crashes before, during, or after persistence.
@@ -32,12 +33,12 @@ const (
 type MemStateStore struct {
 	mu sync.Mutex
 	// +checklocks:mu
-	states map[[32]byte]stateful.RangeState
+	states map[[32]byte]statecore.RangeState
 }
 
 // NewMemStateStore returns an empty MemStateStore.
 func NewMemStateStore() *MemStateStore {
-	return &MemStateStore{states: make(map[[32]byte]stateful.RangeState)}
+	return &MemStateStore{states: make(map[[32]byte]statecore.RangeState)}
 }
 
 // Init creates a new key range entry in memory.
@@ -45,7 +46,7 @@ func (m *MemStateStore) Init(ctx context.Context, keyID [32]byte, startIndex, ma
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	st, ok := stateful.InitRangeState(startIndex, maxIndex)
+	st, ok := statecore.InitRangeState(startIndex, maxIndex)
 	if !ok {
 		return pqc.ErrInvalidInput
 	}
@@ -59,7 +60,6 @@ func (m *MemStateStore) Init(ctx context.Context, keyID [32]byte, startIndex, ma
 }
 
 // AcquireLease issues a new monotonic fencing lease.
-// Validates ttl >= 0; monotonic epoch fencing permanently supersedes prior leases.
 func (m *MemStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl time.Duration) (leaseID [16]byte, epoch uint64, err error) {
 	if err := ctx.Err(); err != nil {
 		return leaseID, 0, err
@@ -68,7 +68,7 @@ func (m *MemStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl ti
 		return leaseID, 0, pqc.ErrInvalidInput
 	}
 	_, _ = rand.Read(leaseID[:])
-	lo, hi := stateful.LeaseToPair(leaseID)
+	lo, hi := statecore.LeaseToPair(leaseID)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -76,7 +76,7 @@ func (m *MemStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl ti
 	if !ok {
 		return leaseID, 0, pqc.ErrStateNotFound
 	}
-	next, ep, ok := stateful.AcquireLeaseState(cur, lo, hi)
+	next, ep, ok := statecore.AcquireLeaseState(cur, lo, hi)
 	if !ok {
 		return leaseID, 0, pqc.ErrStateExhausted
 	}
@@ -84,22 +84,43 @@ func (m *MemStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl ti
 	return leaseID, ep, nil
 }
 
+// RenewLease verifies leaseID matches the active fencing lease without fencing peer epochs.
+func (m *MemStateStore) RenewLease(ctx context.Context, keyID [32]byte, leaseID [16]byte, ttl time.Duration) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if ttl <= 0 {
+		return 0, pqc.ErrInvalidInput
+	}
+	lo, hi := statecore.LeaseToPair(leaseID)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.states[keyID]
+	if !ok {
+		return 0, pqc.ErrStateNotFound
+	}
+	if !statecore.LeaseMatches(cur, lo, hi) {
+		return 0, stateful.ErrInvalidLease
+	}
+	return cur.LeaseEpoch, nil
+}
+
 // Reserve atomically advances nextIndex += count under the active lease.
 func (m *MemStateStore) Reserve(ctx context.Context, keyID [32]byte, leaseID [16]byte, count uint64) (stateful.Reservation, error) {
 	if err := ctx.Err(); err != nil {
 		return stateful.Reservation{}, err
 	}
-	lo, hi := stateful.LeaseToPair(leaseID)
+	lo, hi := statecore.LeaseToPair(leaseID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur, ok := m.states[keyID]
 	if !ok {
 		return stateful.Reservation{}, pqc.ErrStateNotFound
 	}
-	if !stateful.LeaseMatches(cur, lo, hi) {
+	if !statecore.LeaseMatches(cur, lo, hi) {
 		return stateful.Reservation{}, stateful.ErrInvalidLease
 	}
-	next, start, ep, ok := stateful.ReserveRangeState(cur, lo, hi, count)
+	next, start, ep, ok := statecore.ReserveRangeState(cur, lo, hi, count)
 	if !ok {
 		return stateful.Reservation{}, pqc.ErrStateExhausted
 	}
@@ -117,7 +138,7 @@ func (m *MemStateStore) SplitRange(ctx context.Context, parentKeyID [32]byte, le
 	if parentKeyID == childKeyID {
 		return 0, 0, pqc.ErrInvalidInput
 	}
-	lo, hi := stateful.LeaseToPair(leaseID)
+	lo, hi := statecore.LeaseToPair(leaseID)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	parent, ok := m.states[parentKeyID]
@@ -127,10 +148,10 @@ func (m *MemStateStore) SplitRange(ctx context.Context, parentKeyID [32]byte, le
 	if _, exists := m.states[childKeyID]; exists {
 		return 0, 0, pqc.ErrStateExists
 	}
-	if !stateful.LeaseMatches(parent, lo, hi) {
+	if !statecore.LeaseMatches(parent, lo, hi) {
 		return 0, 0, stateful.ErrInvalidLease
 	}
-	newParent, child, ok := stateful.SplitRangeState(parent, lo, hi, splitCount)
+	newParent, child, ok := statecore.SplitRangeState(parent, lo, hi, splitCount)
 	if !ok {
 		return 0, 0, pqc.ErrStateExhausted
 	}
@@ -150,7 +171,7 @@ func (m *MemStateStore) Current(ctx context.Context, keyID [32]byte) (nextIndex,
 	if !ok {
 		return 0, 0, pqc.ErrStateNotFound
 	}
-	ni, mi, ok := stateful.CurrentRangeState(cur)
+	ni, mi, ok := statecore.CurrentRangeState(cur)
 	if !ok {
 		return 0, 0, pqc.ErrStateNotFound
 	}

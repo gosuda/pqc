@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/kem/kemtest"
+	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/sign/slhdsa"
 )
 
@@ -104,13 +104,14 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 		t.Run("KeyGen/"+kg.ParameterSet, func(t *testing.T) {
 			t.Parallel()
 			p := slhParamByName(t, kg.ParameterSet)
-			sk, err := slhdsa.NewPrivateKeyFromSeed(p, mustHex(t, kg.Seed))
+			sk, err := slhdsa.NewPrivateKey(p, mustHex(t, kg.Seed))
 			if err != nil {
-				t.Fatalf("NewPrivateKeyFromSeed tcId=%d: %v", kg.TCID, err)
+				t.Fatalf("NewPrivateKey tcId=%d: %v", kg.TCID, err)
 			}
 			defer sk.Destroy()
-			if !bytes.Equal(sk.Bytes(), mustHex(t, kg.SK)) {
-				t.Fatalf("SK mismatch for %s tcId=%d", kg.ParameterSet, kg.TCID)
+			exp, err := sk.ExpandedBytes()
+			if err != nil || !bytes.Equal(exp, mustHex(t, kg.SK)) {
+				t.Fatalf("SK mismatch for %s tcId=%d: %v", kg.ParameterSet, kg.TCID, err)
 			}
 			if !bytes.Equal(sk.PublicKey().Bytes(), mustHex(t, kg.PK)) {
 				t.Fatalf("PK mismatch for %s tcId=%d", kg.ParameterSet, kg.TCID)
@@ -121,9 +122,9 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 		t.Run("SigGen/"+sg.ParameterSet+"/"+sg.PreHash, func(t *testing.T) {
 			t.Parallel()
 			p := slhParamByName(t, sg.ParameterSet)
-			sk, err := slhdsa.NewPrivateKey(p, mustHex(t, sg.SK))
+			sk, err := slhdsa.NewPrivateKeyFromExpanded(p, mustHex(t, sg.SK))
 			if err != nil {
-				t.Fatalf("NewPrivateKey tcId=%d: %v", sg.TCID, err)
+				t.Fatalf("NewPrivateKeyFromExpanded tcId=%d: %v", sg.TCID, err)
 			}
 			defer sk.Destroy()
 			opts := &pqc.SignOptions{Context: string(mustHex(t, sg.Context))}
@@ -166,7 +167,11 @@ func TestSLHDSAAll12ParameterSetsSignVerify(t *testing.T) {
 			var _ crypto.Signer = sk
 			var _ crypto.MessageSigner = sk
 
-			if len(sk.PublicKey().Bytes()) != p.PublicKeySize() || len(sk.Bytes()) != p.PrivateKeySize() {
+			exp, err := sk.ExpandedBytes()
+			if err != nil {
+				t.Fatalf("ExpandedBytes: %v", err)
+			}
+			if len(sk.PublicKey().Bytes()) != p.PublicKeySize() || len(exp) != p.PrivateKeySize() {
 				t.Fatalf("unexpected key sizes")
 			}
 			sig, err := sk.SignDeterministic(msg, &pqc.SignOptions{Context: "slh-ctx"})
@@ -237,7 +242,11 @@ func TestSLHDSAZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := slhdsa.NewPrivateKey(slhdsa.SLHDSASHAKE_128f(), sk1.Bytes())
+	seed1, err := sk1.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := slhdsa.NewPrivateKey(slhdsa.SLHDSASHAKE_128f(), seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,8 +271,14 @@ func verifySLHDSAZeroKey(t *testing.T) {
 	if nilSK.Public() != nil || zeroSK.Public() != nil {
 		t.Fatal("nil or zero PrivateKey.Public() returned non-nil interface")
 	}
-	if zeroSK.Bytes() != nil || zeroSK.Equal(&zeroSK) {
-		t.Fatal("zero PrivateKey returned unexpected bytes or equality")
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero Seed err = %v", err)
+	}
+	if _, err := zeroSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExpandedBytes err = %v", err)
+	}
+	if zeroSK.Equal(&zeroSK) {
+		t.Fatal("zero PrivateKey returned unexpected equality")
 	}
 	zeroSK.Destroy()
 	if _, err := zeroSK.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
@@ -284,11 +299,27 @@ func verifySLHDSAZeroKey(t *testing.T) {
 	}
 }
 
+type badSignerOpts struct{}
+
+func (badSignerOpts) HashFunc() crypto.Hash { return 0 }
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	verifySLHDSAZeroKey(t)
+	sk, err := slhdsa.GenerateKey(slhdsa.SLHDSASHAKE_128f())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	if _, err := sk.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("unknown SignerOpts err = %v, want ErrInvalidInput", err)
+	}
+}
+
 func TestSLHDSAMetaDigest(t *testing.T) {
 	t.Parallel()
 	runDigest := func(p slhdsa.Parameters) ([32]byte, error) {
 		return kemtest.ComputeSigTestVectorsSHA256(p.String(), p.SeedSize(), 32, func(seed, msg []byte) ([]byte, []byte, error) {
-			sk, err := slhdsa.NewPrivateKeyFromSeed(p, seed)
+			sk, err := slhdsa.NewPrivateKey(p, seed)
 			if err != nil {
 				return nil, nil, err
 			}

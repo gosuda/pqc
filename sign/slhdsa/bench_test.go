@@ -13,7 +13,7 @@ func BenchmarkSLHDSASHAKE128fKeyGen(b *testing.B) {
 	}
 	b.ResetTimer()
 	for b.Loop() {
-		sk, err := slhdsa.NewPrivateKeyFromSeed(slhdsa.SLHDSASHAKE_128f(), seed[:])
+		sk, err := slhdsa.NewPrivateKey(slhdsa.SLHDSASHAKE_128f(), seed[:])
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -26,7 +26,7 @@ func BenchmarkSLHDSASHAKE128fSign(b *testing.B) {
 	for i := range seed {
 		seed[i] = byte(i + 1)
 	}
-	sk, err := slhdsa.NewPrivateKeyFromSeed(slhdsa.SLHDSASHAKE_128f(), seed[:])
+	sk, err := slhdsa.NewPrivateKey(slhdsa.SLHDSASHAKE_128f(), seed[:])
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func BenchmarkSLHDSASHAKE128fVerify(b *testing.B) {
 	for i := range seed {
 		seed[i] = byte(i + 1)
 	}
-	sk, err := slhdsa.NewPrivateKeyFromSeed(slhdsa.SLHDSASHAKE_128f(), seed[:])
+	sk, err := slhdsa.NewPrivateKey(slhdsa.SLHDSASHAKE_128f(), seed[:])
 	if err != nil {
 		b.Fatal(err)
 	}

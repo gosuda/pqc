@@ -58,8 +58,13 @@ func MAYO5() Parameters {
 	return Parameters{id: 4, name: "MAYO-5", n: 154, m: 142, o: 12, k: 12, tail: [4]byte{8, 1, 1, 0}}
 }
 
-func (p Parameters) valid() bool    { return p.id >= 1 && p.id <= 4 }
-func (p Parameters) String() string { return p.name }
+func (p Parameters) valid() bool { return p.id >= 1 && p.id <= 4 }
+func (p Parameters) String() string {
+	if !p.valid() {
+		return "mayo-invalid"
+	}
+	return p.name
+}
 func (p Parameters) v() int         { return p.n - p.o }
 func (p Parameters) p3Elems() int   { return (p.o * (p.o + 1) / 2) * p.m }
 
@@ -117,26 +122,29 @@ func expandSecretParts(p Parameters, seedSK []byte) (seedPK, oil []byte) {
 }
 
 func resolveContext(opts crypto.SignerOpts) (string, error) {
-	if opts == nil {
+	switch o := opts.(type) {
+	case nil:
 		return "", nil
-	}
-	if so, ok := opts.(*pqc.SignOptions); ok {
-		if so == nil {
+	case *pqc.SignOptions:
+		if o == nil {
 			return "", nil
 		}
-		ph, err := so.Validate()
+		ph, err := o.Validate()
 		if err != nil {
 			return "", err
 		}
-		if so.ExternalMu || ph != pqc.PreHashNone || so.Hash != 0 {
+		if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
 			return "", pqc.ErrInvalidInput
 		}
-		return so.Context, nil
-	}
-	if opts.HashFunc() != 0 {
+		return o.Context, nil
+	case crypto.Hash:
+		if o != 0 {
+			return "", pqc.ErrInvalidInput
+		}
+		return "", nil
+	default:
 		return "", pqc.ErrInvalidInput
 	}
-	return "", nil
 }
 
 // PublicKey is an immutable compact MAYO verification key.
@@ -280,18 +288,33 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return sk.pub
 }
 
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte MAYO seed.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, seedSKSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte MAYO seed into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil || !sk.params.valid() {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
 	}
-	out := make([]byte, seedSKSize)
-	copy(out, sk.seed[:])
-	return out
+	if sk.pub == nil {
+		return pqc.ErrInvalidKey
+	}
+	if len(dst) != seedSKSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
 }
 
 func (sk *PrivateKey) Destroy() {
@@ -353,7 +376,7 @@ func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpt
 	return sk.signCore(r, msg, opts, false)
 }
 
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
 	return sk.signCore(nil, msg, opts, true)
 }
 

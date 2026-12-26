@@ -57,11 +57,8 @@ type aTileGen struct {
 func newATileGen(p Parameters, seedA *[lenSeedA]byte) aTileGen {
 	var blk cipher.Block
 	if p.useAES {
-		var err error
-		blk, err = aes.NewCipher(seedA[:])
-		if err != nil {
-			panic(err)
-		}
+		// seedA is fixed at 16 bytes (AES-128), so aes.NewCipher never fails.
+		blk, _ = aes.NewCipher(seedA[:])
 	}
 	return aTileGen{p: p, seedA: seedA, blk: blk}
 }

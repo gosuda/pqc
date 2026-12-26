@@ -16,8 +16,10 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/conservative/internal/keccak"
+	"gosuda.org/pqc/conservative/internal/secretmem"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 	"gosuda.org/pqc/conservative/sign/stateful"
+	"gosuda.org/pqc/conservative/sign/stateful/internal/statecore"
 )
 
 const (
@@ -454,8 +456,8 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	copy(plain[64:96], pubSeed[:])
 	defer subtleext.ClearBytes(plain[:])
 
-	hdr := stateful.BlobHeader{SchemeID: stateful.SchemeXMSS, ParamID: params.paramID(), KeyID: keyID}
-	blob, err := stateful.SealKeyBlob(wrapKey, hdr, plain[:])
+	hdr := statecore.BlobHeader{SchemeID: statecore.SchemeXMSS, ParamID: params.paramID(), KeyID: keyID}
+	blob, err := statecore.SealKeyBlob(wrapKey, hdr, plain[:])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -467,11 +469,11 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 }
 
 // OpenPrivateKey decrypts sealedBlob, requires keyID to already exist in store, and acquires a fencing lease.
-func OpenPrivateKey(ctx context.Context, sealedBlob, wrapKey []byte, store stateful.StateStore) (*PrivateKey, error) {
+func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.StateStore, wrapKey []byte) (*PrivateKey, error) {
 	if store == nil {
 		return nil, pqc.ErrInvalidInput
 	}
-	paramID, keyID, plain, err := stateful.OpenKeyBlob(sealedBlob, wrapKey, stateful.SchemeXMSS)
+	paramID, keyID, plain, err := statecore.OpenKeyBlob(sealedBlob, wrapKey, statecore.SchemeXMSS)
 	if err != nil {
 		return nil, err
 	}
@@ -545,10 +547,21 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 
 // Remaining returns the number of remaining unreserved OTS signatures in store.
 func (sk *PrivateKey) Remaining(ctx context.Context) (uint64, error) {
-	if sk == nil || sk.store == nil {
+	if sk == nil {
 		return 0, pqc.ErrInvalidKey
 	}
-	ni, mi, err := sk.store.Current(ctx, sk.keyID)
+	sk.mu.Lock()
+	destroyed := sk.destroyed
+	store := sk.store
+	keyID := sk.keyID
+	sk.mu.Unlock()
+	if destroyed {
+		return 0, pqc.ErrKeyDestroyed
+	}
+	if store == nil {
+		return 0, pqc.ErrInvalidKey
+	}
+	ni, mi, err := store.Current(ctx, keyID)
 	if err != nil {
 		return 0, err
 	}
@@ -558,23 +571,96 @@ func (sk *PrivateKey) Remaining(ctx context.Context) (uint64, error) {
 	return mi - ni, nil
 }
 
+// RenewLease extends the active fencing lease via stateful.LeaseRenewer when supported by store.
+func (sk *PrivateKey) RenewLease(ctx context.Context, ttl time.Duration) (uint64, error) {
+	if sk == nil {
+		return 0, pqc.ErrInvalidKey
+	}
+	sk.mu.Lock()
+	defer sk.mu.Unlock()
+	if sk.destroyed {
+		return 0, pqc.ErrKeyDestroyed
+	}
+	if sk.store == nil || sk.pub == nil {
+		return 0, pqc.ErrInvalidKey
+	}
+	if statecore.ForkDetected(sk.createdPID) {
+		return 0, stateful.ErrForkDetected
+	}
+	renewer, ok := sk.store.(stateful.LeaseRenewer)
+	if !ok {
+		return 0, stateful.ErrLeaseRenewalUnsupported
+	}
+	return renewer.RenewLease(ctx, sk.keyID, sk.leaseID, ttl)
+}
+
+// Equal reports whether x is an *xmss.PrivateKey referencing the same live key material.
+func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
+	other, ok := x.(*PrivateKey)
+	if !ok || sk == nil || other == nil {
+		return false
+	}
+	if sk == other {
+		sk.mu.Lock()
+		alive := !sk.destroyed && sk.pub != nil
+		sk.mu.Unlock()
+		return alive
+	}
+	sk.mu.Lock()
+	defer sk.mu.Unlock()
+	other.mu.Lock()
+	defer other.mu.Unlock()
+	if sk.destroyed || other.destroyed || sk.pub == nil || other.pub == nil {
+		return false
+	}
+	return sk.params.paramID() == other.params.paramID() &&
+		subtleext.Equal32(&sk.keyID, &other.keyID) == 1 &&
+		subtleext.Equal32(&sk.skSeed, &other.skSeed) == 1
+}
+
+func validateSignerOpts(opts crypto.SignerOpts) error {
+	switch o := opts.(type) {
+	case nil:
+		return nil
+	case *pqc.SignOptions:
+		if o != nil && (o.Hash != 0 || o.Context != "") {
+			return pqc.ErrInvalidInput
+		}
+		return nil
+	case crypto.Hash:
+		if o != 0 {
+			return pqc.ErrInvalidInput
+		}
+		return nil
+	default:
+		return pqc.ErrInvalidInput
+	}
+}
+
 // Sign implements crypto.Signer using a bounded default timeout context.
-func (sk *PrivateKey) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if opts != nil && opts.HashFunc() != 0 {
-		return nil, pqc.ErrInvalidInput
+func (sk *PrivateKey) Sign(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if err := validateSignerOpts(opts); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultSignTimeout)
 	defer cancel()
-	return sk.SignContext(ctx, digest)
+	return sk.SignContext(ctx, msg)
 }
 
-// SignContext verifies fork PID safety, reserves 1 OTS leaf index atomically, and signs msg.
+// SignMessage implements crypto.MessageSigner using a bounded default timeout context.
+func (sk *PrivateKey) SignMessage(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if err := validateSignerOpts(opts); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultSignTimeout)
+	defer cancel()
+	return sk.SignContext(ctx, msg)
+}
+
+// SignContext verifies zero-value & fork PID safety, reserves 1 OTS leaf index atomically, and signs msg.
 func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
-	}
-	if err := stateful.CheckFork(sk.createdPID); err != nil {
-		return nil, err
 	}
 	sk.mu.Lock()
 	defer sk.mu.Unlock()
@@ -584,11 +670,18 @@ func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, erro
 	if sk.store == nil || sk.pub == nil {
 		return nil, pqc.ErrInvalidKey
 	}
+	if statecore.ForkDetected(sk.createdPID) {
+		return nil, stateful.ErrForkDetected
+	}
 	res, err := sk.store.Reserve(ctx, sk.keyID, sk.leaseID, 1)
 	if err != nil {
 		return nil, err
 	}
-	return sk.signAtIndexLocked(res.Start, msg), nil
+	var sig []byte
+	secretmem.Do(func() {
+		sig = sk.signAtIndexLocked(res.Start, msg)
+	})
+	return sig, nil
 }
 
 func writeAuthNodes(rem []byte, nodes [][32]byte, startNode, treeH int) []byte {

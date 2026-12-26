@@ -1,10 +1,9 @@
+// Package kemtest provides META.yml digest verification and deterministic test-vector
+// stream helpers for Tier 1 packages. Deterministic KEM encapsulation lives in kat_pqckat.go
+// behind the pqckat build tag.
 package kemtest
 
 import (
-	"bytes"
-	"crypto"
-	stdmlkem "crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
 	"crypto/sha256"
 	"crypto/sha3"
 	"encoding/binary"
@@ -14,89 +13,10 @@ import (
 	"strings"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/kemdet"
 )
 
 // TestVectorIterations is the normative count of deterministic KAT rounds for META.yml testvectors-sha256.
 const TestVectorIterations = 100
-
-// EncapsulateDeterministic runs derandomized encapsulation on a supported Tier 1 KEM public key
-// for known-answer testing. It must only be used in tests.
-func EncapsulateDeterministic(ek crypto.Encapsulator, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if ek == nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	switch k := ek.(type) {
-	case kemdet.Encapsulator:
-		return k.EncapsulateWithSeed(kemdet.Token{}, seed)
-	case *stdmlkem.EncapsulationKey768:
-		return mlkemtest.Encapsulate768(k, seed)
-	case *stdmlkem.EncapsulationKey1024:
-		return mlkemtest.Encapsulate1024(k, seed)
-	default:
-		return nil, nil, pqc.ErrInvalidKey
-	}
-}
-
-// ComputeKEMTestVectorsSHA256 implements the normative META.yml testvectors-sha256 transcript:
-// SHAKE256("gosuda.pqc.tv.v1" || LP16(scheme)) drives 100 deterministic KeyGen/Encaps/Decaps rounds
-// and hashes all length-prefixed (LP64) outputs with SHA-256.
-func ComputeKEMTestVectorsSHA256(
-	scheme string,
-	keygen func(seed []byte) (crypto.Decapsulator, error),
-	keySeedLen, encapsSeedLen int,
-) ([32]byte, error) {
-	var zero [32]byte
-	if keygen == nil || keySeedLen <= 0 || encapsSeedLen <= 0 {
-		return zero, pqc.ErrInvalidInput
-	}
-	stream := newTVStream(scheme)
-	h := sha256.New()
-	keySeed := make([]byte, keySeedLen)
-	encSeed := make([]byte, encapsSeedLen)
-
-	for range TestVectorIterations {
-		_, _ = stream.Read(keySeed)
-		_, _ = stream.Read(encSeed)
-		if err := runKEMTVRound(kemTVRound{scheme: scheme, keygen: keygen, keySeed: keySeed, encSeed: encSeed, h: h}); err != nil {
-			return zero, err
-		}
-	}
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out, nil
-}
-
-type kemTVRound struct {
-	scheme  string
-	keygen  func(seed []byte) (crypto.Decapsulator, error)
-	keySeed []byte
-	encSeed []byte
-	h       interface{ Write([]byte) (int, error) }
-}
-
-func runKEMTVRound(r kemTVRound) error {
-	dk, err := r.keygen(r.keySeed)
-	if err != nil {
-		return err
-	}
-	ek := dk.Encapsulator()
-	ss1, ct, err := EncapsulateDeterministic(ek, r.encSeed)
-	if err != nil {
-		return err
-	}
-	ss2, err := dk.Decapsulate(ct)
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(ss1, ss2) {
-		return fmt.Errorf("kemtest %s: encaps/decaps mismatch", r.scheme)
-	}
-	writeLP64(r.h, ek.Bytes())
-	writeLP64(r.h, ct)
-	writeLP64(r.h, ss1)
-	return nil
-}
 
 // ComputeSigTestVectorsSHA256 implements the normative META.yml testvectors-sha256 transcript
 // for signature schemes over 100 deterministic KeyGen/Sign/Verify rounds.
@@ -195,7 +115,7 @@ func newTVStream(scheme string) *sha3.SHAKE {
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte("gosuda.pqc.tv.v1"))
 	var lp16 [2]byte
-	binary.BigEndian.PutUint16(lp16[:], uint16(len(scheme))) //nolint:gosec // short scheme identifier
+	binary.BigEndian.PutUint16(lp16[:], uint16(len(scheme)&0xFFFF))
 	_, _ = xof.Write(lp16[:])
 	_, _ = xof.Write([]byte(scheme))
 	return xof

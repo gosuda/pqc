@@ -2,12 +2,10 @@ package openssh_test
 
 import (
 	"bytes"
-	"crypto"
 	"errors"
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/conservative/kem/kemtest"
 	"gosuda.org/pqc/conservative/kem/openssh"
 )
 
@@ -18,9 +16,23 @@ func TestOpenSSHSNTRUP761X25519RoundTripAndLowOrderReject(t *testing.T) {
 	}
 	defer sk.Destroy()
 
+	seed, err := sk.Seed()
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	sk2, err := openssh.NewPrivateKey(seed)
+	if err != nil || !sk2.Equal(sk) {
+		t.Fatalf("NewPrivateKey(seed) failed: %v", err)
+	}
+	defer sk2.Destroy()
+
 	pk, err := openssh.NewPublicKey(sk.PublicKey().Bytes())
 	if err != nil || !pk.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey failed: %v", err)
+	}
+	overlap := make([]byte, openssh.CiphertextSize)
+	if err := pk.EncapsulateTo(overlap[:openssh.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
 	}
 	ss1, ct := pk.Encapsulate()
 	if len(ss1) != openssh.SharedKeySize || len(ct) != openssh.CiphertextSize {
@@ -33,7 +45,6 @@ func TestOpenSSHSNTRUP761X25519RoundTripAndLowOrderReject(t *testing.T) {
 	if !bytes.Equal(ss1, ss2) {
 		t.Fatal("shared secret mismatch")
 	}
-	// All-zero X25519 low-order ciphertext point must be rejected per OpenSSH / RFC 7748.
 	badCT := append([]byte(nil), ct...)
 	clear(badCT[len(badCT)-32:])
 	if _, err := sk.Decapsulate(badCT); !errors.Is(err, pqc.ErrInvalidCiphertext) {
@@ -44,7 +55,6 @@ func TestOpenSSHSNTRUP761X25519RoundTripAndLowOrderReject(t *testing.T) {
 
 func checkOpenSSHLowOrderX25519PKs(t *testing.T, sk *openssh.PrivateKey) {
 	t.Helper()
-	// Low-order X25519 public keys (all-zero and order-8 points) must be rejected at parse time so Encapsulate never panics.
 	lowOrderX25 := [][32]byte{
 		{},
 		{1},
@@ -59,14 +69,26 @@ func checkOpenSSHLowOrderX25519PKs(t *testing.T, sk *openssh.PrivateKey) {
 	}
 }
 
-func TestOpenSSHMetaDigest(t *testing.T) {
-	got, err := kemtest.ComputeKEMTestVectorsSHA256("sntrup761x25519-sha512", func(seed []byte) (crypto.Decapsulator, error) {
-		return openssh.NewPrivateKey(seed)
-	}, openssh.SeedSize, openssh.EncapsSeedSize)
-	if err != nil {
-		t.Fatalf("ComputeKEMTestVectorsSHA256: %v", err)
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var zeroPK openssh.PublicKey
+	var nilPK *openssh.PublicKey
+	if err := zeroPK.EncapsulateTo(make([]byte, openssh.SharedKeySize), make([]byte, openssh.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroPK.EncapsulateTo err = %v", err)
 	}
-	if err := kemtest.VerifyMetaDigest("META.yml", got); err != nil {
-		t.Fatal(err)
+	if err := nilPK.EncapsulateTo(make([]byte, openssh.SharedKeySize), make([]byte, openssh.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilPK.EncapsulateTo err = %v", err)
 	}
+	var zeroSK openssh.PrivateKey
+	var nilSK *openssh.PrivateKey
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Seed err = %v", err)
+	}
+	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.Seed err = %v", err)
+	}
+	if _, err := zeroSK.Decapsulate(make([]byte, openssh.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Decapsulate err = %v", err)
+	}
+	zeroSK.Destroy()
+	nilSK.Destroy()
 }

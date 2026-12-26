@@ -109,6 +109,26 @@ func OIDMLDSA87Ed448() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 6, 51}
 }
 
+// AlgorithmName returns the canonical algorithm name for a supported X.509 OID.
+func AlgorithmName(oid asn1.ObjectIdentifier) (string, bool) {
+	if p, ok := mlkemParamsFromOID(oid); ok {
+		return p.String(), true
+	}
+	if p, ok := mldsaParamsFromOID(oid); ok {
+		return p.String(), true
+	}
+	if p, ok := slhdsaParamsFromOID(oid); ok {
+		return p.String(), true
+	}
+	if oid.Equal(OIDMLDSA65Ed25519()) {
+		return "ML-DSA-65+Ed25519", true
+	}
+	if oid.Equal(OIDMLDSA87Ed448()) {
+		return "ML-DSA-87+Ed448", true
+	}
+	return "", false
+}
+
 type spkiASN1 struct {
 	Algo      pkix.AlgorithmIdentifier
 	PublicKey asn1.BitString
@@ -231,8 +251,14 @@ func extractPrivateKeyParts(priv any) (asn1.ObjectIdentifier, []byte, error) {
 	case *slhdsa.PrivateKey:
 		return extractSLHDSAPrivateKey(k)
 	case *mldsaed25519.PrivateKey:
+		if k == nil {
+			return nil, nil, pqc.ErrInvalidKey
+		}
 		return extractCompositeSeeds(OIDMLDSA65Ed25519(), k.ComponentSeeds)
 	case *mldsaed448.PrivateKey:
+		if k == nil {
+			return nil, nil, pqc.ErrInvalidKey
+		}
 		return extractCompositeSeeds(OIDMLDSA87Ed448(), k.ComponentSeeds)
 	default:
 		return nil, nil, pqc.ErrInvalidKey
@@ -247,13 +273,9 @@ func extractMLKEMPrivateKey(k *mlkem.PrivateKey) (asn1.ObjectIdentifier, []byte,
 	if !ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	seed := k.Bytes()
-	if seed == nil {
-		if exp := k.ExpandedBytes(); exp != nil {
-			subtleext.ClearBytes(exp)
-			return nil, nil, pqc.ErrInvalidKey
-		}
-		return nil, nil, pqc.ErrKeyDestroyed
+	seed, err := k.Seed()
+	if err != nil {
+		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(seed)
 	wrapped, err := wrapImplicitSeed(seed)
@@ -271,13 +293,9 @@ func extractMLDSAPrivateKey(k *mldsa.PrivateKey) (asn1.ObjectIdentifier, []byte,
 	if !ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	seed := k.Bytes()
-	if seed == nil {
-		if exp := k.ExpandedBytes(); exp != nil {
-			subtleext.ClearBytes(exp)
-			return nil, nil, pqc.ErrInvalidKey
-		}
-		return nil, nil, pqc.ErrKeyDestroyed
+	seed, err := k.Seed()
+	if err != nil {
+		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(seed)
 	wrapped, err := wrapImplicitSeed(seed)
@@ -295,9 +313,9 @@ func extractSLHDSAPrivateKey(k *slhdsa.PrivateKey) (asn1.ObjectIdentifier, []byt
 	if !ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	raw := k.Bytes()
-	if raw == nil {
-		return nil, nil, pqc.ErrKeyDestroyed
+	raw, err := k.ExpandedBytes()
+	if err != nil {
+		return nil, nil, err
 	}
 	return oid, raw, nil
 }
@@ -363,7 +381,7 @@ func decodePrivateKeyByOID(oid asn1.ObjectIdentifier, inner []byte) (any, error)
 		return decodeSeedPrivateKey(inner, mldsa.SeedSize, func(seed []byte) (any, error) { return mldsa.NewPrivateKey(p, seed) })
 	}
 	if p, ok := slhdsaParamsFromOID(oid); ok {
-		return slhdsa.NewPrivateKey(p, inner)
+		return slhdsa.NewPrivateKeyFromExpanded(p, inner)
 	}
 	return decodeCompositePrivateKeyByOID(oid, inner)
 }

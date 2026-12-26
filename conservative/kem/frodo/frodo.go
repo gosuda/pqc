@@ -10,8 +10,8 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/conservative/internal/kemdet"
 	"gosuda.org/pqc/conservative/internal/secretmem"
+	"gosuda.org/pqc/conservative/internal/slicealias"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 )
 
@@ -81,6 +81,8 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 }
 
 // Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
+//
+// nopanic:allow-stdlib-encapsulator
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || !pk.ok {
 		panic("pqc: uninitialized public key")
@@ -96,11 +98,14 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 // EncapsulateTo writes the shared secret and salted ciphertext into exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return pqc.ErrInvalidKey
 	}
 	lenMu, lenSalt := pk.params.lenMu, pk.params.lenSalt
 	if len(sharedKey) != pk.params.lenSS || len(ciphertext) != pk.params.ctBytes || lenMu <= 0 || lenMu > maxMu || lenSalt <= 0 || lenSalt > maxSalt {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	var mu [maxMu]byte
 	var salt [maxSalt]byte
@@ -110,21 +115,6 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	subtleext.ClearBytes(mu[:])
 	subtleext.ClearBytes(salt[:])
 	return nil
-}
-
-// EncapsulateWithSeed implements conservative/internal/kemdet.Encapsulator for KATs.
-func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	lenMu := pk.params.lenMu
-	if len(seed) != pk.params.EncapsSeedSize() || lenMu <= 0 || lenMu > len(seed) {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	ss := make([]byte, pk.params.lenSS)
-	ct := make([]byte, pk.params.ctBytes)
-	pk.encapsCore(ss, ct, seed[:lenMu], seed[lenMu:])
-	return ss, ct, nil
 }
 
 type encapSlices struct {
@@ -286,6 +276,10 @@ type PrivateKey struct {
 	destroyed bool
 	params    Parameters
 	// +checklocks:mu
+	hasSeed bool
+	// +checklocks:mu
+	seed [112]byte
+	// +checklocks:mu
 	s [32]byte
 	// +checklocks:mu
 	sT [nBar][maxN]uint16
@@ -305,7 +299,7 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	}
 	var seed [112]byte
 	_, _ = rand.Read(seed[:seedB])
-	sk, err := NewPrivateKeyFromSeed(params, seed[:seedB])
+	sk, err := NewPrivateKey(params, seed[:seedB])
 	subtleext.ClearBytes(seed[:])
 	return sk, err
 }
@@ -354,8 +348,8 @@ func buildPublicFromNoise(params Parameters, seedA [lenSeedA]byte, sT *[nBar][ma
 	return pub
 }
 
-// NewPrivateKeyFromSeed derives a FrodoKEM keypair deterministically from (s || seedSE || z).
-func NewPrivateKeyFromSeed(params Parameters, seed []byte) (*PrivateKey, error) {
+// NewPrivateKey derives a FrodoKEM keypair deterministically from (s || seedSE || z).
+func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -383,8 +377,11 @@ func NewPrivateKeyFromSeed(params Parameters, seed []byte) (*PrivateKey, error) 
 		subtleext.ClearBytes(raw[:])
 		return nil, pqc.ErrInvalidInput
 	}
-	sk := &PrivateKey{params: params, sT: sT, raw: raw, pub: pub}
+	var seedBuf [112]byte
+	copy(seedBuf[:], seed)
+	sk := &PrivateKey{params: params, hasSeed: true, seed: seedBuf, sT: sT, raw: raw, pub: pub}
 	copy(sk.s[:], sPart)
+	subtleext.ClearBytes(seedBuf[:])
 	clear(sT[:])
 	subtleext.ClearBytes(raw[:])
 	return sk, nil
@@ -461,8 +458,8 @@ func splitSKHeader(params Parameters, encoding []byte) (sPart, pkEnc, rest []byt
 	return sPart, pkEnc, rest, ok
 }
 
-// NewPrivateKey parses an ISO expanded FrodoKEM private key (s || pk || S^T || pkh).
-func NewPrivateKey(params Parameters, encoding []byte) (*PrivateKey, error) {
+// NewPrivateKeyFromExpanded parses an ISO expanded FrodoKEM private key (s || pk || S^T || pkh).
+func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -511,20 +508,72 @@ func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
 	return sk.pub
 }
 
-// Bytes returns a fresh copy of the expanded private key, or nil if destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the key generation seed (s || seedSE || z), or pqc.ErrNoSeed if loaded from expanded bytes.
+func (sk *PrivateKey) Seed() ([]byte, error) {
 	if sk == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	seedB := sk.params.seedBytes
+	if sk.destroyed {
+		sk.mu.RUnlock()
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil || !sk.params.valid() || seedB <= 0 || seedB > len(sk.seed) {
+		sk.mu.RUnlock()
+		return nil, pqc.ErrInvalidKey
+	}
+	if !sk.hasSeed {
+		sk.mu.RUnlock()
+		return nil, pqc.ErrNoSeed
+	}
+	out := make([]byte, seedB)
+	copy(out, sk.seed[:seedB])
+	sk.mu.RUnlock()
+	return out, nil
+}
+
+// SeedTo writes the key generation seed (s || seedSE || z) into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
+	if sk == nil {
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	seedB := sk.params.seedBytes
+	if sk.pub == nil || !sk.params.valid() || seedB <= 0 || seedB > len(sk.seed) {
+		return pqc.ErrInvalidKey
+	}
+	if !sk.hasSeed {
+		return pqc.ErrNoSeed
+	}
+	if len(dst) != seedB {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:seedB])
+	return nil
+}
+
+// ExpandedBytes returns a fresh copy of the expanded ISO FrodoKEM private key.
+func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
 	skB := sk.params.skBytes
-	if sk.destroyed || sk.pub == nil || skB <= 0 || skB > maxSKBytes {
-		return nil
+	if sk.pub == nil || skB <= 0 || skB > maxSKBytes {
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, skB)
 	copy(out, sk.raw[:skB])
-	return out
+	return out, nil
 }
 
 // Decapsulate implements crypto.Decapsulator.
@@ -705,6 +754,7 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed || sk.pub == nil {
 		return
 	}
+	subtleext.ClearBytes(sk.seed[:])
 	subtleext.Clear32(&sk.s)
 	clear(sk.sT[:])
 	subtleext.ClearBytes(sk.raw[:])

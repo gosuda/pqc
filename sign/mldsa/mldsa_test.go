@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/kem/kemtest"
+	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/sign/mldsa"
 )
 
@@ -107,7 +107,10 @@ func TestMLDSAAllParamsExpandedCorruptT0AndZeroAllocVerify(t *testing.T) {
 			}
 			defer sk.Destroy()
 
-			expBytes := sk.ExpandedBytes()
+			expBytes, err := sk.ExpandedBytes()
+			if err != nil {
+				t.Fatalf("ExpandedBytes: %v", err)
+			}
 			skExp, err := mldsa.NewPrivateKeyFromExpanded(p, expBytes)
 			if err != nil {
 				t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
@@ -145,7 +148,11 @@ func TestMLDSAZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), sk1.Bytes())
+	seed1, err := sk1.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,14 +177,36 @@ func verifyMLDSAZeroKey(t *testing.T) {
 	if nilSK.Public() != nil || zeroSK.Public() != nil {
 		t.Fatal("nil or zero PrivateKey.Public() returned non-nil interface")
 	}
-	if zeroSK.Bytes() != nil || zeroSK.ExpandedBytes() != nil || zeroSK.Equal(&zeroSK) {
-		t.Fatal("zero PrivateKey returned unexpected bytes or equality")
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero Seed err = %v", err)
+	}
+	if _, err := zeroSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExpandedBytes err = %v", err)
+	}
+	if zeroSK.Equal(&zeroSK) {
+		t.Fatal("zero PrivateKey returned unexpected equality")
 	}
 	zeroSK.Destroy()
 	if _, err := zeroSK.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.SignDeterministic err = %v, want ErrInvalidKey", err)
 	}
 	verifyMLDSATypedNilOpts(t)
+}
+
+type badSignerOpts struct{}
+
+func (badSignerOpts) HashFunc() crypto.Hash { return 0 }
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	verifyMLDSAZeroKey(t)
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	if _, err := sk.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("unknown SignerOpts err = %v, want ErrInvalidInput", err)
+	}
 }
 
 func verifyMLDSATypedNilOpts(t *testing.T) {
@@ -287,7 +316,11 @@ func verifyMLDSAACVPKeyGen(t *testing.T, kg acvpMLDSAKeyGenCase) {
 	if got := hex.EncodeToString(pkSum[:]); got != kg.PKSHA256 {
 		t.Fatalf("ACVP KeyGen %s pk sha256 = %s, want %s", kg.ParameterSet, got, kg.PKSHA256)
 	}
-	skSum := sha256.Sum256(sk.ExpandedBytes())
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	skSum := sha256.Sum256(exp)
 	if got := hex.EncodeToString(skSum[:]); got != kg.SKSHA256 {
 		t.Fatalf("ACVP KeyGen %s sk sha256 = %s, want %s", kg.ParameterSet, got, kg.SKSHA256)
 	}
@@ -328,8 +361,9 @@ func verifyMLDSAACVPSigGen(t *testing.T, sg acvpMLDSASigGenCase) {
 	if err := mldsa.Verify(sk.PublicKey(), input, sig, opts); err != nil {
 		t.Fatalf("ACVP SigGen tcId=%d Verify failed: %v", sg.TCID, err)
 	}
-	if !bytes.Equal(sk.ExpandedBytes(), skRaw) {
-		t.Fatalf("ACVP SigGen tcId=%d ExpandedBytes mismatch", sg.TCID)
+	gotExp, err := sk.ExpandedBytes()
+	if err != nil || !bytes.Equal(gotExp, skRaw) {
+		t.Fatalf("ACVP SigGen tcId=%d ExpandedBytes mismatch: %v", sg.TCID, err)
 	}
 }
 

@@ -106,7 +106,7 @@ func sntrupStage(params sntrup.Parameters) pqc.StageKEM {
 		CiphertextSize: params.CiphertextSize(),
 		SharedKeySize:  params.SharedKeySize(),
 		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := sntrup.NewPrivateKeyFromSeed(params, seed)
+			sk, err := sntrup.NewPrivateKey(params, seed)
 			if err != nil {
 				return nil, err
 			}
@@ -114,7 +114,7 @@ func sntrupStage(params sntrup.Parameters) pqc.StageKEM {
 			return sk.PublicKey().Bytes(), nil
 		},
 		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return sntrup.NewPrivateKeyFromSeed(params, seed)
+			return sntrup.NewPrivateKey(params, seed)
 		},
 		DestroyPrivateKey: func(sk any) {
 			if k, ok := sk.(*sntrup.PrivateKey); ok {
@@ -148,7 +148,7 @@ func frodo976Stage() pqc.StageKEM {
 		CiphertextSize: params.CiphertextSize(),
 		SharedKeySize:  params.SharedKeySize(),
 		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := frodo.NewPrivateKeyFromSeed(params, seed)
+			sk, err := frodo.NewPrivateKey(params, seed)
 			if err != nil {
 				return nil, err
 			}
@@ -156,7 +156,7 @@ func frodo976Stage() pqc.StageKEM {
 			return sk.PublicKey().Bytes(), nil
 		},
 		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return frodo.NewPrivateKeyFromSeed(params, seed)
+			return frodo.NewPrivateKey(params, seed)
 		},
 		DestroyPrivateKey: func(sk any) {
 			if k, ok := sk.(*frodo.PrivateKey); ok {
@@ -190,12 +190,7 @@ func mceliece460896Stage() pqc.StageKEM {
 		CiphertextSize: params.CiphertextSize(),
 		SharedKeySize:  params.SharedKeySize(),
 		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			ws, err := mceliece.NewWorkspace(params)
-			if err != nil {
-				return nil, err
-			}
-			defer ws.Destroy()
-			sk, err := mceliece.NewPrivateKeyFromSeedWithWorkspace(ws, seed)
+			sk, err := mceliece.NewPrivateKey(params, seed)
 			if err != nil {
 				return nil, err
 			}
@@ -203,12 +198,7 @@ func mceliece460896Stage() pqc.StageKEM {
 			return sk.PublicKey().Bytes(), nil
 		},
 		ExpandPrivateKey: func(seed []byte) (any, error) {
-			ws, err := mceliece.NewWorkspace(params)
-			if err != nil {
-				return nil, err
-			}
-			defer ws.Destroy()
-			return mceliece.NewPrivateKeyFromSeedWithWorkspace(ws, seed)
+			return mceliece.NewPrivateKey(params, seed)
 		},
 		DestroyPrivateKey: func(sk any) {
 			if k, ok := sk.(*mceliece.PrivateKey); ok {

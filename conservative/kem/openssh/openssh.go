@@ -3,7 +3,7 @@
 //
 // Security note: Per the OpenSSH wire specification, the combiner computes
 // SHA-512(ss_sntrup761 || ss_x25519) without binding pk or ct, so it does not
-// provide MAL-BIND-K-CT. Prefer conservative/kem/sntruphqc for new protocols.
+// provide MAL-BIND-K-CT. Prefer gosuda.org/pqc/conservative/suite for new protocols.
 package openssh
 
 import (
@@ -16,8 +16,8 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/conservative/internal/keccak"
-	"gosuda.org/pqc/conservative/internal/kemdet"
 	"gosuda.org/pqc/conservative/internal/secretmem"
+	"gosuda.org/pqc/conservative/internal/slicealias"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 	"gosuda.org/pqc/conservative/kem/sntrup"
 )
@@ -103,6 +103,8 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 }
 
 // Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
+//
+// nopanic:allow-stdlib-encapsulator
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || !pk.ok {
 		panic("pqc: uninitialized public key")
@@ -118,10 +120,13 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 // EncapsulateTo writes the 64-byte shared secret and 1071-byte ciphertext into exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return pqc.ErrInvalidKey
 	}
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != CiphertextSize {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	var ephSeed [x25519Size]byte
 	_, _ = rand.Read(ephSeed[:])
@@ -151,40 +156,6 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	copy(sharedKey, ssBuf[:])
 	subtleext.ClearBytes(ssBuf[:])
 	return nil
-}
-
-// EncapsulateWithSeed implements conservative/internal/kemdet.Encapsulator for KATs.
-func (pk *PublicKey) EncapsulateWithSeed(tok kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	if len(seed) != EncapsSeedSize {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	pqSS, pqCT, err := pk.pq.EncapsulateWithSeed(tok, seed[:32])
-	if err != nil {
-		return nil, nil, err
-	}
-	defer subtleext.ClearBytes(pqSS)
-	ephSK, err := ecdh.X25519().NewPrivateKey(seed[32:64])
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	xSS, err := ephSK.ECDH(pk.x25)
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	defer subtleext.ClearBytes(xSS)
-
-	ct := make([]byte, CiphertextSize)
-	copy(ct[:sntrupCTSize], pqCT)
-	copy(ct[sntrupCTSize:], ephSK.PublicKey().Bytes())
-	var ssBuf [SharedKeySize]byte
-	combineOpenSSH(&ssBuf, pqSS, xSS)
-	ss := make([]byte, SharedKeySize)
-	copy(ss, ssBuf[:])
-	subtleext.ClearBytes(ssBuf[:])
-	return ss, ct, nil
 }
 
 func combineOpenSSH(out *[SharedKeySize]byte, pqSS, xSS []byte) {
@@ -231,7 +202,7 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	xof.Zeroize()
 	defer subtleext.ClearBytes(expanded[:])
 
-	pqSK, err := sntrup.NewPrivateKeyFromSeed(sntrup.SNTRUP761(), expanded[:32])
+	pqSK, err := sntrup.NewPrivateKey(sntrup.SNTRUP761(), expanded[:32])
 	if err != nil {
 		return nil, err
 	}
@@ -269,19 +240,33 @@ func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
 	return sk.pub
 }
 
-// Bytes returns a fresh copy of the 32-byte root seed, or nil if destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte root seed.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte root seed into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
 	}
-	out := make([]byte, SeedSize)
-	copy(out, sk.seed[:])
-	return out
+	if sk.pub == nil {
+		return pqc.ErrInvalidKey
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
 }
 
 // Decapsulate implements crypto.Decapsulator.

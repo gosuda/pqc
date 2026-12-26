@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/conservative/kem/kemtest"
 	"gosuda.org/pqc/conservative/kem/mceliece"
 )
 
@@ -52,6 +51,16 @@ func checkMcElieceSetRoundTrip(t *testing.T, tc mcTestCase) {
 	var _ crypto.Decapsulator = sk
 	var _ crypto.Encapsulator = sk.PublicKey()
 
+	seed, err := sk.Seed()
+	if err != nil || len(seed) != mceliece.SeedSize {
+		t.Fatalf("Seed failed: err=%v", err)
+	}
+	skSeed, err := mceliece.NewPrivateKeyWithWorkspace(ws, seed)
+	if err != nil || !skSeed.Equal(sk) {
+		t.Fatalf("NewPrivateKeyWithWorkspace(seed) mismatch: %v", err)
+	}
+	defer skSeed.Destroy()
+
 	checkMcElieceKeysAndEncap(t, p, sk)
 }
 
@@ -61,16 +70,27 @@ func checkMcElieceKeysAndEncap(t *testing.T, p mceliece.Parameters, sk *mceliece
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip failed: %v", err)
 	}
-	sk2, err := mceliece.NewPrivateKey(p, sk.Bytes(), pk2.Bytes())
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("ExpandedBytes: %v", err)
+	}
+	sk2, err := mceliece.NewPrivateKeyFromExpanded(p, exp, pk2.Bytes())
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKey round-trip failed: %v", err)
+		t.Fatalf("NewPrivateKeyFromExpanded round-trip failed: %v", err)
 	}
 	defer sk2.Destroy()
+	if _, err := sk2.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
+	}
 	checkMcElieceEncapDecap(t, pk2, sk2)
 }
 
 func checkMcElieceEncapDecap(t *testing.T, pk *mceliece.PublicKey, sk *mceliece.PrivateKey) {
 	t.Helper()
+	overlap := make([]byte, pk.Parameters().CiphertextSize())
+	if err := pk.EncapsulateTo(overlap[:mceliece.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
+	}
 	ss1, ct := pk.Encapsulate()
 	ss2, err := sk.Decapsulate(ct)
 	if err != nil || !bytes.Equal(ss1, ss2) {
@@ -83,6 +103,30 @@ func checkMcElieceEncapDecap(t *testing.T, pk *mceliece.PublicKey, sk *mceliece.
 	if err1 != nil || err2 != nil || !bytes.Equal(ssBad1, ssBad2) || bytes.Equal(ssBad1, ss1) {
 		t.Fatal("implicit reject invariant failed")
 	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var zeroPK mceliece.PublicKey
+	var nilPK *mceliece.PublicKey
+	if err := zeroPK.EncapsulateTo(make([]byte, 32), make([]byte, 96)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroPK.EncapsulateTo err = %v", err)
+	}
+	if err := nilPK.EncapsulateTo(make([]byte, 32), make([]byte, 96)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilPK.EncapsulateTo err = %v", err)
+	}
+	var zeroSK mceliece.PrivateKey
+	var nilSK *mceliece.PrivateKey
+	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Seed err = %v", err)
+	}
+	if _, err := nilSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.ExpandedBytes err = %v", err)
+	}
+	if _, err := zeroSK.Decapsulate(make([]byte, 96)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.Decapsulate err = %v", err)
+	}
+	zeroSK.Destroy()
+	nilSK.Destroy()
 }
 
 func TestMcElieceParameterMetadataAll10Sets(t *testing.T) {
@@ -134,38 +178,5 @@ func TestMcElieceWorkspaceZeroAllocReuse(t *testing.T) {
 	ws.Destroy()
 	if err := mceliece.GenerateKeyBytesWithWorkspace(ws, seed, pkBuf, skBuf); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed workspace err = %v, want ErrKeyDestroyed", err)
-	}
-}
-
-func TestMcElieceMetaDigest(t *testing.T) {
-	p := mceliece.McEliece348864f()
-	ws, err := mceliece.NewWorkspace(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.Destroy()
-	spec := kemtest.KEMVectorSpec{
-		Scheme:        p.String(),
-		Rounds:        kemtest.TestVectorIterations,
-		KeySeedLen:    mceliece.SeedSize,
-		EncapsSeedLen: mceliece.EncapsSeedSize,
-	}
-	keygen := func(seed []byte) (crypto.Decapsulator, error) {
-		return mceliece.NewPrivateKeyFromSeedWithWorkspace(ws, seed)
-	}
-	if testing.Short() {
-		spec.Rounds = 2
-		got, err := kemtest.ComputeKEMTestVectorsSHA256N(spec, keygen)
-		if err != nil || got == ([32]byte{}) {
-			t.Fatalf("short sanity failed: %v", err)
-		}
-		return
-	}
-	got, err := kemtest.ComputeKEMTestVectorsSHA256N(spec, keygen)
-	if err != nil {
-		t.Fatalf("ComputeKEMTestVectorsSHA256N: %v", err)
-	}
-	if err := kemtest.VerifyMetaDigest("META.yml", got); err != nil {
-		t.Fatal(err)
 	}
 }

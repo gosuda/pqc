@@ -84,20 +84,34 @@ func lookupParamsByID(id uint32) (Parameters, bool) {
 	return Parameters{}, false
 }
 
-// String returns the canonical RFC 8391 / SP 800-208 parameter set name.
-func (p Parameters) String() string { return p.name }
+// String returns the canonical RFC 8391 / SP 800-208 parameter set name, or "xmss-invalid" for zero values.
+func (p Parameters) String() string {
+	if !p.valid() {
+		return "xmss-invalid"
+	}
+	return p.name
+}
 
-// MaxSignatures returns 2^fullH.
+// MaxSignatures returns 2^fullH, or 0 for zero values.
 func (p Parameters) MaxSignatures() uint64 {
+	if !p.valid() {
+		return 0
+	}
 	return uint64(1) << uint8(p.fullH&63)
 }
 
-// PublicKeySize returns the RFC 8391 encoded public key size (68 bytes).
+// PublicKeySize returns the RFC 8391 encoded public key size (68 bytes), or 0 for zero values.
 func (p Parameters) PublicKeySize() int {
+	if !p.valid() {
+		return 0
+	}
 	return 4 + 2*p.n
 }
 
-// SignatureSize returns the RFC 8391 encoded signature size in bytes.
+// SignatureSize returns the RFC 8391 encoded signature size in bytes, or 0 for zero values.
 func (p Parameters) SignatureSize() int {
+	if !p.valid() {
+		return 0
+	}
 	return p.idxBytes + p.n + p.layers*(p.otsLen*p.n+p.treeH*p.n)
 }

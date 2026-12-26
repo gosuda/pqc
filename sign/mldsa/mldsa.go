@@ -241,19 +241,36 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return pk
 }
 
-// Bytes returns a fresh copy of the 32-byte seed, or nil if destroyed or loaded from an expanded key.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte FIPS 204 seed (xi), or pqc.ErrNoSeed if loaded from an expanded key.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte FIPS 204 seed (xi) into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || !sk.hasSeed {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
 	}
-	out := make([]byte, SeedSize)
-	copy(out, sk.seed[:])
-	return out
+	if sk.skLen == 0 {
+		return pqc.ErrInvalidKey
+	}
+	if !sk.hasSeed {
+		return pqc.ErrNoSeed
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
 }
 
 // +checklocksread:sk.mu
@@ -265,23 +282,23 @@ func (sk *PrivateKey) skBytesLocked() []byte {
 	return sk.skRaw[:n]
 }
 
-// ExpandedBytes returns a fresh copy of the expanded FIPS 204 secret key, or nil if destroyed.
-func (sk *PrivateKey) ExpandedBytes() []byte {
+// ExpandedBytes returns a fresh copy of the expanded FIPS 204 secret key.
+func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
 	if sk == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
 	if sk.destroyed {
-		return nil
+		return nil, pqc.ErrKeyDestroyed
 	}
 	raw := sk.skBytesLocked()
 	if raw == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, len(raw))
 	copy(out, raw)
-	return out
+	return out, nil
 }
 
 type resolvedSignOpts struct {
@@ -291,32 +308,34 @@ type resolvedSignOpts struct {
 }
 
 func resolveSignerOpts(opts crypto.SignerOpts) (resolvedSignOpts, error) {
-	if opts == nil {
+	switch o := opts.(type) {
+	case nil:
 		return resolvedSignOpts{}, nil
-	}
-	if so, ok := opts.(*pqc.SignOptions); ok {
-		ph, err := so.Validate()
+	case *pqc.SignOptions:
+		if o == nil {
+			return resolvedSignOpts{}, nil
+		}
+		ph, err := o.Validate()
 		if err != nil {
 			return resolvedSignOpts{}, err
 		}
-		if so == nil {
-			return resolvedSignOpts{}, nil
-		}
 		return resolvedSignOpts{
-			ctx:        so.Context,
+			ctx:        o.Context,
 			ph:         ph,
-			externalMu: so.ExternalMu || isStdExternalMuHash(so.Hash),
+			externalMu: o.ExternalMu || isStdExternalMuHash(o.Hash),
 		}, nil
+	case crypto.Hash:
+		if isStdExternalMuHash(o) {
+			return resolvedSignOpts{externalMu: true}, nil
+		}
+		ph, err := pqc.PreHashFromCryptoHash(o)
+		if err != nil {
+			return resolvedSignOpts{}, err
+		}
+		return resolvedSignOpts{ph: ph}, nil
+	default:
+		return resolveStdSignerOpts(opts)
 	}
-	h := opts.HashFunc()
-	if isStdExternalMuHash(h) {
-		return resolvedSignOpts{externalMu: true}, nil
-	}
-	ph, err := pqc.PreHashFromCryptoHash(h)
-	if err != nil {
-		return resolvedSignOpts{}, err
-	}
-	return resolvedSignOpts{ph: ph}, nil
 }
 
 type signCall struct {
@@ -347,7 +366,7 @@ func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpt
 }
 
 // SignDeterministic signs msg deterministically (rnd = 0^32). In PreHash mode msg is hashed internally.
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
 	ro, err := resolveSignerOpts(opts)
 	if err != nil {
 		return nil, err

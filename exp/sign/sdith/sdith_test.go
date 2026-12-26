@@ -69,14 +69,25 @@ func checkSDitHZeroValue(t *testing.T) {
 	t.Helper()
 	var zsk sdith.PrivateKey
 	var zpk sdith.PublicKey
-	if zsk.Bytes() != nil || zpk.Bytes() != nil {
-		t.Fatal("zero-value SDitH key returned non-nil Bytes")
+	if _, err := zsk.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value SDitH Seed err = %v", err)
+	}
+	if zpk.Bytes() != nil {
+		t.Fatal("zero-value SDitH pk returned non-nil Bytes")
 	}
 	if _, err := zsk.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Sign err = %v, want ErrInvalidKey", err)
 	}
 	if err := sdith.Verify(&zpk, []byte("x"), nil, nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Verify err = %v, want ErrInvalidKey", err)
+	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	checkSDitHZeroValue(t)
+	var zp sdith.Parameters
+	if zp.String() != "sdith-invalid" || zp.PublicKeySize() != 0 {
+		t.Fatalf("zero Parameters = %+v", zp)
 	}
 }
 
@@ -92,7 +103,11 @@ func genAndRoundTripSDitH(t *testing.T, p sdith.Parameters) (*sdith.PrivateKey, 
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip: %v", err)
 	}
-	sk2, err := sdith.NewPrivateKey(p, sk.Bytes())
+	seed, err := sk.Seed()
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	sk2, err := sdith.NewPrivateKey(p, seed)
 	if err != nil || !sk2.Equal(sk) {
 		t.Fatalf("NewPrivateKey round-trip: %v", err)
 	}

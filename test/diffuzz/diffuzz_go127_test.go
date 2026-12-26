@@ -74,7 +74,11 @@ func checkMLDSADiffSignVerify(t *testing.T, r mldsaDiffRound, stdSK *stdmldsa.Pr
 	if r.round%2 == 1 {
 		ctxStr = "diffuzz-mldsa-ctx"
 	}
-	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(r.p, ourSK.ExpandedBytes())
+	exp, err := ourSK.ExpandedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(r.p, exp)
 	if err != nil {
 		t.Fatal(err)
 	}

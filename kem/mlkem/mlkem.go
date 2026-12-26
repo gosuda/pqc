@@ -4,14 +4,13 @@ import (
 	"crypto"
 	"crypto/fips140"
 	stdmlkem "crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
 	"crypto/rand"
 	"crypto/subtle"
 	"sync"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/kemdet"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -141,7 +140,11 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(a, b) == 1
 }
 
-func (pk *PublicKey) mustInit() paramSpec {
+// Encapsulate generates a shared secret and ciphertext, implementing crypto.Encapsulator.
+// Delegates ML-KEM-768 and ML-KEM-1024 directly to Go stdlib crypto/mlkem.
+//
+// nopanic:allow-stdlib-encapsulator
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || pk.rawLen == 0 {
 		panic("pqc: uninitialized public key")
 	}
@@ -149,13 +152,6 @@ func (pk *PublicKey) mustInit() paramSpec {
 	if err != nil {
 		panic("pqc: uninitialized public key")
 	}
-	return spec
-}
-
-// Encapsulate generates a shared secret and ciphertext, implementing crypto.Encapsulator.
-// Delegates ML-KEM-768 and ML-KEM-1024 directly to Go stdlib crypto/mlkem.
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
-	spec := pk.mustInit()
 	if pk.std768 != nil {
 		return pk.std768.Encapsulate()
 	}
@@ -172,9 +168,18 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 // Callers must pass non-overlapping sharedKey and ciphertext slices.
 // Under GODEBUG=fips140=on, ML-KEM-768 and ML-KEM-1024 delegate to Go stdlib crypto/mlkem.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	spec := pk.mustInit()
+	if pk == nil || pk.rawLen == 0 {
+		return pqc.ErrInvalidKey
+	}
+	spec, err := pk.params.spec()
+	if err != nil {
+		return err
+	}
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != spec.ctSize {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	if fips140.Enabled() && (pk.std768 != nil || pk.std1k != nil) {
 		ss, ct := pk.Encapsulate()
@@ -201,36 +206,6 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	copy(ciphertext, ctSlice)
 	subtleext.Clear32(&ssBuf)
 	return nil
-}
-
-// EncapsulateWithSeed implements internal/kemdet.Encapsulator for deterministic KAT testing via kem/kemtest.
-func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	raw := pk.rawBytes()
-	if raw == nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	if len(seed) != EncapsulationSeedSize {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	if pk.std768 != nil {
-		return mlkemtest.Encapsulate768(pk.std768, seed)
-	}
-	if pk.std1k != nil {
-		return mlkemtest.Encapsulate1024(pk.std1k, seed)
-	}
-	spec, err := pk.params.spec()
-	if err != nil {
-		return nil, nil, err
-	}
-	var m [32]byte
-	copy(m[:], seed)
-	var ss [SharedKeySize]byte
-	ct := make([]byte, spec.ctSize)
-	spec.encapsInternal(raw, &m, &ss, ct)
-	subtleext.Clear32(&m)
-	out := append([]byte(nil), ss[:]...)
-	subtleext.Clear32(&ss)
-	return out, ct, nil
 }
 
 // PrivateKey is a FIPS 203 ML-KEM decapsulation key implementing crypto.Decapsulator.
@@ -438,19 +413,36 @@ func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
 	return pk
 }
 
-// Bytes returns a fresh copy of the 64-byte FIPS 203 seed, or nil if destroyed or loaded from an expanded key.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 64-byte FIPS 203 seed (d || z), or pqc.ErrNoSeed if loaded from an expanded key.
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 64-byte FIPS 203 seed (d || z) into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || !sk.hasSeed {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
 	}
-	out := make([]byte, SeedSize)
-	copy(out, sk.seed[:])
-	return out
+	if sk.dkLen == 0 {
+		return pqc.ErrInvalidKey
+	}
+	if !sk.hasSeed {
+		return pqc.ErrNoSeed
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
 }
 
 // +checklocksread:sk.mu
@@ -462,23 +454,23 @@ func (sk *PrivateKey) dkBytesLocked() []byte {
 	return sk.dk[:n]
 }
 
-// ExpandedBytes returns a fresh copy of the expanded FIPS 203 decapsulation key, or nil if destroyed.
-func (sk *PrivateKey) ExpandedBytes() []byte {
+// ExpandedBytes returns a fresh copy of the expanded FIPS 203 decapsulation key.
+func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
 	if sk == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
 	if sk.destroyed {
-		return nil
+		return nil, pqc.ErrKeyDestroyed
 	}
 	raw := sk.dkBytesLocked()
 	if raw == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, len(raw))
 	copy(out, raw)
-	return out
+	return out, nil
 }
 
 // Decapsulate derives the shared secret from ciphertext, implementing crypto.Decapsulator.

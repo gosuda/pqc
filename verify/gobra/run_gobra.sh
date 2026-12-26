@@ -141,7 +141,7 @@ verified_files = (
     ("kem/mlkem/core_verified_codec.go", 5, 1),
     ("sign/mldsa/core_verified.go", 5, 1),
     ("sign/mldsa/core_verified_sign.go", 5, 1),
-    ("conservative/sign/stateful/reservation_core.go", 6, 0),
+    ("conservative/sign/stateful/internal/statecore/reservation_core.go", 6, 0),
     ("authbox/statemachine_core.go", 8, 0),
 )
 for rel, min_fns, min_loops in verified_files:
@@ -181,13 +181,13 @@ for rel, min_fns, min_loops in verified_files:
         raise SystemExit(f"unexpectedly low loop count ({loop_count}) in {rel}")
 
 # Verify reservation_core.go enforces monotonic Reserve and disjoint SplitRange postconditions.
-res_txt = (root / "conservative/sign/stateful/reservation_core.go").read_text(encoding="utf-8")
+res_txt = (root / "conservative/sign/stateful/internal/statecore/reservation_core.go").read_text(encoding="utf-8")
 for must in (
     "next.NextIndex > st.NextIndex && next.NextIndex <= st.MaxIndex",
     "newParent.MaxIndex <= child.NextIndex && child.NextIndex < child.MaxIndex",
 ):
     if must not in res_txt:
-        raise SystemExit(f"conservative/sign/stateful/reservation_core.go missing contract {must!r}")
+        raise SystemExit(f"conservative/sign/stateful/internal/statecore/reservation_core.go missing contract {must!r}")
 
 # Verify authbox/statemachine_core.go enforces AEAD-first, monotonic ChunkSeq, and Rekey invariance.
 auth_sm = (root / "authbox/statemachine_core.go").read_text(encoding="utf-8")
@@ -221,5 +221,5 @@ fi
 gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
 gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
 gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/authbox/statemachine_core.go"
-gobra --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/reservation_core.go"
+gobra --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/internal/statecore/reservation_core.go"
 echo "gobra PASS"

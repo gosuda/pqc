@@ -31,8 +31,8 @@ var (
 	}, optionalGo127Pkgs()...)
 	allCorePkgs = append([]string{
 		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/ed448",
-		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/cascade", "./internal/ed448",
+		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash",
 		"./x448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
@@ -40,35 +40,35 @@ var (
 	}, optionalGo127Pkgs()...)
 
 	consBcePkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
-		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
 		"./sign/stateful/lms", "./sign/stateful/xmss",
 	}
 	consFixedWidthPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
-		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
 		"./sign/stateful/lms", "./sign/stateful/xmss",
 	}
 	consObjdumpPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
-		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
 		"./sign/stateful/lms", "./sign/stateful/xmss",
 	}
 	consAllPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
-		"./internal/cpu", "./internal/secretmem", "./internal/slicealias", "./internal/kemdet",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
-		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/lms", "./sign/stateful/xmss",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
+		"./internal/cpu", "./internal/secretmem", "./internal/slicealias",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
+		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss",
 		"./suite",
 	}
 	expAllPkgs = []string{
 		".",
-		"./internal/voleith", "./internal/sigtest",
-		"./session",
+		"./internal/voleith", "./internal/sigtest", "./internal/slicealias",
+		"./cascade",
 		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
 	}
 )
@@ -129,6 +129,15 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 		)
 	case "isolation":
 		return audit.CheckModuleIsolation(ctx, root)
+	case "nopanic":
+		expRoot := filepath.Join(root, "exp")
+		if err := audit.CheckNoPanic(ctx, root, allCorePkgs); err != nil {
+			return err
+		}
+		if err := audit.CheckNoPanic(ctx, consRoot, consAllPkgs); err != nil {
+			return err
+		}
+		return audit.CheckNoPanic(ctx, expRoot, expAllPkgs)
 	case "all":
 		return runAllAudits(ctx, root)
 	default:
@@ -157,6 +166,9 @@ func runAllAudits(ctx context.Context, root string) error {
 		func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
 		func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
 		func() error { return audit.CheckModuleIsolation(ctx, root) },
+		func() error { return audit.CheckNoPanic(ctx, root, allCorePkgs) },
+		func() error { return audit.CheckNoPanic(ctx, consRoot, consAllPkgs) },
+		func() error { return audit.CheckNoPanic(ctx, expRoot, expAllPkgs) },
 		func() error { return validateAllMetaFiles(root) },
 	}
 	for _, fn := range checks {
@@ -188,7 +200,7 @@ func validateAllMetaFiles(root string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|globals|fixedwidth|isolation|meta|edgegen|all> <repo-root>\n")
+		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|globals|fixedwidth|isolation|nopanic|meta|edgegen|all> <repo-root>\n")
 		os.Exit(2)
 	}
 	if err := runCommand(context.Background(), os.Args[1:]); err != nil {

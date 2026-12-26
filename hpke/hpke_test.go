@@ -25,8 +25,7 @@ func mustDecodeHex(t *testing.T, s string) []byte {
 }
 
 // TestHPKEPQDraftVectors verifies our key schedule, encryption, and export against
-// all 9 PQ test vectors from draft-ietf-hpke-pq (ML-KEM-512/768/1024, MLKEM768-P256,
-// MLKEM1024-P384, X-Wing x HKDF-SHA256/384, SHAKE128/256, TurboSHAKE256).
+// all 9 PQ test vectors from draft-ietf-hpke-pq.
 func TestHPKEPQDraftVectors(t *testing.T) {
 	const (
 		infoHex   = "34663634363532303666366532303631323034373732363536333639363136653230353537323665"
@@ -119,7 +118,7 @@ func TestHPKEPQDraftVectors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, err := newContext(keyScheduleArgs{
 				mode: ModeBase, sharedSecret: mustDecodeHex(t, tc.ss), kemID: tc.kemID,
-				suite: Suite{KDF: tc.kdf, AEAD: tc.aead}, info: info,
+				kdf: tc.kdf, aead: tc.aead, info: info,
 			})
 			if err != nil {
 				t.Fatalf("newContext: %v", err)
@@ -148,13 +147,13 @@ func TestHPKEPQDraftVectors(t *testing.T) {
 	}
 }
 
-// TestHPKEModePSKRFC9180Vector verifies RFC 9180 Section 5.1 (mode_psk) key schedule derivation.
 func TestHPKEModePSKRFC9180Vector(t *testing.T) {
 	ctx, err := newContext(keyScheduleArgs{
 		mode:         ModePSK,
 		sharedSecret: mustDecodeHex(t, "fe0e18c9f024ce43799ae393c7e8fe8fce9d218875e8227b0187c04e7d2ea1fc"),
 		kemID:        0x0020,
-		suite:        Suite{KDF: HKDFSHA256(), AEAD: AES128GCM()},
+		kdf:          HKDFSHA256(),
+		aead:         AES128GCM(),
 		info:         mustDecodeHex(t, "4f6465206f6e2061204772656369616e2055726e"),
 		psk: PSK{
 			Key: mustDecodeHex(t, "0247fd33b913760fa1fa51e1892d9f307fbe65eb171e8132c2af18555a738b82"),
@@ -174,6 +173,97 @@ func TestHPKEModePSKRFC9180Vector(t *testing.T) {
 	}
 	if !bytes.Equal(gotNonce, mustDecodeHex(t, "cacaed3281f31e15ce485cf7")) {
 		t.Fatalf("baseNonce mismatch")
+	}
+}
+
+func TestDeriveKeyPairAndStdlibInterop(t *testing.T) {
+	ikm := bytes.Repeat([]byte{0x33}, 64)
+	for _, k := range []KEM{MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), XWing()} {
+		sk, err := k.DeriveKeyPair(ikm)
+		if err != nil {
+			t.Fatalf("%s DeriveKeyPair: %v", k.Name(), err)
+		}
+		defer sk.Destroy()
+
+		stdK, _ := stdlibKEM(k.ID())
+		stdSK, err := stdK.DeriveKeyPair(ikm)
+		if err != nil {
+			t.Fatalf("%s std DeriveKeyPair: %v", k.Name(), err)
+		}
+		if !bytes.Equal(sk.PublicKey().Bytes(), stdSK.PublicKey().Bytes()) {
+			t.Fatalf("%s DeriveKeyPair public key diverged from Go stdlib crypto/hpke", k.Name())
+		}
+
+		fromPK, err := FromStdlibPublicKey(stdSK.PublicKey())
+		if err != nil || !fromPK.Equal(sk.PublicKey()) {
+			t.Fatalf("%s FromStdlibPublicKey failed: %v", k.Name(), err)
+		}
+		fromSK, err := FromStdlibPrivateKey(stdSK)
+		if err != nil || !fromSK.Equal(sk) {
+			t.Fatalf("%s FromStdlibPrivateKey failed: %v", k.Name(), err)
+		}
+		defer fromSK.Destroy()
+
+		buf := make([]byte, k.PrivateKeySize())
+		if err := sk.BytesTo(buf); err != nil {
+			t.Fatalf("%s BytesTo: %v", k.Name(), err)
+		}
+	}
+	if _, err := MLKEM1024().DeriveKeyPair(ikm[:16]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("short ikm err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestAppendSealOpenZeroAllocAndInPlace(t *testing.T) {
+	if fips140.Enabled() {
+		t.Skip("steady-state 0-alloc test targets non-FIPS path")
+	}
+	sk, err := MLKEM1024P384().GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+
+	enc, sender, err := NewSender(sk.PublicKey(), HKDFSHA384(), AES256GCM(), []byte("info"))
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	defer sender.Destroy()
+	rec, err := NewRecipient(enc, sk, HKDFSHA384(), AES256GCM(), []byte("info"))
+	if err != nil {
+		t.Fatalf("NewRecipient: %v", err)
+	}
+	defer rec.Destroy()
+
+	pt := bytes.Repeat([]byte{0xAB}, 64)
+	aad := []byte("aad")
+	ctBuf := make([]byte, 0, len(pt)+sender.Overhead())
+	ptBuf := make([]byte, 0, len(pt))
+
+	// Exact overlap is allowed for unframed HPKE; inexact overlap is rejected.
+	shared := make([]byte, 128)
+	copy(shared[1:65], pt)
+	if _, err := sender.AppendSeal(shared[:0], aad, shared[1:65]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("inexact overlap AppendSeal err = %v, want ErrInvalidInput", err)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		ct, err := sender.AppendSeal(ctBuf[:0], aad, pt)
+		if err != nil {
+			t.Fatalf("AppendSeal: %v", err)
+		}
+		got, err := rec.AppendOpen(ptBuf[:0], aad, ct)
+		if err != nil {
+			t.Fatalf("AppendOpen: %v", err)
+		}
+		ctBuf = ct
+		ptBuf = got
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state non-FIPS AppendSeal+AppendOpen allocs = %v, want 0", allocs)
+	}
+	if !bytes.Equal(ptBuf, pt) {
+		t.Fatalf("AppendOpen mismatch")
 	}
 }
 
@@ -207,14 +297,13 @@ func makeParityBundles(t *testing.T) []parityBundle {
 }
 
 type parityInput struct {
-	suite Suite
-	info  []byte
-	aad   []byte
-	msg   []byte
+	kdf  KDF
+	aead AEAD
+	info []byte
+	aad  []byte
+	msg  []byte
 }
 
-// TestStdlibParity10000 runs 10,000 bidirectional random rounds (200 in -short mode)
-// verifying byte-for-byte parity between gosuda.org/pqc/hpke and Go stdlib crypto/hpke.
 func TestStdlibParity10000(t *testing.T) {
 	bundles := makeParityBundles(t)
 	kdfs := []KDF{HKDFSHA256(), HKDFSHA384(), HKDFSHA512(), SHAKE128(), SHAKE256()}
@@ -229,11 +318,14 @@ func TestStdlibParity10000(t *testing.T) {
 	var msg [37]byte
 	for i := range rounds {
 		b := bundles[i%len(bundles)]
-		s := Suite{KDF: kdfs[(i/len(bundles))%len(kdfs)], AEAD: aeads[(i/(len(bundles)*len(kdfs)))%len(aeads)]}
+		in := parityInput{
+			kdf:  kdfs[(i/len(bundles))%len(kdfs)],
+			aead: aeads[(i/(len(bundles)*len(kdfs)))%len(aeads)],
+			info: info[:], aad: aad[:], msg: msg[:],
+		}
 		_, _ = rand.Read(info[:])
 		_, _ = rand.Read(aad[:])
 		_, _ = rand.Read(msg[:])
-		in := parityInput{suite: s, info: info[:], aad: aad[:], msg: msg[:]}
 		verifyOurToStd(t, b, in)
 		verifyStdToOur(t, b, in)
 	}
@@ -241,9 +333,9 @@ func TestStdlibParity10000(t *testing.T) {
 
 func verifyOurToStd(t *testing.T, b parityBundle, in parityInput) {
 	t.Helper()
-	skdf, _ := stdlibKDF(in.suite.KDF.ID())
-	saead, _ := stdlibAEAD(in.suite.AEAD.ID())
-	enc, sender, err := in.suite.NewSender(b.sk.PublicKey(), in.info)
+	skdf, _ := stdlibKDF(in.kdf.ID())
+	saead, _ := stdlibAEAD(in.aead.ID())
+	enc, sender, err := NewSender(b.sk.PublicKey(), in.kdf, in.aead, in.info)
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -253,7 +345,7 @@ func verifyOurToStd(t *testing.T, b parityBundle, in parityInput) {
 		t.Fatalf("std NewRecipient: %v", err)
 	}
 	assertExportEqual(t, [2]exportFn{sender.Export, stdR.Export}, "parity-ctx", 32)
-	if in.suite.AEAD.isExportOnly() {
+	if in.aead.isExportOnly() {
 		return
 	}
 	ct, err := sender.Seal(in.aad, in.msg)
@@ -268,19 +360,19 @@ func verifyOurToStd(t *testing.T, b parityBundle, in parityInput) {
 
 func verifyStdToOur(t *testing.T, b parityBundle, in parityInput) {
 	t.Helper()
-	skdf, _ := stdlibKDF(in.suite.KDF.ID())
-	saead, _ := stdlibAEAD(in.suite.AEAD.ID())
+	skdf, _ := stdlibKDF(in.kdf.ID())
+	saead, _ := stdlibAEAD(in.aead.ID())
 	enc, stdS, err := stdhpke.NewSender(b.stdPK, skdf, saead, in.info)
 	if err != nil {
 		t.Fatalf("std NewSender: %v", err)
 	}
-	ourR, err := in.suite.NewRecipient(enc, b.sk, in.info)
+	ourR, err := NewRecipient(enc, b.sk, in.kdf, in.aead, in.info)
 	if err != nil {
 		t.Fatalf("our NewRecipient: %v", err)
 	}
 	defer ourR.Destroy()
 	assertExportEqual(t, [2]exportFn{stdS.Export, ourR.Export}, "parity-ctx-2", 48)
-	if in.suite.AEAD.isExportOnly() {
+	if in.aead.isExportOnly() {
 		return
 	}
 	ct, err := stdS.Seal(in.aad, in.msg)
@@ -308,19 +400,18 @@ func assertExportEqual(t *testing.T, fns [2]exportFn, ctx string, n int) {
 }
 
 func TestFIPS140Delegation(t *testing.T) {
-	sk, err := MLKEM768P256().GenerateKey()
+	sk, err := MLKEM1024P384().GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	defer sk.Destroy()
 
-	s := Suite{KDF: HKDFSHA256(), AEAD: ExportOnly()}
-	enc, sender, err := s.NewSender(sk.PublicKey(), []byte("fips-test"))
+	enc, sender, err := NewSender(sk.PublicKey(), HKDFSHA384(), ExportOnly(), []byte("fips-test"))
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
 	defer sender.Destroy()
-	r, err := s.NewRecipient(enc, sk, []byte("fips-test"))
+	r, err := NewRecipient(enc, sk, HKDFSHA384(), ExportOnly(), []byte("fips-test"))
 	if err != nil {
 		t.Fatalf("NewRecipient: %v", err)
 	}
@@ -347,35 +438,37 @@ func TestModePSKAllKDFsAndValidation(t *testing.T) {
 	for _, kdf := range []KDF{HKDFSHA256(), HKDFSHA384(), HKDFSHA512(), SHAKE128(), SHAKE256(), TurboSHAKE128(), TurboSHAKE256()} {
 		verifyPSKRoundTrip(t, sk, kdf, cred)
 	}
-	s := Suite{KDF: SHAKE256(), AEAD: ExportOnly()}
-	if _, _, err := s.NewSenderPSK(sk.PublicKey(), PSK{Key: pskKey[:16], ID: cred.ID}, nil); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, _, err := NewSenderPSK(sk.PublicKey(), SHAKE256(), ExportOnly(), PSK{Key: pskKey[:16], ID: cred.ID}, nil); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("short PSK err = %v, want ErrInvalidInput", err)
 	}
-	if _, _, err := s.NewSenderPSK(sk.PublicKey(), PSK{Key: pskKey, ID: nil}, nil); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, _, err := NewSenderPSK(sk.PublicKey(), SHAKE256(), ExportOnly(), PSK{Key: pskKey, ID: nil}, nil); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("empty pskID err = %v, want ErrInvalidInput", err)
+	}
+	cred.Destroy()
+	if cred.Key != nil || cred.ID != nil {
+		t.Fatalf("PSK.Destroy did not clear fields")
 	}
 }
 
 func verifyPSKRoundTrip(t *testing.T, sk *PrivateKey, kdf KDF, cred PSK) {
 	t.Helper()
-	s := Suite{KDF: kdf, AEAD: AES256GCM()}
-	ct, err := s.SealPSK(sk.PublicKey(), cred, []byte("info-binding"), []byte("authenticated via PSK"))
+	ct, err := SealPSK(sk.PublicKey(), kdf, AES256GCM(), cred, []byte("info-binding"), []byte("authenticated via PSK"))
 	if err != nil {
 		t.Fatalf("SealPSK(%x): %v", kdf.ID(), err)
 	}
-	pt, err := s.OpenPSK(sk, cred, []byte("info-binding"), ct)
+	pt, err := OpenPSK(sk, kdf, AES256GCM(), cred, []byte("info-binding"), ct)
 	if err != nil || string(pt) != "authenticated via PSK" {
 		t.Fatalf("OpenPSK(%x): %v", kdf.ID(), err)
 	}
 	badKey := append([]byte(nil), cred.Key...)
 	badKey[0] ^= 0xFF
-	if _, err := s.OpenPSK(sk, PSK{Key: badKey, ID: cred.ID}, []byte("info-binding"), ct); !errors.Is(err, pqc.ErrOpenFailed) {
+	if _, err := OpenPSK(sk, kdf, AES256GCM(), PSK{Key: badKey, ID: cred.ID}, []byte("info-binding"), ct); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("wrong PSK(%x) err = %v, want ErrOpenFailed", kdf.ID(), err)
 	}
 }
 
 func TestPrivateKEMDomainSeparationAndNonceOverflow(t *testing.T) {
-	privKEM, err := NewKEM(KEMDesc{
+	privKEM, err := NewPrivateKEM(KEMDesc{
 		ID: 0xFF99, Name: "TestPrivateKEM",
 		PublicKeySize: xwing.PublicKeySize, PrivateKeySize: xwing.SeedSize,
 		EncSize: xwing.CiphertextSize, SharedSecretSize: xwing.SharedKeySize,
@@ -384,9 +477,9 @@ func TestPrivateKEMDomainSeparationAndNonceOverflow(t *testing.T) {
 		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return xwing.NewPrivateKey(b) },
 	})
 	if err != nil {
-		t.Fatalf("NewKEM: %v", err)
+		t.Fatalf("NewPrivateKEM: %v", err)
 	}
-	if _, err := NewKEM(KEMDesc{ID: 0x0041, Name: "spoof"}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := NewPrivateKEM(KEMDesc{ID: 0x0041, Name: "spoof"}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("standard ID custom KEM err = %v, want ErrUnsupportedSuite", err)
 	}
 	verifyPrivateKEMSession(t, privKEM)
@@ -399,8 +492,7 @@ func verifyPrivateKEMSession(t *testing.T, privKEM KEM) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	defer sk.Destroy()
-	s := Suite{KDF: SHAKE256(), AEAD: AES256GCM()}
-	enc, sender, err := s.NewSender(sk.PublicKey(), []byte("priv"))
+	enc, sender, err := NewSender(sk.PublicKey(), SHAKE256(), AES256GCM(), []byte("priv"))
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
 	}
@@ -411,7 +503,7 @@ func verifyPrivateKEMSession(t *testing.T, privKEM KEM) {
 	if !bytes.HasPrefix(gotSID, []byte(privateSuitePrefix)) {
 		t.Fatalf("suiteID = %q, want prefix %q", gotSID, privateSuitePrefix)
 	}
-	r, err := s.NewRecipient(enc, sk, []byte("priv"))
+	r, err := NewRecipient(enc, sk, SHAKE256(), AES256GCM(), []byte("priv"))
 	if err != nil {
 		t.Fatalf("NewRecipient: %v", err)
 	}
@@ -443,68 +535,29 @@ func verifySessionSealOpenAndOverflow(t *testing.T, sender *Sender, r *Recipient
 	}
 }
 
-func TestValidationAndFIPSErrorNormalization(t *testing.T) {
-	verifyNewKEMAndZeroKeyValidation(t)
-
-	sk, err := MLKEM768P256().GenerateKey()
-	if err != nil {
-		t.Fatalf("GenerateKey: %v", err)
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var zeroKEM KEM
+	if zeroKEM.Name() != "hpke-invalid" {
+		t.Fatalf("zero KEM Name = %q", zeroKEM.Name())
 	}
-	defer sk.Destroy()
-
-	s := Suite{KDF: HKDFSHA256(), AEAD: ExportOnly()}
-	enc, sender, err := s.NewSender(sk.PublicKey(), []byte("norm"))
-	if err != nil {
-		t.Fatalf("NewSender: %v", err)
-	}
-	defer sender.Destroy()
-	verifyExportOnlyErrors(t, s, sk, enc)
-	if _, err := sender.Seal(nil, []byte("x")); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("ExportOnly Seal err = %v, want ErrUnsupportedSuite", err)
-	}
-	if _, err := sender.Export("too-big", 255*32+1); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("oversized HKDF Export err = %v, want ErrInvalidInput", err)
-	}
-}
-
-func verifyNewKEMAndZeroKeyValidation(t *testing.T) {
-	t.Helper()
-	if _, err := NewKEM(KEMDesc{
-		ID: 0xFF98, Name: "NegPriv", PublicKeySize: 32, PrivateKeySize: -1, EncSize: 32, SharedSecretSize: 32,
-		GenerateKey:   func() (crypto.Decapsulator, error) { return xwing.GenerateKey() },
-		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return xwing.NewPublicKey(b) },
-		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return xwing.NewPrivateKey(b) },
-	}); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("negative PrivateKeySize err = %v, want ErrInvalidInput", err)
+	if _, err := zeroKEM.GenerateKey(); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("zero KEM GenerateKey = %v, want ErrUnsupportedSuite", err)
 	}
 	var zeroSK PrivateKey
 	if _, err := zeroSK.Bytes(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero PrivateKey.Bytes err = %v, want ErrInvalidKey", err)
+		t.Fatalf("zero PrivateKey.Bytes = %v, want ErrInvalidKey", err)
 	}
-	if _, err := (Suite{KDF: HKDFSHA256(), AEAD: AES256GCM()}).Open(&zeroSK, nil, []byte("short")); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero PrivateKey Open err = %v, want ErrInvalidKey", err)
+	if _, err := Open(&zeroSK, HKDFSHA256(), AES256GCM(), nil, []byte("short")); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PrivateKey Open = %v, want ErrInvalidKey", err)
 	}
-	deadSK, _ := MLKEM768P256().GenerateKey()
-	deadSK.Destroy()
-	if _, err := (Suite{KDF: HKDFSHA256(), AEAD: AES256GCM()}).Open(deadSK, nil, []byte("short")); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("destroyed PrivateKey Open err = %v, want ErrKeyDestroyed", err)
+	var zeroSender Sender
+	if _, err := zeroSender.Seal(nil, []byte("x")); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero Sender.Seal = %v, want ErrInvalidKey", err)
 	}
-	if _, err := (Suite{KDF: HKDFSHA256(), AEAD: ExportOnly()}).NewRecipient([]byte("short"), deadSK, nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("destroyed PrivateKey NewRecipient err = %v, want ErrKeyDestroyed", err)
+	var zeroRec Recipient
+	if _, err := zeroRec.Open(nil, []byte("x")); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero Recipient.Open = %v, want ErrInvalidKey", err)
 	}
-}
-
-func verifyExportOnlyErrors(t *testing.T, s Suite, sk *PrivateKey, enc []byte) {
-	t.Helper()
-	if _, err := s.NewRecipient([]byte("short"), sk, []byte("norm")); !errors.Is(err, pqc.ErrInvalidCiphertext) {
-		t.Fatalf("malformed enc err = %v, want ErrInvalidCiphertext", err)
-	}
-	rec, err := s.NewRecipient(enc, sk, []byte("norm"))
-	if err != nil {
-		t.Fatalf("NewRecipient: %v", err)
-	}
-	defer rec.Destroy()
-	if _, err := rec.Open(nil, []byte("x")); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("ExportOnly Open err = %v, want ErrUnsupportedSuite", err)
-	}
+	var nilPSK *PSK
+	nilPSK.Destroy()
 }

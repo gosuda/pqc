@@ -70,14 +70,25 @@ func checkMAYOZeroValue(t *testing.T) {
 	t.Helper()
 	var zsk mayo.PrivateKey
 	var zpk mayo.PublicKey
-	if zsk.Bytes() != nil || zpk.Bytes() != nil {
-		t.Fatal("zero-value MAYO key returned non-nil Bytes")
+	if _, err := zsk.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value MAYO Seed err = %v", err)
+	}
+	if zpk.Bytes() != nil {
+		t.Fatal("zero-value MAYO pk returned non-nil Bytes")
 	}
 	if _, err := zsk.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Sign err = %v, want ErrInvalidKey", err)
 	}
 	if err := mayo.Verify(&zpk, []byte("x"), nil, nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Verify err = %v, want ErrInvalidKey", err)
+	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	checkMAYOZeroValue(t)
+	var zp mayo.Parameters
+	if zp.String() != "mayo-invalid" || zp.PublicKeySize() != 0 {
+		t.Fatalf("zero Parameters = %+v", zp)
 	}
 }
 
@@ -93,7 +104,11 @@ func genAndRoundTripMAYO(t *testing.T, p mayo.Parameters) (*mayo.PrivateKey, *ma
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip: %v", err)
 	}
-	sk2, err := mayo.NewPrivateKey(p, sk.Bytes())
+	seed, err := sk.Seed()
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	sk2, err := mayo.NewPrivateKey(p, seed)
 	if err != nil || !sk2.Equal(sk) {
 		t.Fatalf("NewPrivateKey round-trip: %v", err)
 	}

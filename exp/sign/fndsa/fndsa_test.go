@@ -68,14 +68,25 @@ func checkFNDSAZeroValue(t *testing.T) {
 	t.Helper()
 	var zsk fndsa.PrivateKey
 	var zpk fndsa.PublicKey
-	if zsk.Bytes() != nil || zpk.Bytes() != nil {
-		t.Fatal("zero-value FN-DSA key returned non-nil Bytes")
+	if _, err := zsk.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value FN-DSA Seed err = %v", err)
+	}
+	if zpk.Bytes() != nil {
+		t.Fatal("zero-value FN-DSA pk returned non-nil Bytes")
 	}
 	if _, err := zsk.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Sign err = %v, want ErrInvalidKey", err)
 	}
 	if err := fndsa.Verify(&zpk, []byte("x"), nil, nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Verify err = %v, want ErrInvalidKey", err)
+	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	checkFNDSAZeroValue(t)
+	var zp fndsa.Parameters
+	if zp.String() != "fndsa-invalid" || zp.PublicKeySize() != 0 {
+		t.Fatalf("zero Parameters = %+v", zp)
 	}
 }
 
@@ -95,7 +106,11 @@ func genAndRoundTripFNDSA(t *testing.T, p fndsa.Parameters) (*fndsa.PrivateKey, 
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip: %v", err)
 	}
-	sk2, err := fndsa.NewPrivateKey(p, sk.Bytes())
+	seed, err := sk.Seed()
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
+	sk2, err := fndsa.NewPrivateKey(p, seed)
 	if err != nil || !sk2.Equal(sk) {
 		t.Fatalf("NewPrivateKey round-trip: %v", err)
 	}

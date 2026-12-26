@@ -1,15 +1,18 @@
-// Package stateful defines the atomic StateStore persistence contract, Gobra-verified
-// monotonic reservation state machine, fork detection guard, authenticated sealed key
-// blobs, and single-host crash-safe FileStateStore for LMS/HSS and XMSS/XMSS^MT.
+// Package stateful defines the atomic StateStore persistence contract, optional
+// LeaseRenewer extension, fork detection guard, and single-host crash-safe
+// FileStateStore for LMS/HSS and XMSS/XMSS^MT.
 package stateful
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
-	"os"
 	"time"
+
+	"gosuda.org/pqc/conservative/sign/stateful/internal/statecore"
 )
+
+// WrapKeySize is the 32-byte key-wrapping key length required for sealed stateful private keys.
+const WrapKeySize = statecore.WrapKeySize
 
 // ErrForkDetected is returned when a stateful signer detects that the process PID
 // changed after key creation or opening, preventing OTS index reuse after fork().
@@ -17,6 +20,12 @@ var ErrForkDetected = errors.New("pqc: stateful signer fork detected")
 
 // ErrInvalidLease is returned when a lease ID does not match the active fencing lease.
 var ErrInvalidLease = errors.New("pqc: invalid or fenced stateful lease")
+
+// ErrUnsupportedStateStore is returned on platforms that lack OS-level exclusive file locking.
+var ErrUnsupportedStateStore = errors.New("pqc: stateful file store unsupported on this platform")
+
+// ErrLeaseRenewalUnsupported is returned when a StateStore does not implement LeaseRenewer.
+var ErrLeaseRenewalUnsupported = errors.New("pqc: stateful lease renewal unsupported by store")
 
 // Reservation represents an atomically persisted, non-reusable leaf index interval [Start, Start+Count).
 type Reservation struct {
@@ -43,15 +52,16 @@ type StateStore interface {
 	Current(ctx context.Context, keyID [32]byte) (nextIndex, maxIndex uint64, err error)
 }
 
+// LeaseRenewer is an optional extension interface for StateStore implementations that support
+// extending an active fencing lease without rotating the lease identifier or silently fencing peers.
+type LeaseRenewer interface {
+	RenewLease(ctx context.Context, keyID [32]byte, leaseID [16]byte, ttl time.Duration) (epoch uint64, err error)
+}
+
 // CheckFork returns ErrForkDetected if the current process PID differs from createdPID.
 func CheckFork(createdPID int64) error {
-	if int64(os.Getpid()) != createdPID {
+	if statecore.ForkDetected(createdPID) {
 		return ErrForkDetected
 	}
 	return nil
-}
-
-// LeaseToPair unpacks a 16-byte lease identifier into two uint64 halves for reservation_core.
-func LeaseToPair(leaseID [16]byte) (lo, hi uint64) {
-	return binary.LittleEndian.Uint64(leaseID[:8]), binary.LittleEndian.Uint64(leaseID[8:])
 }

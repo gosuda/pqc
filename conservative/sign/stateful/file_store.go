@@ -16,6 +16,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/conservative/internal/subtleext"
+	"gosuda.org/pqc/conservative/sign/stateful/internal/statecore"
 )
 
 const (
@@ -28,7 +29,7 @@ const (
 
 // FileStateStore is a local single-host crash-safe StateStore backed by exclusive file
 // locking (flock/LockFileEx), alternating CRC32C+SHA-256 authenticated dual slots, and
-// file + parent directory fsync.
+// durable file + parent directory fsync (F_FULLFSYNC on Apple platforms).
 //
 // Operational boundary: FileStateStore is strictly for a single local host filesystem.
 // VM snapshot rollback, volume backup restoration, or shared NFS/SMB mounts can rewind
@@ -52,18 +53,29 @@ func NewFileStateStore(dir string) (*FileStateStore, error) {
 	return &FileStateStore{dir: cleanDir, crcTab: crc32.MakeTable(crc32.Castagnoli)}, nil
 }
 
+func (s *FileStateStore) validateCtx(ctx context.Context) error {
+	if s == nil || s.dir == "" || s.crcTab == nil || ctx == nil {
+		return pqc.ErrInvalidInput
+	}
+	return ctx.Err()
+}
+
 func (s *FileStateStore) statePath(keyID [32]byte) string {
 	return filepath.Join(s.dir, hex.EncodeToString(keyID[:])+".state")
+}
+
+func (s *FileStateStore) createLockPath() string {
+	return filepath.Join(s.dir, ".create.lock")
 }
 
 type slotRecord struct {
 	seq   uint64
 	keyID [32]byte
-	st    RangeState
+	st    statecore.RangeState
 }
 
 func encodeSlot(dst *[slotTotalSize]byte, rec slotRecord, crcTab *crc32.Table) {
-	clear(dst[:])
+	subtleext.ClearBytes(dst[:])
 	copy(dst[0:4], slotMagic)
 	dst[4] = slotVersion
 	binary.LittleEndian.PutUint64(dst[8:16], rec.seq)
@@ -105,7 +117,7 @@ func decodeSlot(src []byte, expectKeyID [32]byte, crcTab *crc32.Table) (slotReco
 		return slotRecord{}, false
 	}
 	flags := src[88]
-	st := RangeState{
+	st := statecore.RangeState{
 		NextIndex:   binary.LittleEndian.Uint64(src[48:56]),
 		MaxIndex:    binary.LittleEndian.Uint64(src[56:64]),
 		LeaseEpoch:  binary.LittleEndian.Uint64(src[64:72]),
@@ -114,7 +126,7 @@ func decodeSlot(src []byte, expectKeyID [32]byte, crcTab *crc32.Table) (slotReco
 		HasLease:    flags&1 != 0,
 		Initialized: flags&2 != 0,
 	}
-	if !ValidRangeState(st) {
+	if !statecore.ValidRangeState(st) {
 		return slotRecord{}, false
 	}
 	return slotRecord{seq: binary.LittleEndian.Uint64(src[8:16]), keyID: keyID, st: st}, true
@@ -143,7 +155,20 @@ func (s *FileStateStore) writeNextSlot(f *os.File, nextSlot int, rec slotRecord)
 	if _, err := f.WriteAt(raw[:], off); err != nil {
 		return err
 	}
-	return f.Sync()
+	return syncFileDurable(f)
+}
+
+func (s *FileStateStore) withCreateLock(fn func() error) error {
+	lf, err := os.OpenFile(s.createLockPath(), os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // persistent directory-level creation lock
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lf.Close() }()
+	if err := lockFileExclusive(lf); err != nil {
+		return err
+	}
+	defer func() { _ = unlockFile(lf) }()
+	return fn()
 }
 
 func (s *FileStateStore) withLockedFile(keyID [32]byte, fn func(f *os.File) error) error {
@@ -163,7 +188,7 @@ func (s *FileStateStore) withLockedFile(keyID [32]byte, fn func(f *os.File) erro
 	return fn(f)
 }
 
-func (s *FileStateStore) writeTempStateFile(keyID [32]byte, st RangeState) (string, error) {
+func (s *FileStateStore) writeTempStateFile(keyID [32]byte, st statecore.RangeState) (string, error) {
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
 	tmpPath := filepath.Join(s.dir, ".tmp-"+hex.EncodeToString(rnd[:])+".state")
@@ -176,7 +201,7 @@ func (s *FileStateStore) writeTempStateFile(keyID [32]byte, st RangeState) (stri
 	encodeSlot(&slot0, slotRecord{seq: 1, keyID: keyID, st: st}, s.crcTab)
 	copy(full[:slotTotalSize], slot0[:])
 	_, wErr := f.WriteAt(full[:], 0)
-	sErr := f.Sync()
+	sErr := syncFileDurable(f)
 	cErr := f.Close()
 	if wErr != nil || sErr != nil || cErr != nil {
 		_ = os.Remove(tmpPath)
@@ -191,7 +216,7 @@ func (s *FileStateStore) writeTempStateFile(keyID [32]byte, st RangeState) (stri
 	return tmpPath, nil
 }
 
-func (s *FileStateStore) createInitialStateFile(keyID [32]byte, st RangeState) error {
+func (s *FileStateStore) createInitialStateFile(keyID [32]byte, st statecore.RangeState) error {
 	tmpPath, err := s.writeTempStateFile(keyID, st)
 	if err != nil {
 		return err
@@ -208,30 +233,30 @@ func (s *FileStateStore) createInitialStateFile(keyID [32]byte, st RangeState) e
 
 // Init creates a brand-new dual-slot state file atomically via temp+fsync+link, refusing duplicates.
 func (s *FileStateStore) Init(ctx context.Context, keyID [32]byte, startIndex, maxIndex uint64) error {
-	if err := ctx.Err(); err != nil {
+	if err := s.validateCtx(ctx); err != nil {
 		return err
 	}
-	st, ok := InitRangeState(startIndex, maxIndex)
+	st, ok := statecore.InitRangeState(startIndex, maxIndex)
 	if !ok {
 		return pqc.ErrInvalidInput
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.createInitialStateFile(keyID, st)
+	return s.withCreateLock(func() error {
+		return s.createInitialStateFile(keyID, st)
+	})
 }
 
 // AcquireLease persists a new monotonic fencing lease epoch for keyID.
-// Local FileStateStore enforces permanent epoch fencing (each new lease invalidates all prior leases);
-// ttl must be non-negative and is accepted for interface parity with distributed CAS lease stores.
 func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl time.Duration) (leaseID [16]byte, epoch uint64, err error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.validateCtx(ctx); err != nil {
 		return leaseID, 0, err
 	}
 	if ttl < 0 {
 		return leaseID, 0, pqc.ErrInvalidInput
 	}
 	_, _ = rand.Read(leaseID[:])
-	lo, hi := LeaseToPair(leaseID)
+	lo, hi := statecore.LeaseToPair(leaseID)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -240,7 +265,7 @@ func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl t
 		if rErr != nil {
 			return rErr
 		}
-		nextSt, ep, ok := AcquireLeaseState(rec.st, lo, hi)
+		nextSt, ep, ok := statecore.AcquireLeaseState(rec.st, lo, hi)
 		if !ok {
 			return pqc.ErrStateExhausted
 		}
@@ -253,12 +278,38 @@ func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl t
 	return leaseID, epoch, err
 }
 
+// RenewLease verifies leaseID matches the active fencing lease without fencing peer epochs.
+func (s *FileStateStore) RenewLease(ctx context.Context, keyID [32]byte, leaseID [16]byte, ttl time.Duration) (epoch uint64, err error) {
+	if err := s.validateCtx(ctx); err != nil {
+		return 0, err
+	}
+	if ttl <= 0 {
+		return 0, pqc.ErrInvalidInput
+	}
+	lo, hi := statecore.LeaseToPair(leaseID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err = s.withLockedFile(keyID, func(f *os.File) error {
+		rec, _, rErr := s.readActiveSlot(f, keyID)
+		if rErr != nil {
+			return rErr
+		}
+		if !statecore.LeaseMatches(rec.st, lo, hi) {
+			return ErrInvalidLease
+		}
+		epoch = rec.st.LeaseEpoch
+		return nil
+	})
+	return epoch, err
+}
+
 // Reserve validates leaseID and atomically persists nextIndex += count before returning.
 func (s *FileStateStore) Reserve(ctx context.Context, keyID [32]byte, leaseID [16]byte, count uint64) (Reservation, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.validateCtx(ctx); err != nil {
 		return Reservation{}, err
 	}
-	lo, hi := LeaseToPair(leaseID)
+	lo, hi := statecore.LeaseToPair(leaseID)
 	var out Reservation
 
 	s.mu.Lock()
@@ -268,10 +319,10 @@ func (s *FileStateStore) Reserve(ctx context.Context, keyID [32]byte, leaseID [1
 		if rErr != nil {
 			return rErr
 		}
-		if !LeaseMatches(rec.st, lo, hi) {
+		if !statecore.LeaseMatches(rec.st, lo, hi) {
 			return ErrInvalidLease
 		}
-		nextSt, start, ep, ok := ReserveRangeState(rec.st, lo, hi, count)
+		nextSt, start, ep, ok := statecore.ReserveRangeState(rec.st, lo, hi, count)
 		if !ok {
 			return pqc.ErrStateExhausted
 		}
@@ -285,44 +336,49 @@ func (s *FileStateStore) Reserve(ctx context.Context, keyID [32]byte, leaseID [1
 }
 
 // SplitRange shrinks parent maxIndex and persists the shrunk parent BEFORE creating the child
-// state file so a mid-operation crash can never create overlapping parent/child intervals.
+// state file, serialized across processes via .create.lock to prevent TOCTOU races.
 //
 //nolint:complexity // StateStore.SplitRange interface requires 5 parameters
 func (s *FileStateStore) SplitRange(ctx context.Context, parentKeyID [32]byte, leaseID [16]byte, childKeyID [32]byte, splitCount uint64) (childStart, childMax uint64, err error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.validateCtx(ctx); err != nil {
 		return 0, 0, err
 	}
 	if subtleext.Equal32(&parentKeyID, &childKeyID) == 1 {
 		return 0, 0, pqc.ErrInvalidInput
 	}
-	lo, hi := LeaseToPair(leaseID)
+	lo, hi := statecore.LeaseToPair(leaseID)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, statErr := os.Stat(s.statePath(childKeyID)); statErr == nil {
-		return 0, 0, pqc.ErrStateExists
-	}
-	childSt, err := s.shrinkParentSlot(parentKeyID, lo, hi, splitCount)
-	if err != nil {
-		return 0, 0, err
-	}
-	if err := s.createInitialStateFile(childKeyID, childSt); err != nil {
-		return 0, 0, err
-	}
-	return childSt.NextIndex, childSt.MaxIndex, nil
+	err = s.withCreateLock(func() error {
+		if _, statErr := os.Stat(s.statePath(childKeyID)); statErr == nil {
+			return pqc.ErrStateExists
+		}
+		childSt, sErr := s.shrinkParentSlot(parentKeyID, lo, hi, splitCount)
+		if sErr != nil {
+			return sErr
+		}
+		if cErr := s.createInitialStateFile(childKeyID, childSt); cErr != nil {
+			return cErr
+		}
+		childStart = childSt.NextIndex
+		childMax = childSt.MaxIndex
+		return nil
+	})
+	return childStart, childMax, err
 }
 
-func (s *FileStateStore) shrinkParentSlot(parentKeyID [32]byte, lo, hi, splitCount uint64) (RangeState, error) {
-	var childSt RangeState
+func (s *FileStateStore) shrinkParentSlot(parentKeyID [32]byte, lo, hi, splitCount uint64) (statecore.RangeState, error) {
+	var childSt statecore.RangeState
 	err := s.withLockedFile(parentKeyID, func(f *os.File) error {
 		rec, active, rErr := s.readActiveSlot(f, parentKeyID)
 		if rErr != nil {
 			return rErr
 		}
-		if !LeaseMatches(rec.st, lo, hi) {
+		if !statecore.LeaseMatches(rec.st, lo, hi) {
 			return ErrInvalidLease
 		}
-		newParent, ch, ok := SplitRangeState(rec.st, lo, hi, splitCount)
+		newParent, ch, ok := statecore.SplitRangeState(rec.st, lo, hi, splitCount)
 		if !ok {
 			return pqc.ErrStateExhausted
 		}
@@ -337,7 +393,7 @@ func (s *FileStateStore) shrinkParentSlot(parentKeyID [32]byte, lo, hi, splitCou
 
 // Current reads the active persisted (nextIndex, maxIndex) for keyID.
 func (s *FileStateStore) Current(ctx context.Context, keyID [32]byte) (nextIndex, maxIndex uint64, err error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.validateCtx(ctx); err != nil {
 		return 0, 0, err
 	}
 	s.mu.Lock()
@@ -347,7 +403,7 @@ func (s *FileStateStore) Current(ctx context.Context, keyID [32]byte) (nextIndex
 		if rErr != nil {
 			return rErr
 		}
-		ni, mi, ok := CurrentRangeState(rec.st)
+		ni, mi, ok := statecore.CurrentRangeState(rec.st)
 		if !ok {
 			return pqc.ErrStateNotFound
 		}

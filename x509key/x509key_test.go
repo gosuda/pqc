@@ -259,7 +259,10 @@ func verifyInnerSequenceTrailingRejected(t *testing.T) {
 		t.Fatalf("SPKI with extra inner SEQUENCE element err = %v, want ErrInvalidKey", err)
 	}
 
-	seed := sk.Bytes()
+	seed, err := sk.Seed()
+	if err != nil {
+		t.Fatalf("Seed: %v", err)
+	}
 	extraPK8, _ := asn1.Marshal(struct {
 		Ver   int
 		Algo  pkix.AlgorithmIdentifier
@@ -307,13 +310,17 @@ func TestNilZeroDestroyedAndExpandedOnlyKeys(t *testing.T) {
 func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 	t.Helper()
 	kemSK, _ := mlkem.GenerateKey(mlkem.MLKEM768())
-	kemExp, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), kemSK.ExpandedBytes())
+	kemExpBytes, err := kemSK.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("mlkem.ExpandedBytes: %v", err)
+	}
+	kemExp, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), kemExpBytes)
 	if err != nil {
 		t.Fatalf("mlkem.NewPrivateKeyFromExpanded: %v", err)
 	}
 	defer kemExp.Destroy()
-	if _, err := x509key.MarshalPKCS8PrivateKey(kemExp); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("expanded-only ML-KEM err = %v, want ErrInvalidKey", err)
+	if _, err := x509key.MarshalPKCS8PrivateKey(kemExp); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded-only ML-KEM err = %v, want ErrNoSeed", err)
 	}
 	kemSK.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(kemSK); !errors.Is(err, pqc.ErrKeyDestroyed) {
@@ -321,13 +328,17 @@ func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 	}
 
 	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
-	dsaExp, err := mldsa.NewPrivateKeyFromExpanded(mldsa.MLDSA65(), dsaSK.ExpandedBytes())
+	dsaExpBytes, err := dsaSK.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("mldsa.ExpandedBytes: %v", err)
+	}
+	dsaExp, err := mldsa.NewPrivateKeyFromExpanded(mldsa.MLDSA65(), dsaExpBytes)
 	if err != nil {
 		t.Fatalf("mldsa.NewPrivateKeyFromExpanded: %v", err)
 	}
 	defer dsaExp.Destroy()
-	if _, err := x509key.MarshalPKCS8PrivateKey(dsaExp); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("expanded-only ML-DSA err = %v, want ErrInvalidKey", err)
+	if _, err := x509key.MarshalPKCS8PrivateKey(dsaExp); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded-only ML-DSA err = %v, want ErrNoSeed", err)
 	}
 	dsaSK.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(dsaSK); !errors.Is(err, pqc.ErrKeyDestroyed) {

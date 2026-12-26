@@ -4,6 +4,7 @@ import (
 	"crypto"
 	stdhpke "crypto/hpke"
 	"crypto/subtle"
+	"encoding/binary"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -33,8 +34,8 @@ type KEM struct {
 	desc KEMDesc
 }
 
-// NewKEM registers a private-use HPKE KEM (ID must be in 0xFF00..0xFFFF).
-func NewKEM(desc KEMDesc) (KEM, error) {
+// NewPrivateKEM registers a private-use HPKE KEM (ID must be in 0xFF00..0xFFFF).
+func NewPrivateKEM(desc KEMDesc) (KEM, error) {
 	if desc.ID < privateKEMMinID {
 		return KEM{}, pqc.ErrUnsupportedSuite
 	}
@@ -64,8 +65,8 @@ func kemSizesValid(desc KEMDesc) bool {
 	return true
 }
 
-// NewBuiltInKEM returns a built-in Tier 1 HPKE KEM by RFC 9180bis / draft-ietf-hpke-pq ID.
-func NewBuiltInKEM(id uint16) (KEM, error) {
+// NewKEM returns a built-in Tier 1 HPKE KEM by RFC 9180bis / draft-ietf-hpke-pq ID.
+func NewKEM(id uint16) (KEM, error) {
 	switch id {
 	case pqc.KEMIDMLKEM512:
 		return MLKEM512(), nil
@@ -99,25 +100,34 @@ func MLKEM768P256() KEM { return mlkemECDH(pqc.KEMIDMLKEM768P256, mlkemecdh.MLKE
 // MLKEM1024P384 returns the draft-ietf-hpke-pq MLKEM1024-P384 KEM (0x0051).
 func MLKEM1024P384() KEM { return mlkemECDH(pqc.KEMIDMLKEM1024P384, mlkemecdh.MLKEM1024P384()) }
 
-type keyBytesDestroyer interface {
+type seedGetter interface {
+	Seed() ([]byte, error)
+}
+
+type legacyBytesGetter interface {
 	Bytes() []byte
+}
+
+type destroyer interface {
 	Destroy()
 }
 
 func extractDecapBytes(sk crypto.Decapsulator) ([]byte, error) {
-	k, ok := sk.(keyBytesDestroyer)
-	if !ok {
-		return nil, pqc.ErrInvalidKey
+	if s, ok := sk.(seedGetter); ok {
+		return s.Seed()
 	}
-	b := k.Bytes()
-	if b == nil {
-		return nil, pqc.ErrKeyDestroyed
+	if b, ok := sk.(legacyBytesGetter); ok {
+		raw := b.Bytes()
+		if raw == nil {
+			return nil, pqc.ErrKeyDestroyed
+		}
+		return raw, nil
 	}
-	return b, nil
+	return nil, pqc.ErrInvalidKey
 }
 
 func destroyDecapKey(sk crypto.Decapsulator) {
-	if k, ok := sk.(keyBytesDestroyer); ok {
+	if k, ok := sk.(destroyer); ok {
 		k.Destroy()
 	}
 }
@@ -181,8 +191,13 @@ func (k KEM) valid() bool {
 // ID returns the 16-bit HPKE KEM identifier.
 func (k KEM) ID() uint16 { return k.desc.ID }
 
-// Name returns the canonical KEM name.
-func (k KEM) Name() string { return k.desc.Name }
+// Name returns the canonical KEM name, or "hpke-invalid" for zero/invalid KEMs.
+func (k KEM) Name() string {
+	if !k.valid() {
+		return "hpke-invalid"
+	}
+	return k.desc.Name
+}
 
 // PublicKeySize returns the encoded public key size in bytes.
 func (k KEM) PublicKeySize() int { return k.desc.PublicKeySize }
@@ -206,6 +221,36 @@ func (k KEM) GenerateKey() (*PrivateKey, error) {
 		return nil, err
 	}
 	return wrapPrivateKey(k, dec)
+}
+
+// DeriveKeyPair deterministically derives an HPKE recipient keypair from ikm
+// matching draft-ietf-hpke-pq and Go 1.27 crypto/hpke.
+func (k KEM) DeriveKeyPair(ikm []byte) (*PrivateKey, error) {
+	if !k.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	if k.desc.PrivateKeySize <= 0 || len(ikm) < k.desc.PrivateKeySize {
+		return nil, pqc.ErrInvalidInput
+	}
+	l16, err := toUint16Len(k.desc.PrivateKeySize)
+	if err != nil {
+		return nil, err
+	}
+	var suiteID [5]byte
+	suiteID[0], suiteID[1], suiteID[2] = 'K', 'E', 'M'
+	binary.BigEndian.PutUint16(suiteID[3:5], k.desc.ID)
+	dk, err := SHAKE256().labeledDerive(kdfOp{
+		ver:    stdVersionLabel,
+		sid:    suiteID[:],
+		ikm:    ikm,
+		label:  "DeriveKeyPair",
+		length: l16,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer subtleext.ClearBytes(dk)
+	return k.NewPrivateKey(dk)
 }
 
 // NewPublicKey parses an encoded public key for k.
@@ -236,6 +281,35 @@ func (k KEM) NewPrivateKey(b []byte) (*PrivateKey, error) {
 		return nil, err
 	}
 	return wrapPrivateKey(k, dec)
+}
+
+// FromStdlibPublicKey converts a supported Go stdlib crypto/hpke.PublicKey into an hpke.PublicKey.
+func FromStdlibPublicKey(pk stdhpke.PublicKey) (*PublicKey, error) {
+	if pk == nil || pk.KEM() == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	k, err := NewKEM(pk.KEM().ID())
+	if err != nil {
+		return nil, err
+	}
+	return k.NewPublicKey(pk.Bytes())
+}
+
+// FromStdlibPrivateKey converts a supported Go stdlib crypto/hpke.PrivateKey into an hpke.PrivateKey.
+func FromStdlibPrivateKey(sk stdhpke.PrivateKey) (*PrivateKey, error) {
+	if sk == nil || sk.KEM() == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	k, err := NewKEM(sk.KEM().ID())
+	if err != nil {
+		return nil, err
+	}
+	raw, err := sk.Bytes()
+	if err != nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	defer subtleext.ClearBytes(raw)
+	return k.NewPrivateKey(raw)
 }
 
 func wrapPrivateKey(k KEM, dec crypto.Decapsulator) (*PrivateKey, error) {
@@ -365,6 +439,20 @@ func (sk *PrivateKey) Bytes() ([]byte, error) {
 	return sk.kem.desc.PrivateKeyBytes(sk.dec)
 }
 
+// BytesTo copies the encoded private key bytes into dst.
+func (sk *PrivateKey) BytesTo(dst []byte) error {
+	raw, err := sk.Bytes()
+	if err != nil {
+		return err
+	}
+	defer subtleext.ClearBytes(raw)
+	if len(dst) != len(raw) {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, raw)
+	return nil
+}
+
 // ToStdlibHPKEKey converts a supported Tier 1 private key to Go stdlib crypto/hpke.PrivateKey.
 func (sk *PrivateKey) ToStdlibHPKEKey() (stdhpke.PrivateKey, error) {
 	if err := sk.checkAlive(); err != nil {
@@ -434,7 +522,7 @@ func (sk *PrivateKey) Destroy() {
 		return
 	}
 	if sk.dec != nil && sk.kem.desc.DestroyPrivateKey != nil {
-		sk.kem.desc.DestroyPrivateKey(sk.dec)
+		sk.kem.desc.DestroyPrivateKey(sk.dec) // zeroize:callback-destroy
 	}
 	sk.dec = nil
 	sk.destroyed = true

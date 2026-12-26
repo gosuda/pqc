@@ -133,12 +133,11 @@ jobs:
       - name: C23/UBSan differential harness tests
         run: |
           cd test/diffuzz
-          CGO_ENABLED=1 CC=clang go test -tags=diffuzz -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          CGO_ENABLED=1 CC=clang go test -tags=diffuzz,pqckat -trimpath -buildvcs=false -ldflags="-buildid=" ./...
 
       - name: FIPS 140 mode tests
         run: |
-          GODEBUG=fips140=on CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" \
-            ./kem/... ./hpke/... ./secretbox/... ./sealbox/... ./authbox/...
+          GODEBUG=fips140=on CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
 
       - name: Linux amd64 runtimesecret and GOEXPERIMENT=simd (Go 1.27)
         if: matrix.go-version == '1.27.x'
@@ -171,7 +170,7 @@ jobs:
             echo "=== race -short $d ==="
             (cd "$d" && go test -race -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
           done
-          (cd exp && PQC_SESSION_FUZZ_ITERS=200000 go test -race -count=1 -trimpath -buildvcs=false -ldflags="-buildid=" -run TestConcurrentRaceFuzz ./session)
+          (cd exp && PQC_CASCADE_FUZZ_ITERS=200000 go test -race -count=1 -trimpath -buildvcs=false -ldflags="-buildid=" -run TestConcurrentRaceFuzz ./cascade)
 
   test-linux-arm64:
     name: Test Linux arm64 (native)
@@ -390,3 +389,36 @@ jobs:
           lean --version
           make lean4-ci
           git diff --exit-code spec/generated/ verify/gobra/stubs/
+
+  formal-proverif:
+    name: Formal Verification (ProVerif Live Symbolic Proofs)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            tools/pqcgen/go.sum
+
+      - name: Install ProVerif 2.05
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends proverif || {
+            sudo apt-get install -y --no-install-recommends opam ocaml m4 build-essential bubblewrap
+            opam init -y --disable-sandboxing --bare
+            opam switch create pv 4.14.2 -y
+            eval "$(opam env --switch=pv)"
+            opam install -y proverif.2.05
+            sudo install -m 0755 "$(command -v proverif)" /usr/local/bin/proverif
+          }
+          proverif -help | head -n 5
+
+      - name: Verify protocol codegen parity and run fail-closed ProVerif suite
+        run: |
+          (cd tools/pqcgen && CGO_ENABLED=0 go run -trimpath -buildvcs=false -ldflags="-buildid=" . protocol --spec-dir ../../spec/protocol --repo-root ../..)
+          git diff --exit-code internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/
+          make proverif-ci

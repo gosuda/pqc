@@ -1,5 +1,6 @@
 // Package hpke implements RFC 9180bis and draft-ietf-hpke-pq Hybrid Public Key Encryption
-// (ModeBase, ModePSK, ExportOnly) over standard and private post-quantum KEMs.
+// (ModeBase, ModePSK, ExportOnly) over standard and private post-quantum KEMs,
+// aligned with Go 1.27 crypto/hpke top-level constructors.
 package hpke
 
 import (
@@ -11,6 +12,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -28,31 +30,30 @@ const (
 	maxExportLen       = 0xFFFF
 )
 
-// Suite bundles an HPKE KDF and AEAD for concise Sender/Recipient setup and single-shot operations.
-type Suite struct {
-	KDF  KDF
-	AEAD AEAD
-}
-
-// NewSuite constructs a validated HPKE (KDF, AEAD) Suite.
-func NewSuite(kdf KDF, aead AEAD) (Suite, error) {
-	if !kdf.valid() || !aead.valid() {
-		return Suite{}, pqc.ErrUnsupportedSuite
-	}
-	return Suite{KDF: kdf, AEAD: aead}, nil
-}
-
 // PSK holds a pre-shared key (>= 32 bytes) and its non-empty identifier for ModePSK.
 type PSK struct {
 	Key []byte
 	ID  []byte
 }
 
+// Destroy wipes the PSK secret key bytes and clears both fields.
+//
+//go:noinline
+func (p *PSK) Destroy() {
+	if p == nil {
+		return
+	}
+	subtleext.ClearBytes(p.Key)
+	p.Key = nil
+	p.ID = nil // zeroize:public
+}
+
 type keyScheduleArgs struct {
 	mode         uint8
 	sharedSecret []byte
 	kemID        uint16
-	suite        Suite
+	kdf          KDF
+	aead         AEAD
 	suiteID      []byte
 	info         []byte
 	psk          PSK
@@ -74,6 +75,8 @@ type hpkeCtx struct {
 	// +checklocks:mu
 	baseNonce [12]byte
 	// +checklocks:mu
+	nonceBuf [12]byte
+	// +checklocks:mu
 	nonceLen int
 	// +checklocks:mu
 	exporterSecret []byte
@@ -85,14 +88,21 @@ type hpkeCtx struct {
 	stdRecipient *stdhpke.Recipient
 }
 
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
+
 // Sender is a stateful HPKE sending context.
 type Sender struct {
-	ctx *hpkeCtx
+	noCopy noCopy
+	ctx    *hpkeCtx
 }
 
 // Recipient is a stateful HPKE receiving context.
 type Recipient struct {
-	ctx *hpkeCtx
+	noCopy noCopy
+	ctx    *hpkeCtx
 }
 
 // buildSuiteID encodes RFC 9180 suite_id using prefix "HPKE" for standard/draft KEMs
@@ -118,6 +128,26 @@ func toUint16Len(n int) (uint16, error) {
 	return uint16(n), nil
 }
 
+func checkHPKEAEADLimits(aead AEAD, ptLen, aadLen uint64) error {
+	switch aead.id {
+	case aeadIDAES128GCM, aeadIDAES256GCM:
+		const maxAESGCMPlaintext uint64 = (1 << 36) - 32
+		const maxAESGCMAAD uint64 = (1 << 61) - 1
+		if ptLen > maxAESGCMPlaintext || aadLen > maxAESGCMAAD {
+			return pqc.ErrMessageTooLarge
+		}
+		return nil
+	case aeadIDChaCha20Poly1305:
+		const maxChaChaPlaintext uint64 = (1 << 38) - 64
+		if ptLen > maxChaChaPlaintext {
+			return pqc.ErrMessageTooLarge
+		}
+		return nil
+	default:
+		return pqc.ErrUnsupportedSuite
+	}
+}
+
 func validatePSKArgs(mode uint8, psk PSK) error {
 	if mode == ModeBase {
 		if len(psk.Key) != 0 || len(psk.ID) != 0 {
@@ -135,17 +165,17 @@ func validatePSKArgs(mode uint8, psk PSK) error {
 }
 
 func newContext(args keyScheduleArgs) (*hpkeCtx, error) {
-	if !args.suite.KDF.valid() || !args.suite.AEAD.valid() {
+	if !args.kdf.valid() || !args.aead.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	if err := validatePSKArgs(args.mode, args.psk); err != nil {
 		return nil, err
 	}
-	args.suiteID = buildSuiteID(args.kemID, args.suite.KDF.id, args.suite.AEAD.id)
+	args.suiteID = buildSuiteID(args.kemID, args.kdf.id, args.aead.id)
 	var ctx *hpkeCtx
 	var err error
 	secretmem.Do(func() {
-		if args.suite.KDF.OneStage() {
+		if args.kdf.OneStage() {
 			ctx, err = newContextOneStage(args)
 			return
 		}
@@ -186,12 +216,12 @@ func newContextOneStage(a keyScheduleArgs) (*hpkeCtx, error) {
 	ksCtx = binary.BigEndian.AppendUint16(ksCtx, infoLen)
 	ksCtx = append(ksCtx, a.info...)
 
-	nk, nn, nh := a.suite.AEAD.KeySize(), a.suite.AEAD.NonceSize(), a.suite.KDF.Size()
+	nk, nn, nh := a.aead.KeySize(), a.aead.NonceSize(), a.kdf.Size()
 	totalLen, err := toUint16Len(nk + nn + nh)
 	if err != nil {
 		return nil, err
 	}
-	derived, err := a.suite.KDF.labeledDerive(kdfOp{
+	derived, err := a.kdf.labeledDerive(kdfOp{
 		ver: stdVersionLabel, sid: a.suiteID, ikm: secrets, label: "secret", ctx: ksCtx, length: totalLen,
 	})
 	if err != nil {
@@ -202,7 +232,7 @@ func newContextOneStage(a keyScheduleArgs) (*hpkeCtx, error) {
 }
 
 func newContextTwoStage(a keyScheduleArgs) (*hpkeCtx, error) {
-	kdf, aead := a.suite.KDF, a.suite.AEAD
+	kdf, aead := a.kdf, a.aead
 	pskIDHash, err := kdf.labeledExtract(kdfOp{ver: stdVersionLabel, sid: a.suiteID, label: "psk_id_hash", ikm: a.psk.ID})
 	if err != nil {
 		return nil, err
@@ -248,9 +278,9 @@ func newContextTwoStage(a keyScheduleArgs) (*hpkeCtx, error) {
 
 func finishContext(a keyScheduleArgs, key, baseNonce, expSecret []byte) (*hpkeCtx, error) {
 	var ca cipher.AEAD
-	if !a.suite.AEAD.isExportOnly() {
+	if !a.aead.isExportOnly() {
 		var err error
-		ca, err = a.suite.AEAD.newCipher(key)
+		ca, err = a.aead.newCipher(key)
 		if err != nil {
 			return nil, err
 		}
@@ -259,8 +289,8 @@ func finishContext(a keyScheduleArgs, key, baseNonce, expSecret []byte) (*hpkeCt
 	copy(expCopy, expSecret)
 	ctx := &hpkeCtx{
 		kemID:          a.kemID,
-		kdf:            a.suite.KDF,
-		aead:           a.suite.AEAD,
+		kdf:            a.kdf,
+		aead:           a.aead,
 		suiteID:        a.suiteID,
 		cipherAEAD:     ca,
 		nonceLen:       len(baseNonce),
@@ -270,52 +300,52 @@ func finishContext(a keyScheduleArgs, key, baseNonce, expSecret []byte) (*hpkeCt
 	return ctx, nil
 }
 
-// NewSender creates a ModeBase HPKE sending context for recipient pk using suite s.
-func (s Suite) NewSender(pk *PublicKey, info []byte) (enc []byte, sender *Sender, err error) {
+// NewSender creates a ModeBase HPKE sending context for recipient pk using (kdf, aead).
+func NewSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) (enc []byte, sender *Sender, err error) {
 	if pk == nil || !pk.valid() {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	if !s.KDF.valid() || !s.AEAD.valid() {
+	if !kdf.valid() || !aead.valid() {
 		return nil, nil, pqc.ErrUnsupportedSuite
 	}
-	if enc, stdS, ok, err := tryFIPSSender(pk, s, info); ok {
+	if enc, stdS, ok, err := tryFIPSSender(pk, kdf, aead, info); ok {
 		if err != nil {
 			return nil, nil, err
 		}
-		return enc, &Sender{ctx: &hpkeCtx{kemID: pk.kem.desc.ID, kdf: s.KDF, aead: s.AEAD, stdSender: stdS}}, nil
+		return enc, &Sender{ctx: &hpkeCtx{kemID: pk.kem.desc.ID, kdf: kdf, aead: aead, stdSender: stdS}}, nil
 	}
 	ss, enc, err := pk.encapsulate()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.desc.ID, suite: s, info: info})
+	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.desc.ID, kdf: kdf, aead: aead, info: info})
 	if err != nil {
 		return nil, nil, err
 	}
 	return enc, &Sender{ctx: ctx}, nil
 }
 
-// NewRecipient creates a ModeBase HPKE receiving context for recipient sk using suite s.
-func (s Suite) NewRecipient(enc []byte, sk *PrivateKey, info []byte) (*Recipient, error) {
+// NewRecipient creates a ModeBase HPKE receiving context for recipient sk using (kdf, aead).
+func NewRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (*Recipient, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	if !s.KDF.valid() || !s.AEAD.valid() {
+	if !kdf.valid() || !aead.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if stdR, ok, err := tryFIPSRecipient(enc, sk, s, info); ok {
+	if stdR, ok, err := tryFIPSRecipient(enc, sk, kdf, aead, info); ok {
 		if err != nil {
 			return nil, err
 		}
-		return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.desc.ID, kdf: s.KDF, aead: s.AEAD, stdRecipient: stdR}}, nil
+		return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.desc.ID, kdf: kdf, aead: aead, stdRecipient: stdR}}, nil
 	}
 	ss, err := sk.decapsulate(enc)
 	if err != nil {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: sk.kem.desc.ID, suite: s, info: info})
+	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: sk.kem.desc.ID, kdf: kdf, aead: aead, info: info})
 	if err != nil {
 		return nil, err
 	}
@@ -323,11 +353,11 @@ func (s Suite) NewRecipient(enc []byte, sk *PrivateKey, info []byte) (*Recipient
 }
 
 // NewSenderPSK creates a ModePSK HPKE sending context binding a >=32-byte PSK and non-empty ID.
-func (s Suite) NewSenderPSK(pk *PublicKey, psk PSK, info []byte) (enc []byte, sender *Sender, err error) {
+func NewSenderPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info []byte) (enc []byte, sender *Sender, err error) {
 	if pk == nil || !pk.valid() {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	if !s.KDF.valid() || !s.AEAD.valid() {
+	if !kdf.valid() || !aead.valid() {
 		return nil, nil, pqc.ErrUnsupportedSuite
 	}
 	if err := validatePSKArgs(ModePSK, psk); err != nil {
@@ -338,7 +368,7 @@ func (s Suite) NewSenderPSK(pk *PublicKey, psk PSK, info []byte) (enc []byte, se
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: pk.kem.desc.ID, suite: s, info: info, psk: psk})
+	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: pk.kem.desc.ID, kdf: kdf, aead: aead, info: info, psk: psk})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -346,11 +376,11 @@ func (s Suite) NewSenderPSK(pk *PublicKey, psk PSK, info []byte) (enc []byte, se
 }
 
 // NewRecipientPSK creates a ModePSK HPKE receiving context binding a >=32-byte PSK and non-empty ID.
-func (s Suite) NewRecipientPSK(enc []byte, sk *PrivateKey, psk PSK, info []byte) (*Recipient, error) {
+func NewRecipientPSK(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, info []byte) (*Recipient, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	if !s.KDF.valid() || !s.AEAD.valid() {
+	if !kdf.valid() || !aead.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	if err := validatePSKArgs(ModePSK, psk); err != nil {
@@ -361,7 +391,7 @@ func (s Suite) NewRecipientPSK(enc []byte, sk *PrivateKey, psk PSK, info []byte)
 		return nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: sk.kem.desc.ID, suite: s, info: info, psk: psk})
+	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: sk.kem.desc.ID, kdf: kdf, aead: aead, info: info, psk: psk})
 	if err != nil {
 		return nil, err
 	}
@@ -369,8 +399,8 @@ func (s Suite) NewRecipientPSK(enc []byte, sk *PrivateKey, psk PSK, info []byte)
 }
 
 // Seal performs single-shot ModeBase HPKE encryption returning enc || ciphertext.
-func (s Suite) Seal(pk *PublicKey, info, plaintext []byte) ([]byte, error) {
-	enc, sender, err := s.NewSender(pk, info)
+func Seal(pk *PublicKey, kdf KDF, aead AEAD, info, plaintext []byte) ([]byte, error) {
+	enc, sender, err := NewSender(pk, kdf, aead, info)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +415,7 @@ func (s Suite) Seal(pk *PublicKey, info, plaintext []byte) ([]byte, error) {
 }
 
 // Open performs single-shot ModeBase HPKE decryption on enc || ciphertext.
-func (s Suite) Open(sk *PrivateKey, info, ciphertext []byte) ([]byte, error) {
+func Open(sk *PrivateKey, kdf KDF, aead AEAD, info, ciphertext []byte) ([]byte, error) {
 	if err := sk.checkAlive(); err != nil {
 		return nil, err
 	}
@@ -393,7 +423,7 @@ func (s Suite) Open(sk *PrivateKey, info, ciphertext []byte) ([]byte, error) {
 	if encSize <= 0 || len(ciphertext) < encSize {
 		return nil, pqc.ErrOpenFailed
 	}
-	r, err := s.NewRecipient(ciphertext[:encSize], sk, info)
+	r, err := NewRecipient(ciphertext[:encSize], sk, kdf, aead, info)
 	if err != nil {
 		return nil, err
 	}
@@ -402,8 +432,8 @@ func (s Suite) Open(sk *PrivateKey, info, ciphertext []byte) ([]byte, error) {
 }
 
 // SealPSK performs single-shot ModePSK HPKE encryption returning enc || ciphertext.
-func (s Suite) SealPSK(pk *PublicKey, psk PSK, info, plaintext []byte) ([]byte, error) {
-	enc, sender, err := s.NewSenderPSK(pk, psk, info)
+func SealPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info, plaintext []byte) ([]byte, error) {
+	enc, sender, err := NewSenderPSK(pk, kdf, aead, psk, info)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +448,7 @@ func (s Suite) SealPSK(pk *PublicKey, psk PSK, info, plaintext []byte) ([]byte, 
 }
 
 // OpenPSK performs single-shot ModePSK HPKE decryption on enc || ciphertext.
-func (s Suite) OpenPSK(sk *PrivateKey, psk PSK, info, ciphertext []byte) ([]byte, error) {
+func OpenPSK(sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, info, ciphertext []byte) ([]byte, error) {
 	if err := sk.checkAlive(); err != nil {
 		return nil, err
 	}
@@ -426,7 +456,7 @@ func (s Suite) OpenPSK(sk *PrivateKey, psk PSK, info, ciphertext []byte) ([]byte
 	if encSize <= 0 || len(ciphertext) < encSize {
 		return nil, pqc.ErrOpenFailed
 	}
-	r, err := s.NewRecipientPSK(ciphertext[:encSize], sk, psk, info)
+	r, err := NewRecipientPSK(ciphertext[:encSize], sk, kdf, aead, psk, info)
 	if err != nil {
 		return nil, err
 	}
@@ -434,13 +464,27 @@ func (s Suite) OpenPSK(sk *PrivateKey, psk PSK, info, ciphertext []byte) ([]byte
 	return r.Open(nil, ciphertext[encSize:])
 }
 
-// NewSender is a convenience wrapper around Suite{KDF: kdf, AEAD: aead}.NewSender(pk, info).
-func NewSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) (enc []byte, s *Sender, err error) {
-	return Suite{KDF: kdf, AEAD: aead}.NewSender(pk, info)
+// Overhead returns the per-message AEAD authentication tag overhead in bytes, or 0 for invalid/ExportOnly senders.
+func (s *Sender) Overhead() int {
+	if s == nil || s.ctx == nil {
+		return 0
+	}
+	s.ctx.mu.Lock()
+	defer s.ctx.mu.Unlock()
+	if s.ctx.destroyed || s.ctx.aead.isExportOnly() {
+		return 0
+	}
+	return s.ctx.aead.Overhead()
 }
 
 // Seal encrypts plaintext with optional aad, advancing the sender sequence counter.
 func (s *Sender) Seal(aad, plaintext []byte) ([]byte, error) {
+	return s.AppendSeal(nil, aad, plaintext)
+}
+
+// AppendSeal encrypts plaintext with optional aad and appends the ciphertext to dst.
+// Steady-state non-FIPS calls allocate 0 bytes when dst has sufficient spare capacity.
+func (s *Sender) AppendSeal(dst, aad, plaintext []byte) ([]byte, error) {
 	if s == nil || s.ctx == nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -453,12 +497,25 @@ func (s *Sender) Seal(aad, plaintext []byte) ([]byte, error) {
 	if c.aead.isExportOnly() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
+	overhead := c.aead.Overhead()
+	if len(plaintext) > math.MaxInt-overhead {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	if err := checkHPKEAEADLimits(c.aead, uint64(len(plaintext)), uint64(len(aad))); err != nil {
+		return nil, err
+	}
+	needed := len(plaintext) + overhead
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
+		if slicealias.InexactOverlap(outRegion, plaintext) || slicealias.AnyOverlap(outRegion, aad) {
+			return nil, pqc.ErrInvalidInput
+		}
+	}
 	if c.stdSender != nil {
 		ct, err := c.stdSender.Seal(aad, plaintext)
 		if err != nil {
 			return nil, pqc.ErrMessageTooLarge
 		}
-		return ct, nil
+		return append(dst, ct...), nil
 	}
 	if c.cipherAEAD == nil {
 		return nil, pqc.ErrUnsupportedSuite
@@ -466,11 +523,11 @@ func (s *Sender) Seal(aad, plaintext []byte) ([]byte, error) {
 	if c.seqNum == math.MaxUint64 {
 		return nil, pqc.ErrMessageTooLarge
 	}
-	nonce := c.computeNonceLocked()
-	ct := c.cipherAEAD.Seal(nil, nonce[:c.nonceLen], plaintext, aad)
-	subtleext.ClearBytes(nonce[:])
+	c.computeNonceLocked()
+	out := c.cipherAEAD.Seal(dst, c.nonceBuf[:c.nonceLen], plaintext, aad)
+	subtleext.ClearBytes(c.nonceBuf[:])
 	c.seqNum++
-	return ct, nil
+	return out, nil
 }
 
 // Export derives a secret of length bytes (0..65535) bound to exporterContext.
@@ -497,8 +554,27 @@ func (s *Sender) usesStdlib() bool {
 	return s.ctx.stdSender != nil
 }
 
+// Overhead returns the per-message AEAD authentication tag overhead in bytes, or 0 for invalid/ExportOnly recipients.
+func (r *Recipient) Overhead() int {
+	if r == nil || r.ctx == nil {
+		return 0
+	}
+	r.ctx.mu.Lock()
+	defer r.ctx.mu.Unlock()
+	if r.ctx.destroyed || r.ctx.aead.isExportOnly() {
+		return 0
+	}
+	return r.ctx.aead.Overhead()
+}
+
 // Open decrypts ciphertext with optional aad, advancing the recipient counter only on success.
 func (r *Recipient) Open(aad, ciphertext []byte) ([]byte, error) {
+	return r.AppendOpen(nil, aad, ciphertext)
+}
+
+// AppendOpen decrypts ciphertext with optional aad and appends plaintext to dst.
+// Steady-state non-FIPS calls allocate 0 bytes when dst has sufficient spare capacity.
+func (r *Recipient) AppendOpen(dst, aad, ciphertext []byte) ([]byte, error) {
 	if r == nil || r.ctx == nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -508,14 +584,27 @@ func (r *Recipient) Open(aad, ciphertext []byte) ([]byte, error) {
 	if err := c.checkAEADReadyLocked(); err != nil {
 		return nil, err
 	}
+	overhead := c.aead.Overhead()
+	if len(ciphertext) < overhead {
+		return nil, pqc.ErrOpenFailed
+	}
+	ptLen := len(ciphertext) - overhead
+	if err := checkHPKEAEADLimits(c.aead, uint64(ptLen), uint64(len(aad))); err != nil {
+		return nil, err
+	}
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, ptLen); willReuse {
+		if slicealias.InexactOverlap(outRegion, ciphertext) || slicealias.AnyOverlap(outRegion, aad) {
+			return nil, pqc.ErrInvalidInput
+		}
+	}
 	if c.stdRecipient != nil {
 		pt, err := c.stdRecipient.Open(aad, ciphertext)
 		if err != nil {
 			return nil, pqc.ErrOpenFailed
 		}
-		return pt, nil
+		return append(dst, pt...), nil
 	}
-	return c.openLocalLocked(aad, ciphertext)
+	return c.openLocalLocked(dst, aad, ciphertext)
 }
 
 // +checklocks:c.mu
@@ -530,17 +619,22 @@ func (c *hpkeCtx) checkAEADReadyLocked() error {
 }
 
 // +checklocks:c.mu
-func (c *hpkeCtx) openLocalLocked(aad, ciphertext []byte) ([]byte, error) {
+func (c *hpkeCtx) openLocalLocked(dst, aad, ciphertext []byte) ([]byte, error) {
 	if c.cipherAEAD == nil {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	if c.seqNum == math.MaxUint64 {
 		return nil, pqc.ErrMessageTooLarge
 	}
-	nonce := c.computeNonceLocked()
-	pt, err := c.cipherAEAD.Open(nil, nonce[:c.nonceLen], ciphertext, aad)
-	subtleext.ClearBytes(nonce[:])
+	origLen := len(dst)
+	ptLen := len(ciphertext) - c.aead.Overhead()
+	c.computeNonceLocked()
+	pt, err := c.cipherAEAD.Open(dst, c.nonceBuf[:c.nonceLen], ciphertext, aad)
+	subtleext.ClearBytes(c.nonceBuf[:])
 	if err != nil {
+		if cap(dst) >= origLen+ptLen {
+			subtleext.ClearBytes(dst[origLen : origLen+ptLen])
+		}
 		return nil, pqc.ErrOpenFailed
 	}
 	c.seqNum++
@@ -572,13 +666,12 @@ func (r *Recipient) usesStdlib() bool {
 }
 
 // +checklocks:c.mu
-func (c *hpkeCtx) computeNonceLocked() [12]byte {
-	var nonce [12]byte
-	binary.BigEndian.PutUint64(nonce[c.nonceLen-8:c.nonceLen], c.seqNum)
+func (c *hpkeCtx) computeNonceLocked() {
+	c.nonceBuf = [12]byte{}
+	binary.BigEndian.PutUint64(c.nonceBuf[c.nonceLen-8:c.nonceLen], c.seqNum)
 	for i := range c.nonceLen {
-		nonce[i] ^= c.baseNonce[i]
+		c.nonceBuf[i] ^= c.baseNonce[i]
 	}
-	return nonce
 }
 
 func (c *hpkeCtx) export(exporterContext string, length int) ([]byte, error) {
@@ -634,6 +727,7 @@ func (c *hpkeCtx) destroy() {
 		return
 	}
 	subtleext.ClearBytes(c.baseNonce[:])
+	subtleext.ClearBytes(c.nonceBuf[:])
 	subtleext.ClearBytes(c.exporterSecret)
 	c.exporterSecret = nil
 	c.cipherAEAD = nil

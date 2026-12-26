@@ -2,6 +2,7 @@ package stateful_test
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -65,11 +66,7 @@ func exerciseLeaseFencing(t *testing.T, store *stateful.FileStateStore, keyID [3
 
 func verifyTornSlotRecovery(t *testing.T, dir string, store *stateful.FileStateStore, keyID [32]byte) {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("ReadDir: %v len=%d", err, len(entries))
-	}
-	stateFile := filepath.Join(dir, entries[0].Name())
+	stateFile := filepath.Join(dir, hex.EncodeToString(keyID[:])+".state")
 	raw, err := os.ReadFile(stateFile)
 	if err != nil {
 		t.Fatal(err)
@@ -320,5 +317,41 @@ func TestConcurrent64GoroutinesZeroDuplicateIndices(t *testing.T) {
 	}
 	if _, err := mem.Reserve(ctx, keyID, lease, 1); !errors.Is(err, pqc.ErrStateExhausted) {
 		t.Fatalf("expected ErrStateExhausted after %d reservations, got %v", total, err)
+	}
+}
+
+func TestFileStateStoreZeroValueAndLeaseRenewal(t *testing.T) {
+	ctx := context.Background()
+	var keyID [32]byte
+	keyID[0] = 0x91
+	var zeroFS stateful.FileStateStore
+	if err := zeroFS.Init(ctx, keyID, 0, 10); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("zero FileStateStore.Init = %v, want ErrInvalidInput", err)
+	}
+	var nilFS *stateful.FileStateStore
+	if _, _, err := nilFS.Current(ctx, keyID); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("nil FileStateStore.Current = %v, want ErrInvalidInput", err)
+	}
+
+	fs, err := stateful.NewFileStateStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Init(ctx, keyID, 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	lease, ep1, err := fs.AcquireLease(ctx, keyID, time.Minute)
+	if err != nil || ep1 != 1 {
+		t.Fatalf("AcquireLease: ep=%d err=%v", ep1, err)
+	}
+	epRenew, err := fs.RenewLease(ctx, keyID, lease, time.Minute)
+	if err != nil || epRenew != ep1 {
+		t.Fatalf("RenewLease: ep=%d err=%v", epRenew, err)
+	}
+	if _, err := fs.RenewLease(ctx, keyID, [16]byte{}, time.Minute); !errors.Is(err, stateful.ErrInvalidLease) {
+		t.Fatalf("RenewLease wrong lease = %v, want ErrInvalidLease", err)
+	}
+	if _, err := fs.RenewLease(ctx, keyID, lease, 0); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("RenewLease zero ttl = %v, want ErrInvalidInput", err)
 	}
 }
