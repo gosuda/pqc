@@ -40,7 +40,7 @@ const (
 // (sntrup761 + HQC-192-Draft2025 + X448: PK 5,728 B, CT 10,073 B).
 func SNTRUP761HQC192Draft2025X448() Parameters {
 	sp := sntrup.SNTRUP761()
-	hp := hqc.HQC192Draft2025()
+	hp := hqc.HQC3()
 	return Parameters{
 		id:      paramID761HQC192,
 		name:    "sntrup761+HQC-192-Draft2025+X448",
@@ -56,7 +56,7 @@ func SNTRUP761HQC192Draft2025X448() Parameters {
 // (sntrup1013 + HQC-256-Draft2025 + X448: PK 8,916 B, CT 15,932 B).
 func SNTRUP1013HQC256Draft2025X448() Parameters {
 	sp := sntrup.SNTRUP1013()
-	hp := hqc.HQC256Draft2025()
+	hp := hqc.HQC5()
 	return Parameters{
 		id:      paramID1013HQC256,
 		name:    "sntrup1013+HQC-256-Draft2025+X448",
@@ -72,7 +72,7 @@ func SNTRUP1013HQC256Draft2025X448() Parameters {
 // (sntrup1277 + HQC-256-Draft2025 + X448: PK 9,360 B, CT 16,324 B).
 func SNTRUP1277HQC256Draft2025X448() Parameters {
 	sp := sntrup.SNTRUP1277()
-	hp := hqc.HQC256Draft2025()
+	hp := hqc.HQC5()
 	return Parameters{
 		id:      paramID1277HQC256,
 		name:    "sntrup1277+HQC-256-Draft2025+X448",

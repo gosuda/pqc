@@ -76,13 +76,13 @@ def phase2ScalarSMTLib : String :=
   "    (let ((p6 (bvxor p5 (bvand (bvshl a16 #x0005) (bvsub #x0000 (bvand (bvlshr b16 #x0005) #x0001))))))\n" ++
   "    (let ((p7 (bvxor p6 (bvand (bvshl a16 #x0006) (bvsub #x0000 (bvand (bvlshr b16 #x0006) #x0001))))))\n" ++
   "    (let ((p8 (bvxor p7 (bvand (bvshl a16 #x0007) (bvsub #x0000 (bvand (bvlshr b16 #x0007) #x0001))))))\n" ++
-  "    (let ((r14 (bvxor p8 (bvand (bvshl #x011d #x0006) (bvsub #x0000 (bvlshr p8 #x000e))))))\n" ++
-  "    (let ((r13 (bvxor r14 (bvand (bvshl #x011d #x0005) (bvsub #x0000 (bvlshr r14 #x000d))))))\n" ++
-  "    (let ((r12 (bvxor r13 (bvand (bvshl #x011d #x0004) (bvsub #x0000 (bvlshr r13 #x000c))))))\n" ++
-  "    (let ((r11 (bvxor r12 (bvand (bvshl #x011d #x0003) (bvsub #x0000 (bvlshr r12 #x000b))))))\n" ++
-  "    (let ((r10 (bvxor r11 (bvand (bvshl #x011d #x0002) (bvsub #x0000 (bvlshr r11 #x000a))))))\n" ++
-  "    (let ((r9 (bvxor r10 (bvand (bvshl #x011d #x0001) (bvsub #x0000 (bvlshr r10 #x0009))))))\n" ++
-  "    (let ((r8 (bvxor r9 (bvand #x011d (bvsub #x0000 (bvlshr r9 #x0008))))))\n" ++
+  "    (let ((r14 (bvxor p8 (bvand (bvshl #x011b #x0006) (bvsub #x0000 (bvlshr p8 #x000e))))))\n" ++
+  "    (let ((r13 (bvxor r14 (bvand (bvshl #x011b #x0005) (bvsub #x0000 (bvlshr r14 #x000d))))))\n" ++
+  "    (let ((r12 (bvxor r13 (bvand (bvshl #x011b #x0004) (bvsub #x0000 (bvlshr r13 #x000c))))))\n" ++
+  "    (let ((r11 (bvxor r12 (bvand (bvshl #x011b #x0003) (bvsub #x0000 (bvlshr r12 #x000b))))))\n" ++
+  "    (let ((r10 (bvxor r11 (bvand (bvshl #x011b #x0002) (bvsub #x0000 (bvlshr r11 #x000a))))))\n" ++
+  "    (let ((r9 (bvxor r10 (bvand (bvshl #x011b #x0001) (bvsub #x0000 (bvlshr r10 #x0009))))))\n" ++
+  "    (let ((r8 (bvxor r9 (bvand #x011b (bvsub #x0000 (bvlshr r9 #x0008))))))\n" ++
   "      ((_ extract 7 0) r8))))))))))))))))))\n\n" ++
   smtHQCBarrett "spec_hqc_barrett_17669" Spec.Phase2.hqc17669N Spec.Phase2.hqc17669Mult ++
   smtHQCBarrett "spec_hqc_barrett_35851" Spec.Phase2.hqc35851N Spec.Phase2.hqc35851Mult ++
@@ -274,31 +274,31 @@ def phase2ScalarCryptoLine : String :=
   "  xor p8@uint16 p7 tm7;\n" ++
   "  shr hb14@uint16 p8 14;\n" ++
   "  subs br14@bit rm14@uint16 0@uint16 hb14;\n" ++
-  "  and pm14@uint16 18240@uint16 rm14;\n" ++
+  "  and pm14@uint16 18112@uint16 rm14;\n" ++
   "  xor r14@uint16 p8 pm14;\n" ++
   "  shr hb13@uint16 r14 13;\n" ++
   "  subs br13@bit rm13@uint16 0@uint16 hb13;\n" ++
-  "  and pm13@uint16 9120@uint16 rm13;\n" ++
+  "  and pm13@uint16 9056@uint16 rm13;\n" ++
   "  xor r13@uint16 r14 pm13;\n" ++
   "  shr hb12@uint16 r13 12;\n" ++
   "  subs br12@bit rm12@uint16 0@uint16 hb12;\n" ++
-  "  and pm12@uint16 4560@uint16 rm12;\n" ++
+  "  and pm12@uint16 4528@uint16 rm12;\n" ++
   "  xor r12@uint16 r13 pm12;\n" ++
   "  shr hb11@uint16 r12 11;\n" ++
   "  subs br11@bit rm11@uint16 0@uint16 hb11;\n" ++
-  "  and pm11@uint16 2280@uint16 rm11;\n" ++
+  "  and pm11@uint16 2264@uint16 rm11;\n" ++
   "  xor r11@uint16 r12 pm11;\n" ++
   "  shr hb10@uint16 r11 10;\n" ++
   "  subs br10@bit rm10@uint16 0@uint16 hb10;\n" ++
-  "  and pm10@uint16 1140@uint16 rm10;\n" ++
+  "  and pm10@uint16 1132@uint16 rm10;\n" ++
   "  xor r10@uint16 r11 pm10;\n" ++
   "  shr hb9@uint16 r10 9;\n" ++
   "  subs br9@bit rm9@uint16 0@uint16 hb9;\n" ++
-  "  and pm9@uint16 570@uint16 rm9;\n" ++
+  "  and pm9@uint16 566@uint16 rm9;\n" ++
   "  xor r9@uint16 r10 pm9;\n" ++
   "  shr hb8@uint16 r9 8;\n" ++
   "  subs br8@bit rm8@uint16 0@uint16 hb8;\n" ++
-  "  and pm8@uint16 285@uint16 rm8;\n" ++
+  "  and pm8@uint16 283@uint16 rm8;\n" ++
   "  xor r8@uint16 r9 pm8;\n" ++
   "  spl rHi@uint8 res@uint8 r8 8;\n" ++
   "{\n" ++

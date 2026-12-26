@@ -1,0 +1,152 @@
+# ===== BEGIN SCENARIO: clean_codeword_no_errors (count=100) =====
+---
+# sample 1/100
+message = f2 b3 bf 17 0e d8 62 0e 49 f6 8e 95 20 fe 29 e2
+codeword = ab 88 b5 65 3d 7d 6e 23 d0 f3 2a 6d e4 6f d7 47 22 c9 fa 0d 9c b3 24 6f de 76 4c c3 18 8b f2 b3 bf 17 0e d8 62 0e 49 f6 8e 95 20 fe 29 e2
+corrupted = ab 88 b5 65 3d 7d 6e 23 d0 f3 2a 6d e4 6f d7 47 22 c9 fa 0d 9c b3 24 6f de 76 4c c3 18 8b f2 b3 bf 17 0e d8 62 0e 49 f6 8e 95 20 fe 29 e2
+syndromes = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+sigma = 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = f2 b3 bf 17 0e d8 62 0e 49 f6 8e 95 20 fe 29 e2
+---
+# sample 2/100
+message = bb a4 e7 71 21 18 aa ec 29 8f 1a 8a 3a 0b 3a aa
+codeword = bc 2e 1b af 5b 48 e8 0a 4d b5 32 c2 ed 4c 48 b5 01 a7 a3 ed cb 1e 06 aa 68 1a b8 17 ac 2d bb a4 e7 71 21 18 aa ec 29 8f 1a 8a 3a 0b 3a aa
+corrupted = bc 2e 1b af 5b 48 e8 0a 4d b5 32 c2 ed 4c 48 b5 01 a7 a3 ed cb 1e 06 aa 68 1a b8 17 ac 2d bb a4 e7 71 21 18 aa ec 29 8f 1a 8a 3a 0b 3a aa
+syndromes = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+sigma = 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = bb a4 e7 71 21 18 aa ec 29 8f 1a 8a 3a 0b 3a aa
+# ===== BEGIN SCENARIO: message_part_errors_only (count=100) =====
+---
+# sample 1/100
+message = 45 f5 3b 82 8e a0 6a 34 80 e7 cd 19 72 97 55 81
+codeword = 41 f7 af ff 92 6e e8 a7 fb 25 e1 23 5f 9e 0f a0 93 3d 15 db dc a7 ad 9a 81 42 fb f0 db 95 45 f5 3b 82 8e a0 6a 34 80 e7 cd 19 72 97 55 81
+corrupted = 41 f7 af ff 92 6e e8 a7 fb 25 e1 23 5f 9e 0f a0 93 3d 15 db dc a7 ad 9a 81 42 fb f0 db 95 31 20 3b 82 8e 2f 6a 34 80 e7 cd 19 72 de 76 24
+syndromes = 24 ca 0e ef 31 68 cf ea ff c5 63 ff a8 10 24 b7 ff 95 a6 1f bd 7a 3d 8b 71 b9 80 61 10 15
+sigma = 01 63 76 27 97 8c 29 00 00 00 00 00 00 00 00 00
+error_positions = 01 01 00 00 00 01 00 00 00 00 00 00 00 01 01 01
+decoded = 45 f5 3b 82 8e a0 6a 34 80 e7 cd 19 72 97 55 81
+---
+# sample 2/100
+message = f0 0d 17 19 88 3f 77 f6 52 8d c5 0e 72 5f ea 5b
+codeword = 96 e8 36 ef 81 ed 6d 04 4a 38 62 20 63 00 40 a7 17 b2 a1 a4 dc 6b 16 27 7c 27 a6 9d d7 8a f0 0d 17 19 88 3f 77 f6 52 8d c5 0e 72 5f ea 5b
+corrupted = 96 e8 36 ef 81 ed 6d 04 4a 38 62 20 63 00 40 a7 17 b2 a1 a4 dc 6b 16 27 7c 27 a6 9d d7 8a 82 b1 af 87 48 a3 77 d3 eb 8d c5 0e 72 1c 44 5b
+syndromes = fe 84 46 37 99 bc 19 bf d5 17 4f b5 67 a3 00 f9 5b 22 99 ec 9b a4 8d e2 d9 5a 78 4d e3 15
+sigma = 01 f7 bf 64 e4 f9 9b f4 d7 c2 50 00 00 00 00 00
+error_positions = 01 01 01 01 01 01 00 01 01 00 00 00 00 01 01 00
+decoded = f0 0d 17 19 88 3f 77 f6 52 8d c5 0e 72 5f ea 5b
+# ===== BEGIN SCENARIO: exactly_t1_errors_message_part_only (count=100) =====
+---
+# sample 1/100
+message = 19 33 60 d9 3a f1 26 17 70 19 cf 82 c8 c9 92 1d
+codeword = 63 51 4d 80 2b 4b ac da 35 69 e8 c8 c8 ac d7 4c 2c 99 fc 0d 34 94 19 75 33 a5 36 28 7e 85 19 33 60 d9 3a f1 26 17 70 19 cf 82 c8 c9 92 1d
+corrupted = 63 51 4d 80 2b 4b ac da 35 69 e8 c8 c8 ac d7 4c 2c 99 fc 0d 34 94 19 75 33 a5 36 28 7e 85 32 03 46 a3 21 b3 04 db 46 42 33 82 7b c2 6c 37
+syndromes = 8f 4c 22 57 e3 cb 6e 74 af 04 a4 eb 4e 82 94 eb 75 87 9c c2 f0 f9 7f 82 10 d5 ba de ea f1
+sigma = 01 fe 41 1e 40 93 b8 ba 0b 79 f5 40 1c ee f3 f5
+error_positions = 01 01 01 01 01 01 01 01 01 01 01 00 01 01 01 01
+decoded = 19 33 60 d9 3a f1 26 17 70 19 cf 82 c8 c9 92 1d
+---
+# sample 2/100
+message = e1 2c b5 ec a7 5a 92 c0 bb b8 c6 b2 15 31 bf 5c
+codeword = 22 4b a9 c9 59 b3 91 d8 65 7a cd 5c e2 3b be 4d f6 df f8 37 76 bb 67 83 0d b0 df eb d9 6b e1 2c b5 ec a7 5a 92 c0 bb b8 c6 b2 15 31 bf 5c
+corrupted = 22 4b a9 c9 59 b3 91 d8 65 7a cd 5c e2 3b be 4d f6 df f8 37 76 bb 67 83 0d b0 df eb d9 6b eb f7 f8 fc a7 17 41 0f 42 5b 8a a2 a6 41 93 2b
+syndromes = 01 f7 2e ef 56 ba 8d 6b f4 2f dc 58 a2 ce c4 65 b6 7e 72 93 41 3a 5b 89 4f 15 aa 0c 73 42
+sigma = 01 1c a6 9d e2 2f f0 4d 77 80 68 ba 2b f5 db 4f
+error_positions = 01 01 01 01 00 01 01 01 01 01 01 01 01 01 01 01
+decoded = e1 2c b5 ec a7 5a 92 c0 bb b8 c6 b2 15 31 bf 5c
+# ===== BEGIN SCENARIO: parity_part_errors_only (count=100) =====
+---
+# sample 1/100
+message = fa c7 de 9f e2 c8 cf 8e 0c af fc 9a 21 5c 17 03
+codeword = 1e 14 e9 f6 94 2f 4f 20 3c 28 1b 7a 38 ff 5d ca b3 ae 34 e6 5a 68 bb f6 d2 53 54 03 e1 81 fa c7 de 9f e2 c8 cf 8e 0c af fc 9a 21 5c 17 03
+corrupted = 1e 14 44 f6 94 2f 4f 20 d5 e8 1b 7a 38 ff d1 ca b3 ae 6e e6 5a a4 bb f3 d2 f6 59 03 e1 81 fa c7 de 9f e2 c8 cf 8e 0c af fc 9a 21 5c 17 03
+syndromes = 14 cb 1e 39 09 91 f2 ad c8 5b 58 0b b2 97 ba d8 1c 7c 59 84 68 75 c5 27 30 d3 5f 99 92 bf
+sigma = 01 c9 57 b2 6d 7c 37 44 ef e2 00 00 00 00 00 00
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = fa c7 de 9f e2 c8 cf 8e 0c af fc 9a 21 5c 17 03
+---
+# sample 2/100
+message = 66 1d 6a 8f 98 fa 53 4e e2 4e 9e d9 f1 28 5a d2
+codeword = 9c 9f ae 89 04 a0 88 f3 0a d2 3a 02 5f 8b 8f 61 72 c0 37 be 2e 6b e8 17 0e cb 4a d5 c2 9b 66 1d 6a 8f 98 fa 53 4e e2 4e 9e d9 f1 28 5a d2
+corrupted = 9c 9f ae 89 04 a0 88 f3 0a d2 3a 02 5f 8b 8f 61 72 c0 37 6e 2e 6b e8 17 0e cb 4a d5 c2 9b 66 1d 6a 8f 98 fa 53 4e e2 4e 9e d9 f1 28 5a d2
+syndromes = 50 71 fa 75 c1 f4 a8 94 f6 38 59 4f 08 76 19 d2 c0 bc 43 45 ee a2 72 22 53 a9 dc 1d e9 41
+sigma = 01 48 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = 66 1d 6a 8f 98 fa 53 4e e2 4e 9e d9 f1 28 5a d2
+# ===== BEGIN SCENARIO: message_and_parity_errors_mixed (count=100) =====
+---
+# sample 1/100
+message = 23 4b 55 54 69 54 b8 f7 ca a7 e6 42 96 8f e4 c0
+codeword = d1 f5 16 01 02 22 8d b2 f1 9f ff 2c 35 13 e9 bd df 7d 8e 20 36 f7 63 7d 0f 51 0d 85 70 8e 23 4b 55 54 69 54 b8 f7 ca a7 e6 42 96 8f e4 c0
+corrupted = 13 f5 16 01 02 22 8d b2 f1 13 ff 2c 35 13 e9 bd df 7d 8e 20 e0 1b 63 7d 0f 51 0d f9 4a 8e 23 4b 55 54 69 54 b8 f7 ca a7 c8 42 96 8f e4 c0
+syndromes = 0d bb 9e 4c 38 5c 6b df 74 47 49 d2 e1 45 b4 26 b5 42 88 ca e4 96 e7 26 1c 01 cd f0 7c c2
+sigma = 01 fa 66 9c ff 48 e8 5e 00 00 00 00 00 00 00 00
+error_positions = 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00
+decoded = 23 4b 55 54 69 54 b8 f7 ca a7 e6 42 96 8f e4 c0
+---
+# sample 2/100
+message = d2 6a 61 ef df 58 c6 92 28 5f c6 9a d2 c8 17 95
+codeword = 18 3b 0b 6a 02 88 69 c5 97 6f c9 b0 43 67 12 2a 43 00 95 53 f6 39 93 51 bd a3 44 c4 5e f1 d2 6a 61 ef df 58 c6 92 28 5f c6 9a d2 c8 17 95
+corrupted = 18 3b 61 f3 02 88 69 c5 97 6f ec b0 c5 67 12 0d 43 00 95 53 ce 39 fa 51 bd a3 44 d4 ee 7b d2 6a 61 ad df d8 34 92 59 5f c6 9a b6 c8 17 95
+syndromes = f1 f8 23 6e 92 cf fb 0f 45 7e e1 62 d3 f2 40 88 89 e7 c9 f4 cf 68 4b f0 b8 2d 1b 7f 48 46
+sigma = 01 42 3e f3 2e fc 8f e4 1f 50 e6 12 d0 29 c5 c4
+error_positions = 00 00 00 01 00 01 01 00 01 00 00 00 01 00 00 00
+decoded = d2 6a 61 ef df 58 c6 92 28 5f c6 9a d2 c8 17 95
+# ===== BEGIN SCENARIO: exactly_t1_errors_any_position (count=100) =====
+---
+# sample 1/100
+message = f6 67 0a 77 1c 1f 8a 04 e6 68 3c 00 8a a4 6b 32
+codeword = 67 f6 9d 4d c2 f7 99 9e 0a 6c 7e b9 08 a3 e3 b3 58 44 b6 3b 63 57 52 49 53 63 30 4e 24 ed f6 67 0a 77 1c 1f 8a 04 e6 68 3c 00 8a a4 6b 32
+corrupted = 67 f6 9d 4d a2 f7 99 45 0a 6c 7e b9 08 a3 37 07 58 8b b6 5d 63 57 2c 49 99 cf 30 6c 24 ed e7 67 0a 77 b8 1f 66 0e e6 68 3c 00 8a 7d 6b 32
+syndromes = 50 0b dc d9 d2 da e7 ec 47 03 ac c9 b3 8b 3b 0a 57 08 8f 0f 1c bf a7 49 46 57 e2 bb 78 e2
+sigma = 01 2f f7 dd 5b ec 0c 7c e3 00 87 27 c5 00 53 f9
+error_positions = 01 00 00 00 01 00 01 01 00 00 00 00 00 01 00 00
+decoded = f6 67 0a 77 1c 1f 8a 04 e6 68 3c 00 8a a4 6b 32
+---
+# sample 2/100
+message = e6 12 9f 49 2e 05 93 c8 9f a1 4b 27 1c d4 ce 93
+codeword = b4 d2 a0 1f 9a ce a9 96 96 39 a6 05 26 2c 3e e2 da 31 69 c7 a7 a4 76 be 19 da 0e 8f 67 b8 e6 12 9f 49 2e 05 93 c8 9f a1 4b 27 1c d4 ce 93
+corrupted = 52 d2 a0 1f 9a ce aa 96 ca 39 1f 05 53 2c 3e e2 da ce 69 c7 67 4d 76 03 19 da 0e 8f 67 b8 e6 e4 9f 49 d3 05 39 c8 17 b8 4b 27 1c fc ce 93
+syndromes = b4 62 cd c3 e1 fd c0 26 8e 33 47 12 47 37 6b ae 52 63 14 08 33 39 9f 74 be bf 9d 8b c7 84
+sigma = 01 0f 05 34 eb 20 15 41 56 90 19 ab 41 8e cb d0
+error_positions = 00 01 00 00 01 00 01 00 01 01 00 00 00 01 00 00
+decoded = e6 12 9f 49 2e 05 93 c8 9f a1 4b 27 1c d4 ce 93
+# ===== BEGIN SCENARIO: exceeds_t1_errors_any_position (count=100) =====
+---
+# sample 1/100
+message = 39 de 90 b1 2c 77 dc 24 c3 d6 28 6f 02 87 71 07
+codeword = db 40 bd 42 62 dc 2e bf 2f f2 d4 50 78 1e 9b 41 79 6d a0 41 fd 40 4b 41 8a e3 26 58 2c 9c 39 de 90 b1 2c 77 dc 24 c3 d6 28 6f 02 87 71 07
+corrupted = db 40 bd 05 18 dc 2e bf 2f d0 d4 50 da 55 b9 41 c1 6d 63 41 fd 40 4b 41 8a 9a 8e 58 2c a4 02 de 30 37 2c 02 dc 24 c3 d6 28 6f 02 85 71 07
+syndromes = 4a 11 64 af af 91 fe 98 b7 55 1f fe aa 29 5d f1 17 e6 e4 b9 dc 36 ca 33 c2 61 e5 7f 99 86
+sigma = 01 83 d7 11 80 f0 cf 08 55 be a9 2b d3 68 46 d0
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = 02 de 30 37 2c 02 dc 24 c3 d6 28 6f 02 85 71 07
+---
+# sample 2/100
+message = 5c dc a4 18 05 53 5c bd 5b 06 b2 53 e3 88 71 7b
+codeword = 26 9a 39 87 51 b1 e8 e5 5c 60 9d 9c 0e 95 cf bf a8 9e 88 6b 3b 1f 21 38 b8 3c 80 c6 b6 50 5c dc a4 18 05 53 5c bd 5b 06 b2 53 e3 88 71 7b
+corrupted = 26 9a 15 87 c9 81 e8 e5 5c 60 9d d7 0e c7 cf ad a8 9e e8 6b 3b 1f 21 38 48 3c cc 18 b6 de 58 dc a4 18 05 53 6f bd b9 45 b9 53 e3 88 71 7b
+syndromes = b1 3b d9 fd 3e b9 a9 36 2c ef 3f 87 b7 28 55 a1 94 f7 46 bf 6e 9d 3e 7e fe 14 b9 2e af a7
+sigma = 01 01 ad d0 09 f5 23 b9 6d a7 bc 15 ab 25 93 f4
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = 58 dc a4 18 05 53 6f bd b9 45 b9 53 e3 88 71 7b
+# ===== BEGIN SCENARIO: full_codeword_corruption (count=100) =====
+---
+# sample 1/100
+message = 01 6f da 12 5e e8 08 91 cd 55 94 08 bc cf f5 06
+codeword = c5 5b ca 9e 24 48 d2 32 9a ce 5b c5 37 c2 e7 1e d9 75 78 b2 fe 30 f2 a2 d5 f1 f2 30 5e 29 01 6f da 12 5e e8 08 91 cd 55 94 08 bc cf f5 06
+corrupted = d2 a7 76 5e 44 6f 4b 9b 1c f8 20 0b db 59 4c e9 2a 5b d2 33 d3 91 f8 00 2b 2d 17 e6 b0 60 e4 4b f7 8a 79 4b 3b 2b 4a 41 46 3e cc ff 04 7d
+syndromes = 69 4f a7 2b 32 1c d8 e4 b8 f3 ff cd a6 68 4c 6f 8f 3f 07 4e cb 33 40 de 87 35 5b 75 7e a6
+sigma = 01 c2 0f 48 01 02 6e ec fa c5 34 32 84 70 a2 e4
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = e4 4b f7 8a 79 4b 3b 2b 4a 41 46 3e cc ff 04 7d
+---
+# sample 2/100
+message = 30 78 10 e2 cf 21 86 03 73 c6 93 3b b8 54 54 9d
+codeword = 4e c8 10 d1 ac ff b2 15 82 5f d1 ca 7f 5a 5c f1 a4 5f e4 e5 75 1d 9b ca e8 57 f6 92 bf 2a 30 78 10 e2 cf 21 86 03 73 c6 93 3b b8 54 54 9d
+corrupted = 42 4e c8 a9 2f 63 42 57 87 ed 6f f6 e8 72 34 ac 59 68 0e db 21 9f 73 78 b1 ad ff f9 74 1d e7 03 93 55 3c 50 00 44 4a dc ac e7 62 f8 70 d0
+syndromes = c6 7d e4 45 d4 4c c5 4b de 6c 31 41 49 ce cf 82 fe 5e 19 26 54 a1 f7 f9 3a d2 db a4 87 61
+sigma = 01 70 b0 2a aa fd 9a fd a4 5f ce 22 4e ac 46 dd
+error_positions = 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+decoded = e7 03 93 55 3c 50 00 44 4a dc ac e7 62 f8 70 d0

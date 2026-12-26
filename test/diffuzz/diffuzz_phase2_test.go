@@ -71,7 +71,7 @@ func checkSNTRUPAndOpenSSH(t *testing.T) {
 
 func checkHQCAndFlagship(t *testing.T) {
 	t.Helper()
-	hSK, err := hqc.GenerateKey(hqc.HQC128Draft2025())
+	hSK, err := hqc.GenerateKey(hqc.HQC1())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,11 +196,11 @@ func TestPhase2DudectWelchT(t *testing.T) {
 		},
 	})
 	runDudectKEM(t, cfg, dudectKEMCase{
-		label:   "HQC-128-Draft2025 DecapsulateTo",
-		domain:  "gosuda.pqc.dudect.hqc128",
+		label:   "HQC-1 DecapsulateTo",
+		domain:  "gosuda.pqc.dudect.hqc1",
 		seedLen: hqc.SeedSize,
 		initKEM: func(seed []byte) (func() []byte, func([]byte, []byte) error, func(), error) {
-			sk, err := hqc.NewPrivateKey(hqc.HQC128Draft2025(), seed)
+			sk, err := hqc.NewPrivateKey(hqc.HQC1(), seed)
 			if err != nil {
 				return nil, nil, nil, err
 			}

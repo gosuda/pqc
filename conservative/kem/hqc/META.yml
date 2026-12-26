@@ -1,12 +1,13 @@
-scheme: HQC-128-Draft2025
+scheme: HQC-1
 tier: 2
-assurance: HQC-2025-v5x-CT-RMRS
+assurance: HQC-v5.1-CT-RMRS
 sizes:
   pk: 2241
   sk_seed: 32
   ct: 4433
   ss: 32
-kat-source: pqc-hqc/hqc-v5x
-testvectors-sha256: 09db5be15b233b6e4289a6573e2b1fa9ac26feac03b7137e6704e3b7dda43a2e
-pqclean-compat: none-v5x-breaks-2023
-final-spec-delta: implements NIST 2025 v5.x (32B seed, 16B salt, no d hash, 32B ss, KeyGen unbiased 24-bit SampleFixedWeightVect$ and Encaps/Decaps rejection-free CT Sendrier SampleFixedWeightVect); epoch-locked Draft2025 pending FIPS 207
+kat-provenance: official-external
+kat-source: pqc-hqc/hqc-v5.1.1
+testvectors-sha256: ecaf0cdf26e803f2f68ddbbedd4c06f8728bb64b4c0e8a409154c6064976629b
+pqclean-compat: none-v51-breaks-2023-and-v50
+final-spec-delta: implements HQC Specification v5.1 (2026/11/09, reference v5.1.1: HQC-1/3/5 weights 67/76, 101/114, 132/150, GF(2^8) mod 0x11b with alpha=0x03, compressed 32B dk_KEM=seed_KEM, raw SHAKE256 PKE XOF, parameter-bound seed_KEM||kBytes KEM XOF, v5.1 RM(1,7) and RS codec) pending FIPS 207

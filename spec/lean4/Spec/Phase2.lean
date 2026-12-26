@@ -121,7 +121,7 @@ theorem divStepInner_spec (delta : BitVec 32) (g0 : BitVec 16)
 #print axioms divStepInner_spec
 
 -- =============================================================================
--- 2. HQC 2025 v5.x scalar kernels (GF(2^8) mul, Barrett mod n, FHT, dup check)
+-- 2. HQC v5.1 scalar kernels (GF(2^8) mod 0x11b mul, Barrett mod n, FHT, dup check)
 -- =============================================================================
 
 def hqcGFMul (a b : BitVec 8) : BitVec 8 :=
@@ -137,7 +137,7 @@ def hqcGFMul (a b : BitVec 8) : BitVec 8 :=
   let p6 := p5 ^^^ ((a16 <<< 5) &&& (z16 - ((b16 >>> 5) &&& o16)))
   let p7 := p6 ^^^ ((a16 <<< 6) &&& (z16 - ((b16 >>> 6) &&& o16)))
   let p8 := p7 ^^^ ((a16 <<< 7) &&& (z16 - ((b16 >>> 7) &&& o16)))
-  let poly : BitVec 16 := BitVec.ofNat 16 0x011d
+  let poly : BitVec 16 := BitVec.ofNat 16 0x011b
   let r14 := p8 ^^^ ((poly <<< 6) &&& (z16 - (p8 >>> 14)))
   let r13 := r14 ^^^ ((poly <<< 5) &&& (z16 - (r14 >>> 13)))
   let r12 := r13 ^^^ ((poly <<< 4) &&& (z16 - (r13 >>> 12)))
@@ -147,14 +147,14 @@ def hqcGFMul (a b : BitVec 8) : BitVec 8 :=
   let r8 := r9 ^^^ (poly &&& (z16 - (r9 >>> 8)))
   r8.truncate 8
 
--- Textbook GF(2)[x] / (x^8 + x^4 + x^3 + x^2 + 1) reference via explicit carryless
--- schoolbook multiplication followed by degree-by-degree reduction modulo 0x11d.
+-- Textbook GF(2)[x] / (x^8 + x^4 + x^3 + x + 1) reference via explicit carryless
+-- schoolbook multiplication followed by degree-by-degree reduction modulo 0x11b.
 def gf2PolyStep (acc a16 : BitVec 16) (b : BitVec 8) (i : Nat) : BitVec 16 :=
   if (b &&& (BitVec.ofNat 8 1 <<< i)) != BitVec.ofNat 8 0 then acc ^^^ (a16 <<< i) else acc
 
-def gf2ReduceMod11dStep (p : BitVec 16) (deg : Nat) : BitVec 16 :=
+def gf2ReduceMod11bStep (p : BitVec 16) (deg : Nat) : BitVec 16 :=
   if (p &&& (BitVec.ofNat 16 1 <<< deg)) != BitVec.ofNat 16 0 then
-    p ^^^ (BitVec.ofNat 16 0x011d <<< (deg - 8))
+    p ^^^ (BitVec.ofNat 16 0x011b <<< (deg - 8))
   else
     p
 
@@ -168,13 +168,13 @@ def hqcGFMulRef (a b : BitVec 8) : BitVec 8 :=
   let p6 := gf2PolyStep p5 a16 b 5
   let p7 := gf2PolyStep p6 a16 b 6
   let p8 := gf2PolyStep p7 a16 b 7
-  let r14 := gf2ReduceMod11dStep p8 14
-  let r13 := gf2ReduceMod11dStep r14 13
-  let r12 := gf2ReduceMod11dStep r13 12
-  let r11 := gf2ReduceMod11dStep r12 11
-  let r10 := gf2ReduceMod11dStep r11 10
-  let r9 := gf2ReduceMod11dStep r10 9
-  let r8 := gf2ReduceMod11dStep r9 8
+  let r14 := gf2ReduceMod11bStep p8 14
+  let r13 := gf2ReduceMod11bStep r14 13
+  let r12 := gf2ReduceMod11bStep r13 12
+  let r11 := gf2ReduceMod11bStep r12 11
+  let r10 := gf2ReduceMod11bStep r11 10
+  let r9 := gf2ReduceMod11bStep r10 9
+  let r8 := gf2ReduceMod11bStep r9 8
   r8.truncate 8
 
 private def hqcPolyProd (a b : BitVec 8) : BitVec 16 :=
@@ -213,43 +213,43 @@ private theorem hqcPolyProd_hi_zero (a b : BitVec 8) :
   bv_decide
 
 private def redMaskStep (p : BitVec 16) (deg : Nat) : BitVec 16 :=
-  p ^^^ ((BitVec.ofNat 16 0x011d <<< (deg - 8)) &&& (BitVec.ofNat 16 0 - (p >>> deg)))
+  p ^^^ ((BitVec.ofNat 16 0x011b <<< (deg - 8)) &&& (BitVec.ofNat 16 0 - (p >>> deg)))
 
 private def redMaskStep8 (p : BitVec 16) : BitVec 16 :=
-  p ^^^ (BitVec.ofNat 16 0x011d &&& (BitVec.ofNat 16 0 - (p >>> 8)))
+  p ^^^ (BitVec.ofNat 16 0x011b &&& (BitVec.ofNat 16 0 - (p >>> 8)))
 
 private theorem redStep14 (p : BitVec 16) (h : p >>> 15 = BitVec.ofNat 16 0) :
-    redMaskStep p 14 = gf2ReduceMod11dStep p 14 ∧ redMaskStep p 14 >>> 14 = BitVec.ofNat 16 0 := by
-  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+    redMaskStep p 14 = gf2ReduceMod11bStep p 14 ∧ redMaskStep p 14 >>> 14 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11bStep]; bv_decide
 
 private theorem redStep13 (p : BitVec 16) (h : p >>> 14 = BitVec.ofNat 16 0) :
-    redMaskStep p 13 = gf2ReduceMod11dStep p 13 ∧ redMaskStep p 13 >>> 13 = BitVec.ofNat 16 0 := by
-  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+    redMaskStep p 13 = gf2ReduceMod11bStep p 13 ∧ redMaskStep p 13 >>> 13 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11bStep]; bv_decide
 
 private theorem redStep12 (p : BitVec 16) (h : p >>> 13 = BitVec.ofNat 16 0) :
-    redMaskStep p 12 = gf2ReduceMod11dStep p 12 ∧ redMaskStep p 12 >>> 12 = BitVec.ofNat 16 0 := by
-  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+    redMaskStep p 12 = gf2ReduceMod11bStep p 12 ∧ redMaskStep p 12 >>> 12 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11bStep]; bv_decide
 
 private theorem redStep11 (p : BitVec 16) (h : p >>> 12 = BitVec.ofNat 16 0) :
-    redMaskStep p 11 = gf2ReduceMod11dStep p 11 ∧ redMaskStep p 11 >>> 11 = BitVec.ofNat 16 0 := by
-  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+    redMaskStep p 11 = gf2ReduceMod11bStep p 11 ∧ redMaskStep p 11 >>> 11 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11bStep]; bv_decide
 
 private theorem redStep10 (p : BitVec 16) (h : p >>> 11 = BitVec.ofNat 16 0) :
-    redMaskStep p 10 = gf2ReduceMod11dStep p 10 ∧ redMaskStep p 10 >>> 10 = BitVec.ofNat 16 0 := by
-  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+    redMaskStep p 10 = gf2ReduceMod11bStep p 10 ∧ redMaskStep p 10 >>> 10 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11bStep]; bv_decide
 
 private theorem redStep9 (p : BitVec 16) (h : p >>> 10 = BitVec.ofNat 16 0) :
-    redMaskStep p 9 = gf2ReduceMod11dStep p 9 ∧ redMaskStep p 9 >>> 9 = BitVec.ofNat 16 0 := by
-  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+    redMaskStep p 9 = gf2ReduceMod11bStep p 9 ∧ redMaskStep p 9 >>> 9 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11bStep]; bv_decide
 
 private theorem redStep8 (p : BitVec 16) (h : p >>> 9 = BitVec.ofNat 16 0) :
-    redMaskStep8 p = gf2ReduceMod11dStep p 8 := by
-  simp only [redMaskStep8, gf2ReduceMod11dStep]; bv_decide
+    redMaskStep8 p = gf2ReduceMod11bStep p 8 := by
+  simp only [redMaskStep8, gf2ReduceMod11bStep]; bv_decide
 
 theorem hqcGFMul_eq_ref (a b : BitVec 8) :
     hqcGFMul a b = hqcGFMulRef a b := by
   change (redMaskStep8 (redMaskStep (redMaskStep (redMaskStep (redMaskStep (redMaskStep (redMaskStep (hqcPolyProd a b) 14) 13) 12) 11) 10) 9)).truncate 8 =
-         (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (hqcPolyProdRef a b) 14) 13) 12) 11) 10) 9) 8).truncate 8
+         (gf2ReduceMod11bStep (gf2ReduceMod11bStep (gf2ReduceMod11bStep (gf2ReduceMod11bStep (gf2ReduceMod11bStep (gf2ReduceMod11bStep (gf2ReduceMod11bStep (hqcPolyProdRef a b) 14) 13) 12) 11) 10) 9) 8).truncate 8
   have h14 := redStep14 (hqcPolyProd a b) (hqcPolyProd_hi_zero a b)
   have h13 := redStep13 _ h14.2
   have h12 := redStep12 _ h13.2

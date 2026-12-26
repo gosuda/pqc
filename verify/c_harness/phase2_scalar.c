@@ -41,7 +41,7 @@ uint32_t p2_c_divstep_inner(int32_t delta, int16_t g0) {
 uint8_t p2_c_hqc_gf_mul(uint8_t a, uint8_t b) {
     uint16_t a16 = (uint16_t)a;
     uint16_t b16 = (uint16_t)b;
-    uint16_t poly = 0x011dU;
+    uint16_t poly = 0x011bU;
     uint16_t p = (uint16_t)(a16 & (uint16_t)(0U - (b16 & 1U)));
     p ^= (uint16_t)((a16 << 1) & (uint16_t)(0U - ((b16 >> 1) & 1U)));
     p ^= (uint16_t)((a16 << 2) & (uint16_t)(0U - ((b16 >> 2) & 1U)));

@@ -60,7 +60,6 @@ func sumHalves(dst, lo, hi []uint64) {
 	}
 }
 
-// karatsubaMul computes dst[0..2*n-1] = a[0..n-1] * b[0..n-1] in GF(2)[x] using
 func takeU64(s []uint64, n int) (head, tail []uint64, ok bool) {
 	if n < 0 || len(s) < n {
 		return nil, nil, false
@@ -82,6 +81,7 @@ func splitKaratsubaScratch(scratch []uint64, high int) (aSum, bSum, z1, sub []ui
 	return aSum, bSum, z1, sub, ok
 }
 
+// karatsubaMul computes dst[0..2*n-1] = a[0..n-1] * b[0..n-1] in GF(2)[x] using
 // recursive Karatsuba over uint64 words with caller-supplied scratch (zero allocs).
 func karatsubaMul(dst, a, b, scratch []uint64) {
 	n := len(a)
@@ -225,9 +225,9 @@ func readTailBytes(dst *[maxVecWords]uint64, in []byte, wordIdx, rem int) {
 
 func hqcBarrettN(p Parameters, x uint32) uint16 {
 	switch p.id {
-	case paramID128:
+	case paramID1:
 		return kernels.HQCBarrettReduce17669(x)
-	case paramID192:
+	case paramID3:
 		return kernels.HQCBarrettReduce35851(x)
 	default:
 		return kernels.HQCBarrettReduce57637(x)
@@ -256,7 +256,7 @@ func isDupInPrefix(support *[maxW]uint32, count int, cand uint32) uint32 {
 	return found
 }
 
-// sampleFixedWeightKeyGen implements HQC 2025 v5.0 SampleFixedWeightVect$ (KeyGen ONLY)
+// sampleFixedWeightKeyGen implements HQC v5.1 SampleFixedWeightVect$ (KeyGen ONLY)
 // using unbiased 24-bit rejection modulo n via verified HQCBarrettReduceN and HQCCTDupCheckStep.
 // Never called during encapsulation or decapsulation.
 func sampleFixedWeightKeyGen(p Parameters, dst *[maxVecWords]uint64, xof *keccak.Sponge, wt int) {
@@ -280,11 +280,11 @@ func sampleFixedWeightKeyGen(p Parameters, dst *[maxVecWords]uint64, xof *keccak
 //ct:strict
 //go:noinline
 func resolveSupportCT(support *[maxW]uint32, wt uint32) {
-	for step := range 149 { // ct:public-loop
-		i := uint32((148 - step) & 0xFFFF)
+	for step := range 150 { // ct:public-loop
+		i := uint32((149 - step) & 0xFFFF)
 		var found uint32
-		cand := support[148-step]
-		for j := range 149 { // ct:public-loop
+		cand := support[149-step]
+		for j := range 150 { // ct:public-loop
 			ju := uint32(j & 0xFFFF)
 			gtI := (i - ju) >> 31
 			ltWt := (ju - wt) >> 31
@@ -293,12 +293,12 @@ func resolveSupportCT(support *[maxW]uint32, wt uint32) {
 			found = (stepFound & inRange) | (found & ^inRange)
 		}
 		mask := subtleext.SelectMaskU32(found)
-		support[148-step] = (i & mask) | (cand & ^mask)
+		support[149-step] = (i & mask) | (cand & ^mask)
 	}
 }
 
 // sampleFixedWeightCT implements rejection-free constant-time Sendrier Fisher-Yates
-// (HQC 2025 v5.0 SampleFixedWeightVect) for Encaps and Decaps with zero secret-dependent
+// (HQC v5.1 SampleFixedWeightVect) for Encaps and Decaps with zero secret-dependent
 // rejection loops or XOF squeezes.
 func sampleFixedWeightCT(p Parameters, dst *[maxVecWords]uint64, xof *keccak.Sponge, wt int) {
 	if wt <= 0 || wt > maxW || p.n <= wt {

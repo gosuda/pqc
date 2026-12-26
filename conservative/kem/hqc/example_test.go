@@ -8,7 +8,7 @@ import (
 )
 
 func ExampleGenerateKey() {
-	sk, err := hqc.GenerateKey(hqc.HQC128Draft2025())
+	sk, err := hqc.GenerateKey(hqc.HQC1())
 	if err != nil {
 		panic(err)
 	}

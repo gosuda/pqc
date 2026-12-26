@@ -120,18 +120,18 @@ func buildDivStepInner() ir.Kernel {
 	}
 }
 
-// buildHQCGFMul computes constant-time multiplication in GF(2^8) modulo x^8 + x^4 + x^3 + x^2 + 1 (0x11d).
+// buildHQCGFMul computes constant-time multiplication in GF(2^8) modulo x^8 + x^4 + x^3 + x + 1 (0x11b).
 func buildHQCGFMul() ir.Kernel {
 	body := []ir.Inst{
 		{Dst: "a16", Op: ir.OpCast, Type: ir.TypeU16, Args: []string{"a"}},
 		{Dst: "b16", Op: ir.OpCast, Type: ir.TypeU16, Args: []string{"b"}},
 		{Dst: "zero16", Op: ir.OpConst, Type: ir.TypeU16, Imm: 0},
 		{Dst: "one16", Op: ir.OpConst, Type: ir.TypeU16, Imm: 1},
-		{Dst: "poly", Op: ir.OpConst, Type: ir.TypeU16, Imm: 0x11d},
+		{Dst: "poly", Op: ir.OpConst, Type: ir.TypeU16, Imm: 0x11b},
 		{Dst: "p0", Op: ir.OpConst, Type: ir.TypeU16, Imm: 0},
 	}
 	body, prevP := appendHQCGFMulPartialProducts(body, "p0")
-	body, cur := appendHQCGFReduceMod11D(body, prevP)
+	body, cur := appendHQCGFReduceMod11B(body, prevP)
 	body = append(body, ir.Inst{Dst: "res", Op: ir.OpCast, Type: ir.TypeU8, Args: []string{cur}})
 	return ir.Kernel{
 		Name:    "HQCGFMul",
@@ -176,7 +176,7 @@ func appendHQCGFMulPartialProducts(body []ir.Inst, prevP string) ([]ir.Inst, str
 	return body, prevP
 }
 
-func appendHQCGFReduceMod11D(body []ir.Inst, cur string) ([]ir.Inst, string) {
+func appendHQCGFReduceMod11B(body []ir.Inst, cur string) ([]ir.Inst, string) {
 	for bit := 14; bit >= 8; bit-- {
 		hb := fmt.Sprintf("hb%d", bit)
 		rm := fmt.Sprintf("rm%d", bit)

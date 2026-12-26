@@ -5,7 +5,10 @@ import (
 	"gosuda.org/pqc/conservative/internal/subtleext"
 )
 
-// gfInv computes a^(-1) = a^254 in GF(2^8) mod 0x11d in constant time (0 maps to 0).
+// hqcGFAlpha is the HQC v5.1 primitive element alpha = 0x03 of GF(2^8) mod 0x11b.
+const hqcGFAlpha uint8 = 0x03
+
+// gfInv computes a^(-1) = a^254 in GF(2^8) mod 0x11b in constant time (0 maps to 0).
 //
 //ct:strict
 //go:noinline
@@ -40,7 +43,8 @@ func gfPow(a uint8, exp int) uint8 {
 	return res
 }
 
-// rsGenPoly builds the RS generator polynomial g(x) = prod_{j=1}^{2*delta} (x - alpha^j) over GF(2^8).
+// rsGenPoly builds the HQC v5.1 RS generator polynomial g(X) = prod_{j=1}^{2*delta} (X + alpha^j)
+// over GF(2^8) mod 0x11b with alpha = 0x03.
 func rsGenPoly(delta int, g *[2*maxDelta + 1]uint8) {
 	if delta <= 0 || delta > maxDelta {
 		return
@@ -50,7 +54,7 @@ func rsGenPoly(delta int, g *[2*maxDelta + 1]uint8) {
 	aj := uint8(1)
 	t2 := 2 * delta
 	for j := 1; j <= t2; j++ {
-		aj = kernels.HQCGFMul(aj, 2)
+		aj = kernels.HQCGFMul(aj, hqcGFAlpha)
 		for i := j; i >= 1; i-- {
 			g[i] = g[i-1] ^ kernels.HQCGFMul(g[i], aj)
 		}
@@ -82,29 +86,148 @@ func rsEncode(p Parameters, out *[maxN1]uint8, msg []byte) {
 	subtleext.ClearBytes(remArr[:])
 }
 
-func ctLessEqU32(a, b uint32) uint8 {
-	diff := b - a
-	return uint8((1 ^ (diff >> 31)) & 1)
+func computeSyndromes(p Parameters, synd *[2 * maxDelta]uint8, r *[maxN1]uint8) {
+	t2, n1 := 2*p.delta, p.n1
+	if t2 <= 0 || t2 > 2*maxDelta || n1 <= 0 || n1 > maxN1 {
+		return
+	}
+	aj := uint8(1)
+	for j := range t2 {
+		aj = kernels.HQCGFMul(aj, hqcGFAlpha)
+		var acc uint8
+		for i := n1 - 1; i >= 0; i-- {
+			acc = kernels.HQCGFMul(acc, aj) ^ r[i]
+		}
+		synd[j] = acc
+	}
 }
 
-func computeOmega(delta int, omega *[2 * maxDelta]uint8, synd *[2 * maxDelta]uint8, sigma *[maxDelta + 1]uint8) {
+func bmStepSigma(sig, xSigRho []uint8, delta, mu int, coef uint8) {
+	limit := min(mu+1, delta)
+	if limit < 1 || limit >= len(sig) || limit >= len(xSigRho) {
+		return
+	}
+	sig = sig[:limit+1]
+	xSigRho = xSigRho[:limit+1]
+	if len(xSigRho) < len(sig) {
+		return
+	}
+	for i := range sig {
+		if i == 0 {
+			continue
+		}
+		sig[i] ^= kernels.HQCGFMul(coef, xSigRho[i])
+	}
+}
+
+func bmNextDiscrepancy(sig, synd []uint8, delta, nextMu int) uint8 {
+	if nextMu < 0 || nextMu >= len(synd) {
+		return 0
+	}
+	d := synd[nextMu]
+	limit := min(nextMu, delta)
+	for i := 1; i <= limit && i < len(sig); i++ {
+		if idx := nextMu - i; idx >= 0 && idx < len(synd) {
+			d ^= kernels.HQCGFMul(sig[i], synd[idx])
+		}
+	}
+	return d
+}
+
+// berlekampMasseyCT implements HQC v5.1 RS.Decode.ComputeErrorLocatorPolynomial in constant time
+// (matching v5.1.1 reed_solomon.c bit-for-bit including uncorrectable words).
+func berlekampMasseyCT(delta int, sigma *[maxDelta + 1]uint8, synd *[2 * maxDelta]uint8) {
 	if delta <= 0 || delta > maxDelta {
 		return
 	}
+	clear(sigma[:])
+	var sigmaMu [maxDelta + 1]uint8
+	var xSigmaRho [maxDelta + 1]uint8
+	sig := sigma[:delta+1]
+	sigMu := sigmaMu[:delta+1]
+	xRho := xSigmaRho[:delta+1]
+
+	sig[0] = 1
+	xRho[1] = 1
+	degSigma := uint16(0)
+	degSigmaRho := uint16(0)
+	rho := uint16(0xFFFF)
+	dRho := uint8(1)
+	dMu := synd[0]
 	t2 := 2 * delta
-	for i := range t2 {
-		var acc uint8
-		for j := range delta + 1 {
-			if idx := i - j; idx >= 0 && idx < len(synd) {
-				acc ^= kernels.HQCGFMul(synd[idx], sigma[j])
+
+	for mu := range t2 {
+		mu16 := uint16(mu & 0xFFFF)
+		dNZ := uint16(1 ^ subtleext.IsZeroU8(dMu))
+		dNZMask := uint16(0) - dNZ
+
+		copy(sigMu, sig)
+		degSigmaMu := degSigma
+
+		coef := kernels.HQCGFMul(dMu, gfInv(dRho))
+		bmStepSigma(sig, xRho, delta, mu, coef)
+
+		degXSigmaRho := (mu16 - rho) + degSigmaRho
+		growBit := (degSigmaMu - degXSigmaRho) >> 15
+		growMask := uint16(0) - growBit
+
+		promote16 := dNZMask & growMask
+		promote8 := uint8(promote16 & 0xFF)
+
+		degSigma ^= promote16 & (degXSigmaRho ^ degSigma)
+		for i := delta; i >= 1; i-- {
+			xRho[i] = (promote8 & sigMu[i-1]) ^ (^promote8 & xRho[i-1])
+		}
+		degSigmaRho ^= promote16 & (degSigmaMu ^ degSigmaRho)
+		rho ^= promote16 & (mu16 ^ rho)
+		dRho ^= promote8 & (dMu ^ dRho)
+
+		if mu+1 < t2 {
+			dMu = bmNextDiscrepancy(sig, synd[:], delta, mu+1)
+		}
+	}
+	subtleext.ClearBytes(sigmaMu[:])
+	subtleext.ClearBytes(xSigmaRho[:])
+}
+
+func computeZAndSigmaOdd(delta int, z, sigOdd, sigma *[maxDelta + 1]uint8, synd *[2 * maxDelta]uint8) {
+	if delta <= 0 || delta > maxDelta {
+		return
+	}
+	clear(z[:])
+	clear(sigOdd[:])
+	z[0] = 1
+	for i := range delta {
+		acc := synd[i] ^ sigma[i+1]
+		for j := range i {
+			if idx := i - 1 - j; idx >= 0 && idx < len(synd) {
+				acc ^= kernels.HQCGFMul(sigma[j+1], synd[idx])
 			}
 		}
-		omega[i] = acc
+		z[i+1] = acc
+	}
+	for i := range delta + 1 {
+		if i&1 != 0 {
+			sigOdd[i] = sigma[i]
+		}
 	}
 }
 
-// rsDecode performs constant-time Reed-Solomon decoding over GF(2^8) (syndromes,
-// Berlekamp-Massey, Chien search, and Forney error evaluation).
+func evalPolyAtPoint(poly []uint8, point uint8) uint8 {
+	if len(poly) == 0 {
+		return 0
+	}
+	out := poly[0]
+	xp := point
+	for j := 1; j < len(poly); j++ {
+		out ^= kernels.HQCGFMul(poly[j], xp)
+		xp = kernels.HQCGFMul(xp, point)
+	}
+	return out
+}
+
+// rsDecode performs constant-time HQC v5.1 Reed-Solomon decoding over GF(2^8) mod 0x11b
+// (syndromes, Berlekamp-Massey, message-only Chien search, and Z/sigma_odd Forney evaluation).
 func rsDecode(p Parameters, msgOut []byte, r *[maxN1]uint8) {
 	delta, n1, k := p.delta, p.n1, p.k
 	if delta <= 0 || delta > maxDelta {
@@ -120,147 +243,70 @@ func rsDecode(p Parameters, msgOut []byte, r *[maxN1]uint8) {
 	var sigma [maxDelta + 1]uint8
 	berlekampMasseyCT(delta, &sigma, &synd)
 
-	var omega [2 * maxDelta]uint8
-	computeOmega(delta, &omega, &synd, &sigma)
+	var zPoly [maxDelta + 1]uint8
+	var sigOdd [maxDelta + 1]uint8
+	computeZAndSigmaOdd(delta, &zPoly, &sigOdd, &sigma, &synd)
 
-	var corrected [maxN1]uint8
-	copy(corrected[:n1], r[:n1])
-	chienForneyCT(p, &corrected, &sigma, &omega)
+	sigSlice := sigma[:delta+1]
+	zSlice := zPoly[:delta+1]
+	oddSlice := sigOdd[:delta+1]
+	msgOut = msgOut[:k]
+	msgStart := n1 - k
+	for i := range k {
+		pos := msgStart + i
+		betaInv := gfInv(gfPow(hqcGFAlpha, pos))
+		ev := evalPolyAtPoint(sigSlice, betaInv)
+		num := evalPolyAtPoint(zSlice, betaInv)
+		den := evalPolyAtPoint(oddSlice, betaInv)
+		isRoot := subtleext.IsZeroU8(ev)
+		denNZ := 1 ^ subtleext.IsZeroU8(den)
+		validMask := subtleext.SelectMaskU8(isRoot & denNZ)
+		mag := kernels.HQCGFMul(num, gfInv(den))
+		if pos >= 0 && pos < len(r) {
+			msgOut[i] = r[pos] ^ (mag & validMask)
+		}
+	}
 
-	copy(msgOut[:k], corrected[t2:n1])
 	subtleext.ClearBytes(synd[:])
 	subtleext.ClearBytes(sigma[:])
-	subtleext.ClearBytes(omega[:])
-	subtleext.ClearBytes(corrected[:])
+	subtleext.ClearBytes(zPoly[:])
+	subtleext.ClearBytes(sigOdd[:])
 }
 
-func computeSyndromes(p Parameters, synd *[2 * maxDelta]uint8, r *[maxN1]uint8) {
-	t2, n1 := 2*p.delta, p.n1
-	if t2 <= 0 || t2 > 2*maxDelta || n1 <= 0 || n1 > maxN1 {
-		return
-	}
-	aj := uint8(1)
-	for j := range t2 {
-		aj = kernels.HQCGFMul(aj, 2)
-		var acc uint8
-		for i := n1 - 1; i >= 0; i-- {
-			acc = kernels.HQCGFMul(acc, aj) ^ r[i]
-		}
-		synd[j] = acc
-	}
-}
-
-func bmDiscrepancy(sig, synd []uint8, step int, lVal uint32) uint8 {
-	if step < 0 || step >= len(synd) {
-		return 0
-	}
-	d := synd[step]
-	for i := 1; i < len(sig); i++ {
-		if idx := step - i; idx >= 0 && idx < len(synd) {
-			m := subtleext.SelectMaskU8(ctLessEqU32(uint32(i&0xFFFF), lVal))
-			d ^= kernels.HQCGFMul(sig[i]&m, synd[idx])
-		}
-	}
-	return d
-}
-
-func berlekampMasseyCT(delta int, sigma *[maxDelta + 1]uint8, synd *[2 * maxDelta]uint8) {
-	if delta <= 0 || delta > maxDelta {
-		return
-	}
-	var bPoly [maxDelta + 1]uint8
-	var tPoly [maxDelta + 1]uint8
-	sig := sigma[:delta+1]
-	bp := bPoly[:delta+1]
-	tp := tPoly[:delta+1]
-	sig[0] = 1
-	bp[0] = 1
-	lVal := uint32(0)
-	bScalar := uint8(1)
-	t2 := 2 * delta
-
-	for step := range t2 {
-		for i := len(bp) - 1; i >= 1; i-- {
-			bp[i] = bp[i-1]
-		}
-		bp[0] = 0
-
-		d := bmDiscrepancy(sig, synd[:], step, lVal)
-		dNZ := 1 ^ subtleext.IsZeroU8(d)
-		upd := dNZ & ctLessEqU32(2*lVal, uint32(step&0xFFFF))
-		updMask8 := subtleext.SelectMaskU8(upd)
-		updMask32 := subtleext.SelectMaskU32(uint32(upd))
-
-		copy(tp, sig)
-		coef := kernels.HQCGFMul(d, gfInv(bScalar))
-		for i := range sig {
-			sig[i] ^= kernels.HQCGFMul(coef, bp[i])
-			bp[i] = (tp[i] & updMask8) | (bp[i] & ^updMask8)
-		}
-		newL := uint32((step+1)&0xFFFF) - lVal
-		lVal = (newL & updMask32) | (lVal & ^updMask32)
-		bScalar = (d & updMask8) | (bScalar & ^updMask8)
-	}
-	subtleext.ClearBytes(bPoly[:])
-	subtleext.ClearBytes(tPoly[:])
-}
-
-func evalSigmaAndOmega(xiInv uint8, sig, om []uint8) (ev, evOdd, ov uint8) {
-	xp := uint8(1)
-	for j, s := range sig {
-		ev ^= kernels.HQCGFMul(s, xp)
-		if j&1 != 0 {
-			evOdd ^= kernels.HQCGFMul(s, gfPow(xiInv, j-1))
-		}
-		xp = kernels.HQCGFMul(xp, xiInv)
-	}
-	xp = 1
-	for _, o := range om {
-		ov ^= kernels.HQCGFMul(o, xp)
-		xp = kernels.HQCGFMul(xp, xiInv)
-	}
-	return ev, evOdd, ov
-}
-
-func chienForneyCT(p Parameters, corrected *[maxN1]uint8, sigma *[maxDelta + 1]uint8, omega *[2 * maxDelta]uint8) {
-	delta, n1 := p.delta, p.n1
-	t2 := 2 * delta
-	if delta <= 0 || delta > maxDelta || t2 <= 0 || t2 > len(omega) || n1 <= 0 || n1 > maxN1 {
-		return
-	}
-	sig := sigma[:delta+1]
-	om := omega[:t2]
-	for i := range n1 {
-		xiInv := gfInv(gfPow(2, i))
-		ev, evOdd, ov := evalSigmaAndOmega(xiInv, sig, om)
-		isRoot := subtleext.IsZeroU8(ev) & (1 ^ subtleext.IsZeroU8(evOdd))
-		errVal := kernels.HQCGFMul(ov, gfInv(evOdd))
-		corrected[i] ^= errVal & subtleext.SelectMaskU8(isRoot)
-	}
-}
-
-// rmEncodeByte encodes 1 byte into a 128-bit RM(1,7) codeword [2]uint64 in constant time.
+// rmEncodeByte encodes 1 byte into an HQC v5.1 RM(1,7) codeword [2]uint64 in constant time.
 //
 //ct:strict
 //go:noinline
 func rmEncodeByte(b uint8) (lo, hi uint64) {
-	m0 := uint64(0) - uint64(b&1)
-	m1 := uint64(0) - uint64((b>>1)&1)
-	m2 := uint64(0) - uint64((b>>2)&1)
-	m3 := uint64(0) - uint64((b>>3)&1)
-	m4 := uint64(0) - uint64((b>>4)&1)
-	m5 := uint64(0) - uint64((b>>5)&1)
-	m6 := uint64(0) - uint64((b>>6)&1)
-	m7 := uint64(0) - uint64((b>>7)&1)
+	m0 := uint32(0) - uint32(b&1)
+	m1 := uint32(0) - uint32((b>>1)&1)
+	m2 := uint32(0) - uint32((b>>2)&1)
+	m3 := uint32(0) - uint32((b>>3)&1)
+	m4 := uint32(0) - uint32((b>>4)&1)
+	m5 := uint32(0) - uint32((b>>5)&1)
+	m6 := uint32(0) - uint32((b>>6)&1)
+	m7 := uint32(0) - uint32((b>>7)&1)
 
-	base := m0 ^
-		(0xAAAAAAAAAAAAAAAA & m1) ^
-		(0xCCCCCCCCCCCCCCCC & m2) ^
-		(0xF0F0F0F0F0F0F0F0 & m3) ^
-		(0xFF00FF00FF00FF00 & m4) ^
-		(0xFFFF0000FFFF0000 & m5) ^
-		(0xFFFFFFFF00000000 & m6)
-	return base, base ^ m7
+	w0 := m7 ^
+		(m0 & 0x55555555) ^
+		(m1 & 0x33333333) ^
+		(m2 & 0x0F0F0F0F) ^
+		(m3 & 0xFF00FF00) ^
+		(m4 & 0xFFFF0000)
+	w1 := w0 ^ m5
+	w3 := w1 ^ m6
+	w2 := w3 ^ m5
+	return uint64(w0) | (uint64(w1) << 32), uint64(w2) | (uint64(w3) << 32)
+}
+
+func rmExpandAndSumWord(dst []int16, u32 uint32) {
+	if len(dst) < 32 {
+		return
+	}
+	dst = dst[:32]
+	for bit := range 32 {
+		dst[bit] += int16((u32 >> uint8(bit^7)) & 1)
+	}
 }
 
 func rmAccumulateWords(w *[128]int16, words []uint64, mult int) {
@@ -271,68 +317,70 @@ func rmAccumulateWords(w *[128]int16, words []uint64, mult int) {
 		}
 		lo, hi := cur[0], cur[1]
 		cur = cur[2:]
-		for i := range 64 {
-			bitLo := int16((lo >> uint8(i)) & 1)
-			w[i] += 2*bitLo - 1
-			bitHi := int16((hi >> uint8(i)) & 1)
-			w[64+i] += 2*bitHi - 1
-		}
-	}
-}
-
-func rmHadamardPass(w *[128]int16, step int) {
-	if step <= 0 {
-		return
-	}
-	for i := 0; i < 128; i += 2 * step {
-		for j := range step {
-			aIdx := i + j
-			bIdx := aIdx + step
-			if aIdx >= 0 && aIdx < 128 && bIdx >= 0 && bIdx < 128 {
-				packed := kernels.HQCRMHadamardStep(w[aIdx], w[bIdx])
-				w[aIdx] = subtleext.ToI16(uint16((packed >> 16) & 0xFFFF))
-				w[bIdx] = subtleext.ToI16(uint16(packed & 0xFFFF))
-			}
-		}
+		rmExpandAndSumWord(w[0:32], uint32(lo&0xFFFFFFFF))
+		rmExpandAndSumWord(w[32:64], uint32((lo>>32)&0xFFFFFFFF))
+		rmExpandAndSumWord(w[64:96], uint32(hi&0xFFFFFFFF))
+		rmExpandAndSumWord(w[96:128], uint32((hi>>32)&0xFFFFFFFF))
 	}
 }
 
 //ct:strict
 //go:noinline
-func rmFindPeakByte(w *[128]int16) uint8 {
-	bestIdx := int16(0)
-	bestAbs := int16(-1)
-	bestVal := int16(0)
-	for idx := range 128 { // ct:public-loop
-		v := w[idx]
-		sign := v >> 15
-		av := (v ^ sign) - sign
-		diff := int64(int32(bestAbs)-int32(av)) & 0xFFFFFFFF
-		gt := uint16((diff >> 31) & 1)
-		bestAbs = subtleext.SelectI16(gt, av, bestAbs)
-		bestVal = subtleext.SelectI16(gt, v, bestVal)
-		bestIdx = subtleext.SelectI16(gt, int16(idx), bestIdx)
+func rmHadamardTransform(dst, src *[128]int16) {
+	var tmp [128]int16
+	p1 := src
+	p2 := dst
+	for pass := range 7 { // ct:public-loop
+		for i := range 64 { // ct:public-loop
+			packed := kernels.HQCRMHadamardStep(p1[2*i], p1[2*i+1])
+			p2[i] = subtleext.ToI16(uint16((packed >> 16) & 0xFFFF))
+			p2[i+64] = subtleext.ToI16(uint16(packed & 0xFFFF))
+		}
+		if pass == 0 {
+			p1 = dst
+			p2 = &tmp
+		} else {
+			p1, p2 = p2, p1
+		}
 	}
-	vU16 := uint16(int32(bestVal) & 0xFFFF)
-	pos := uint8((1 ^ (vU16 >> 15)) & 1)
-	negU32 := uint32(int64(-int32(bestVal)) & 0xFFFFFFFF)
-	b0 := pos & uint8((negU32>>31)&1)
-	return uint8(((int32(bestIdx) << 1) | int32(b0)) & 0xFF)
+	clear(tmp[:])
 }
 
-// rmDecodeByte decodes mult*128 bits (2*mult uint64 words) into 1 byte using a
-// constant-time 7-stage Fast Hadamard Transform via verified HQCRMHadamardStep.
+//ct:strict
+//go:noinline
+func rmFindPeakByte(w *[128]int16) uint8 {
+	peakAbs := int32(0)
+	peakVal := int32(0)
+	peakPos := int32(0)
+	for idx := range 128 { // ct:public-loop
+		t := int32(w[idx])
+		negT := uint32(0) - uint32(t)
+		posMask := int32(0) - int32(negT>>31)
+		absVal := (posMask & t) | (^posMask & -t)
+		diff := uint32(peakAbs - absVal)
+		updMask := int32(0) - int32(diff>>31)
+		peakVal ^= updMask & (peakVal ^ t)
+		peakPos ^= updMask & (peakPos ^ int32(idx))
+		peakAbs ^= updMask & (peakAbs ^ absVal)
+	}
+	msb := (uint32(0) - uint32(peakVal)) >> 31
+	return uint8((uint32(peakPos) | (msb << 7)) & 0xFF)
+}
+
+// rmDecodeByte decodes mult*128 bits (2*mult uint64 words) into 1 byte using the
+// HQC v5.1 constant-time 7-stage Fast Hadamard Transform via verified HQCRMHadamardStep.
 func rmDecodeByte(words []uint64, mult int) uint8 {
 	if mult <= 0 || mult > 8 || len(words) < 2*mult {
 		return 0
 	}
-	var w [128]int16
-	rmAccumulateWords(&w, words[:2*mult], mult)
-	for step := 1; step < 128; step <<= 1 {
-		rmHadamardPass(&w, step)
-	}
-	res := rmFindPeakByte(&w)
-	clear(w[:])
+	var expanded [128]int16
+	var transform [128]int16
+	rmAccumulateWords(&expanded, words[:2*mult], mult)
+	rmHadamardTransform(&transform, &expanded)
+	transform[0] -= int16((64 * mult) & 0xFFFF)
+	res := rmFindPeakByte(&transform)
+	clear(expanded[:])
+	clear(transform[:])
 	return res
 }
 

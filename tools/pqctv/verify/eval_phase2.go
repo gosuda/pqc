@@ -85,7 +85,7 @@ func gf256MulRef(a, b int64) uint8 {
 	}
 	for bit := 14; bit >= 8; bit-- {
 		if (prod>>bit)&1 != 0 {
-			prod ^= uint16(0x11d) << (bit - 8)
+			prod ^= uint16(0x11b) << (bit - 8)
 		}
 	}
 	return uint8(prod & 0xFF)
@@ -226,7 +226,7 @@ int main(void) {
     }
     if (p2_c_fq_freeze_4591(4591) != 0 || p2_c_fq_freeze_7177(-7178) != -1 || p2_c_fq_freeze_7879(7880) != 1) return 2;
     if (p2_c_divstep_inner(1, 1) != (1U << 31)) return 3;
-    if (p2_c_hqc_gf_mul(0x53U, 0xcaU) != p2_c_hqc_gf_mul(0xcaU, 0x53U)) return 4;
+    if (p2_c_hqc_gf_mul(0x53U, 0xcaU) != p2_c_hqc_gf_mul(0xcaU, 0x53U) || p2_c_hqc_gf_mul(0x80U, 0x02U) != 0x1bU) return 4;
     if (p2_c_hqc_barrett_17669(17669U) != 0U || p2_c_hqc_barrett_35851(35850U) != 35850U || p2_c_hqc_barrett_57637(57638U) != 1U) return 5;
     if (p2_c_hqc_rm_hadamard_step(10, 3) != ((13U << 16) | 7U)) return 6;
     if (p2_c_hqc_ct_dup_check_step(42U, 42U, 0U) != 1U || p2_c_hqc_ct_dup_check_step(42U, 43U, 0U) != 0U) return 7;

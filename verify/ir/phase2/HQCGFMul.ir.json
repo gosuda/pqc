@@ -56,7 +56,7 @@
       "dst": "poly",
       "op": "const",
       "type": "uint16",
-      "imm": 285
+      "imm": 283
     },
     {
       "dst": "p0",

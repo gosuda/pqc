@@ -113,7 +113,7 @@ func HQCGFMul(a uint8, b uint8) uint8 {
 	b16 := uint16(b)
 	zero16 := uint16(0)
 	one16 := uint16(1)
-	poly := uint16(285)
+	poly := uint16(283)
 	p0 := uint16(0)
 	bt0 := b16 & one16
 	mk0 := zero16 - bt0

@@ -60,7 +60,7 @@ func gf256MulRefTest(a, b int) uint8 {
 	}
 	for bit := 14; bit >= 8; bit-- {
 		if (want>>bit)&1 != 0 {
-			want ^= uint16(0x11d) << (bit - 8)
+			want ^= uint16(0x11b) << (bit - 8)
 		}
 	}
 	return uint8(want & 0xFF)

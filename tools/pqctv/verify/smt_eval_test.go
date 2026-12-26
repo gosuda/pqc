@@ -406,8 +406,8 @@ func checkSMTHQCHelpers(defs map[string]smtFuncDef) error {
 	if err != nil {
 		return fmt.Errorf("spec_hqc_gf_mul eval: %w", err)
 	}
-	if gfBV.val.Uint64() != 0x1d {
-		return fmt.Errorf("spec_hqc_gf_mul(0x80, 0x02) = %v, want 0x1d", gfBV.val)
+	if gfBV.val.Uint64() != 0x1b {
+		return fmt.Errorf("spec_hqc_gf_mul(0x80, 0x02) = %v, want 0x1b", gfBV.val)
 	}
 	rmBV, err := invokeSMTSpec(defs, "spec_hqc_rm_hadamard_step", big.NewInt(10), big.NewInt(3))
 	if err != nil {

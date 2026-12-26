@@ -1,8 +1,9 @@
-// Package hqc implements HQC-128, HQC-192, and HQC-256 per the NIST 2025 v5.x
-// (FIPS 207 draft) specification in constant-time Go.
+// Package hqc implements HQC-1, HQC-3, and HQC-5 per the HQC v5.1 (2026/11/09,
+// reference v5.1.1, pre-FIPS 207) specification in constant-time Go.
 //
-// All parameter constructors carry the permanent Draft2025 epoch suffix until FIPS 207
-// finalization so future wire changes can be introduced non-breakingly.
+// Security notice: Raw KEM operations encapsulate fresh uniform randomness only.
+// Never pass arbitrary user bytes or raw encryption keys into HQC; use a cascaded
+// KEM-DEM box (gosuda.org/pqc/conservative/suite) for message or key encryption.
 package hqc
 
 import (
@@ -16,28 +17,31 @@ import (
 	"gosuda.org/pqc/conservative/internal/keccak"
 	"gosuda.org/pqc/conservative/internal/kemdet"
 	"gosuda.org/pqc/conservative/internal/secretmem"
+	"gosuda.org/pqc/conservative/internal/slicealias"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 )
 
 const (
-	// HQC 2025 v5.0 Table 1 SHA3/SHAKE domain separation bytes.
-	domG   byte = 0x00 // SHA3-512: G(ekHash || m || salt || 0x00) -> K || theta
-	domH   byte = 0x01 // SHA3-256: H(ek || 0x01) -> ekHash
-	domI   byte = 0x02 // SHA3-512: I(seed_PKE || 0x02) -> seed_dk || seed_ek
-	domJ   byte = 0x03 // SHA3-256: J(ekHash || sigma || ct || 0x03) -> K_rej
-	domXOF byte = 0x01 // SHAKE256 PRG/XOF domain byte
+	// HQC v5.1 Table 2 & Table 3 SHA-3 domain separation bytes.
+	domG byte = 0x00 // SHA3-512: G(H(ek) || m || salt || 0x00) -> K || theta
+	domH byte = 0x01 // SHA3-256: H(ek || 0x01) -> H(ek)
+	domI byte = 0x02 // SHA3-512: I(seed_PKE || 0x02) -> seed_dk || seed_ek
+	domJ byte = 0x03 // SHA3-256: J(H(ek) || sigma || ct || 0x03) -> K_rej
 )
 
-func shakeWithDomain(out []byte, dom byte, parts ...[]byte) {
+func xofInitRaw(seed []byte) keccak.Sponge {
 	xof := keccak.NewSHAKE256()
-	for _, pt := range parts {
-		xof.Write(pt)
-	}
+	xof.Write(seed)
+	return xof
+}
+
+func xofInitKEM(seed []byte, kBytes byte) keccak.Sponge {
+	xof := keccak.NewSHAKE256()
+	xof.Write(seed)
 	var d [1]byte
-	d[0] = dom
+	d[0] = kBytes
 	xof.Write(d[:])
-	xof.Read(out)
-	xof.Zeroize()
+	return xof
 }
 
 func sha3256WithDomain(out *[32]byte, dom byte, parts ...[]byte) {
@@ -76,11 +80,7 @@ type pkePubVecs struct {
 }
 
 func pkeEncryptTheta(p Parameters, ct pkeCiphertext, pub pkePubVecs, mTheta [2][]byte) {
-	xof := keccak.NewSHAKE256()
-	xof.Write(mTheta[1])
-	var d [1]byte
-	d[0] = domXOF
-	xof.Write(d[:])
+	xof := xofInitRaw(mTheta[1])
 
 	var r1, r2, e, tmp [maxVecWords]uint64
 	sampleFixedWeightCT(p, &r2, &xof, p.wr)
@@ -156,7 +156,7 @@ func unpackCiphertext(p Parameters, ct pkeCiphertext, raw []byte) {
 	}
 }
 
-// PublicKey is an immutable HQC-Draft2025 encapsulation key implementing crypto.Encapsulator.
+// PublicKey is an immutable HQC v5.1 encapsulation key implementing crypto.Encapsulator.
 type PublicKey struct {
 	params Parameters
 	h      [maxVecWords]uint64
@@ -166,7 +166,8 @@ type PublicKey struct {
 	ok     bool
 }
 
-// NewPublicKey parses and validates an HQC 2025 v5.x public key (seed_ek || s).
+// NewPublicKey parses and validates an HQC v5.1 public key (seed_ek || s).
+// Rejects non-canonical encodings where unused high bits in the final byte of s are non-zero.
 func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
@@ -186,11 +187,7 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
 	copy(pk.raw[:pkB], encoding)
 	bytesToVec(params, &pk.s, encoding[32:pkB])
 
-	xof := keccak.NewSHAKE256()
-	xof.Write(encoding[:32])
-	var d [1]byte
-	d[0] = domXOF
-	xof.Write(d[:])
+	xof := xofInitRaw(encoding[:32])
 	sampleUniformVec(params, &pk.h, &xof)
 	xof.Zeroize()
 
@@ -206,7 +203,7 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-// Bytes returns a fresh copy of the public key encoding.
+// Bytes returns a fresh copy of the public key encoding, or nil if uninitialized.
 //
 //go:noinline
 func (pk *PublicKey) Bytes() []byte {
@@ -237,6 +234,8 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 }
 
 // Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
+//
+// nopanic:allow-stdlib-encapsulator
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	if pk == nil || !pk.ok {
 		panic("pqc: uninitialized public key")
@@ -252,11 +251,14 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 // EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return pqc.ErrInvalidKey
 	}
 	k := pk.params.k
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != pk.params.ctBytes || k <= 0 || k > maxK {
 		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	var m [maxK]byte
 	var salt [SaltSize]byte
@@ -269,16 +271,30 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 }
 
 // EncapsulateWithSeed implements conservative/internal/kemdet.Encapsulator for KATs.
+// Accepts either kBytes+SaltSize bytes (m || salt) or 48 bytes (m in [:k], salt in [32:48]).
 func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
 	if pk == nil || !pk.ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
 	k := pk.params.k
-	if len(seed) != EncapsSeedSize || k <= 0 || k > maxK {
-		return nil, nil, pqc.ErrInvalidInput
+	if k <= 0 || k > maxK {
+		return nil, nil, pqc.ErrInvalidKey
 	}
 	var salt [SaltSize]byte
-	copy(salt[:], seed[32:48])
+	switch {
+	case len(seed) == k+SaltSize && len(seed) >= k+SaltSize:
+		rem := seed[k:]
+		if len(rem) >= SaltSize {
+			copy(salt[:], rem[:SaltSize])
+		}
+	case len(seed) == EncapsSeedSize:
+		copy(salt[:], seed[32:48])
+	default:
+		return nil, nil, pqc.ErrInvalidInput
+	}
+	if len(seed) < k {
+		return nil, nil, pqc.ErrInvalidInput
+	}
 	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, pk.params.ctBytes)
 	pk.encapsCore(ss, ct, seed[:k], &salt)
@@ -317,7 +333,8 @@ func (pk *PublicKey) encapsCore(sharedKey, ciphertext, m []byte, salt *[SaltSize
 	subtleext.ClearBytes(ctSlice)
 }
 
-// PrivateKey is an HQC-Draft2025 decapsulation key implementing crypto.Decapsulator.
+// PrivateKey is an HQC v5.1 decapsulation key (compressed 32B seed_KEM with cached
+// expanded vectors) implementing crypto.Decapsulator.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -331,10 +348,10 @@ type PrivateKey struct {
 	sigma [maxK]byte
 	// +checklocks:mu
 	y   [maxVecWords]uint64
-	pub *PublicKey
+	pub *PublicKey // zeroize:public
 }
 
-// GenerateKey generates a fresh random HQC-Draft2025 private key.
+// GenerateKey generates a fresh random HQC v5.1 private key.
 func GenerateKey(params Parameters) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
@@ -358,8 +375,11 @@ func deriveHQCKeyMaterial(params Parameters, seed *[SeedSize]byte, out *hqcDeriv
 	if k <= 0 || k > maxK || pkB <= 32 || pkB > maxPKBytes {
 		return
 	}
+	xofKEM := xofInitKEM(seed[:], byte(k&0xFF))
 	var kemOut [32 + maxK]byte
-	shakeWithDomain(kemOut[:32+k], domXOF, seed[:])
+	xofKEM.Read(kemOut[:32+k])
+	xofKEM.Zeroize()
+
 	var seedPKE [32]byte
 	copy(seedPKE[:], kemOut[:32])
 	copy(out.sigma[:k], kemOut[32:32+k])
@@ -373,21 +393,14 @@ func deriveHQCKeyMaterial(params Parameters, seed *[SeedSize]byte, out *hqcDeriv
 	subtleext.Clear32(&seedPKE)
 	subtleext.ClearBytes(pkeDerived[:])
 
-	xofDK := keccak.NewSHAKE256()
-	xofDK.Write(out.seedDK[:])
-	var d [1]byte
-	d[0] = domXOF
-	xofDK.Write(d[:])
-
+	xofDK := xofInitRaw(out.seedDK[:])
 	var x [maxVecWords]uint64
 	sampleFixedWeightKeyGen(params, &out.y, &xofDK, params.w)
 	sampleFixedWeightKeyGen(params, &x, &xofDK, params.w)
 	xofDK.Zeroize()
 
 	var h, hy, s [maxVecWords]uint64
-	xofEK := keccak.NewSHAKE256()
-	xofEK.Write(seedEK[:])
-	xofEK.Write(d[:])
+	xofEK := xofInitRaw(seedEK[:])
 	sampleUniformVec(params, &h, &xofEK)
 	xofEK.Zeroize()
 
@@ -400,11 +413,12 @@ func deriveHQCKeyMaterial(params Parameters, seed *[SeedSize]byte, out *hqcDeriv
 	sha3256WithDomain(&pub.ekHash, domH, pub.raw[:pkB])
 	out.pub = pub
 
+	subtleext.Clear32(&seedEK)
 	subtleext.ClearU64(x[:])
 	subtleext.ClearU64(hy[:])
 }
 
-// NewPrivateKey derives an HQC 2025 v5.0 private key from a 32-byte seed_KEM.
+// NewPrivateKey derives an HQC v5.1 private key from a 32-byte seed_KEM (dk_KEM).
 func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
@@ -434,96 +448,6 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	return sk, nil
 }
 
-func takeBytes(s []byte, n int) (head, tail []byte, ok bool) {
-	if n < 0 || len(s) < n {
-		return nil, nil, false
-	}
-	return s[:n], s[n:], true
-}
-
-func splitExpandedHQC(p Parameters, enc []byte) (ek, seedDK, sigma, seedKEM []byte, ok bool) {
-	var rem []byte
-	var ok1, ok2, ok3, ok4 bool
-	ek, rem, ok1 = takeBytes(enc, p.pkBytes)
-	seedDK, rem, ok2 = takeBytes(rem, 32)
-	sigma, rem, ok3 = takeBytes(rem, p.k)
-	seedKEM, rem, ok4 = takeBytes(rem, SeedSize)
-	return ek, seedDK, sigma, seedKEM, ok1 && ok2 && ok3 && ok4 && len(rem) == 0
-}
-
-func (sk *PrivateKey) matchesExpanded(ek, seedDK, sigma []byte) bool {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	k, pkB := sk.params.k, sk.params.pkBytes
-	if sk.destroyed || sk.pub == nil || k <= 0 || k > maxK || pkB <= 32 || pkB > maxPKBytes {
-		return false
-	}
-	ekOK := subtleext.EqualBytes(sk.pub.raw[:pkB], ek)
-	dkOK := subtleext.EqualBytes(sk.seedDK[:], seedDK)
-	sigOK := subtleext.EqualBytes(sk.sigma[:k], sigma)
-	return (ekOK & dkOK & sigOK) == 1
-}
-
-// NewPrivateKeyFromExpanded parses and validates an HQC 2025 v5.0 expanded private key
-// laid out as ek (pkBytes) || seed_dk (32B) || sigma (k B) || seed_KEM (32B).
-func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey, error) {
-	if !params.valid() {
-		return nil, pqc.ErrInvalidInput
-	}
-	if len(encoding) != params.skBytes {
-		return nil, pqc.ErrInvalidKey
-	}
-	ek, seedDK, sigma, seedKEM, ok := splitExpandedHQC(params, encoding)
-	if !ok {
-		return nil, pqc.ErrInvalidKey
-	}
-	sk, err := NewPrivateKey(params, seedKEM)
-	if err != nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	if !sk.matchesExpanded(ek, seedDK, sigma) {
-		sk.Destroy()
-		return nil, pqc.ErrInvalidKey
-	}
-	return sk, nil
-}
-
-// +checklocksread:sk.mu
-func (sk *PrivateKey) packExpandedLocked(k, pkB, skB int) []byte {
-	if !validExpandedParams(sk.params) {
-		return nil
-	}
-	pkRaw, _, okPK := takeBytes(sk.pub.raw[:], pkB)
-	sigRaw, _, okSig := takeBytes(sk.sigma[:], k)
-	if !okPK || !okSig {
-		return nil
-	}
-	out := make([]byte, 0, skB)
-	out = append(out, pkRaw...)
-	out = append(out, sk.seedDK[:]...)
-	out = append(out, sigRaw...)
-	out = append(out, sk.seed[:]...)
-	return out
-}
-
-func validExpandedParams(p Parameters) bool {
-	return p.k > 0 && p.k <= maxK && p.pkBytes > 32 && p.pkBytes <= maxPKBytes && p.skBytes > 0 && p.skBytes <= maxSKBytes
-}
-
-// ExpandedBytes returns a fresh copy of the expanded HQC private key
-// (ek || seed_dk || sigma || seed_KEM), or nil if destroyed.
-func (sk *PrivateKey) ExpandedBytes() []byte {
-	if sk == nil {
-		return nil
-	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil || !validExpandedParams(sk.params) {
-		return nil
-	}
-	return sk.packExpandedLocked(sk.params.k, sk.params.pkBytes, sk.params.skBytes)
-}
-
 // Parameters returns the parameter set of sk.
 func (sk *PrivateKey) Parameters() Parameters {
 	if sk == nil {
@@ -548,19 +472,33 @@ func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
 	return sk.pub
 }
 
-// Bytes returns a fresh copy of the 32-byte seed_KEM, or nil if destroyed.
-func (sk *PrivateKey) Bytes() []byte {
+// Seed returns a fresh copy of the 32-byte compressed dk_KEM (seed_KEM).
+func (sk *PrivateKey) Seed() ([]byte, error) {
+	out := make([]byte, SeedSize)
+	if err := sk.SeedTo(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SeedTo writes the 32-byte compressed dk_KEM (seed_KEM) into dst without allocating.
+func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil {
-		return nil
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil {
-		return nil
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
 	}
-	out := make([]byte, SeedSize)
-	copy(out, sk.seed[:])
-	return out
+	if sk.pub == nil || !sk.params.valid() {
+		return pqc.ErrInvalidKey
+	}
+	if len(dst) != SeedSize {
+		return pqc.ErrShortBuffer
+	}
+	copy(dst, sk.seed[:])
+	return nil
 }
 
 // Decapsulate implements crypto.Decapsulator.
@@ -570,6 +508,7 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	}
 	ss := make([]byte, SharedKeySize)
 	if err := sk.DecapsulateTo(ss, ciphertext); err != nil {
+		subtleext.ClearBytes(ss)
 		return nil, err
 	}
 	return ss, nil
