@@ -498,6 +498,8 @@ process
 `
 
 const pvCascadePCS2EpochTemplate = `%s
+set preciseActions = true.
+
 (* Authenticated passive-observation channel for post-compromise healing exchange *)
 free pcs_init_ch : channel [private].
 free pcs_resp_ch : channel [private].

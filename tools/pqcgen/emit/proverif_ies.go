@@ -278,7 +278,7 @@ let Sender(pk0 : dh_pk, pk1 : kem_pk) =
 %s  let epk0 = pk_dh(e0) in
   let pkh = h2(DOM_H0, (pk0, pk1)) in
   let h0 = h4(DOM_H0, pkh, (epk0, pskID), aad) in
-  let ck0 = h4(DOM_PSK, h0, psk, pskID) in
+  let ck0 = kdf_psk(h0, psk, pskID) in
   let ss0 = dh(e0, pk0) in
   let ck1 = kdf_ck(ck0, dpk2bs(epk0), ss0) in
   let k0 = derive_k(ck1) in
@@ -299,7 +299,7 @@ let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   in(c, (epk0 : dh_pk, enc0 : bitstring, dem : bitstring));
   let pkh = h2(DOM_H0, (pk_dh(sk0), kem_pk_of(sk1))) in
   let h0 = h4(DOM_H0, pkh, (epk0, pskID), aad) in
-  let ck0 = h4(DOM_PSK, h0, psk, pskID) in
+  let ck0 = kdf_psk(h0, psk, pskID) in
   let ss0 = dh(sk0, epk0) in
   let ck1 = kdf_ck(ck0, dpk2bs(epk0), ss0) in
   let k0 = derive_k(ck1) in

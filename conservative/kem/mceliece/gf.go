@@ -176,11 +176,17 @@ func pullSysPivot(sys *[maxT][maxT + 1]uint16, col, t int) bool {
 	if col < 0 || col >= t || t > maxT {
 		return false
 	}
+	end := t + 1
+	colRow := sys[col][col:end]
 	for r := col + 1; r < t; r++ {
 		need := subtleext.IsZeroU8(subtleext.IsNonZeroU32(uint32(sys[col][col])))
 		m16 := subtleext.SelectMaskU16(uint16(need))
-		for c := col; c <= t && c < maxT+1; c++ {
-			sys[col][c] ^= sys[r][c] & m16
+		rRow := sys[r][col:end]
+		if len(rRow) < len(colRow) {
+			return false
+		}
+		for i := range colRow {
+			colRow[i] ^= rRow[i] & m16
 		}
 	}
 	return sys[col][col] != 0
@@ -191,13 +197,19 @@ func subtractSysPivotRows(p Parameters, sys *[maxT][maxT + 1]uint16, col int) {
 	if col < 0 || col >= t || t > maxT {
 		return
 	}
+	end := t + 1
+	colRow := sys[col][col:end]
 	for r := range t {
 		if r == col {
 			continue
 		}
 		factor := sys[r][col]
-		for c := col; c <= t && c < maxT+1; c++ {
-			sys[r][c] ^= gfMul(p, factor, sys[col][c])
+		rRow := sys[r][col:end]
+		if len(colRow) < len(rRow) {
+			return
+		}
+		for i := range rRow {
+			rRow[i] ^= gfMul(p, factor, colRow[i])
 		}
 	}
 }
@@ -208,8 +220,9 @@ func eliminateSysColumn(p Parameters, sys *[maxT][maxT + 1]uint16, col int) bool
 		return false
 	}
 	inv := gfInv(p, sys[col][col])
-	for c := col; c <= t && c < maxT+1; c++ {
-		sys[col][c] = gfMul(p, sys[col][c], inv)
+	colRow := sys[col][col : t+1]
+	for i := range colRow {
+		colRow[i] = gfMul(p, colRow[i], inv)
 	}
 	subtractSysPivotRows(p, sys, col)
 	return true
