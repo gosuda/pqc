@@ -385,6 +385,11 @@ def _eval_cl_env(
             total = _u(a, bits) + _u(b, bits)
             store(toks[1], (total >> bits) & 1)
             store(toks[2], total & ((1 << bits) - 1))
+        elif op == "adc":
+            _, a = read(toks[2])
+            _, b = read(toks[3])
+            _, c = read(toks[4])
+            store(toks[1], a + b + (c & 1), strict=True, ctx=stmt)
         elif op == "subs":
             _, a = read(toks[3])
             _, b = read(toks[4])

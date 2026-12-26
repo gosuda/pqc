@@ -1,0 +1,12 @@
+scheme: sntrup761
+tier: 2
+assurance: libntruprime-CT-DivSteps
+sizes:
+  pk: 1158
+  sk: 1763
+  ct: 1039
+  ss: 32
+kat-source: libntruprime
+testvectors-sha256: e5699527bbdca27b27dc8fc9470ec5007f641de6df13429e19bd52dd079a5495
+pqclean-compat: clean-algebraic-subset
+final-spec-delta: implements libntruprime sntrup761/1013/1277 with SHAKE256 deterministic seed expansion and strict canonical pk decode

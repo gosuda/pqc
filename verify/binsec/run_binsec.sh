@@ -66,6 +66,34 @@ MLDSA_TARGETS=(
   "gosuda.org/pqc/sign/mldsa.binsecSignChecks44|S:20480,P:1024,P:1024"
 )
 
+# Phase 2 conservative scalar kernels with explicit per-symbol ABIInternal register taint specs
+# ("S" = secret register, "P" = public register) and sntrup_recip_check (relational DeclassifyBool).
+PHASE2_SCALAR_KERNELS=(
+  "gosuda.org/pqc/conservative/internal/kernels.F3Freeze|S"
+  "gosuda.org/pqc/conservative/internal/kernels.FqFreeze4591|S"
+  "gosuda.org/pqc/conservative/internal/kernels.FqFreeze7177|S"
+  "gosuda.org/pqc/conservative/internal/kernels.FqFreeze7879|S"
+  "gosuda.org/pqc/conservative/internal/kernels.DivStepInner|S,S"
+  "gosuda.org/pqc/conservative/internal/kernels.HQCGFMul|S,S"
+  "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce17669|S"
+  "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce35851|S"
+  "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce57637|S"
+  "gosuda.org/pqc/conservative/internal/kernels.HQCRMHadamardStep|S,S"
+  "gosuda.org/pqc/conservative/internal/kernels.HQCCTDupCheckStep|S,S,S"
+  "gosuda.org/pqc/conservative/internal/kernels.FrodoMAC4x8Lane|S,P,S,P,S,P,S,P,S"
+  "gosuda.org/pqc/conservative/internal/kernels.X448CarryStep|S,S,S"
+)
+
+PHASE2_PTR_KERNELS=(
+  "gosuda.org/pqc/conservative/internal/kernels.GF2XorBlock8|S:64,S:64"
+  "gosuda.org/pqc/conservative/internal/kernels.X448FeMulPureGo|P:64,S:64,S:64"
+  "gosuda.org/pqc/conservative/internal/kernels.X448FeSqrPureGo|P:64,S:64"
+)
+
+SNTRUP_TARGETS=(
+  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPRecipCheck|S:4"
+)
+
 HAS_BINSEC=0
 if command -v binsec >/dev/null 2>&1; then
   HAS_BINSEC=1
@@ -106,16 +134,24 @@ Path(sys.argv[2]).write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
 
   local declass_addr=""
-  declass_addr="$(awk '$3 == "gosuda.org/pqc/internal/subtleext.DeclassifyBool" { print "0x"$1; exit }' "$nm_out")"
-  if [ "$pkg" = "./sign/mldsa" ] && [ -z "$declass_addr" ]; then
-    echo "binsec FAIL: gosuda.org/pqc/internal/subtleext.DeclassifyBool symbol missing in $elf ($arch)" >&2
-    exit 1
+  if [ "$pkg" = "./sign/mldsa" ]; then
+    declass_addr="$(awk '$3 == "gosuda.org/pqc/internal/subtleext.DeclassifyBool" { print "0x"$1; exit }' "$nm_out")"
+    if [ -z "$declass_addr" ]; then
+      echo "binsec FAIL: gosuda.org/pqc/internal/subtleext.DeclassifyBool symbol missing in $elf ($arch)" >&2
+      exit 1
+    fi
+  elif [ "$pkg" = "./conservative/kem/sntrup" ]; then
+    declass_addr="$(awk '$3 == "gosuda.org/pqc/conservative/internal/subtleext.DeclassifyBool" { print "0x"$1; exit }' "$nm_out")"
+    if [ -z "$declass_addr" ]; then
+      echo "binsec FAIL: gosuda.org/pqc/conservative/internal/subtleext.DeclassifyBool symbol missing in $elf ($arch)" >&2
+      exit 1
+    fi
   fi
 
   for entry in "${targets[@]}"; do
     local sym="${entry%%|*}"
     local argspec=""
-    if [ "$mode" != "scalar" ]; then
+    if [[ "$entry" == *"|"* ]]; then
       argspec="${entry#*|}"
     fi
     local addr
@@ -142,9 +178,20 @@ expected_secret_bytes = 0
 tainted_bytes = 0
 
 if mode == "scalar":
-    decl_lines.append(f"{regs[0]}<64> := nondet as s_arg0")
-    decl_lines.append(f"{regs[1]}<64> := nondet as s_arg1")
-    secret_names.extend(["s_arg0", "s_arg1"])
+    specs = [s for s in argspec.split(",") if s] if argspec else ["S", "S"]
+    if len(specs) > len(regs):
+        raise SystemExit(f"too many scalar args ({len(specs)}) for ABIInternal register window")
+    for idx, kind in enumerate(specs):
+        if kind == "S":
+            vname = f"s_arg{idx}"
+            decl_lines.append(f"{regs[idx]}<64> := nondet as {vname}")
+            secret_names.append(vname)
+        elif kind == "P":
+            vname = f"p_arg{idx}"
+            decl_lines.append(f"{regs[idx]}<64> := nondet as {vname}")
+            public_names.append(vname)
+        else:
+            raise SystemExit(f"unsupported scalar arg_spec kind {kind!r} in {argspec!r}")
 else:
     specs = [s for s in argspec.split(",") if s]
     if len(specs) > len(regs):
@@ -192,9 +239,9 @@ if public_names:
     decl_lines.append("public global " + ", ".join(public_names))
 
 hook_lines = []
-if pkg == "./sign/mldsa":
+if pkg in ("./sign/mldsa", "./conservative/kem/sntrup"):
     if not declass_addr:
-        raise SystemExit("binsec FAIL: missing DeclassifyBool address for ./sign/mldsa")
+        raise SystemExit(f"binsec FAIL: missing DeclassifyBool address for {pkg}")
     # Model each DeclassifyBool invocation with relational declassification: draw an independent
     # public symbolic bit d_bit from a 16-byte public stream at 0x61000000 (indexed by counter
     # @[0x61001000, 8]), assume the incoming secret bool argument equals d_bit (constraining
@@ -264,17 +311,24 @@ for arch in amd64 arm64; do
   ELF_K="$TMP/kernels_${arch}.test"
   ELF_KEM="$TMP/mlkem_${arch}.test"
   ELF_DSA="$TMP/mldsa_${arch}.test"
+  ELF_CK="$TMP/cons_kernels_${arch}.test"
+  ELF_SNT="$TMP/cons_sntrup_${arch}.test"
   # Build production scalar ELFs with -tags=purego so amd64 and arm64 uniformly analyze the
   # Go ABIInternal scalar/core paths (Tier C AVX2/NEON vector leaves are separately verified
   # by Layer 3 CryptoLine ELF lifting and ctaudit objdump).
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_K" ./internal/kernels)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_KEM" ./kem/mlkem)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_DSA" ./sign/mldsa)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_CK" ./internal/kernels)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_SNT" ./kem/sntrup)
 
   run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_K" "${SCALAR_KERNELS[@]}"
   run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K" "${PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./kem/mlkem" "ptr" "$ELF_KEM" "${MLKEM_TARGETS[@]}"
   run_pkg_targets "$arch" "./sign/mldsa" "ptr" "$ELF_DSA" "${MLDSA_TARGETS[@]}"
+  run_pkg_targets "$arch" "./conservative/internal/kernels" "scalar" "$ELF_CK" "${PHASE2_SCALAR_KERNELS[@]}"
+  run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK" "${PHASE2_PTR_KERNELS[@]}"
+  run_pkg_targets "$arch" "./conservative/kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"
 done
 
 echo "binsec harness check PASS"

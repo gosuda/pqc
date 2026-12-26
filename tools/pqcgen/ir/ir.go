@@ -25,10 +25,11 @@ const (
 	LabelSecret Label = "secret"
 )
 
-// Interval tracks a conservative signed inclusive range [Min, Max] for pre-emission checks.
+// Interval tracks a conservative inclusive range [Min, Max] (or [Min, MaxU64] when MaxU64 > 0).
 type Interval struct {
-	Min int64 `json:"min"`
-	Max int64 `json:"max"`
+	Min    int64  `json:"min"`
+	Max    int64  `json:"max,omitempty"`
+	MaxU64 uint64 `json:"max_u64,omitempty"`
 }
 
 // Param describes a kernel function parameter.

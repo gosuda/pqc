@@ -1,0 +1,51 @@
+// Auto-generated from spec/lean4/Spec/Phase2.lean (Layer 0 -> Layer 1 bridge)
+// Do not edit by hand; validated against Layer 2 pqctv and Layer 3 CryptoLine.
+package kernels
+
+ensures -1 <= r && r <= 1
+pure func F3Freeze(a int16) (r int16)
+
+requires -33554432 <= a && a <= 33554432
+ensures  -2295 <= r && r <= 2295
+pure func FqFreeze4591(a int32) (r int16)
+
+requires -33554432 <= a && a <= 33554432
+ensures  -3588 <= r && r <= 3588
+pure func FqFreeze7177(a int32) (r int16)
+
+requires -33554432 <= a && a <= 33554432
+ensures  -3939 <= r && r <= 3939
+pure func FqFreeze7879(a int32) (r int16)
+
+requires -4096 <= delta && delta <= 4096 && -4096 <= g0 && g0 <= 4096
+pure func DivStepInner(delta int32, g0 int16) (r uint32)
+
+pure func HQCGFMul(a, b uint8) (r uint8)
+
+requires x < 16777216
+ensures  r < 17669
+pure func HQCBarrettReduce17669(x uint32) (r uint16)
+
+requires x < 16777216
+ensures  r < 35851
+pure func HQCBarrettReduce35851(x uint32) (r uint16)
+
+requires x < 16777216
+ensures  r < 57637
+pure func HQCBarrettReduce57637(x uint32) (r uint16)
+
+requires -16383 <= a && a <= 16383 && -16383 <= b && b <= 16383
+pure func HQCRMHadamardStep(a, b int16) (r uint32)
+
+requires cand < 65536 && existing < 65536 && found <= 1
+ensures  r <= 1
+pure func HQCCTDupCheckStep(cand, existing, found uint32) (r uint32)
+
+pure func FrodoMAC4x8Lane(sum, a0, b0, a1, b1, a2, b2, a3, b3 uint16) (r uint16)
+
+requires hi < 36028797018963968 && carryIn < 4611686018427387904
+pure func X448CarryStep(lo, hi, carryIn uint64) (r uint64)
+
+requires acc(dst) && acc(src) && dst != src
+ensures  acc(dst) && acc(src)
+func GF2XorBlock8(dst, src *[8]uint64)

@@ -1,0 +1,12 @@
+{
+  "package": "conservative_x448",
+  "predicate": "fe_carry_weak_extremes",
+  "values": [
+    0,
+    1,
+    2,
+    72057594037927935,
+    72057594037927936,
+    144115188075855870
+  ]
+}

@@ -6,8 +6,11 @@ import (
 	"gosuda.org/pqc/internal/kernels"
 )
 
-// Linked Linux ELF verification harness for Layer 3 CryptoLine disassembly lifting.
-// References every verified leaf kernel so the Go linker preserves all target symbols.
+// Linked Linux ELF verification harness for Layer 3 CryptoLine disassembly lifting (root module).
+// References every root verified leaf kernel so the Go linker preserves all target symbols.
+// Phase 2 conservative leaves live in the isolated gosuda.org/pqc/conservative module and are
+// compiled into separate linux/{amd64,arm64} ELF binaries by verify/cryptoline/phase2_lifter.py
+// so the root module maintains zero dependency edges to conservative/.
 func main() {
 	var seed uint64 = 0x9e3779b97f4a7c15
 	for _, arg := range os.Args {

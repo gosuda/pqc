@@ -173,13 +173,20 @@ func allowedCursorFieldsForStruct(structName string) map[string]bool {
 		return map[string]bool{"rawLen": true, "dkLen": true, "skLen": true}
 	case "wots4xState":
 		return map[string]bool{"n": true}
-	case "paramSpec":
+	case "paramSpec", "Parameters":
 		return map[string]bool{
 			"k": true, "l": true, "n": true, "h": true, "d": true, "hp": true, "a": true, "m": true,
+			"p": true, "q": true, "w": true, "q12": true, "t": true, "mt": true, "ls": true,
+			"n1": true, "n2": true, "rmMult": true, "delta": true, "wr": true, "we": true,
+			"dBits": true, "extBits": true, "levels": true, "otsLen": true, "fullH": true, "layers": true, "treeH": true, "idxBytes": true,
+			"lenS": true, "lenSeedSE": true, "lenZ": true, "lenMu": true, "lenSalt": true, "lenPKH": true, "lenSS": true,
+			"c1Bytes": true, "c2Bytes": true, "rqBytes": true, "roundedBytes": true, "smallBytes": true,
+			"vecBytes": true, "vecWords": true, "vBytes": true, "pkRowBytes": true, "cbitsBytes": true,
+			"pkBytes": true, "ctBytes": true, "skBytes": true, "seedBytes": true,
 			"eta1": true, "du": true, "dv": true, "tau": true, "omega": true,
 			"pkSize": true, "ctSize": true, "dkSize": true, "dkPKELen": true, "skSize": true, "sigSize": true,
 			"ctildeBytes": true, "polyEtaBytes": true, "polyZBytes": true, "polyW1Bytes": true,
-			"pqPKSize": true, "pqCTSize": true, "ecdhSize": true, "encSeedSize": true, "seedSize": true,
+			"pqPKSize": true, "pqCTSize": true, "ecdhSize": true, "ecSize": true, "encSeedSize": true, "seedSize": true,
 		}
 	default:
 		return nil

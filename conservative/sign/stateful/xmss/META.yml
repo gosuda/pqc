@@ -1,0 +1,10 @@
+scheme: XMSS-SHA2_10_256
+tier: 2
+assurance: SP800-208-RFC8391-Atomic-StateStore
+sizes:
+  pk: 68
+  sig: 2500
+kat-source: NIST-SP-800-208+RFC-8391
+testvectors-sha256: 9769a160f3fb872921d5481f1c8fcd418dc637abf6778e8a6f8375fdceb10bec
+pqclean-compat: n/a
+final-spec-delta: implements SP 800-208 / RFC 8391 XMSS and XMSS^MT bound strictly to StateStore and GPQS sealed blobs with fork PID detection

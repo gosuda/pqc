@@ -1,0 +1,148 @@
+{
+  "name": "HQCBarrettReduce57637",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "x",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 16777215
+      }
+    }
+  ],
+  "return_type": "uint16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "x64",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "x"
+      ]
+    },
+    {
+      "dst": "m64",
+      "op": "const",
+      "type": "uint64",
+      "imm": 19076489
+    },
+    {
+      "dst": "prod",
+      "op": "mul",
+      "type": "uint64",
+      "args": [
+        "x64",
+        "m64"
+      ]
+    },
+    {
+      "dst": "qh64",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "prod"
+      ],
+      "imm": 40
+    },
+    {
+      "dst": "n64",
+      "op": "const",
+      "type": "uint64",
+      "imm": 57637
+    },
+    {
+      "dst": "qn64",
+      "op": "mul",
+      "type": "uint64",
+      "args": [
+        "qh64",
+        "n64"
+      ]
+    },
+    {
+      "dst": "r64",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "x64",
+        "qn64"
+      ]
+    },
+    {
+      "dst": "r32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "r64"
+      ]
+    },
+    {
+      "dst": "n32",
+      "op": "const",
+      "type": "uint32",
+      "imm": 57637
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "r32",
+        "n32"
+      ]
+    },
+    {
+      "dst": "borrow",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "diff"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "z32",
+      "op": "const",
+      "type": "uint32"
+    },
+    {
+      "dst": "mask",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "z32",
+        "borrow"
+      ]
+    },
+    {
+      "dst": "addBack",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "n32",
+        "mask"
+      ]
+    },
+    {
+      "dst": "red",
+      "op": "add",
+      "type": "uint32",
+      "args": [
+        "diff",
+        "addBack"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "red"
+      ]
+    }
+  ]
+}

@@ -499,35 +499,50 @@ func lowerSingleBlockToSMT(blk *ssa.BasicBlock, exprs map[ssa.Value]string) (str
 	return "", 0, fmt.Errorf("missing return in scalar SMT block")
 }
 
+func lowerUnOpSMT(ins *ssa.UnOp, exprs map[ssa.Value]string) (string, error) {
+	if ins.Op != token.XOR {
+		return "", fmt.Errorf("unsupported scalar SMT unop %s", ins.Op)
+	}
+	v, err := smtValueExpr(ins.X, exprs)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("(bvnot %s)", v), nil
+}
+
+func lowerReturnSMT(ins *ssa.Return, exprs map[ssa.Value]string) (string, int64, error) {
+	if len(ins.Results) != 1 {
+		return "", 0, fmt.Errorf("expected 1 return value in scalar SMT")
+	}
+	v, err := smtValueExpr(ins.Results[0], exprs)
+	if err != nil {
+		return "", 0, err
+	}
+	return v, typeBitWidth(ins.Results[0].Type()), nil
+}
+
 func lowerOneInstrSMT(instr ssa.Instruction, exprs map[ssa.Value]string) (string, int64, bool, error) {
 	switch ins := instr.(type) {
 	case *ssa.Convert:
 		s, err := lowerConvertSMT(ins, exprs)
-		if err != nil {
-			return "", 0, false, err
-		}
 		exprs[ins] = s
+		return "", 0, false, err
 	case *ssa.BinOp:
 		s, err := lowerBinOpSMT(ins, exprs)
-		if err != nil {
-			return "", 0, false, err
-		}
 		exprs[ins] = s
+		return "", 0, false, err
+	case *ssa.UnOp:
+		s, err := lowerUnOpSMT(ins, exprs)
+		exprs[ins] = s
+		return "", 0, false, err
 	case *ssa.Return:
-		if len(ins.Results) != 1 {
-			return "", 0, false, fmt.Errorf("expected 1 return value in scalar SMT")
-		}
-		v, err := smtValueExpr(ins.Results[0], exprs)
-		if err != nil {
-			return "", 0, false, err
-		}
-		return v, typeBitWidth(ins.Results[0].Type()), true, nil
+		v, bits, err := lowerReturnSMT(ins, exprs)
+		return v, bits, err == nil, err
 	case *ssa.DebugRef:
 		return "", 0, false, nil
 	default:
 		return "", 0, false, fmt.Errorf("unsupported scalar SMT instruction %T", instr)
 	}
-	return "", 0, false, nil
 }
 
 func smtValueExpr(v ssa.Value, exprs map[ssa.Value]string) (string, error) {

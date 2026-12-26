@@ -1,0 +1,12 @@
+scheme: FrodoKEM-976-SHAKE+X448
+tier: 2
+assurance: ISO-Frozen-Conservative-Twin
+sizes:
+  pk: 15688
+  sk_seed: 32
+  ct: 15848
+  ss: 32
+kat-source: ISO/IEC-18033-2:2006/Amd2:2026+RFC7748
+testvectors-sha256: 9ebe63171e97229172d6a747384f5b3a9a76702c91c979a7689c011573f49fba
+pqclean-compat: n/a
+final-spec-delta: ISO-frozen conservative twins (Frodo640/976/1344+X25519/X448 and sntrup761+Frodo976+X448) with Universal Kitchen-Sink Combiner

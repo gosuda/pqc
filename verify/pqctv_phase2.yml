@@ -1,0 +1,140 @@
+version: 1
+spec_smt: spec/generated/phase2_scalar.smt2
+c_harness: verify/c_harness/phase2_scalar.c
+kernels:
+  - name: F3Freeze
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: F3Freeze
+    c_symbol: p2_c_f3_freeze
+    smt_spec: spec_f3_freeze
+    secret_args: [a]
+    public_args: []
+    preconds: ["-32768 <= a <= 32767"]
+    wrap_allowed_ops: []
+  - name: FqFreeze4591
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: FqFreeze4591
+    c_symbol: p2_c_fq_freeze_4591
+    smt_spec: spec_fq_freeze_4591
+    secret_args: [a]
+    public_args: []
+    preconds: ["-33554432 <= a <= 33554432"]
+    wrap_allowed_ops: []
+  - name: FqFreeze7177
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: FqFreeze7177
+    c_symbol: p2_c_fq_freeze_7177
+    smt_spec: spec_fq_freeze_7177
+    secret_args: [a]
+    public_args: []
+    preconds: ["-33554432 <= a <= 33554432"]
+    wrap_allowed_ops: []
+  - name: FqFreeze7879
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: FqFreeze7879
+    c_symbol: p2_c_fq_freeze_7879
+    smt_spec: spec_fq_freeze_7879
+    secret_args: [a]
+    public_args: []
+    preconds: ["-33554432 <= a <= 33554432"]
+    wrap_allowed_ops: []
+  - name: DivStepInner
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: DivStepInner
+    c_symbol: p2_c_divstep_inner
+    smt_spec: spec_divstep_inner
+    secret_args: [delta, g0]
+    public_args: []
+    preconds: ["-4096 <= delta <= 4096", "-4096 <= g0 <= 4096"]
+    wrap_allowed_ops: []
+  - name: HQCGFMul
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: HQCGFMul
+    c_symbol: p2_c_hqc_gf_mul
+    smt_spec: spec_hqc_gf_mul
+    secret_args: [a, b]
+    public_args: []
+    preconds: ["0 <= a <= 255", "0 <= b <= 255"]
+    wrap_allowed_ops: ["sub:uint16"]
+  - name: HQCBarrettReduce17669
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: HQCBarrettReduce17669
+    c_symbol: p2_c_hqc_barrett_17669
+    smt_spec: spec_hqc_barrett_17669
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x <= 16777215"]
+    wrap_allowed_ops: ["sub:uint64", "sub:uint32", "add:uint32"]
+  - name: HQCBarrettReduce35851
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: HQCBarrettReduce35851
+    c_symbol: p2_c_hqc_barrett_35851
+    smt_spec: spec_hqc_barrett_35851
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x <= 16777215"]
+    wrap_allowed_ops: ["sub:uint64", "sub:uint32", "add:uint32"]
+  - name: HQCBarrettReduce57637
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: HQCBarrettReduce57637
+    c_symbol: p2_c_hqc_barrett_57637
+    smt_spec: spec_hqc_barrett_57637
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x <= 16777215"]
+    wrap_allowed_ops: ["sub:uint64", "sub:uint32", "add:uint32"]
+  - name: HQCRMHadamardStep
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: HQCRMHadamardStep
+    c_symbol: p2_c_hqc_rm_hadamard_step
+    smt_spec: spec_hqc_rm_hadamard_step
+    secret_args: [a, b]
+    public_args: []
+    preconds: ["-16383 <= a <= 16383", "-16383 <= b <= 16383"]
+    wrap_allowed_ops: []
+  - name: HQCCTDupCheckStep
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: HQCCTDupCheckStep
+    c_symbol: p2_c_hqc_ct_dup_check_step
+    smt_spec: spec_hqc_ct_dup_check_step
+    secret_args: [cand, existing, found]
+    public_args: []
+    preconds: ["0 <= cand <= 65535", "0 <= existing <= 65535", "0 <= found <= 1"]
+    wrap_allowed_ops: ["sub:uint32"]
+  - name: FrodoMAC4x8Lane
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: FrodoMAC4x8Lane
+    c_symbol: p2_c_frodo_mac_4x8_lane
+    smt_spec: spec_frodo_mac_4x8_lane
+    secret_args: [acc, b0, b1, b2, b3]
+    public_args: [a0, a1, a2, a3]
+    preconds: ["0 <= acc <= 65535", "0 <= a0 <= 65535", "0 <= b0 <= 65535", "0 <= a1 <= 65535", "0 <= b1 <= 65535", "0 <= a2 <= 65535", "0 <= b2 <= 65535", "0 <= a3 <= 65535", "0 <= b3 <= 65535"]
+    wrap_allowed_ops: ["mul:uint16", "add:uint16"]
+  - name: X448CarryStep
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: X448CarryStep
+    c_symbol: p2_c_x448_carry_step
+    smt_spec: spec_x448_carry_step
+    secret_args: [lo, hi, carryIn]
+    public_args: []
+    preconds: ["0 <= lo <= 18446744073709551615", "0 <= hi <= 36028797018963967", "0 <= carryIn <= 4611686018427387903"]
+    wrap_allowed_ops: ["add:uint64"]
+  - name: GF2XorBlock8PureGo
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: GF2XorBlock8PureGo
+    c_symbol: p2_c_gf2_xor_block8
+    smt_spec: spec_gf2_xor_lane
+    secret_args: [dst, src]
+    public_args: []
+    disjoint_ptrs: [["dst", "src"]]
+    wrap_allowed_ops: []
+  - name: GF2XorBlock8
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: GF2XorBlock8
+    c_symbol: p2_c_gf2_xor_block8
+    smt_spec: spec_gf2_xor_lane
+    secret_args: [dst, src]
+    public_args: []
+    disjoint_ptrs: [["dst", "src"]]
+    tier_b_unsafe: true
+    wrap_allowed_ops: []

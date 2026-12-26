@@ -1,0 +1,24 @@
+{
+  "package": "conservative_hqc",
+  "predicate": "fixed_weight_collisions_and_rmrs_radius",
+  "values": [
+    0,
+    1,
+    15,
+    16,
+    29,
+    30,
+    63,
+    64,
+    127,
+    128,
+    17668,
+    17669,
+    35850,
+    35851,
+    57636,
+    57637,
+    16714729,
+    16777215
+  ]
+}

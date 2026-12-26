@@ -223,6 +223,20 @@ func evalUnaryNegInterval(ins *ssa.UnOp, intervals map[ssa.Value]bigInterval, wr
 	return finalizeInterval("neg:"+b.Name(), res, bounds, wrapAllowed)
 }
 
+func evalAndBigInterval(x, y, bounds bigInterval) bigInterval {
+	if y.lo.Cmp(y.hi) == 0 && y.lo.Sign() >= 0 {
+		return bigInterval{lo: big.NewInt(0), hi: new(big.Int).Set(y.lo)}
+	}
+	if x.lo.Sign() >= 0 && y.lo.Sign() >= 0 {
+		hi := x.hi
+		if y.hi.Cmp(hi) < 0 {
+			hi = y.hi
+		}
+		return bigInterval{lo: big.NewInt(0), hi: new(big.Int).Set(hi)}
+	}
+	return bounds
+}
+
 func evalBinOpBigInterval(ins *ssa.BinOp, intervals map[ssa.Value]bigInterval, wrapAllowed map[string]bool, wordBits int) (bigInterval, error) {
 	b, ok := ins.Type().Underlying().(*types.Basic)
 	if !ok {
@@ -244,10 +258,7 @@ func evalBinOpBigInterval(ins *ssa.BinOp, intervals map[ssa.Value]bigInterval, w
 	case token.SHL, token.SHR:
 		return evalShiftBigInterval(ins, x, y, wrapAllowed)
 	case token.AND:
-		if y.lo.Cmp(y.hi) == 0 && y.lo.Sign() >= 0 {
-			return bigInterval{lo: big.NewInt(0), hi: new(big.Int).Set(y.lo)}, nil
-		}
-		return bounds, nil
+		return evalAndBigInterval(x, y, bounds), nil
 	default:
 		return bounds, nil
 	}

@@ -21,7 +21,9 @@ for f in \
   "$STUBS/internal/keccak/keccak.gobra" \
   "$STUBS/internal/subtleext/subtleext.gobra" \
   "$STUBS/kem/mlkem/siblings.gobra" \
-  "$STUBS/sign/mldsa/siblings.gobra"; do
+  "$STUBS/sign/mldsa/siblings.gobra" \
+  "$STUBS/conservative/go.mod" \
+  "$STUBS/conservative/internal/kernels/scalar.gobra"; do
   test -s "$f"
 done
 
@@ -56,6 +58,7 @@ stub_files = (
     "verify/gobra/stubs/internal/subtleext/subtleext.gobra",
     "verify/gobra/stubs/kem/mlkem/siblings.gobra",
     "verify/gobra/stubs/sign/mldsa/siblings.gobra",
+    "verify/gobra/stubs/conservative/internal/kernels/scalar.gobra",
 )
 multi_ret_pure_re = re.compile(r"^\s*pure\s+func\s+[^(\n]+\([^)]*\)\s*\([^)]*,[^)]*\)", re.M)
 reserved_ident_re = re.compile(r"(?:\bvar\s+(?:[A-Za-z0-9_]+\s*,\s*)*(?:acc|in)\b|(?:\(|,\s*)(?:acc|in)(?:\s*,|\s+(?:\*|\[|\w))|\b(?:acc|in)\s*(?:,\s*[A-Za-z0-9_]+\s*)*:=|^\s*(?:acc|in)(?:\s*,|\s+(?:\*|\[|\w)))")
@@ -117,17 +120,30 @@ for must in (
     if must not in mldsa_sib:
         raise SystemExit(f"sign/mldsa/siblings.gobra missing bound {must!r}")
 
-# Enforce EVERY function in all 4 core_verified*.go files has a complete /*@ ... @*/ contract,
+# Check ExportPhase2.lean and conservative/internal/kernels/scalar.gobra stay byte-synchronized.
+export_p2 = (root / "spec/lean4/Spec/ExportPhase2.lean").read_text(encoding="utf-8")
+cons_gobra = (root / "verify/gobra/stubs/conservative/internal/kernels/scalar.gobra").read_text(encoding="utf-8")
+for must_have in (
+    "ensures -1 <= r && r <= 1",
+    "ensures  -2295 <= r && r <= 2295",
+    "ensures  r < 17669",
+    "requires acc(dst) && acc(src) && dst != src",
+):
+    if must_have not in export_p2 or must_have not in cons_gobra:
+        raise SystemExit(f"ExportPhase2.lean / conservative scalar.gobra missing bound {must_have!r}")
+
+# Enforce EVERY function in all verified core files has a complete /*@ ... @*/ contract,
 # EVERY for loop has a preceding //@ invariant, and no unsupported === slice operator appears.
 func_re = re.compile(r"^func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)\(")
 for_re = re.compile(r"^\s*for\b")
 verified_files = (
-    "kem/mlkem/core_verified.go",
-    "kem/mlkem/core_verified_codec.go",
-    "sign/mldsa/core_verified.go",
-    "sign/mldsa/core_verified_sign.go",
+    ("kem/mlkem/core_verified.go", 5, 1),
+    ("kem/mlkem/core_verified_codec.go", 5, 1),
+    ("sign/mldsa/core_verified.go", 5, 1),
+    ("sign/mldsa/core_verified_sign.go", 5, 1),
+    ("conservative/sign/stateful/reservation_core.go", 6, 0),
 )
-for rel in verified_files:
+for rel, min_fns, min_loops in verified_files:
     txt = (root / rel).read_text(encoding="utf-8")
     if "===" in txt:
         raise SystemExit(f"unsupported Gobra slice operator '===' in {rel}")
@@ -158,10 +174,19 @@ for rel in verified_files:
             prev = lines[idx - 1].lstrip() if idx > 0 else ""
             if not prev.startswith("//@ invariant "):
                 raise SystemExit(f"missing //@ invariant before for loop at {rel}:{idx + 1}: {line.strip()}")
-    if fn_count < 5:
+    if fn_count < min_fns:
         raise SystemExit(f"unexpectedly low function count ({fn_count}) in {rel}")
-    if loop_count < 1:
+    if loop_count < min_loops:
         raise SystemExit(f"unexpectedly low loop count ({loop_count}) in {rel}")
+
+# Verify reservation_core.go enforces monotonic Reserve and disjoint SplitRange postconditions.
+res_txt = (root / "conservative/sign/stateful/reservation_core.go").read_text(encoding="utf-8")
+for must in (
+    "next.NextIndex > st.NextIndex && next.NextIndex <= st.MaxIndex",
+    "newParent.MaxIndex <= child.NextIndex && child.NextIndex < child.MaxIndex",
+):
+    if must not in res_txt:
+        raise SystemExit(f"conservative/sign/stateful/reservation_core.go missing contract {must!r}")
 
 # Verify sampleMatrixA loop invariants and polyAdd overflow preconditions exist.
 mlkem_txt = (root / "kem/mlkem/core_verified.go").read_text(encoding="utf-8")
@@ -184,4 +209,5 @@ fi
 
 gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
 gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
+gobra --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/reservation_core.go"
 echo "gobra PASS"

@@ -1,0 +1,10 @@
+scheme: LMS_SHA256_M32_H5_W8
+tier: 2
+assurance: SP800-208-Atomic-StateStore-ForkGuarded
+sizes:
+  pk: 56
+  sig: 1292
+kat-source: NIST-SP-800-208+RFC-8554
+testvectors-sha256: 6c8d4a2b6c5910a34df2f7167feec164c42ff9e261019b19ffc02a79a14eb533
+pqclean-compat: n/a
+final-spec-delta: implements SP 800-208 LMS/HSS bound strictly to StateStore and GPQS sealed key blobs with fork PID detection

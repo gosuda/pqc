@@ -20,7 +20,7 @@ func TestVerifyRepoMVP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyRepo failed: %v", err)
 	}
-	if rep.CheckedKernels != 25 || rep.CheckedTargets != 5 || rep.EmittedQueries != 274 || rep.CHarnessIRPath == "" {
+	if rep.CheckedKernels != 40 || rep.CheckedTargets != 5 || rep.EmittedQueries != 438 || rep.CHarnessIRPath == "" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
 }

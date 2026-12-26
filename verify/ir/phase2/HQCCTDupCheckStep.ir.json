@@ -1,0 +1,103 @@
+{
+  "name": "HQCCTDupCheckStep",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "cand",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "existing",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "found",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 1
+      }
+    }
+  ],
+  "return_type": "uint32",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "diff",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "cand",
+        "existing"
+      ]
+    },
+    {
+      "dst": "z32",
+      "op": "const",
+      "type": "uint32"
+    },
+    {
+      "dst": "negDiff",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "z32",
+        "diff"
+      ]
+    },
+    {
+      "dst": "orVal",
+      "op": "or",
+      "type": "uint32",
+      "args": [
+        "diff",
+        "negDiff"
+      ]
+    },
+    {
+      "dst": "nz",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "orVal"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "one",
+      "op": "const",
+      "type": "uint32",
+      "imm": 1
+    },
+    {
+      "dst": "eq",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "one",
+        "nz"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint32",
+      "args": [
+        "found",
+        "eq"
+      ]
+    }
+  ]
+}

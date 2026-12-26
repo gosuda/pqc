@@ -1,0 +1,668 @@
+// Package sntrup implements Streamlined NTRU Prime (sntrup761, sntrup1013, sntrup1277)
+// per libntruprime in constant-time Go with zero decryption failure rate.
+package sntrup
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/sha512"
+	"crypto/subtle"
+	"encoding/binary"
+	"sync"
+
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/conservative/internal/keccak"
+	"gosuda.org/pqc/conservative/internal/kemdet"
+	"gosuda.org/pqc/conservative/internal/kernels"
+	"gosuda.org/pqc/conservative/internal/secretmem"
+	"gosuda.org/pqc/conservative/internal/slicealias"
+	"gosuda.org/pqc/conservative/internal/subtleext"
+)
+
+const (
+	sntrupKeygenDomain = "gosuda.pqc.sntrup.keygen.v1"
+	sntrupEncapsDomain = "gosuda.pqc.sntrup.encaps.v1"
+)
+
+// hashPrefix computes SHA-512(prefix || data)[:32] per libntruprime.
+func hashPrefix(out *[32]byte, prefix byte, data []byte) {
+	h := sha512.New()
+	var b [1]byte
+	b[0] = prefix
+	_, _ = h.Write(b[:])
+	_, _ = h.Write(data)
+	var full [64]byte
+	h.Sum(full[:0])
+	copy(out[:], full[:32])
+	subtleext.ClearBytes(full[:])
+}
+
+func hashConfirm(out *[32]byte, rEnc []byte, pkHash *[32]byte) {
+	var buf [64]byte
+	var h3 [32]byte
+	hashPrefix(&h3, 3, rEnc)
+	copy(buf[:32], h3[:])
+	copy(buf[32:], pkHash[:])
+	hashPrefix(out, 2, buf[:])
+	subtleext.ClearBytes(buf[:])
+	subtleext.Clear32(&h3)
+}
+
+func hashSession(out *[32]byte, okByte byte, y, ct []byte) {
+	var h3 [32]byte
+	hashPrefix(&h3, 3, y)
+	h := sha512.New()
+	var b [1]byte
+	b[0] = okByte
+	_, _ = h.Write(b[:])
+	_, _ = h.Write(h3[:])
+	_, _ = h.Write(ct)
+	var full [64]byte
+	h.Sum(full[:0])
+	copy(out[:], full[:32])
+	subtleext.Clear32(&h3)
+	subtleext.ClearBytes(full[:])
+}
+
+func hide(pk *PublicKey, ctDst []byte, r *[maxP]int8) {
+	p := pk.params
+	rdB, ctB, smB := p.roundedBytes, p.ctBytes, p.smallBytes
+	if rdB < 0 || ctB < rdB || ctB > len(ctDst) || smB < 0 || smB > maxSmallBytes {
+		return
+	}
+	var hr, c [maxP]int16
+	rqMulSmall(p, &hr, &pk.poly, r)
+	roundPoly(p, &c, &hr)
+	roundedEncode(p, ctDst[:rdB], &c)
+
+	var rEnc [maxSmallBytes]byte
+	smallEncode(p, rEnc[:smB], r)
+	var conf [32]byte
+	hashConfirm(&conf, rEnc[:smB], &pk.pkHash)
+	copy(ctDst[rdB:ctB], conf[:])
+
+	clear(hr[:])
+	clear(c[:])
+	subtleext.ClearBytes(rEnc[:])
+}
+
+// PublicKey is an immutable Streamlined NTRU Prime encapsulation key implementing crypto.Encapsulator.
+type PublicKey struct {
+	params Parameters
+	poly   [maxP]int16
+	raw    [maxPKBytes]byte
+	pkHash [32]byte
+	ok     bool
+}
+
+// NewPublicKey parses and strictly validates a canonical sntrup public key.
+func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	pkB := params.pkBytes
+	if len(encoding) != pkB || pkB <= 0 || pkB > maxPKBytes {
+		return nil, pqc.ErrInvalidKey
+	}
+	pk := &PublicKey{params: params}
+	if !rqDecodeStrict(params, &pk.poly, encoding) {
+		return nil, pqc.ErrInvalidKey
+	}
+	copy(pk.raw[:pkB], encoding)
+	hashPrefix(&pk.pkHash, 4, encoding)
+	pk.ok = true
+	return pk, nil
+}
+
+// Parameters returns the parameter set of pk.
+func (pk *PublicKey) Parameters() Parameters {
+	if pk == nil {
+		return Parameters{}
+	}
+	return pk.params
+}
+
+// Bytes returns a fresh copy of the canonical public key encoding.
+//
+//go:noinline
+func (pk *PublicKey) Bytes() []byte {
+	if pk == nil || !pk.ok {
+		return nil
+	}
+	pkB := pk.params.pkBytes
+	if pkB <= 0 || pkB > maxPKBytes {
+		return nil
+	}
+	src := pk.raw[:pkB]
+	out := make([]byte, pkB)
+	copy(out, src)
+	return out
+}
+
+// Equal reports whether pk and x represent the same sntrup public key.
+func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
+	other, ok := x.(*PublicKey)
+	if !ok || pk == nil || other == nil || !pk.ok || !other.ok {
+		return false
+	}
+	pkB := pk.params.pkBytes
+	if pk.params.id != other.params.id || pkB <= 0 || pkB > maxPKBytes {
+		return false
+	}
+	return subtle.ConstantTimeCompare(pk.raw[:pkB], other.raw[:pkB]) == 1
+}
+
+// Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
+	if pk == nil || !pk.ok {
+		panic("pqc: uninitialized public key")
+	}
+	ss := make([]byte, SharedKeySize)
+	ct := make([]byte, pk.params.ctBytes)
+	if err := pk.EncapsulateTo(ss, ct); err != nil {
+		panic(err)
+	}
+	return ss, ct
+}
+
+// EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
+func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+	if pk == nil || !pk.ok {
+		panic("pqc: uninitialized public key")
+	}
+	n := pk.params.p
+	if len(sharedKey) != SharedKeySize || len(ciphertext) != pk.params.ctBytes || n <= 0 || n > maxP {
+		return pqc.ErrShortBuffer
+	}
+	var raw [maxP * 4]byte
+	_, _ = rand.Read(raw[:n*4])
+	var list [maxP]uint32
+	for i := range n {
+		list[i] = binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
+	}
+	subtleext.ClearBytes(raw[:])
+	pk.encapsulateFromList(sharedKey, ciphertext, &list)
+	clear(list[:])
+	return nil
+}
+
+// EncapsulateWithSeed implements conservative/internal/kemdet.Encapsulator for deterministic KATs.
+func (pk *PublicKey) EncapsulateWithSeed(_ kemdet.Token, seed []byte) (sharedKey, ciphertext []byte, err error) {
+	if pk == nil || !pk.ok {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	n := pk.params.p
+	if len(seed) != EncapsSeedSize || n <= 0 || n > maxP {
+		return nil, nil, pqc.ErrInvalidInput
+	}
+	var raw [maxP * 4]byte
+	xof := keccak.NewSHAKE256()
+	xof.Write([]byte(sntrupEncapsDomain))
+	var lp [2]byte
+	binary.BigEndian.PutUint16(lp[:], uint16(len(pk.params.name)&0xFFFF))
+	xof.Write(lp[:])
+	xof.Write([]byte(pk.params.name))
+	xof.Write(seed)
+	xof.Read(raw[:n*4])
+	xof.Zeroize()
+
+	var list [maxP]uint32
+	for i := range n {
+		list[i] = binary.LittleEndian.Uint32(raw[i*4 : i*4+4])
+	}
+	subtleext.ClearBytes(raw[:])
+	ss := make([]byte, SharedKeySize)
+	ct := make([]byte, pk.params.ctBytes)
+	pk.encapsulateFromList(ss, ct, &list)
+	clear(list[:])
+	return ss, ct, nil
+}
+
+func (pk *PublicKey) encapsulateFromList(sharedKey, ciphertext []byte, list *[maxP]uint32) {
+	ctB, smB := pk.params.ctBytes, pk.params.smallBytes
+	if ctB <= 0 || ctB > maxCTBytes || smB <= 0 || smB > maxSmallBytes {
+		return
+	}
+	var ssBuf [SharedKeySize]byte
+	var ctBuf [maxCTBytes]byte
+	ctSlice := ctBuf[:ctB]
+	var rEnc [maxSmallBytes]byte
+	rEncSlice := rEnc[:smB]
+	secretmem.Do(func() {
+		var r [maxP]int8
+		shortFromList(pk.params, &r, list)
+		hide(pk, ctSlice, &r)
+		smallEncode(pk.params, rEncSlice, &r)
+		hashSession(&ssBuf, 1, rEncSlice, ctSlice)
+		clear(r[:])
+		subtleext.ClearBytes(rEncSlice)
+	})
+	copy(ciphertext, ctSlice)
+	copy(sharedKey, ssBuf[:])
+	subtleext.Clear32(&ssBuf)
+	subtleext.ClearBytes(ctBuf[:])
+}
+
+// PrivateKey is a Streamlined NTRU Prime decapsulation key implementing crypto.Decapsulator.
+type PrivateKey struct {
+	mu sync.RWMutex
+	// +checklocks:mu
+	destroyed bool
+	params    Parameters
+	// +checklocks:mu
+	f [maxP]int8
+	// +checklocks:mu
+	v [maxP]int8
+	// +checklocks:mu
+	rho [maxSmallBytes]byte
+	// +checklocks:mu
+	raw [maxSKBytes]byte
+	pub *PublicKey
+}
+
+// GenerateKey generates a fresh random sntrup private key.
+func GenerateKey(params Parameters) (*PrivateKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	var seed [SeedSize]byte
+	_, _ = rand.Read(seed[:])
+	sk, err := NewPrivateKeyFromSeed(params, seed[:])
+	subtleext.Clear32(&seed)
+	return sk, err
+}
+
+func readU32List(xof *keccak.Sponge, n int, rawBlock *[maxP * 4]byte, out *[maxP]uint32) {
+	if n <= 0 || n > maxP {
+		return
+	}
+	xof.Read(rawBlock[:n*4])
+	for i := range n {
+		out[i] = binary.LittleEndian.Uint32(rawBlock[i*4 : i*4+4])
+	}
+}
+
+type keyPolys struct {
+	f [maxP]int8
+	g [maxP]int8
+	v [maxP]int8
+}
+
+func sampleInvertibleKeyPolys(params Parameters, xof *keccak.Sponge, kp *keyPolys) {
+	n := params.p
+	var u32Buf [maxP]uint32
+	var rawBlock [maxP * 4]byte
+	readU32List(xof, n, &rawBlock, &u32Buf)
+	shortFromList(params, &kp.f, &u32Buf)
+	for {
+		readU32List(xof, n, &rawBlock, &u32Buf)
+		smallFromList(params, &kp.g, &u32Buf)
+		if r3Recip(params, &kp.v, &kp.g) {
+			break
+		}
+	}
+	subtleext.ClearBytes(rawBlock[:])
+	clear(u32Buf[:])
+}
+
+func initKeygenXOF(params Parameters, seed []byte) keccak.Sponge {
+	xof := keccak.NewSHAKE256()
+	xof.Write([]byte(sntrupKeygenDomain))
+	var lp [2]byte
+	binary.BigEndian.PutUint16(lp[:], uint16(len(params.name)&0xFFFF))
+	xof.Write(lp[:])
+	xof.Write([]byte(params.name))
+	xof.Write(seed)
+	return xof
+}
+
+func buildSNTRUPPubAndRaw(params Parameters, kp *keyPolys, h *[maxP]int16, rho *[maxSmallBytes]byte) (*PublicKey, [maxSKBytes]byte) {
+	pub := &PublicKey{params: params, poly: *h, ok: true}
+	if pkB := params.pkBytes; pkB > 0 && pkB <= maxPKBytes {
+		rqEncode(params, pub.raw[:pkB], &pub.poly)
+		hashPrefix(&pub.pkHash, 4, pub.raw[:pkB])
+	}
+	var raw [maxSKBytes]byte
+	if skB := params.skBytes; skB > 0 && skB <= maxSKBytes {
+		packPrivateKeyIn(params, raw[:skB], skPackReq{f: &kp.f, v: &kp.v, rho: rho, pub: pub})
+	}
+	return pub, raw
+}
+
+// NewPrivateKeyFromSeed derives a deterministic sntrup private key from a 32-byte seed
+// using SHAKE256("gosuda.pqc.sntrup.keygen.v1" || LP16(paramName) || seed).
+func NewPrivateKeyFromSeed(params Parameters, seed []byte) (*PrivateKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	smB := params.smallBytes
+	if len(seed) != SeedSize || smB <= 0 || smB > maxSmallBytes {
+		return nil, pqc.ErrInvalidKey
+	}
+	xof := initKeygenXOF(params, seed)
+	defer xof.Zeroize()
+
+	var kp keyPolys
+	var fInv3, h [maxP]int16
+	var rho [maxSmallBytes]byte
+	var raw [maxSKBytes]byte
+	var pub *PublicKey
+	var invOK bool
+	defer func() {
+		clear(kp.f[:])
+		clear(kp.g[:])
+		clear(kp.v[:])
+		clear(fInv3[:])
+		subtleext.ClearBytes(rho[:])
+		subtleext.ClearBytes(raw[:])
+	}()
+
+	rhoSlice := rho[:smB]
+	secretmem.Do(func() {
+		sampleInvertibleKeyPolys(params, &xof, &kp)
+		xof.Read(rhoSlice)
+		invOK = rqRecip3(params, &fInv3, &kp.f)
+		if invOK {
+			rqMulSmall(params, &h, &fInv3, &kp.g)
+			pub, raw = buildSNTRUPPubAndRaw(params, &kp, &h, &rho)
+		}
+	})
+	if !invOK || pub == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk := &PrivateKey{params: params, f: kp.f, v: kp.v, rho: rho, raw: raw, pub: pub}
+	return sk, nil
+}
+
+type skPackReq struct {
+	f   *[maxP]int8
+	v   *[maxP]int8
+	rho *[maxSmallBytes]byte
+	pub *PublicKey
+}
+
+func takeBytes(s []byte, n int) (head, tail []byte, ok bool) {
+	if n < 0 || len(s) < n {
+		return nil, nil, false
+	}
+	return s[:n], s[n:], true
+}
+
+func splitSKLayout(buf []byte, smB, pkB int) (parts [5][]byte, ok bool) {
+	var rem []byte
+	var ok1, ok2, ok3, ok4, ok5 bool
+	parts[0], rem, ok1 = takeBytes(buf, smB)
+	parts[1], rem, ok2 = takeBytes(rem, smB)
+	parts[2], rem, ok3 = takeBytes(rem, pkB)
+	parts[3], rem, ok4 = takeBytes(rem, smB)
+	parts[4], _, ok5 = takeBytes(rem, 32)
+	return parts, ok1 && ok2 && ok3 && ok4 && ok5
+}
+
+func packPrivateKeyIn(p Parameters, dst []byte, req skPackReq) {
+	smB, pkB := p.smallBytes, p.pkBytes
+	parts, ok := splitSKLayout(dst, smB, pkB)
+	if !ok || smB <= 0 || smB > maxSmallBytes || pkB <= 0 || pkB > maxPKBytes {
+		return
+	}
+	smallEncode(p, parts[0], req.f)
+	smallEncode(p, parts[1], req.v)
+	copy(parts[2], req.pub.raw[:pkB])
+	copy(parts[3], req.rho[:smB])
+	copy(parts[4], req.pub.pkHash[:])
+}
+
+func splitExpandedSK(p Parameters, encoding []byte) (parts [5][]byte, ok bool) {
+	smB, pkB := p.smallBytes, p.pkBytes
+	if smB <= 0 || pkB <= 0 || len(encoding) != p.skBytes {
+		return parts, false
+	}
+	return splitSKLayout(encoding, smB, pkB)
+}
+
+// NewPrivateKey parses a libntruprime-encoded expanded sntrup private key.
+func NewPrivateKey(params Parameters, encoding []byte) (*PrivateKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	parts, ok := splitExpandedSK(params, encoding)
+	if !ok || params.smallBytes > maxSmallBytes || params.skBytes > maxSKBytes {
+		return nil, pqc.ErrInvalidKey
+	}
+	var f, v [maxP]int8
+	defer func() { clear(f[:]); clear(v[:]) }()
+	if !smallDecode(params, &f, parts[0]) || !smallDecode(params, &v, parts[1]) {
+		return nil, pqc.ErrInvalidKey
+	}
+	pub, err := NewPublicKey(params, parts[2])
+	if err != nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	var storedHash [32]byte
+	copy(storedHash[:], parts[4])
+	if subtleext.Equal32(&storedHash, &pub.pkHash) != 1 {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk := &PrivateKey{params: params, f: f, v: v, pub: pub}
+	copy(sk.rho[:], parts[3])
+	copy(sk.raw[:], encoding)
+	return sk, nil
+}
+
+// Parameters returns the parameter set of sk.
+func (sk *PrivateKey) Parameters() Parameters {
+	if sk == nil {
+		return Parameters{}
+	}
+	return sk.params
+}
+
+// PublicKey returns the immutable public key corresponding to sk.
+func (sk *PrivateKey) PublicKey() *PublicKey {
+	if sk == nil {
+		return nil
+	}
+	return sk.pub
+}
+
+// Encapsulator implements crypto.Decapsulator.
+func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
+	if sk == nil || sk.pub == nil {
+		return nil
+	}
+	return sk.pub
+}
+
+// Bytes returns a fresh copy of the expanded libntruprime private key, or nil if destroyed.
+func (sk *PrivateKey) Bytes() []byte {
+	if sk == nil {
+		return nil
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	skB := sk.params.skBytes
+	if sk.destroyed || sk.pub == nil || skB <= 0 || skB > maxSKBytes {
+		return nil
+	}
+	out := make([]byte, skB)
+	copy(out, sk.raw[:skB])
+	return out
+}
+
+// Decapsulate implements crypto.Decapsulator.
+func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	ss := make([]byte, SharedKeySize)
+	if err := sk.DecapsulateTo(ss, ciphertext); err != nil {
+		return nil, err
+	}
+	return ss, nil
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) validateDecapInputs(sharedKey, ciphertext []byte) error {
+	if sk.destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	ctB := sk.params.ctBytes
+	if sk.pub == nil || !sk.params.valid() || ctB <= 0 || ctB > maxCTBytes {
+		return pqc.ErrInvalidKey
+	}
+	if len(ciphertext) != ctB {
+		return pqc.ErrInvalidCiphertext
+	}
+	if len(sharedKey) != SharedKeySize {
+		return pqc.ErrShortBuffer
+	}
+	return nil
+}
+
+// DecapsulateTo writes the decapsulated shared secret into sharedKey in constant time.
+func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
+	if sk == nil {
+		return pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if err := sk.validateDecapInputs(sharedKey, ciphertext); err != nil {
+		return err
+	}
+	ctB := sk.params.ctBytes
+	if ctB <= 0 || ctB > maxCTBytes {
+		return pqc.ErrInvalidKey
+	}
+	var ctLocal [maxCTBytes]byte
+	ctIn := ciphertext
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		copy(ctLocal[:ctB], ciphertext)
+		ctIn = ctLocal[:ctB]
+	}
+	snap := decapKeySnapshot{f: sk.f, v: sk.v, rho: sk.rho}
+
+	var ssBuf [SharedKeySize]byte
+	secretmem.Do(func() {
+		sk.decapsCore(&ssBuf, ctIn, &snap)
+	})
+	copy(sharedKey, ssBuf[:])
+	clear(snap.f[:])
+	clear(snap.v[:])
+	subtleext.ClearBytes(snap.rho[:])
+	subtleext.Clear32(&ssBuf)
+	subtleext.ClearBytes(ctLocal[:])
+	return nil
+}
+
+type decapKeySnapshot struct {
+	f   [maxP]int8
+	v   [maxP]int8
+	rho [maxSmallBytes]byte
+}
+
+func recoverShortR(p Parameters, r *[maxP]int8, c *[maxP]int16, snap *decapKeySnapshot) {
+	n, w := p.p, p.w
+	if n <= 0 || n > maxP || w < 0 || w > n {
+		return
+	}
+	var cf [maxP]int16
+	rqMulSmall(p, &cf, c, &snap.f)
+	var e3 [maxP]int8
+	for i := range n {
+		e3[i] = f3ToI8(kernels.F3Freeze(fqFreeze(p, 3*int32(cf[i]))))
+	}
+	r3Mul(p, r, &e3, &snap.v)
+	okMask := subtleext.ToI8(subtleext.SelectMaskU8(weightMask(p, r)))
+	for i := range w {
+		r[i] = (r[i] & okMask) | (1 & ^okMask)
+	}
+	for i := w; i < n; i++ {
+		r[i] &= okMask
+	}
+	clear(cf[:])
+	clear(e3[:])
+}
+
+func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, snap *decapKeySnapshot) {
+	p := sk.params
+	rdB, ctB, smB := p.roundedBytes, p.ctBytes, p.smallBytes
+	if rdB <= 0 || ctB < rdB || ctB > maxCTBytes || len(ct) < ctB || smB <= 0 || smB > maxSmallBytes {
+		return
+	}
+	var c [maxP]int16
+	roundedDecode(p, &c, ct[:rdB])
+	var r [maxP]int8
+	recoverShortR(p, &r, &c, snap)
+
+	var ctCheck [maxCTBytes]byte
+	hide(sk.pub, ctCheck[:ctB], &r)
+	ctOK := subtleext.EqualBytes(ctCheck[:ctB], ct)
+
+	var rEnc, chosen [maxSmallBytes]byte
+	smallEncode(p, rEnc[:smB], &r)
+	copy(chosen[:smB], snap.rho[:smB])
+	subtleext.CopySlice(ctOK, chosen[:smB], rEnc[:smB])
+	hashSession(out, ctOK, chosen[:smB], ct)
+
+	clear(c[:])
+	clear(r[:])
+	subtleext.ClearBytes(ctCheck[:])
+	subtleext.ClearBytes(rEnc[:])
+	subtleext.ClearBytes(chosen[:])
+}
+
+// Destroy wipes all private key material and marks sk unusable. Repeated calls are idempotent.
+func (sk *PrivateKey) Destroy() {
+	if sk == nil {
+		return
+	}
+	sk.mu.Lock()
+	defer sk.mu.Unlock()
+	if sk.destroyed || sk.pub == nil {
+		return
+	}
+	clear(sk.f[:])
+	clear(sk.v[:])
+	subtleext.ClearBytes(sk.rho[:])
+	subtleext.ClearBytes(sk.raw[:])
+	sk.destroyed = true
+}
+
+func (sk *PrivateKey) isAlive() bool {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	return !sk.destroyed && sk.pub != nil
+}
+
+func sameSnapshotMeta(nA, nB int, idA, idB uint8) bool {
+	return idA == idB && nA == nB && nA > 0 && nA <= maxSKBytes
+}
+
+// Equal compares two private keys in constant time without lock-order deadlocks.
+func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
+	other, ok := x.(*PrivateKey)
+	if !ok || sk == nil || other == nil {
+		return false
+	}
+	if sk == other {
+		return sk.isAlive()
+	}
+	var a, b [maxSKBytes]byte
+	nA, idA, okA := sk.copyRawSnapshot(&a)
+	nB, idB, okB := other.copyRawSnapshot(&b)
+	eq := okA && okB && sameSnapshotMeta(nA, nB, idA, idB) && subtleext.EqualBytes(a[:nA], b[:nB]) == 1
+	subtleext.ClearBytes(a[:])
+	subtleext.ClearBytes(b[:])
+	return eq
+}
+
+func (sk *PrivateKey) copyRawSnapshot(dst *[maxSKBytes]byte) (n int, id uint8, ok bool) {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	skB := sk.params.skBytes
+	if sk.destroyed || sk.pub == nil || skB <= 0 || skB > maxSKBytes {
+		return 0, 0, false
+	}
+	copy(dst[:skB], sk.raw[:skB])
+	return skB, sk.params.id, true
+}

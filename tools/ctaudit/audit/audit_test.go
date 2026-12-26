@@ -242,8 +242,8 @@ func verifyMetaAndEdgegenFixtures(t *testing.T) {
 	writeAndCheckMeta(t, filepath.Join(tmpDir, "EMPTY.yml"), emptyText, false)
 	writeAndCheckMeta(t, filepath.Join(tmpDir, "BADPARAM.yml"), metaText+"parameter-sets-sha256:\n  ML-KEM-512: not-a-hex-digest\n", false)
 	n, err := audit.GenerateEdgeCorpora(tmpDir)
-	if err != nil || n != 5 {
-		t.Fatalf("GenerateEdgeCorpora = (%d, %v), want (5, nil)", n, err)
+	if err != nil || n != 8 {
+		t.Fatalf("GenerateEdgeCorpora = (%d, %v), want (8, nil)", n, err)
 	}
 }
 

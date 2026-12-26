@@ -1,0 +1,136 @@
+{
+  "name": "X448CarryStep",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "lo",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "hi",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 36028797018963967
+      }
+    },
+    {
+      "name": "carryIn",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 4611686018427387903
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "carryOut",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "sumLo",
+      "op": "add",
+      "type": "uint64",
+      "args": [
+        "lo",
+        "carryIn"
+      ]
+    },
+    {
+      "dst": "ab",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "lo",
+        "carryIn"
+      ]
+    },
+    {
+      "dst": "aob",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "lo",
+        "carryIn"
+      ]
+    },
+    {
+      "dst": "ns",
+      "op": "not",
+      "type": "uint64",
+      "args": [
+        "sumLo"
+      ]
+    },
+    {
+      "dst": "cMid",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "aob",
+        "ns"
+      ]
+    },
+    {
+      "dst": "cOr",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "ab",
+        "cMid"
+      ]
+    },
+    {
+      "dst": "c64",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "cOr"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "sumHi",
+      "op": "add",
+      "type": "uint64",
+      "args": [
+        "hi",
+        "c64"
+      ]
+    },
+    {
+      "dst": "loSh",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "sumLo"
+      ],
+      "imm": 56
+    },
+    {
+      "dst": "hiSh",
+      "op": "shl",
+      "type": "uint64",
+      "args": [
+        "sumHi"
+      ],
+      "imm": 8
+    },
+    {
+      "dst": "carryOut",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "loSh",
+        "hiSh"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+{
+  "name": "DivStepInner",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "delta",
+      "type": "int32",
+      "label": "secret",
+      "range": {
+        "min": -4096,
+        "max": 4096
+      }
+    },
+    {
+      "name": "g0",
+      "type": "int16",
+      "label": "secret",
+      "range": {
+        "min": -4096,
+        "max": 4096
+      }
+    }
+  ],
+  "return_type": "uint32",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "z32",
+      "op": "const",
+      "type": "int32"
+    },
+    {
+      "dst": "negD",
+      "op": "sub",
+      "type": "int32",
+      "args": [
+        "z32",
+        "delta"
+      ]
+    },
+    {
+      "dst": "negDu",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "negD"
+      ]
+    },
+    {
+      "dst": "dPos",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "negDu"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "g32",
+      "op": "cast",
+      "type": "int32",
+      "args": [
+        "g0"
+      ]
+    },
+    {
+      "dst": "negG",
+      "op": "sub",
+      "type": "int32",
+      "args": [
+        "z32",
+        "g32"
+      ]
+    },
+    {
+      "dst": "g32u",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "g32"
+      ]
+    },
+    {
+      "dst": "negGu",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "negG"
+      ]
+    },
+    {
+      "dst": "gOr",
+      "op": "or",
+      "type": "uint32",
+      "args": [
+        "g32u",
+        "negGu"
+      ]
+    },
+    {
+      "dst": "gNZ",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "gOr"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "swap",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "dPos",
+        "gNZ"
+      ]
+    },
+    {
+      "dst": "swapI",
+      "op": "cast",
+      "type": "int32",
+      "args": [
+        "swap"
+      ]
+    },
+    {
+      "dst": "one32",
+      "op": "const",
+      "type": "int32",
+      "imm": 1
+    },
+    {
+      "dst": "two32",
+      "op": "const",
+      "type": "int32",
+      "imm": 2
+    },
+    {
+      "dst": "twoSwap",
+      "op": "mul",
+      "type": "int32",
+      "args": [
+        "two32",
+        "swapI"
+      ]
+    },
+    {
+      "dst": "sign",
+      "op": "sub",
+      "type": "int32",
+      "args": [
+        "one32",
+        "twoSwap"
+      ]
+    },
+    {
+      "dst": "dsign",
+      "op": "mul",
+      "type": "int32",
+      "args": [
+        "delta",
+        "sign"
+      ]
+    },
+    {
+      "dst": "dNew",
+      "op": "add",
+      "type": "int32",
+      "args": [
+        "one32",
+        "dsign"
+      ]
+    },
+    {
+      "dst": "d16",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "dNew"
+      ]
+    },
+    {
+      "dst": "dLo",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "d16"
+      ]
+    },
+    {
+      "dst": "sHi",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "swap"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint32",
+      "args": [
+        "sHi",
+        "dLo"
+      ]
+    }
+  ]
+}

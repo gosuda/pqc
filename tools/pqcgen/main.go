@@ -352,7 +352,87 @@ func generateAll(root string) error {
 	if err := writeGeneratedAsm(cleanRoot); err != nil {
 		return err
 	}
-	return writeGeneratedIR(cleanRoot, kernels)
+	if err := writeGeneratedIR(cleanRoot, kernels); err != nil {
+		return err
+	}
+	p2Kernels := buildPhase2ConservativeKernels()
+	if err := writeGeneratedPhase2Go(cleanRoot, p2Kernels); err != nil {
+		return err
+	}
+	if err := writeGeneratedPhase2Asm(cleanRoot); err != nil {
+		return err
+	}
+	return writeGeneratedPhase2IR(cleanRoot, p2Kernels)
+}
+
+func writeGeneratedPhase2Go(cleanRoot string, kernels []ir.Kernel) error {
+	outDir := filepath.Join(cleanRoot, "conservative", "internal", "kernels")
+	if err := os.MkdirAll(outDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return fmt.Errorf("mkdir %s: %w", outDir, err)
+	}
+	pureSrc, err := emit.PureGo("kernels", kernels)
+	if err != nil {
+		return fmt.Errorf("emit phase2 purego: %w", err)
+	}
+	unsafeSrc, err := emit.UnsafeLE("kernels", kernels)
+	if err != nil {
+		return fmt.Errorf("emit phase2 unsafe: %w", err)
+	}
+	fallbackSrc, err := emit.DispatchFallback("kernels", kernels)
+	if err != nil {
+		return fmt.Errorf("emit phase2 fallback: %w", err)
+	}
+	files := [3]struct {
+		name string
+		data []byte
+	}{
+		{"phase2_purego_gen.go", pureSrc},
+		{"phase2_unsafe_le_gen.go", unsafeSrc},
+		{"phase2_fallback_gen.go", fallbackSrc},
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(outDir, f.name), f.data, 0o600); err != nil { //nolint:gosec // CLI generator output
+			return fmt.Errorf("write %s: %w", f.name, err)
+		}
+	}
+	return nil
+}
+
+func writeGeneratedPhase2Asm(cleanRoot string) error {
+	outDir := filepath.Join(cleanRoot, "conservative", "internal", "kernels")
+	if err := os.MkdirAll(outDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return fmt.Errorf("mkdir %s: %w", outDir, err)
+	}
+	files := [2]struct {
+		name string
+		data []byte
+	}{
+		{"phase2_amd64_gen.s", emit.Phase2AMD64Asm()},
+		{"phase2_arm64_gen.s", emit.Phase2ARM64Asm()},
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(outDir, f.name), f.data, 0o600); err != nil { //nolint:gosec // CLI generator output
+			return fmt.Errorf("write %s: %w", f.name, err)
+		}
+	}
+	return nil
+}
+
+func writeGeneratedPhase2IR(cleanRoot string, kernels []ir.Kernel) error {
+	irDir := filepath.Join(cleanRoot, "verify", "ir", "phase2")
+	if err := os.MkdirAll(irDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return fmt.Errorf("mkdir %s: %w", irDir, err)
+	}
+	for _, k := range kernels {
+		raw, err := k.MarshalCanonical()
+		if err != nil {
+			return fmt.Errorf("marshal phase2 ir %s: %w", k.Name, err)
+		}
+		if err := os.WriteFile(filepath.Join(irDir, k.Name+".ir.json"), raw, 0o600); err != nil { //nolint:gosec // CLI generator output
+			return fmt.Errorf("write phase2 ir %s: %w", k.Name, err)
+		}
+	}
+	return nil
 }
 
 func writeGeneratedAsm(cleanRoot string) error {
@@ -443,5 +523,5 @@ func main() {
 		fmt.Fprintf(os.Stderr, "pqcgen: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("pqcgen: generated %d MVP kernels\n", len(buildMVPPhase0Kernels()))
+	fmt.Printf("pqcgen: generated %d MVP kernels and %d Phase 2 kernels\n", len(buildMVPPhase0Kernels()), len(buildPhase2ConservativeKernels()))
 }

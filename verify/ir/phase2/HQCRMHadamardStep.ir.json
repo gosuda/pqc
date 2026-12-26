@@ -1,0 +1,97 @@
+{
+  "name": "HQCRMHadamardStep",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "int16",
+      "label": "secret",
+      "range": {
+        "min": -16383,
+        "max": 16383
+      }
+    },
+    {
+      "name": "b",
+      "type": "int16",
+      "label": "secret",
+      "range": {
+        "min": -16383,
+        "max": 16383
+      }
+    }
+  ],
+  "return_type": "uint32",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "sum",
+      "op": "add",
+      "type": "int16",
+      "args": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "int16",
+      "args": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "dst": "s16",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "sum"
+      ]
+    },
+    {
+      "dst": "d16",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "diff"
+      ]
+    },
+    {
+      "dst": "s32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "s16"
+      ]
+    },
+    {
+      "dst": "d32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "d16"
+      ]
+    },
+    {
+      "dst": "sHi",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "s32"
+      ],
+      "imm": 16
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint32",
+      "args": [
+        "sHi",
+        "d32"
+      ]
+    }
+  ]
+}

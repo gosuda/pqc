@@ -1,0 +1,99 @@
+{
+  "name": "FqFreeze7177",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "int32",
+      "label": "secret",
+      "range": {
+        "min": -33554432,
+        "max": 33554432
+      }
+    }
+  ],
+  "return_type": "int16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "a64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "m64",
+      "op": "const",
+      "type": "int64",
+      "imm": 153199335
+    },
+    {
+      "dst": "prod",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "a64",
+        "m64"
+      ]
+    },
+    {
+      "dst": "bias",
+      "op": "const",
+      "type": "int64",
+      "imm": 549755813888
+    },
+    {
+      "dst": "sum",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "prod",
+        "bias"
+      ]
+    },
+    {
+      "dst": "qhat",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "sum"
+      ],
+      "imm": 40
+    },
+    {
+      "dst": "q64",
+      "op": "const",
+      "type": "int64",
+      "imm": 7177
+    },
+    {
+      "dst": "tq",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "qhat",
+        "q64"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "a64",
+        "tq"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "int16",
+      "args": [
+        "diff"
+      ]
+    }
+  ]
+}

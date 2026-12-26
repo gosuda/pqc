@@ -51,15 +51,52 @@ type repoVerifySession struct {
 	manifest       Manifest
 	manifestSpecs  map[string]KernelSpec
 	specSMTRaw     []byte
+	driverSrc      string
 	queries        map[string]string
 	scalarPreconds map[string][]bigInterval
 }
 
-// VerifyRepo validates every kernel in verify/pqctv.yml across all StandardTargets,
-// emits Go-SSA-to-SMT equivalence and 2-hypersafety VCs across every target,
+// VerifyRepo validates every kernel in verify/pqctv.yml and verify/pqctv_phase2.yml across all
+// StandardTargets, emits Go-SSA-to-SMT equivalence and 2-hypersafety VCs across every target,
 // lifts C23 LLVM IR to QF_BV + checks UB-absence/equivalence, and runs UBSan parity.
 func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Report, error) {
-	sess, err := initVerifySession(repoRoot)
+	manifests := []struct {
+		file   string
+		driver string
+	}{
+		{filepath.Join("verify", "pqctv.yml"), cHarnessDriverSrc},
+		{filepath.Join("verify", "pqctv_phase2.yml"), phase2CHarnessDriverSrc},
+	}
+	var total Report
+	total.CheckedTargets = len(StandardTargets)
+	for _, mf := range manifests {
+		path := filepath.Join(repoRoot, mf.file)
+		if _, err := os.Stat(path); err != nil {
+			if mf.file != filepath.Join("verify", "pqctv.yml") && os.IsNotExist(err) {
+				continue
+			}
+			return Report{}, err
+		}
+		rep, err := verifyManifest(ctx, manifestSpec{repoRoot: repoRoot, manifestPath: path, driverSrc: mf.driver}, opts)
+		if err != nil {
+			return Report{}, err
+		}
+		total.CheckedKernels += rep.CheckedKernels
+		total.EmittedQueries += rep.EmittedQueries
+		total.SolversRun = rep.SolversRun
+		total.CHarnessIRPath = rep.CHarnessIRPath
+	}
+	return total, nil
+}
+
+type manifestSpec struct {
+	repoRoot     string
+	manifestPath string
+	driverSrc    string
+}
+
+func verifyManifest(ctx context.Context, spec manifestSpec, opts VerifyOptions) (Report, error) {
+	sess, err := initVerifySession(spec.repoRoot, spec.manifestPath, spec.driverSrc)
 	if err != nil {
 		return Report{}, err
 	}
@@ -71,8 +108,8 @@ func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Repor
 	return sess.finishExternalChecks(ctx, opts)
 }
 
-func initVerifySession(repoRoot string) (*repoVerifySession, error) {
-	manifest, err := ParseManifest(filepath.Join(repoRoot, "verify", "pqctv.yml"))
+func initVerifySession(repoRoot, manifestPath, driverSrc string) (*repoVerifySession, error) {
+	manifest, err := ParseManifest(manifestPath)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +126,7 @@ func initVerifySession(repoRoot string) (*repoVerifySession, error) {
 		manifest:       manifest,
 		manifestSpecs:  specMap,
 		specSMTRaw:     specSMTRaw,
+		driverSrc:      driverSrc,
 		queries:        make(map[string]string),
 		scalarPreconds: make(map[string][]bigInterval),
 	}, nil
@@ -249,6 +287,7 @@ type cHarnessJob struct {
 	srcPath   string
 	tmpDir    string
 	manifest  Manifest
+	driverSrc string
 }
 
 func (s *repoVerifySession) verifyCHarnessLLVM(ctx context.Context, require bool) (string, error) {
@@ -273,6 +312,7 @@ func (s *repoVerifySession) verifyCHarnessLLVM(ctx context.Context, require bool
 		srcPath:   filepath.Join(s.repoRoot, s.manifest.CHarness),
 		tmpDir:    tmpDir,
 		manifest:  s.manifest,
+		driverSrc: s.driverSrc,
 	}
 	if err := s.emitAndLiftLLVMIR(ctx, job); err != nil {
 		return "", err
@@ -482,7 +522,11 @@ int main(void) {
 func verifyCHarnessBehavior(ctx context.Context, job cHarnessJob) error {
 	driverPath := filepath.Join(job.tmpDir, "driver.c")
 	binPath := filepath.Join(job.tmpDir, "driver")
-	if err := os.WriteFile(driverPath, []byte(cHarnessDriverSrc), 0o600); err != nil {
+	src := job.driverSrc
+	if src == "" {
+		src = cHarnessDriverSrc
+	}
+	if err := os.WriteFile(driverPath, []byte(src), 0o600); err != nil {
 		return err
 	}
 	buildCmd := exec.CommandContext(ctx, job.clangPath, "-std=c23", "-O0", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined", job.srcPath, driverPath, "-o", binPath) //nolint:gosec // fixed clang UBSan build

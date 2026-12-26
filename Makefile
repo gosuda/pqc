@@ -74,5 +74,5 @@ lean4:
 	lake clean; \
 	OUT="$$(lake build 2>&1)" || { printf "%s\n" "$$OUT"; exit 1; }; \
 	printf "%s\n" "$$OUT"; \
-	printf "%s\n" "$$OUT" | python3 -c "import re,sys; allowed={\"propext\",\"Classical.choice\",\"Quot.sound\",\"Lean.ofReduceBool\",\"Lean.trustCompiler\"}; text=sys.stdin.read(); deps=list(re.finditer(r\"depends on axioms: \[([^\]]*)\]\", text)); none=list(re.finditer(r\"does not depend on any axioms\", text)); total=len(deps)+len(none); sys.exit(f\"expected >= 49 #print axioms lines, got {total}\") if total < 49 else None; bad=[a for m in deps for a in re.findall(r\"[A-Za-z0-9_.]+\", m.group(1)) if a not in allowed]; sys.exit(f\"disallowed Lean axioms: {sorted(set(bad))}\") if bad else None"; \
+	printf "%s\n" "$$OUT" | python3 -c "import re,sys; allowed={\"propext\",\"Classical.choice\",\"Quot.sound\",\"Lean.ofReduceBool\",\"Lean.trustCompiler\"}; text=sys.stdin.read(); deps=list(re.finditer(r\"depends on axioms: \[([^\]]*)\]\", text)); none=list(re.finditer(r\"does not depend on any axioms\", text)); total=len(deps)+len(none); sys.exit(f\"expected >= 70 #print axioms lines, got {total}\") if total < 70 else None; bad=[a for m in deps for a in re.findall(r\"[A-Za-z0-9_.]+\", m.group(1)) if a not in allowed]; sys.exit(f\"disallowed Lean axioms: {sorted(set(bad))}\") if bad else None"; \
 	lake exe export_artifacts'

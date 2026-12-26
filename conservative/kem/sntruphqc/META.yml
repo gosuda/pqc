@@ -1,0 +1,12 @@
+scheme: sntrup761+HQC-192-Draft2025+X448
+tier: 2
+assurance: Universal-Kitchen-Sink-3Way-Hybrid
+sizes:
+  pk: 5728
+  sk_seed: 32
+  ct: 10073
+  ss: 32
+kat-source: libntruprime+pqc-hqc-v5x+rfc7748
+testvectors-sha256: 6e8e33670c4983d4aa04a6907e302c6babecd5fe7c3d9bdf881e1bdd163e3df7
+pqclean-compat: n/a
+final-spec-delta: flagship 3-way hybrid (sntrup761/1013/1277 + HQC-192/256-Draft2025 + X448) with Universal Kitchen-Sink Combiner and CT X448 implicit reject

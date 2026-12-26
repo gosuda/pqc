@@ -1,0 +1,351 @@
+package mldsaed448
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/binary"
+	"io"
+	"sync"
+
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/ed448"
+	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/sign/mldsa"
+)
+
+const (
+	// SeedSize is the 32-byte master root seed length.
+	SeedSize = 32
+	// PublicKeySize is ML-DSA-87 PK (2592B) || Ed448 PK (57B) = 2649B.
+	PublicKeySize = mldsa.MLDSA87PublicKeySize + ed448.PublicKeySize
+	// SignatureSize is ML-DSA-87 Sig (4627B) || Ed448 Sig (114B) = 4741B.
+	SignatureSize = mldsa.MLDSA87SignatureSize + ed448.SignatureSize
+
+	preHashSize     = 64
+	compositePrefix = "CompositeAlgorithmSignatures2025"
+	compositeLabel  = "COMPSIG-MLDSA87-Ed448-SHAKE256"
+	skgenDomain     = "gosuda.pqc.skgen.v1"
+)
+
+func buildCompositeMessageRep(dst *[len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + preHashSize]byte, ctxStr string, msg []byte) []byte {
+	cLen := len(ctxStr)
+	if cLen > pqc.MaxContextLength {
+		panic("mldsaed448: context exceeds maximum length")
+	}
+	const prefixEnd = len(compositePrefix)
+	const labelEnd = prefixEnd + len(compositeLabel)
+	var digest [preHashSize]byte
+	xof := keccak.NewSHAKE256()
+	xof.Write(msg)
+	xof.Read(digest[:])
+	xof.Zeroize()
+
+	copy(dst[:prefixEnd], compositePrefix)
+	copy(dst[prefixEnd:labelEnd], compositeLabel)
+	dst[labelEnd] = byte(cLen)
+	ctxEnd := labelEnd + 1 + cLen
+	copy(dst[labelEnd+1:ctxEnd], ctxStr)
+	end := ctxEnd + preHashSize
+	copy(dst[ctxEnd:], digest[:])
+	return dst[:end]
+}
+
+func resolveContext(opts crypto.SignerOpts) (string, error) {
+	if opts == nil {
+		return "", nil
+	}
+	if so, ok := opts.(*pqc.SignOptions); ok {
+		if so == nil {
+			return "", nil
+		}
+		ph, err := so.Validate()
+		if err != nil {
+			return "", err
+		}
+		if so.ExternalMu || ph != pqc.PreHashNone || so.Hash != 0 {
+			return "", pqc.ErrInvalidInput
+		}
+		return so.Context, nil
+	}
+	if opts.HashFunc() != 0 {
+		return "", pqc.ErrInvalidInput
+	}
+	return "", nil
+}
+
+// PublicKey is an immutable LAMPS composite ML-DSA-87+Ed448 verification key.
+type PublicKey struct {
+	pq  *mldsa.PublicKey
+	ed  [ed448.PublicKeySize]byte
+	raw [PublicKeySize]byte
+	ok  bool
+}
+
+// NewPublicKey parses and validates a 2649-byte composite ML-DSA-87+Ed448 public key.
+func NewPublicKey(encoding []byte) (*PublicKey, error) {
+	if len(encoding) != PublicKeySize {
+		return nil, pqc.ErrInvalidKey
+	}
+	pq, err := mldsa.NewPublicKey(mldsa.MLDSA87(), encoding[:mldsa.MLDSA87PublicKeySize])
+	if err != nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	pk := &PublicKey{pq: pq, ok: true}
+	copy(pk.raw[:], encoding)
+	copy(pk.ed[:], encoding[mldsa.MLDSA87PublicKeySize:])
+	return pk, nil
+}
+
+// Bytes returns a fresh copy of the 2649-byte composite public key.
+func (pk *PublicKey) Bytes() []byte {
+	if pk == nil || !pk.ok {
+		return nil
+	}
+	out := make([]byte, PublicKeySize)
+	copy(out, pk.raw[:])
+	return out
+}
+
+// Equal reports whether pk and x represent the same composite public key.
+func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
+	other, ok := x.(*PublicKey)
+	if !ok || pk == nil || other == nil || !pk.ok || !other.ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare(pk.raw[:], other.raw[:]) == 1
+}
+
+// PrivateKey is a LAMPS composite ML-DSA-87+Ed448 signing key implementing crypto.Signer and crypto.MessageSigner.
+type PrivateKey struct {
+	mu sync.RWMutex
+	// +checklocks:mu
+	destroyed bool
+	// +checklocks:mu
+	seed [SeedSize]byte
+	// +checklocks:mu
+	pq *mldsa.PrivateKey
+	// +checklocks:mu
+	ed  [ed448.PrivateKeySize]byte
+	pub *PublicKey
+}
+
+// GenerateKey generates a fresh random composite ML-DSA-87+Ed448 private key.
+func GenerateKey() (*PrivateKey, error) {
+	var seed [SeedSize]byte
+	_, _ = rand.Read(seed[:])
+	sk, err := NewPrivateKey(seed[:])
+	subtleext.Clear32(&seed)
+	return sk, err
+}
+
+// NewPrivateKey derives a composite ML-DSA-87+Ed448 private key deterministically from a 32-byte master seed.
+func NewPrivateKey(seed []byte) (*PrivateKey, error) {
+	if len(seed) != SeedSize {
+		return nil, pqc.ErrInvalidKey
+	}
+	var expanded [32 + ed448.SeedSize]byte
+	xof := keccak.NewSHAKE256()
+	xof.Write([]byte(skgenDomain))
+	var lp [2]byte
+	binary.BigEndian.PutUint16(lp[:], uint16(len(compositeLabel)))
+	xof.Write(lp[:])
+	xof.Write([]byte(compositeLabel))
+	xof.Write(seed)
+	xof.Read(expanded[:])
+	xof.Zeroize()
+	defer subtleext.ClearBytes(expanded[:])
+
+	pqSK, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), expanded[:32])
+	if err != nil {
+		return nil, err
+	}
+	var edSeed [ed448.SeedSize]byte
+	copy(edSeed[:], expanded[32:])
+	var edSK [ed448.PrivateKeySize]byte
+	secretmem.Do(func() {
+		ed448.NewKeyFromSeed(&edSeed, &edSK)
+	})
+	subtleext.ClearBytes(edSeed[:])
+	defer subtleext.ClearBytes(edSK[:])
+
+	var rawPK [PublicKeySize]byte
+	copy(rawPK[:mldsa.MLDSA87PublicKeySize], pqSK.PublicKey().Bytes())
+	copy(rawPK[mldsa.MLDSA87PublicKeySize:], edSK[ed448.SeedSize:])
+
+	pub := &PublicKey{pq: pqSK.PublicKey(), raw: rawPK, ok: true}
+	copy(pub.ed[:], rawPK[mldsa.MLDSA87PublicKeySize:])
+
+	var seedBuf [SeedSize]byte
+	copy(seedBuf[:], seed)
+	sk := &PrivateKey{seed: seedBuf, pq: pqSK, ed: edSK, pub: pub}
+	subtleext.Clear32(&seedBuf)
+	return sk, nil
+}
+
+// PublicKey returns the immutable composite verification key corresponding to sk.
+func (sk *PrivateKey) PublicKey() *PublicKey {
+	if sk == nil {
+		return nil
+	}
+	return sk.pub
+}
+
+// Public implements crypto.Signer.
+func (sk *PrivateKey) Public() crypto.PublicKey {
+	pk := sk.PublicKey()
+	if pk == nil {
+		return nil
+	}
+	return pk
+}
+
+// Bytes returns a fresh copy of the 32-byte master seed, or nil if uninitialized or destroyed.
+func (sk *PrivateKey) Bytes() []byte {
+	if sk == nil {
+		return nil
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed || sk.pq == nil || sk.pub == nil {
+		return nil
+	}
+	out := make([]byte, SeedSize)
+	copy(out, sk.seed[:])
+	return out
+}
+
+// Sign implements crypto.Signer.
+func (sk *PrivateKey) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return sk.signCore(r, msg, opts, false)
+}
+
+// SignMessage implements crypto.MessageSigner.
+func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return sk.signCore(r, msg, opts, false)
+}
+
+// SignDeterministic produces a deterministic composite ML-DSA-87+Ed448 signature.
+func (sk *PrivateKey) SignDeterministic(msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+	return sk.signCore(nil, msg, opts, true)
+}
+
+func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, deterministic bool) ([]byte, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	ctxStr, err := resolveContext(opts)
+	if err != nil {
+		return nil, err
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if sk.pq == nil || sk.pub == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	var mPrimeBuf [len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + preHashSize]byte
+	mPrime := buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
+
+	pqOpts := &pqc.SignOptions{Context: compositeLabel}
+	var pqSig []byte
+	if deterministic {
+		pqSig, err = sk.pq.SignDeterministic(mPrime, pqOpts)
+	} else {
+		pqSig, err = sk.pq.SignMessage(r, mPrime, pqOpts)
+	}
+	if err != nil {
+		return nil, err
+	}
+	edKey := sk.ed
+	var edSig [ed448.SignatureSize]byte
+	secretmem.Do(func() {
+		ed448.Sign(&edKey, mPrime, nil, &edSig)
+		subtleext.ClearBytes(edKey[:])
+	})
+	sig := make([]byte, SignatureSize)
+	copy(sig[:mldsa.MLDSA87SignatureSize], pqSig)
+	copy(sig[mldsa.MLDSA87SignatureSize:], edSig[:])
+	return sig, nil
+}
+
+// Verify checks a composite ML-DSA-87+Ed448 signature; both components must be valid.
+func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
+	if pk == nil || !pk.ok {
+		return pqc.ErrInvalidKey
+	}
+	ctxStr, err := resolveContext(opts)
+	if err != nil {
+		return err
+	}
+	if len(sig) != SignatureSize {
+		return pqc.ErrInvalidSignature
+	}
+	var mPrimeBuf [len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + preHashSize]byte
+	mPrime := buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
+
+	pqSig := sig[:mldsa.MLDSA87SignatureSize]
+	var edSig [ed448.SignatureSize]byte
+	copy(edSig[:], sig[mldsa.MLDSA87SignatureSize:])
+	if err := mldsa.Verify(pk.pq, mPrime, pqSig, &pqc.SignOptions{Context: compositeLabel}); err != nil {
+		return pqc.ErrInvalidSignature
+	}
+	if !ed448.Verify(&pk.ed, mPrime, nil, &edSig) {
+		return pqc.ErrInvalidSignature
+	}
+	return nil
+}
+
+// Destroy wipes private key material and marks sk unusable. Repeated calls are idempotent.
+func (sk *PrivateKey) Destroy() {
+	if sk == nil {
+		return
+	}
+	sk.mu.Lock()
+	defer sk.mu.Unlock()
+	if sk.destroyed || (sk.pq == nil && sk.pub == nil) {
+		return
+	}
+	subtleext.Clear32(&sk.seed)
+	subtleext.ClearBytes(sk.ed[:])
+	if sk.pq != nil {
+		sk.pq.Destroy()
+		sk.pq = nil
+	}
+	sk.destroyed = true
+}
+
+// Equal compares two composite private keys in constant time without lock-order deadlocks.
+func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
+	other, ok := x.(*PrivateKey)
+	if !ok || sk == nil || other == nil {
+		return false
+	}
+	if sk == other {
+		sk.mu.RLock()
+		alive := !sk.destroyed && sk.pq != nil && sk.pub != nil
+		sk.mu.RUnlock()
+		return alive
+	}
+	var a, b [SeedSize]byte
+	okA := sk.copySeedSnapshot(&a)
+	okB := other.copySeedSnapshot(&b)
+	eq := okA && okB && subtleext.Equal32(&a, &b) == 1
+	subtleext.Clear32(&a)
+	subtleext.Clear32(&b)
+	return eq
+}
+
+func (sk *PrivateKey) copySeedSnapshot(dst *[SeedSize]byte) bool {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed || sk.pq == nil || sk.pub == nil {
+		return false
+	}
+	*dst = sk.seed
+	return true
+}

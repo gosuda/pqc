@@ -1,0 +1,312 @@
+{
+  "name": "GF2XorBlock8",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "dst",
+      "type": "*[8]uint64",
+      "label": "secret",
+      "alias_group": "dst"
+    },
+    {
+      "name": "src",
+      "type": "*[8]uint64",
+      "label": "secret",
+      "alias_group": "src"
+    }
+  ],
+  "disjoint": [
+    [
+      "dst",
+      "src"
+    ]
+  ],
+  "emit_unsafe": true,
+  "body": [
+    {
+      "dst": "d0",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ]
+    },
+    {
+      "dst": "s0",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ]
+    },
+    {
+      "dst": "x0",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d0",
+        "s0"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x0"
+      ]
+    },
+    {
+      "dst": "d1",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ],
+      "idx": 1
+    },
+    {
+      "dst": "s1",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ],
+      "idx": 1
+    },
+    {
+      "dst": "x1",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d1",
+        "s1"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x1"
+      ],
+      "idx": 1
+    },
+    {
+      "dst": "d2",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ],
+      "idx": 2
+    },
+    {
+      "dst": "s2",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ],
+      "idx": 2
+    },
+    {
+      "dst": "x2",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d2",
+        "s2"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x2"
+      ],
+      "idx": 2
+    },
+    {
+      "dst": "d3",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ],
+      "idx": 3
+    },
+    {
+      "dst": "s3",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ],
+      "idx": 3
+    },
+    {
+      "dst": "x3",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d3",
+        "s3"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x3"
+      ],
+      "idx": 3
+    },
+    {
+      "dst": "d4",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ],
+      "idx": 4
+    },
+    {
+      "dst": "s4",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ],
+      "idx": 4
+    },
+    {
+      "dst": "x4",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d4",
+        "s4"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x4"
+      ],
+      "idx": 4
+    },
+    {
+      "dst": "d5",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ],
+      "idx": 5
+    },
+    {
+      "dst": "s5",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ],
+      "idx": 5
+    },
+    {
+      "dst": "x5",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d5",
+        "s5"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x5"
+      ],
+      "idx": 5
+    },
+    {
+      "dst": "d6",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ],
+      "idx": 6
+    },
+    {
+      "dst": "s6",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ],
+      "idx": 6
+    },
+    {
+      "dst": "x6",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d6",
+        "s6"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x6"
+      ],
+      "idx": 6
+    },
+    {
+      "dst": "d7",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "dst"
+      ],
+      "idx": 7
+    },
+    {
+      "dst": "s7",
+      "op": "load",
+      "type": "uint64",
+      "args": [
+        "src"
+      ],
+      "idx": 7
+    },
+    {
+      "dst": "x7",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "d7",
+        "s7"
+      ]
+    },
+    {
+      "op": "store",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "x7"
+      ],
+      "idx": 7
+    }
+  ]
+}

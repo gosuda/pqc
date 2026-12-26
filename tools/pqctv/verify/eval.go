@@ -66,7 +66,8 @@ func VerifyLLVMScalarSemantics(fn *LLVMFunc, ks KernelSpec) error {
 
 func isSignedScalarKernel(name string) bool {
 	return name == "MontgomeryReduce" || name == "BarrettReduce" ||
-		name == "MLDSAMontgomeryReduce" || name == "MLDSAReduce32"
+		name == "MLDSAMontgomeryReduce" || name == "MLDSAReduce32" ||
+		name == "F3Freeze" || name == "FqFreeze4591" || name == "FqFreeze7177" || name == "FqFreeze7879"
 }
 
 func llvmBigToGoInt64(u *big.Int, bits int64, signed bool) int64 {
@@ -80,7 +81,10 @@ func evalScalarOracleByName(name string, eval scalarEvalFunc) (bool, error) {
 	if handled, err := evalMLKEMScalarOracle(name, eval); handled {
 		return true, err
 	}
-	return evalMLDSAScalarOracle(name, eval)
+	if handled, err := evalMLDSAScalarOracle(name, eval); handled {
+		return true, err
+	}
+	return evalPhase2ScalarOracle(name, eval)
 }
 
 var mlkemScalarOracles = map[string]func(scalarEvalFunc) error{
@@ -171,6 +175,8 @@ func stepScalarSSAInstr(instr ssa.Instruction, vals map[ssa.Value]int64) (int64,
 		return 0, false, evalScalarConvert(ins, vals)
 	case *ssa.BinOp:
 		return 0, false, evalScalarBinOp(ins, vals)
+	case *ssa.UnOp:
+		return 0, false, evalScalarUnOp(ins, vals)
 	case *ssa.Return:
 		if len(ins.Results) != 1 {
 			return 0, false, fmt.Errorf("expected 1 return result")
@@ -204,6 +210,18 @@ func evalScalarBinOp(ins *ssa.BinOp, vals map[ssa.Value]int64) error {
 		return err
 	}
 	vals[ins] = r
+	return nil
+}
+
+func evalScalarUnOp(ins *ssa.UnOp, vals map[ssa.Value]int64) error {
+	x, err := concreteVal(ins.X, vals)
+	if err != nil {
+		return err
+	}
+	if ins.Op != token.XOR {
+		return fmt.Errorf("unsupported scalar UnOp %s", ins.Op)
+	}
+	vals[ins] = evalConvertConcrete(^x, ins.Type())
 	return nil
 }
 

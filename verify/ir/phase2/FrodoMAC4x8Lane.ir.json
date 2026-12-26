@@ -1,0 +1,164 @@
+{
+  "name": "FrodoMAC4x8Lane",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "acc",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "a0",
+      "type": "uint16",
+      "label": "public",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "b0",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "a1",
+      "type": "uint16",
+      "label": "public",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "b1",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "a2",
+      "type": "uint16",
+      "label": "public",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "b2",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "a3",
+      "type": "uint16",
+      "label": "public",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "b3",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    }
+  ],
+  "return_type": "uint16",
+  "return_expr": "s3",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "p0",
+      "op": "mul",
+      "type": "uint16",
+      "args": [
+        "a0",
+        "b0"
+      ]
+    },
+    {
+      "dst": "s0",
+      "op": "add",
+      "type": "uint16",
+      "args": [
+        "acc",
+        "p0"
+      ]
+    },
+    {
+      "dst": "p1",
+      "op": "mul",
+      "type": "uint16",
+      "args": [
+        "a1",
+        "b1"
+      ]
+    },
+    {
+      "dst": "s1",
+      "op": "add",
+      "type": "uint16",
+      "args": [
+        "s0",
+        "p1"
+      ]
+    },
+    {
+      "dst": "p2",
+      "op": "mul",
+      "type": "uint16",
+      "args": [
+        "a2",
+        "b2"
+      ]
+    },
+    {
+      "dst": "s2",
+      "op": "add",
+      "type": "uint16",
+      "args": [
+        "s1",
+        "p2"
+      ]
+    },
+    {
+      "dst": "p3",
+      "op": "mul",
+      "type": "uint16",
+      "args": [
+        "a3",
+        "b3"
+      ]
+    },
+    {
+      "dst": "s3",
+      "op": "add",
+      "type": "uint16",
+      "args": [
+        "s2",
+        "p3"
+      ]
+    }
+  ]
+}

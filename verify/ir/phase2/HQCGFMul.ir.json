@@ -1,0 +1,795 @@
+{
+  "name": "HQCGFMul",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "uint8",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 255
+      }
+    },
+    {
+      "name": "b",
+      "type": "uint8",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 255
+      }
+    }
+  ],
+  "return_type": "uint8",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "a16",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "b16",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "b"
+      ]
+    },
+    {
+      "dst": "zero16",
+      "op": "const",
+      "type": "uint16"
+    },
+    {
+      "dst": "one16",
+      "op": "const",
+      "type": "uint16",
+      "imm": 1
+    },
+    {
+      "dst": "poly",
+      "op": "const",
+      "type": "uint16",
+      "imm": 285
+    },
+    {
+      "dst": "p0",
+      "op": "const",
+      "type": "uint16"
+    },
+    {
+      "dst": "bt0",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "b16",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk0",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt0"
+      ]
+    },
+    {
+      "dst": "tm0",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "a16",
+        "mk0"
+      ]
+    },
+    {
+      "dst": "p1",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p0",
+        "tm0"
+      ]
+    },
+    {
+      "dst": "bsh1",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "bt1",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "bsh1",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk1",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt1"
+      ]
+    },
+    {
+      "dst": "ash1",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "a16"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "tm1",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "ash1",
+        "mk1"
+      ]
+    },
+    {
+      "dst": "p2",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p1",
+        "tm1"
+      ]
+    },
+    {
+      "dst": "bsh2",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 2
+    },
+    {
+      "dst": "bt2",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "bsh2",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk2",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt2"
+      ]
+    },
+    {
+      "dst": "ash2",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "a16"
+      ],
+      "imm": 2
+    },
+    {
+      "dst": "tm2",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "ash2",
+        "mk2"
+      ]
+    },
+    {
+      "dst": "p3",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p2",
+        "tm2"
+      ]
+    },
+    {
+      "dst": "bsh3",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 3
+    },
+    {
+      "dst": "bt3",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "bsh3",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk3",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt3"
+      ]
+    },
+    {
+      "dst": "ash3",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "a16"
+      ],
+      "imm": 3
+    },
+    {
+      "dst": "tm3",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "ash3",
+        "mk3"
+      ]
+    },
+    {
+      "dst": "p4",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p3",
+        "tm3"
+      ]
+    },
+    {
+      "dst": "bsh4",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 4
+    },
+    {
+      "dst": "bt4",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "bsh4",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk4",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt4"
+      ]
+    },
+    {
+      "dst": "ash4",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "a16"
+      ],
+      "imm": 4
+    },
+    {
+      "dst": "tm4",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "ash4",
+        "mk4"
+      ]
+    },
+    {
+      "dst": "p5",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p4",
+        "tm4"
+      ]
+    },
+    {
+      "dst": "bsh5",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 5
+    },
+    {
+      "dst": "bt5",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "bsh5",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk5",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt5"
+      ]
+    },
+    {
+      "dst": "ash5",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "a16"
+      ],
+      "imm": 5
+    },
+    {
+      "dst": "tm5",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "ash5",
+        "mk5"
+      ]
+    },
+    {
+      "dst": "p6",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p5",
+        "tm5"
+      ]
+    },
+    {
+      "dst": "bsh6",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 6
+    },
+    {
+      "dst": "bt6",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "bsh6",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk6",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt6"
+      ]
+    },
+    {
+      "dst": "ash6",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "a16"
+      ],
+      "imm": 6
+    },
+    {
+      "dst": "tm6",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "ash6",
+        "mk6"
+      ]
+    },
+    {
+      "dst": "p7",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p6",
+        "tm6"
+      ]
+    },
+    {
+      "dst": "bsh7",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "bt7",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "bsh7",
+        "one16"
+      ]
+    },
+    {
+      "dst": "mk7",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "bt7"
+      ]
+    },
+    {
+      "dst": "ash7",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "a16"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "tm7",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "ash7",
+        "mk7"
+      ]
+    },
+    {
+      "dst": "p8",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p7",
+        "tm7"
+      ]
+    },
+    {
+      "dst": "hb14",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "p8"
+      ],
+      "imm": 14
+    },
+    {
+      "dst": "rm14",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "hb14"
+      ]
+    },
+    {
+      "dst": "psh14",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "poly"
+      ],
+      "imm": 6
+    },
+    {
+      "dst": "pm14",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "psh14",
+        "rm14"
+      ]
+    },
+    {
+      "dst": "r14",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "p8",
+        "pm14"
+      ]
+    },
+    {
+      "dst": "hb13",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "r14"
+      ],
+      "imm": 13
+    },
+    {
+      "dst": "rm13",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "hb13"
+      ]
+    },
+    {
+      "dst": "psh13",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "poly"
+      ],
+      "imm": 5
+    },
+    {
+      "dst": "pm13",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "psh13",
+        "rm13"
+      ]
+    },
+    {
+      "dst": "r13",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "r14",
+        "pm13"
+      ]
+    },
+    {
+      "dst": "hb12",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "r13"
+      ],
+      "imm": 12
+    },
+    {
+      "dst": "rm12",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "hb12"
+      ]
+    },
+    {
+      "dst": "psh12",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "poly"
+      ],
+      "imm": 4
+    },
+    {
+      "dst": "pm12",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "psh12",
+        "rm12"
+      ]
+    },
+    {
+      "dst": "r12",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "r13",
+        "pm12"
+      ]
+    },
+    {
+      "dst": "hb11",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "r12"
+      ],
+      "imm": 11
+    },
+    {
+      "dst": "rm11",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "hb11"
+      ]
+    },
+    {
+      "dst": "psh11",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "poly"
+      ],
+      "imm": 3
+    },
+    {
+      "dst": "pm11",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "psh11",
+        "rm11"
+      ]
+    },
+    {
+      "dst": "r11",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "r12",
+        "pm11"
+      ]
+    },
+    {
+      "dst": "hb10",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "r11"
+      ],
+      "imm": 10
+    },
+    {
+      "dst": "rm10",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "hb10"
+      ]
+    },
+    {
+      "dst": "psh10",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "poly"
+      ],
+      "imm": 2
+    },
+    {
+      "dst": "pm10",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "psh10",
+        "rm10"
+      ]
+    },
+    {
+      "dst": "r10",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "r11",
+        "pm10"
+      ]
+    },
+    {
+      "dst": "hb9",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "r10"
+      ],
+      "imm": 9
+    },
+    {
+      "dst": "rm9",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "hb9"
+      ]
+    },
+    {
+      "dst": "psh9",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "poly"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "pm9",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "psh9",
+        "rm9"
+      ]
+    },
+    {
+      "dst": "r9",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "r10",
+        "pm9"
+      ]
+    },
+    {
+      "dst": "hb8",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "r9"
+      ],
+      "imm": 8
+    },
+    {
+      "dst": "rm8",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "zero16",
+        "hb8"
+      ]
+    },
+    {
+      "dst": "pm8",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "poly",
+        "rm8"
+      ]
+    },
+    {
+      "dst": "r8",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "r9",
+        "pm8"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint8",
+      "args": [
+        "r8"
+      ]
+    }
+  ]
+}

@@ -12,26 +12,52 @@ import (
 
 var (
 	bcePkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash", "./internal/ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 	}
 	fixedWidthPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash", "./internal/ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 	}
 	objdumpPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash", "./internal/ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 	}
 	allCorePkgs = []string{
 		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/ed448",
 		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+	}
+
+	consBcePkgs = []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
+		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./sign/stateful/lms", "./sign/stateful/xmss",
+	}
+	consFixedWidthPkgs = []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
+		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./sign/stateful/lms", "./sign/stateful/xmss",
+	}
+	consObjdumpPkgs = []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
+		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./sign/stateful/lms", "./sign/stateful/xmss",
+	}
+	consAllPkgs = []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/x448",
+		"./internal/cpu", "./internal/secretmem", "./internal/slicealias", "./internal/kemdet",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc", "./kem/sntruphqc",
+		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
+		"./sign/stateful", "./sign/stateful/lms", "./sign/stateful/xmss",
 	}
 )
 
@@ -63,15 +89,30 @@ func runEdgegenCmd(root string) error {
 }
 
 func runAuditCmd(ctx context.Context, sub, root string) error {
+	consRoot := filepath.Join(root, "conservative")
 	switch sub {
 	case "check-bce":
-		return audit.CheckBCE(ctx, root, bcePkgs)
+		return runPair(
+			func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
+			func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
+		)
 	case "objdump":
-		return audit.CheckObjdump(ctx, root, objdumpPkgs)
+		return runPair(
+			func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
+			func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
+		)
 	case "globals":
-		return audit.CheckGlobals(ctx, root, allCorePkgs)
+		return runPair(
+			func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
+			func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
+		)
 	case "fixedwidth":
-		return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs)
+		return runPair(
+			func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
+			func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
+		)
+	case "isolation":
+		return audit.CheckModuleIsolation(ctx, root)
 	case "all":
 		return runAllAudits(ctx, root)
 	default:
@@ -79,12 +120,25 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 	}
 }
 
+func runPair(a, b func() error) error {
+	if err := a(); err != nil {
+		return err
+	}
+	return b()
+}
+
 func runAllAudits(ctx context.Context, root string) error {
+	consRoot := filepath.Join(root, "conservative")
 	checks := []func() error{
 		func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
+		func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
 		func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
+		func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
 		func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
+		func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
 		func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
+		func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
+		func() error { return audit.CheckModuleIsolation(ctx, root) },
 		func() error { return validateAllMetaFiles(root) },
 	}
 	for _, fn := range checks {
@@ -116,7 +170,7 @@ func validateAllMetaFiles(root string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|globals|fixedwidth|meta|edgegen|all> <repo-root>\n")
+		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|globals|fixedwidth|isolation|meta|edgegen|all> <repo-root>\n")
 		os.Exit(2)
 	}
 	if err := runCommand(context.Background(), os.Args[1:]); err != nil {

@@ -1,0 +1,12 @@
+scheme: sntrup761x25519-sha512
+tier: 2
+assurance: OpenSSH-Wire-Compatible
+sizes:
+  pk: 1190
+  sk_seed: 32
+  ct: 1071
+  ss: 64
+kat-source: draft-ietf-sshm-ntruprime-ssh
+testvectors-sha256: f05534416b439ee745cf2c5db4660ca47bd067eb3bc5aaa1f1e7385478f2e59f
+pqclean-compat: n/a
+final-spec-delta: SHA-512(ss_sntrup761 || ss_x25519) per OpenSSH wire spec; does not provide MAL-BIND-K-CT

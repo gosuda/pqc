@@ -38,7 +38,11 @@ func checkParams(k Kernel) (map[string]Type, error) {
 		if _, dup := defined[p.Name]; dup {
 			return nil, fmt.Errorf("pqcgen: kernel %s duplicate parameter %q", k.Name, p.Name)
 		}
-		if p.Range.Min > p.Range.Max {
+		if p.Range.MaxU64 > 0 {
+			if p.Range.Min < 0 {
+				return nil, fmt.Errorf("pqcgen: kernel %s param %q unsigned range has negative min %d", k.Name, p.Name, p.Range.Min)
+			}
+		} else if p.Range.Min > p.Range.Max {
 			return nil, fmt.Errorf("pqcgen: kernel %s param %q invalid range [%d, %d]", k.Name, p.Name, p.Range.Min, p.Range.Max)
 		}
 		defined[p.Name] = p.Type

@@ -4,6 +4,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CL_SPEC="$ROOT/spec/generated/scalar_mvp.cl"
+CL_SPEC_P2="$ROOT/spec/generated/phase2_scalar.cl"
 REQUIRE_TOOLS=0
 
 for arg in "$@"; do
@@ -14,14 +15,16 @@ for arg in "$@"; do
 done
 
 test -s "$CL_SPEC"
+test -s "$CL_SPEC_P2"
 python3 "$ROOT/verify/cryptoline/test_lifter.py"
+python3 "$ROOT/verify/cryptoline/phase2_lifter.py"
 
 if ! command -v cv >/dev/null 2>&1; then
   if [ "$REQUIRE_TOOLS" -eq 1 ]; then
     echo "cryptoline FAIL: cv not found in PATH (--require-tools)" >&2
     exit 1
   fi
-  echo "cryptoline: cv not found in PATH; verified spec presence and ELF scalar + Tier C SIMD lifter on linux/{amd64,arm64}"
+  echo "cryptoline: cv not found in PATH; verified Phase 1 & Phase 2 specs and ELF scalar + Tier C SIMD/field lifters on linux/{amd64,arm64}"
   exit 0
 fi
 
@@ -107,6 +110,35 @@ for arch in amd64 arm64; do
     echo "cryptoline: verifying lifted linux/${arch} Tier C SIMD $sym"
     cv -v "$CL_FILE"
   done
+done
+
+PHASE2_PROCS=(
+  f3_freeze
+  fq_freeze_4591
+  fq_freeze_7177
+  fq_freeze_7879
+  divstep_inner
+  hqc_gf_mul
+  hqc_barrett_17669
+  hqc_barrett_35851
+  hqc_barrett_57637
+  hqc_rm_hadamard_step
+  hqc_ct_dup_check_step
+  frodo_mac_4x8_lane
+  x448_carry_step
+)
+
+for proc in "${PHASE2_PROCS[@]}"; do
+  echo "cryptoline: verifying phase2 spec proc $proc"
+  cv -v -proc "$proc" "$CL_SPEC_P2"
+done
+
+P2_OUT="$TMP/phase2_cl"
+mkdir -p "$P2_OUT"
+python3 "$ROOT/verify/cryptoline/phase2_lifter.py" "$P2_OUT"
+for cl in "$P2_OUT"/*.cl; do
+  echo "cryptoline: verifying lifted Phase 2 assembly leaf $(basename "$cl")"
+  cv -v "$cl"
 done
 
 echo "cryptoline PASS"

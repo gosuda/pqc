@@ -1,0 +1,99 @@
+{
+  "name": "F3Freeze",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "int16",
+      "label": "secret",
+      "range": {
+        "min": -32768,
+        "max": 32767
+      }
+    }
+  ],
+  "return_type": "int16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "a32",
+      "op": "cast",
+      "type": "int32",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "m",
+      "op": "const",
+      "type": "int32",
+      "imm": 43691
+    },
+    {
+      "dst": "prod",
+      "op": "mul",
+      "type": "int32",
+      "args": [
+        "a32",
+        "m"
+      ]
+    },
+    {
+      "dst": "bias",
+      "op": "const",
+      "type": "int32",
+      "imm": 65536
+    },
+    {
+      "dst": "sum",
+      "op": "add",
+      "type": "int32",
+      "args": [
+        "prod",
+        "bias"
+      ]
+    },
+    {
+      "dst": "qhat",
+      "op": "ashr",
+      "type": "int32",
+      "args": [
+        "sum"
+      ],
+      "imm": 17
+    },
+    {
+      "dst": "three",
+      "op": "const",
+      "type": "int32",
+      "imm": 3
+    },
+    {
+      "dst": "q3",
+      "op": "mul",
+      "type": "int32",
+      "args": [
+        "qhat",
+        "three"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "int32",
+      "args": [
+        "a32",
+        "q3"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "int16",
+      "args": [
+        "diff"
+      ]
+    }
+  ]
+}
