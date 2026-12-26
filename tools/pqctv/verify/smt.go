@@ -10,8 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
+	"time"
 
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -656,11 +660,32 @@ type smtJob struct {
 	query      string
 }
 
+func deduplicateSMTQueries(queries map[string]string) []smtJob {
+	names := make([]string, 0, len(queries))
+	for name := range queries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	seen := make(map[string]struct{}, len(names))
+	out := make([]smtJob, 0, len(names))
+	for _, name := range names {
+		q := queries[name]
+		if _, dup := seen[q]; dup {
+			continue
+		}
+		seen[q] = struct{}{}
+		out = append(out, smtJob{kernelName: name, query: q})
+	}
+	return out
+}
+
 func runExternalSolvers(ctx context.Context, m Manifest, queries map[string]string, require bool) ([]string, error) {
 	if m.SpecSMT == "" || len(queries) == 0 {
 		return nil, nil
 	}
+	unique := deduplicateSMTQueries(queries)
 	var ran []string
+	var jobs []smtJob
 	for _, solver := range []string{"bitwuzla", "z3"} {
 		bin, err := exec.LookPath(solver)
 		if err != nil {
@@ -669,22 +694,40 @@ func runExternalSolvers(ctx context.Context, m Manifest, queries map[string]stri
 			}
 			continue
 		}
-		for name, query := range queries {
-			if err := execSMTQuery(ctx, smtJob{solver: solver, bin: bin, kernelName: name, query: query}); err != nil {
-				return ran, err
-			}
-		}
 		ran = append(ran, solver)
+		for _, u := range unique {
+			jobs = append(jobs, smtJob{solver: solver, bin: bin, kernelName: u.kernelName, query: u.query})
+		}
+	}
+	if len(jobs) == 0 {
+		return ran, nil
+	}
+	if err := runSMTJobPool(ctx, jobs); err != nil {
+		return ran, err
 	}
 	return ran, nil
 }
 
+func runSMTJobPool(ctx context.Context, jobs []smtJob) error {
+	g, runCtx := errgroup.WithContext(ctx)
+	g.SetLimit(min(len(jobs), max(1, runtime.GOMAXPROCS(0))))
+	for _, j := range jobs {
+		g.Go(func() error {
+			return execSMTQuery(runCtx, j)
+		})
+	}
+	return g.Wait()
+}
+
 func execSMTQuery(ctx context.Context, job smtJob) error {
+	qCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+
 	var args []string
 	if job.solver == "z3" {
 		args = []string{"-in"}
 	}
-	cmd := exec.CommandContext(ctx, job.bin, args...) //nolint:gosec // fixed solver name resolved via LookPath
+	cmd := exec.CommandContext(qCtx, job.bin, args...) //nolint:gosec // fixed solver name resolved via LookPath
 	cmd.Stdin = strings.NewReader(job.query)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

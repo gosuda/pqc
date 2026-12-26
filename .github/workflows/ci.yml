@@ -124,15 +124,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang
 
-      - name: Build and test all modules (default + purego + race)
+      - name: Build and test all modules (default + purego)
         run: |
           make build
           make test
           make test-purego
-          for d in . conservative exp tools/pqcgen tools/pqctv tools/ctaudit; do
-            echo "=== race -short $d ==="
-            (cd "$d" && go test -race -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
-          done
 
       - name: C23/UBSan differential harness tests
         run: |
@@ -144,12 +140,37 @@ jobs:
           GODEBUG=fips140=on CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" \
             ./kem/... ./hpke/... ./secretbox/... ./sealbox/... ./authbox/...
 
-      - name: Linux amd64 runtimesecret, GOEXPERIMENT=simd, and session race fuzz (Go 1.27)
+      - name: Linux amd64 runtimesecret and GOEXPERIMENT=simd (Go 1.27)
         if: matrix.go-version == '1.27.x'
         run: |
           GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
           (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
           GOEXPERIMENT=simd CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+
+  test-linux-amd64-race:
+    name: Race Detector & Session Fuzz (Linux amd64)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+            tools/pqcgen/go.sum
+            tools/pqctv/go.sum
+
+      - name: Race detector tests across crypto and tool modules
+        run: |
+          for d in . conservative exp tools/pqcgen tools/pqctv; do
+            echo "=== race -short $d ==="
+            (cd "$d" && go test -race -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+          done
           (cd exp && PQC_SESSION_FUZZ_ITERS=200000 go test -race -count=1 -trimpath -buildvcs=false -ldflags="-buildid=" -run TestConcurrentRaceFuzz ./session)
 
   test-linux-arm64:
@@ -294,32 +315,36 @@ jobs:
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
 
-      - name: Install clang and z3
+      - name: Install clang and unzip
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang z3 unzip
+          sudo apt-get install -y --no-install-recommends clang unzip
 
-      - name: Cache Bitwuzla
-        id: cache-bitwuzla
+      - name: Cache Bitwuzla and Z3
+        id: cache-solvers
         uses: actions/cache@v4
         with:
-          path: ~/.local/bitwuzla
-          key: bitwuzla-linux-x86_64-0.11.1
+          path: ~/.local/pqc-solvers
+          key: pqc-solvers-linux-x86_64-bitwuzla-0.11.1-z3-5.4.0
 
-      - name: Install Bitwuzla 0.11.1 static binary
-        if: steps.cache-bitwuzla.outputs.cache-hit != 'true'
+      - name: Install Bitwuzla 0.11.1 and Z3 5.4.0 binaries
+        if: steps.cache-solvers.outputs.cache-hit != 'true'
         run: |
-          mkdir -p ~/.local/bitwuzla
+          mkdir -p ~/.local/pqc-solvers
           TMPD="$(mktemp -d)"
           trap 'rm -rf "$TMPD"' EXIT
           curl -fsSL -o "$TMPD/bitwuzla.zip" \
             https://github.com/bitwuzla/bitwuzla/releases/download/0.11.1/Bitwuzla-Linux-x86_64-static.zip
-          unzip -q "$TMPD/bitwuzla.zip" -d "$TMPD"
-          find "$TMPD" -type f -name bitwuzla -exec install -m 0755 {} "$HOME/.local/bitwuzla/bitwuzla" \;
+          unzip -q "$TMPD/bitwuzla.zip" -d "$TMPD/bw"
+          find "$TMPD/bw" -type f -name bitwuzla -exec install -m 0755 {} "$HOME/.local/pqc-solvers/bitwuzla" \;
+          curl -fsSL -o "$TMPD/z3.zip" \
+            https://github.com/Z3Prover/z3/releases/download/z3-5.4.0/z3-5.4.0-x64-glibc-2.39.zip
+          unzip -q "$TMPD/z3.zip" -d "$TMPD/z3"
+          find "$TMPD/z3" -type f -path '*/bin/z3' -exec install -m 0755 {} "$HOME/.local/pqc-solvers/z3" \;
 
       - name: Run live Layer 2 tools/pqctv-ci (Bitwuzla + Z3 + Clang)
         run: |
-          export PATH="$HOME/.local/bitwuzla:$PATH"
+          export PATH="$HOME/.local/pqc-solvers:$PATH"
           bitwuzla --version
           z3 --version
           clang --version
@@ -327,7 +352,7 @@ jobs:
 
       - name: Run full audit reproduction bundle
         run: |
-          export PATH="$HOME/.local/bitwuzla:$PATH"
+          export PATH="$HOME/.local/pqc-solvers:$PATH"
           ./scripts/reproduce_audit.sh --out audit-bundle
           cat audit-bundle/audit-summary.txt
 

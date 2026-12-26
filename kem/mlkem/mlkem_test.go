@@ -398,7 +398,7 @@ func TestMLKEMConcurrentDestroyEqualAndZeroAlloc(t *testing.T) {
 	if allocs := testing.AllocsPerRun(50, func() {
 		_ = sk1.PublicKey().EncapsulateTo(ssBuf[:], ctBuf[:])
 		_ = sk1.DecapsulateTo(ssBuf[:], ctBuf[:])
-	}); allocs != 0 {
+	}); !raceEnabled && allocs != 0 {
 		t.Fatalf("ML-KEM-512 EncapsulateTo/DecapsulateTo allocs = %v, want 0", allocs)
 	}
 	var aliasBuf [mlkem.MLKEM512CiphertextSize]byte

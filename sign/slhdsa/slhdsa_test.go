@@ -88,6 +88,7 @@ func acvpSLHPreHash(t *testing.T, name string) pqc.PreHash {
 // TestSLHDSANISTACVPFIPS205Vectors verifies ALL 12 official NIST ACVP FIPS 205 KeyGen
 // parameter sets and official SigGen (pure and preHash) vectors across Cat-1, Cat-3, and Cat-5.
 func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("testdata/acvp_slhdsa.json")
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 	}
 	for _, kg := range tv.KeyGen {
 		t.Run("KeyGen/"+kg.ParameterSet, func(t *testing.T) {
+			t.Parallel()
 			p := slhParamByName(t, kg.ParameterSet)
 			sk, err := slhdsa.NewPrivateKeyFromSeed(p, mustHex(t, kg.Seed))
 			if err != nil {
@@ -117,6 +119,7 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 	}
 	for _, sg := range tv.SigGen {
 		t.Run("SigGen/"+sg.ParameterSet+"/"+sg.PreHash, func(t *testing.T) {
+			t.Parallel()
 			p := slhParamByName(t, sg.ParameterSet)
 			sk, err := slhdsa.NewPrivateKey(p, mustHex(t, sg.SK))
 			if err != nil {
@@ -144,6 +147,7 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 }
 
 func TestSLHDSAAll12ParameterSetsSignVerify(t *testing.T) {
+	t.Parallel()
 	allParams := []slhdsa.Parameters{
 		slhdsa.SLHDSASHA2_128f(), slhdsa.SLHDSASHA2_192f(), slhdsa.SLHDSASHA2_256f(),
 		slhdsa.SLHDSASHAKE_128f(), slhdsa.SLHDSASHAKE_192f(), slhdsa.SLHDSASHAKE_256f(),
@@ -153,6 +157,7 @@ func TestSLHDSAAll12ParameterSetsSignVerify(t *testing.T) {
 	msg := []byte("fips205-all-12-parameter-sets")
 	for _, p := range allParams {
 		t.Run(p.String(), func(t *testing.T) {
+			t.Parallel()
 			sk, err := slhdsa.GenerateKey(p)
 			if err != nil {
 				t.Fatalf("GenerateKey: %v", err)

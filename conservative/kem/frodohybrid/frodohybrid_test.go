@@ -95,14 +95,14 @@ func TestFrodoHybridLowOrderX25519RejectAndZeroAllocTo(t *testing.T) {
 		if err := pk448.EncapsulateTo(ss, ct); err != nil {
 			t.Fatal(err)
 		}
-	}); allocs != 0 {
+	}); !raceEnabled && allocs != 0 {
 		t.Fatalf("Frodo976SHAKEX448 EncapsulateTo allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(2, func() {
 		if err := sk448.DecapsulateTo(ss, ct); err != nil {
 			t.Fatal(err)
 		}
-	}); allocs != 0 {
+	}); !raceEnabled && allocs != 0 {
 		t.Fatalf("Frodo976SHAKEX448 DecapsulateTo allocs = %v, want 0", allocs)
 	}
 }

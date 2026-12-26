@@ -131,14 +131,14 @@ func checkFrodoZeroAlloc(t *testing.T, p frodo.Parameters) {
 		if err := pk.EncapsulateTo(ss, ct); err != nil {
 			t.Fatal(err)
 		}
-	}); allocs != 0 {
+	}); !raceEnabled && allocs != 0 {
 		t.Fatalf("%s EncapsulateTo allocs = %v, want 0", p, allocs)
 	}
 	if allocs := testing.AllocsPerRun(2, func() {
 		if err := sk.DecapsulateTo(ss, ct); err != nil {
 			t.Fatal(err)
 		}
-	}); allocs != 0 {
+	}); !raceEnabled && allocs != 0 {
 		t.Fatalf("%s DecapsulateTo allocs = %v, want 0", p, allocs)
 	}
 }

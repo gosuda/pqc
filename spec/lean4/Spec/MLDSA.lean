@@ -152,8 +152,10 @@ theorem montFactor_identity :
 
 theorem pointwiseMul_comm (a b : Vector Int 256) :
     pointwiseMul a b = pointwiseMul b a := by
-  ext i hi
-  simp [pointwiseMul, Int.mul_comm]
+  simp only [pointwiseMul]
+  congr 1
+  funext idx
+  rw [Int.mul_comm]
 
 theorem ct_gs_butterfly_inversion (u v z zInv : Int) (hz : (z * zInv) % qInt = 1) :
     let p := ctButterfly u v z
@@ -735,30 +737,37 @@ theorem intt256Fn_ntt256Fn (f : Fin 256 → Int) (i : Fin 256) :
     rw [gsLayerFn_mod 2 _ _ g1 j, gsLayerFn_scale, Int.mul_emod 2,
       gsLayerFn_ctLayerFn_step 2 layerInv2 (by intro x hx; omega) (by intro x hx h; omega) (by intro x hx h; omega) f6 j,
       ← Int.mul_emod, ← Int.mul_assoc]
+    rfl
   have g3 : ∀ j : Fin 256, gsLayerFn 4 (gsLayerFn 2 (gsLayerFn 1 (ctLayerFn 1 f7))) j % qInt = (8 * f5 j) % qInt := fun j => by
     rw [gsLayerFn_mod 4 _ _ g2 j, gsLayerFn_scale, Int.mul_emod 4,
       gsLayerFn_ctLayerFn_step 4 layerInv4 (by intro x hx; omega) (by intro x hx h; omega) (by intro x hx h; omega) f5 j,
       ← Int.mul_emod, ← Int.mul_assoc]
+    rfl
   have g4 : ∀ j : Fin 256, gsLayerFn 8 (gsLayerFn 4 (gsLayerFn 2 (gsLayerFn 1 (ctLayerFn 1 f7)))) j % qInt = (16 * f4 j) % qInt := fun j => by
     rw [gsLayerFn_mod 8 _ _ g3 j, gsLayerFn_scale, Int.mul_emod 8,
       gsLayerFn_ctLayerFn_step 8 layerInv8 (by intro x hx; omega) (by intro x hx h; omega) (by intro x hx h; omega) f4 j,
       ← Int.mul_emod, ← Int.mul_assoc]
+    rfl
   have g5 : ∀ j : Fin 256, gsLayerFn 16 (gsLayerFn 8 (gsLayerFn 4 (gsLayerFn 2 (gsLayerFn 1 (ctLayerFn 1 f7))))) j % qInt = (32 * f3 j) % qInt := fun j => by
     rw [gsLayerFn_mod 16 _ _ g4 j, gsLayerFn_scale, Int.mul_emod 16,
       gsLayerFn_ctLayerFn_step 16 layerInv16 (by intro x hx; omega) (by intro x hx h; omega) (by intro x hx h; omega) f3 j,
       ← Int.mul_emod, ← Int.mul_assoc]
+    rfl
   have g6 : ∀ j : Fin 256, gsLayerFn 32 (gsLayerFn 16 (gsLayerFn 8 (gsLayerFn 4 (gsLayerFn 2 (gsLayerFn 1 (ctLayerFn 1 f7)))))) j % qInt = (64 * f2 j) % qInt := fun j => by
     rw [gsLayerFn_mod 32 _ _ g5 j, gsLayerFn_scale, Int.mul_emod 32,
       gsLayerFn_ctLayerFn_step 32 layerInv32 (by intro x hx; omega) (by intro x hx h; omega) (by intro x hx h; omega) f2 j,
       ← Int.mul_emod, ← Int.mul_assoc]
+    rfl
   have g7 : ∀ j : Fin 256, gsLayerFn 64 (gsLayerFn 32 (gsLayerFn 16 (gsLayerFn 8 (gsLayerFn 4 (gsLayerFn 2 (gsLayerFn 1 (ctLayerFn 1 f7))))))) j % qInt = (128 * f1 j) % qInt := fun j => by
     rw [gsLayerFn_mod 64 _ _ g6 j, gsLayerFn_scale, Int.mul_emod 64,
       gsLayerFn_ctLayerFn_step 64 layerInv64 (by intro x hx; omega) (by intro x hx h; omega) (by intro x hx h; omega) f1 j,
       ← Int.mul_emod, ← Int.mul_assoc]
+    rfl
   have g8 : gsLayerFn 128 (gsLayerFn 64 (gsLayerFn 32 (gsLayerFn 16 (gsLayerFn 8 (gsLayerFn 4 (gsLayerFn 2 (gsLayerFn 1 (ctLayerFn 1 f7)))))))) i % qInt = (256 * f i) % qInt := by
     rw [gsLayerFn_mod 128 _ _ g7 i, gsLayerFn_scale, Int.mul_emod 128,
       gsLayerFn_ctLayerFn_step 128 layerInv128 (by intro x hx; omega) (by intro x hx h; omega) (by intro x hx h; omega) f i,
       ← Int.mul_emod, ← Int.mul_assoc]
+    rfl
   simp only [intt256Fn, ntt256Fn, Int.emod_emod]
   rw [Int.mul_emod _ 8347681, g8, ← Int.mul_emod]
   have h256 : (256 * f i) * 8347681 = f i * (256 * 8347681) := by

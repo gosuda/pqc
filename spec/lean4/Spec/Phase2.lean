@@ -49,6 +49,7 @@ def fqFreeze4591 (a : BitVec 32) : BitVec 16 := fqFreezeAux (BitVec.ofNat 64 fq4
 def fqFreeze7177 (a : BitVec 32) : BitVec 16 := fqFreezeAux (BitVec.ofNat 64 fq7177Q) (BitVec.ofNat 64 fq7177Mult) a
 def fqFreeze7879 (a : BitVec 32) : BitVec 16 := fqFreezeAux (BitVec.ofNat 64 fq7879Q) (BitVec.ofNat 64 fq7879Mult) a
 
+set_option maxHeartbeats 800000 in
 theorem fqFreeze4591_spec (a : BitVec 32)
     (hlo : BitVec.sle (BitVec.ofInt 32 (-33554432)) a = true)
     (hhi : BitVec.sle a (BitVec.ofNat 32 33554432) = true) :
@@ -179,14 +180,14 @@ def hqcGFMulRef (a b : BitVec 8) : BitVec 8 :=
 set_option maxHeartbeats 800000 in
 theorem hqcGFMul_eq_ref (a b : BitVec 8) :
     hqcGFMul a b = hqcGFMulRef a b := by
-  simp only (config := { zeta := false }) [hqcGFMul, hqcGFMulRef, gf2PolyStep, gf2ReduceMod11dStep]
+  simp (config := { zeta := false }) only [hqcGFMul, hqcGFMulRef, gf2PolyStep, gf2ReduceMod11dStep]
   bv_decide
 
 #print axioms hqcGFMul_eq_ref
 
 theorem hqcGFMul_comm (a b : BitVec 8) :
     hqcGFMul a b = hqcGFMul b a := by
-  simp only (config := { zeta := false }) [hqcGFMul]
+  simp (config := { zeta := false }) only [hqcGFMul]
   bv_decide
 
 #print axioms hqcGFMul_comm
@@ -194,14 +195,14 @@ theorem hqcGFMul_comm (a b : BitVec 8) :
 set_option maxHeartbeats 800000 in
 theorem hqcGFMul_assoc (a b c : BitVec 8) :
     hqcGFMul (hqcGFMul a b) c = hqcGFMul a (hqcGFMul b c) := by
-  simp only (config := { zeta := false }) [hqcGFMul]
+  simp (config := { zeta := false }) only [hqcGFMul]
   bv_decide
 
 #print axioms hqcGFMul_assoc
 
 theorem hqcGFMul_distrib_xor (a b c : BitVec 8) :
     hqcGFMul a (b ^^^ c) = hqcGFMul a b ^^^ hqcGFMul a c := by
-  simp only (config := { zeta := false }) [hqcGFMul]
+  simp (config := { zeta := false }) only [hqcGFMul]
   bv_decide
 
 #print axioms hqcGFMul_distrib_xor

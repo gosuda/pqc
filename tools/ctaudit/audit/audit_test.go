@@ -11,6 +11,7 @@ import (
 )
 
 func TestRepoPassesAllGates(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := filepath.Join("..", "..", "..")
 	consRoot := filepath.Join(root, "conservative")
@@ -102,6 +103,7 @@ func assertAuditGates(t *testing.T, ctx context.Context, cfg repoGateCfg) {
 }
 
 func TestNegativeModuleIsolation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	// Case 1: root external test file (_test.go XTestImports) importing gosuda.org/pqc/exp.
@@ -163,6 +165,7 @@ func makeTempModule(t *testing.T, files map[string]string) string {
 }
 
 func TestNegativeBCEAndStaleAnnotation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dirBCE := makeTempModule(t, map[string]string{
 		"neg.go": "package ctneg\nfunc Unannotated(s []byte, i int) byte { return s[i] }\n",
@@ -180,6 +183,7 @@ func TestNegativeBCEAndStaleAnnotation(t *testing.T) {
 }
 
 func TestNegativeObjdumpBothArches(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dirDiv := makeTempModule(t, map[string]string{
 		"neg.go": "package ctneg\n//go:noinline\nfunc BadDiv(a, b uint32) uint32 { return a / b }\n",
@@ -201,6 +205,7 @@ func TestNegativeObjdumpBothArches(t *testing.T) {
 }
 
 func TestNegativeObjdumpCalleeLoopAndDSE(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := []struct {
 		name string
@@ -238,6 +243,7 @@ func TestNegativeObjdumpCalleeLoopAndDSE(t *testing.T) {
 }
 
 func TestNegativeGlobalsCrossFileAsmAndEscapes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := []struct {
 		name  string
@@ -306,6 +312,7 @@ func TestNegativeGlobalsCrossFileAsmAndEscapes(t *testing.T) {
 }
 
 func TestNegativeFixedWidthAndMetaAndEdgegen(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cases := []struct {
 		name string
