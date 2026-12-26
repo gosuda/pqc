@@ -577,7 +577,7 @@ func (sk *PrivateKey) Destroy() {
 	subtleext.Clear32(&sk.seed)
 	subtleext.ClearBytes(sk.skRaw[:])
 	clearExpandedSK(&sk.expanded)
-	sk.std.clear()
+	sk.std.release()
 	sk.destroyed = true
 }
 

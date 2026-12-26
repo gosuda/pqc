@@ -15,7 +15,7 @@ func initStdPrivate(_ Parameters, _ []byte) (stdPrivateBackend, stdPublicBackend
 	return stdPrivateBackend{}, stdPublicBackend{}, nil
 }
 
-func (b *stdPrivateBackend) clear() {}
+func (b *stdPrivateBackend) release() {}
 
 func (b *stdPrivateBackend) signPure(_ []byte, _ string, _ bool) ([]byte, bool, error) {
 	return nil, false, nil

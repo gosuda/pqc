@@ -55,7 +55,7 @@ func initStdPrivate(p Parameters, seed []byte) (stdPrivateBackend, stdPublicBack
 	return stdPrivateBackend{sk: sk}, stdPublicBackend{pk: sk.PublicKey()}, nil
 }
 
-func (b *stdPrivateBackend) clear() {
+func (b *stdPrivateBackend) release() {
 	b.sk = nil
 }
 
