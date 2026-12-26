@@ -1,0 +1,87 @@
+{
+  "name": "MLKEMPack12Pair",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "t0",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 3328
+      }
+    },
+    {
+      "name": "t1",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 3328
+      }
+    }
+  ],
+  "return_type": "uint32",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "a0",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "t0"
+      ]
+    },
+    {
+      "dst": "a1",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "t1"
+      ]
+    },
+    {
+      "dst": "mask12",
+      "op": "const",
+      "type": "uint32",
+      "imm": 4095
+    },
+    {
+      "dst": "m0",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "a0",
+        "mask12"
+      ]
+    },
+    {
+      "dst": "m1",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "a1",
+        "mask12"
+      ]
+    },
+    {
+      "dst": "hi",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "m1"
+      ],
+      "imm": 12
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint32",
+      "args": [
+        "m0",
+        "hi"
+      ]
+    }
+  ]
+}

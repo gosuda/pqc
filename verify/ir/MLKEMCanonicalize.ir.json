@@ -1,0 +1,126 @@
+{
+  "name": "MLKEMCanonicalize",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "int16",
+      "label": "secret",
+      "range": {
+        "min": -32768,
+        "max": 32767
+      }
+    }
+  ],
+  "return_type": "uint16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "v",
+      "op": "const",
+      "type": "int32",
+      "imm": 20159
+    },
+    {
+      "dst": "a32",
+      "op": "cast",
+      "type": "int32",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "va",
+      "op": "mul",
+      "type": "int32",
+      "args": [
+        "v",
+        "a32"
+      ]
+    },
+    {
+      "dst": "bias",
+      "op": "const",
+      "type": "int32",
+      "imm": 33554432
+    },
+    {
+      "dst": "sum",
+      "op": "add",
+      "type": "int32",
+      "args": [
+        "va",
+        "bias"
+      ]
+    },
+    {
+      "dst": "qhat",
+      "op": "ashr",
+      "type": "int32",
+      "args": [
+        "sum"
+      ],
+      "imm": 26
+    },
+    {
+      "dst": "q32",
+      "op": "const",
+      "type": "int32",
+      "imm": 3329
+    },
+    {
+      "dst": "tq",
+      "op": "mul",
+      "type": "int32",
+      "args": [
+        "qhat",
+        "q32"
+      ]
+    },
+    {
+      "dst": "r",
+      "op": "sub",
+      "type": "int32",
+      "args": [
+        "a32",
+        "tq"
+      ]
+    },
+    {
+      "dst": "sign",
+      "op": "ashr",
+      "type": "int32",
+      "args": [
+        "r"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "adj",
+      "op": "and",
+      "type": "int32",
+      "args": [
+        "sign",
+        "q32"
+      ]
+    },
+    {
+      "dst": "canon",
+      "op": "add",
+      "type": "int32",
+      "args": [
+        "r",
+        "adj"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "canon"
+      ]
+    }
+  ]
+}

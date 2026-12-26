@@ -8,6 +8,7 @@ type Type string
 const (
 	TypeI16      Type = "int16"
 	TypeI32      Type = "int32"
+	TypeI64      Type = "int64"
 	TypeU8       Type = "uint8"
 	TypeU16      Type = "uint16"
 	TypeU32      Type = "uint32"
@@ -51,6 +52,7 @@ const (
 	OpAShr   OpKind = "ashr"
 	OpLShr   OpKind = "lshr"
 	OpAnd    OpKind = "and"
+	OpOr     OpKind = "or"
 	OpXor    OpKind = "xor"
 	OpCast   OpKind = "cast"
 	OpLoad   OpKind = "load"

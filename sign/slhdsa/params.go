@@ -1,0 +1,104 @@
+package slhdsa
+
+import "gosuda.org/pqc"
+
+type paramID uint8
+
+const (
+	paramInvalid paramID = iota
+	paramSHA2_128s
+	paramSHA2_128f
+	paramSHA2_192s
+	paramSHA2_192f
+	paramSHA2_256s
+	paramSHA2_256f
+	paramSHAKE_128s
+	paramSHAKE_128f
+	paramSHAKE_192s
+	paramSHAKE_192f
+	paramSHAKE_256s
+	paramSHAKE_256f
+)
+
+// Parameters identifies one of the 12 FIPS 205 SLH-DSA parameter sets.
+type Parameters struct {
+	id paramID
+}
+
+func SLHDSASHA2_128s() Parameters  { return Parameters{id: paramSHA2_128s} }
+func SLHDSASHA2_128f() Parameters  { return Parameters{id: paramSHA2_128f} }
+func SLHDSASHA2_192s() Parameters  { return Parameters{id: paramSHA2_192s} }
+func SLHDSASHA2_192f() Parameters  { return Parameters{id: paramSHA2_192f} }
+func SLHDSASHA2_256s() Parameters  { return Parameters{id: paramSHA2_256s} }
+func SLHDSASHA2_256f() Parameters  { return Parameters{id: paramSHA2_256f} }
+func SLHDSASHAKE_128s() Parameters { return Parameters{id: paramSHAKE_128s} }
+func SLHDSASHAKE_128f() Parameters { return Parameters{id: paramSHAKE_128f} }
+func SLHDSASHAKE_192s() Parameters { return Parameters{id: paramSHAKE_192s} }
+func SLHDSASHAKE_192f() Parameters { return Parameters{id: paramSHAKE_192f} }
+func SLHDSASHAKE_256s() Parameters { return Parameters{id: paramSHAKE_256s} }
+func SLHDSASHAKE_256f() Parameters { return Parameters{id: paramSHAKE_256f} }
+
+type paramSpec struct {
+	name    string
+	isSHAKE bool
+	n       int
+	h       int
+	d       int
+	hp      int
+	a       int
+	k       int
+	m       int
+	sigSize int
+}
+
+const (
+	maxN       = 32
+	maxWotsLen = 67
+	maxSKSize  = 4 * maxN
+	maxPKSize  = 2 * maxN
+)
+
+var paramTable = [13]paramSpec{
+	paramSHA2_128s:  {name: "SLH-DSA-SHA2-128s", isSHAKE: false, n: 16, h: 63, d: 7, hp: 9, a: 12, k: 14, m: 30, sigSize: 7856},
+	paramSHA2_128f:  {name: "SLH-DSA-SHA2-128f", isSHAKE: false, n: 16, h: 66, d: 22, hp: 3, a: 6, k: 33, m: 34, sigSize: 17088},
+	paramSHA2_192s:  {name: "SLH-DSA-SHA2-192s", isSHAKE: false, n: 24, h: 63, d: 7, hp: 9, a: 14, k: 17, m: 39, sigSize: 16224},
+	paramSHA2_192f:  {name: "SLH-DSA-SHA2-192f", isSHAKE: false, n: 24, h: 66, d: 22, hp: 3, a: 8, k: 33, m: 42, sigSize: 35664},
+	paramSHA2_256s:  {name: "SLH-DSA-SHA2-256s", isSHAKE: false, n: 32, h: 64, d: 8, hp: 8, a: 14, k: 22, m: 47, sigSize: 29792},
+	paramSHA2_256f:  {name: "SLH-DSA-SHA2-256f", isSHAKE: false, n: 32, h: 68, d: 17, hp: 4, a: 9, k: 35, m: 49, sigSize: 49856},
+	paramSHAKE_128s: {name: "SLH-DSA-SHAKE-128s", isSHAKE: true, n: 16, h: 63, d: 7, hp: 9, a: 12, k: 14, m: 30, sigSize: 7856},
+	paramSHAKE_128f: {name: "SLH-DSA-SHAKE-128f", isSHAKE: true, n: 16, h: 66, d: 22, hp: 3, a: 6, k: 33, m: 34, sigSize: 17088},
+	paramSHAKE_192s: {name: "SLH-DSA-SHAKE-192s", isSHAKE: true, n: 24, h: 63, d: 7, hp: 9, a: 14, k: 17, m: 39, sigSize: 16224},
+	paramSHAKE_192f: {name: "SLH-DSA-SHAKE-192f", isSHAKE: true, n: 24, h: 66, d: 22, hp: 3, a: 8, k: 33, m: 42, sigSize: 35664},
+	paramSHAKE_256s: {name: "SLH-DSA-SHAKE-256s", isSHAKE: true, n: 32, h: 64, d: 8, hp: 8, a: 14, k: 22, m: 47, sigSize: 29792},
+	paramSHAKE_256f: {name: "SLH-DSA-SHAKE-256f", isSHAKE: true, n: 32, h: 68, d: 17, hp: 4, a: 9, k: 35, m: 49, sigSize: 49856},
+}
+
+func (s paramSpec) wotsLen() int { return 2*s.n + 3 }
+
+func (p Parameters) spec() (paramSpec, error) {
+	if p.id < paramSHA2_128s || p.id > paramSHAKE_256f {
+		return paramSpec{}, pqc.ErrInvalidKey
+	}
+	return paramTable[p.id], nil
+}
+
+// String returns the canonical FIPS 205 parameter set name.
+func (p Parameters) String() string {
+	s, err := p.spec()
+	if err != nil {
+		return "SLH-DSA-invalid"
+	}
+	return s.name
+}
+
+// PublicKeySize returns 2*n bytes.
+func (p Parameters) PublicKeySize() int { s, _ := p.spec(); return 2 * s.n }
+
+// PrivateKeySize returns 4*n bytes (SK.seed || SK.prf || PK.seed || PK.root).
+func (p Parameters) PrivateKeySize() int { s, _ := p.spec(); return 4 * s.n }
+
+// SeedSize returns 3*n bytes (SK.seed || SK.prf || PK.seed) for deterministic key generation.
+func (p Parameters) SeedSize() int { s, _ := p.spec(); return 3 * s.n }
+
+// SignatureSize returns the fixed FIPS 205 signature length in bytes.
+func (p Parameters) SignatureSize() int { s, _ := p.spec(); return s.sigSize }

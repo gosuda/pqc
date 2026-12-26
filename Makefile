@@ -1,6 +1,6 @@
 GO_BUILD_FLAGS := -trimpath -buildvcs=false -ldflags="-buildid="
 
-.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv lean4
+.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci lean4 gobra gobra-ci cryptoline cryptoline-ci binsec binsec-ci
 
 build:
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) ./...
@@ -47,5 +47,32 @@ edgegen:
 pqctv:
 	cd tools/pqctv && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . verify ../..
 
+pqctv-ci:
+	cd tools/pqctv && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . verify -require-solvers -require-clang ../..
+
+gobra:
+	./verify/gobra/run_gobra.sh
+
+gobra-ci:
+	./verify/gobra/run_gobra.sh --require-tools
+
+cryptoline:
+	./verify/cryptoline/verify_cryptoline.sh
+
+cryptoline-ci:
+	./verify/cryptoline/verify_cryptoline.sh --require-tools
+
+binsec:
+	./verify/binsec/run_binsec.sh
+
+binsec-ci:
+	./verify/binsec/run_binsec.sh --require-tools
+
 lean4:
-	cd spec/lean4 && lake build && lake exe export_artifacts
+	@bash -euo pipefail -c ' \
+	cd spec/lean4; \
+	lake clean; \
+	OUT="$$(lake build 2>&1)" || { printf "%s\n" "$$OUT"; exit 1; }; \
+	printf "%s\n" "$$OUT"; \
+	printf "%s\n" "$$OUT" | python3 -c "import re,sys; allowed={\"propext\",\"Classical.choice\",\"Quot.sound\",\"Lean.ofReduceBool\",\"Lean.trustCompiler\"}; text=sys.stdin.read(); deps=list(re.finditer(r\"depends on axioms: \[([^\]]*)\]\", text)); none=list(re.finditer(r\"does not depend on any axioms\", text)); total=len(deps)+len(none); sys.exit(f\"expected >= 49 #print axioms lines, got {total}\") if total < 49 else None; bad=[a for m in deps for a in re.findall(r\"[A-Za-z0-9_.]+\", m.group(1)) if a not in allowed]; sys.exit(f\"disallowed Lean axioms: {sorted(set(bad))}\") if bad else None"; \
+	lake exe export_artifacts'

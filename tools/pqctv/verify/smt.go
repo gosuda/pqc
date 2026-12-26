@@ -16,15 +16,22 @@ import (
 )
 
 // EmitKernelSMT lowers both scalar and fixed-array Go SSA kernels into QF_BV / QF_ABV SMT-LIB2
-// unsatisfiability equivalence queries against ks.SMTSpec.
+// unsatisfiability equivalence queries against ks.SMTSpec on the default 64-bit little-endian target.
 func EmitKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte) (string, error) {
+	return EmitKernelSMTForTarget(fn, ks, specSMTRaw, ArchTarget{GOARCH: "amd64", WordBits: 64, BigEndian: false})
+}
+
+// EmitKernelSMTForTarget lowers a Go SSA kernel for a specific (wordBits, bigEndian) ArchTarget.
+// Scalar kernels emit QF_BV; fixed-array kernels emit QF_ABV over flat byte-array memory
+// `(Array (_ BitVec W) (_ BitVec 8))` with target-endianness load_u64/store_u64 definitions.
+func EmitKernelSMTForTarget(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte, tgt ArchTarget) (string, error) {
 	if len(fn.Blocks) != 1 || ks.SMTSpec == "" {
 		return "", fmt.Errorf("kernel %s unsupported for SMT emission", ks.Name)
 	}
 	if allParamsScalar(fn) {
-		return emitScalarKernelSMT(fn, ks, specSMTRaw)
+		return emitScalarKernelSMT(fn, ks, specSMTRaw, tgt.WordBits)
 	}
-	return emitArrayKernelSMT(fn, ks, specSMTRaw)
+	return emitArrayKernelSMT(fn, ks, specSMTRaw, tgt)
 }
 
 func allParamsScalar(fn *ssa.Function) bool {
@@ -36,7 +43,7 @@ func allParamsScalar(fn *ssa.Function) bool {
 	return true
 }
 
-func emitScalarKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte) (string, error) {
+func emitScalarKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte, wordBits int) (string, error) {
 	exprs := make(map[ssa.Value]string)
 	var params, argNames []string
 	for _, p := range fn.Params {
@@ -50,7 +57,7 @@ func emitScalarKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte) (st
 	if err != nil {
 		return "", err
 	}
-	preconds, err := validateAndParseAllPreconds(fn, ks, 64)
+	preconds, err := validateAndParseAllPreconds(fn, ks, wordBits)
 	if err != nil {
 		return "", err
 	}
@@ -70,8 +77,11 @@ func emitScalarKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte) (st
 	return buf.String(), nil
 }
 
-func emitArrayKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte) (string, error) {
-	target := unwrapDelegate(fn)
+func emitArrayKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte, tgt ArchTarget) (string, error) {
+	target, err := strictForwardingCallee(fn)
+	if err != nil {
+		return "", fmt.Errorf("array kernel %s: %w", ks.Name, err)
+	}
 	if len(target.Blocks) != 1 {
 		return "", fmt.Errorf("array kernel %s requires single-block SSA", ks.Name)
 	}
@@ -80,17 +90,20 @@ func emitArrayKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte) (str
 		return "", err
 	}
 	var buf bytes.Buffer
-	buf.WriteString("(set-logic QF_BV)\n")
+	fmt.Fprintf(&buf, "; QF_ABV flat byte-array memory VC for %s (%s/%s, W=%d, BE=%v)\n",
+		ks.Name, tgt.GOARCH, tgt.Tags, tgt.WordBits, tgt.BigEndian)
+	buf.WriteString("(set-logic QF_ABV)\n")
+	writeFlatByteMemHelpers(&buf, tgt.WordBits, tgt.BigEndian)
 	buf.Write(specSMTRaw)
 	buf.WriteByte('\n')
 	if ks.Name == "GF2XorBlock8PureGo" || ks.Name == "GF2XorBlock8" {
-		if err := writeGF2SMTCheck(&buf, ks.SMTSpec, env); err != nil {
+		if err := writeGF2SMTCheck(&buf, ks.SMTSpec, env, tgt.WordBits); err != nil {
 			return "", err
 		}
 		return buf.String(), nil
 	}
 	if ks.Name == "KeccakF1600Round" {
-		if err := writeKeccakSMTCheck(&buf, ks.SMTSpec, env); err != nil {
+		if err := writeKeccakSMTCheck(&buf, ks.SMTSpec, env, tgt.WordBits); err != nil {
 			return "", err
 		}
 		return buf.String(), nil
@@ -98,45 +111,109 @@ func emitArrayKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte) (str
 	return "", fmt.Errorf("no array SMT obligation defined for %s", ks.Name)
 }
 
-func writeGF2SMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv) error {
+func writeFlatByteMemHelpers(buf *bytes.Buffer, wordBits int, bigEndian bool) {
+	if wordBits <= 0 {
+		wordBits = 64
+	}
+	// load_u64 reads 8 contiguous bytes from flat byte memory in target endianness.
+	var selParts [8]string
+	for i := range 8 {
+		byteOff := 7 - i
+		if bigEndian {
+			byteOff = i
+		}
+		if byteOff == 0 {
+			selParts[i] = "(select m addr)"
+		} else {
+			selParts[i] = fmt.Sprintf("(select m (bvadd addr (_ bv%d %d)))", byteOff, wordBits)
+		}
+	}
+	fmt.Fprintf(buf, "(define-fun load_u64 ((m (Array (_ BitVec %d) (_ BitVec 8))) (addr (_ BitVec %d))) (_ BitVec 64)\n  (concat %s))\n",
+		wordBits, wordBits, strings.Join(selParts[:], " "))
+
+	// store_u64 writes 8 contiguous bytes into flat byte memory in target endianness.
+	cur := "m"
+	for i := range 8 {
+		hi, lo := 8*i+7, 8*i
+		if bigEndian {
+			hi, lo = 63-8*i, 56-8*i
+		}
+		addrExpr := "addr"
+		if i > 0 {
+			addrExpr = fmt.Sprintf("(bvadd addr (_ bv%d %d))", i, wordBits)
+		}
+		cur = fmt.Sprintf("(store %s %s ((_ extract %d %d) v))", cur, addrExpr, hi, lo)
+	}
+	fmt.Fprintf(buf, "(define-fun store_u64 ((m (Array (_ BitVec %d) (_ BitVec 8))) (addr (_ BitVec %d)) (v (_ BitVec 64))) (Array (_ BitVec %d) (_ BitVec 8))\n  %s)\n\n",
+		wordBits, wordBits, wordBits, cur)
+}
+
+func writeGF2SMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv, wordBits int) error {
 	dstLanes := env.state["dst"]
 	if len(dstLanes) != 8 || len(env.state["src"]) != 8 {
 		return fmt.Errorf("GF2 array SMT requires 8-lane dst and src parameters")
 	}
+	const (
+		dstBase = 0x1000
+		srcBase = 0x2000
+	)
+	// Unified flat byte-array memory mem0 modeling disjoint dst [0x1000..0x1040) and src [0x2000..0x2040).
+	fmt.Fprintf(buf, "(declare-const mem0 (Array (_ BitVec %d) (_ BitVec 8)))\n", wordBits)
 	for i := range 8 {
-		fmt.Fprintf(buf, "(declare-const dst_%d (_ BitVec 64))\n(declare-const src_%d (_ BitVec 64))\n", i, i)
+		fmt.Fprintf(buf, "(define-fun dst_%d () (_ BitVec 64) (load_u64 mem0 (_ bv%d %d)))\n", i, dstBase+i*8, wordBits)
+		fmt.Fprintf(buf, "(define-fun src_%d () (_ BitVec 64) (load_u64 mem0 (_ bv%d %d)))\n", i, srcBase+i*8, wordBits)
 	}
 	for _, def := range env.defs {
 		buf.WriteString(def)
 		buf.WriteByte('\n')
 	}
-	var diffs []string
+	curMem := "mem0"
 	for i, expr := range dstLanes {
-		diffs = append(diffs, fmt.Sprintf("(not (= %s (%s dst_%d src_%d)))", expr, smtSpec, i, i))
+		nextMem := fmt.Sprintf("mem_w%d", i)
+		fmt.Fprintf(buf, "(define-fun %s () (Array (_ BitVec %d) (_ BitVec 8)) (store_u64 %s (_ bv%d %d) %s))\n",
+			nextMem, wordBits, curMem, dstBase+i*8, wordBits, expr)
+		curMem = nextMem
+	}
+	var diffs []string
+	for i := range 8 {
+		diffs = append(diffs, fmt.Sprintf("(not (= (load_u64 %s (_ bv%d %d)) (%s dst_%d src_%d)))",
+			curMem, dstBase+i*8, wordBits, smtSpec, i, i))
+		diffs = append(diffs, fmt.Sprintf("(not (= (load_u64 %s (_ bv%d %d)) src_%d))",
+			curMem, srcBase+i*8, wordBits, i))
 	}
 	fmt.Fprintf(buf, "(assert (or %s))\n(check-sat)\n", strings.Join(diffs, " "))
 	return nil
 }
 
-func writeKeccakSMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv) error {
+func writeKeccakSMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv, wordBits int) error {
 	aLanes := env.state["a"]
 	if len(aLanes) != 25 {
 		return fmt.Errorf("Keccak array SMT requires 25-lane state parameter a")
 	}
+	fmt.Fprintf(buf, "(declare-const mem_a (Array (_ BitVec %d) (_ BitVec 8)))\n", wordBits)
 	for i := range 25 {
-		fmt.Fprintf(buf, "(declare-const a_%d (_ BitVec 64))\n", i)
+		fmt.Fprintf(buf, "(define-fun a_%d () (_ BitVec 64) (load_u64 mem_a (_ bv%d %d)))\n", i, i*8, wordBits)
 	}
 	buf.WriteString("(declare-const p_rc (_ BitVec 64))\n")
 	for _, def := range env.defs {
 		buf.WriteString(def)
 		buf.WriteByte('\n')
 	}
+	curMem := "mem_a"
+	for i, expr := range aLanes {
+		nextMem := fmt.Sprintf("mem_a_w%d", i)
+		fmt.Fprintf(buf, "(define-fun %s () (Array (_ BitVec %d) (_ BitVec 8)) (store_u64 %s (_ bv%d %d) %s))\n",
+			nextMem, wordBits, curMem, i*8, wordBits, expr)
+		curMem = nextMem
+	}
 	var args []string
 	for i := range 25 {
 		args = append(args, fmt.Sprintf("a_%d", i))
 	}
 	args = append(args, "p_rc")
-	args = append(args, aLanes...)
+	for i := range 25 {
+		args = append(args, fmt.Sprintf("(load_u64 %s (_ bv%d %d))", curMem, i*8, wordBits))
+	}
 	fmt.Fprintf(buf, "(assert (not (%s %s)))\n(check-sat)\n", smtSpec, strings.Join(args, " "))
 	return nil
 }
@@ -511,8 +588,11 @@ func lowerBinOpSMT(ins *ssa.BinOp, exprs map[ssa.Value]string) (string, error) {
 		return "", err
 	}
 	if ins.Op == token.SHL || ins.Op == token.SHR {
+		dstW := typeBitWidth(ins.Type())
 		if c, ok := constBigInt(ins.Y); ok {
-			ly = formatBVConstBig(c, typeBitWidth(ins.Type()))
+			ly = formatBVConstBig(c, dstW)
+		} else {
+			ly = castBVWidth(ly, typeBitWidth(ins.Y.Type()), dstW, false)
 		}
 	}
 	op, err := smtBinOpName(ins.Op, isSignedBasic(ins.Type()))

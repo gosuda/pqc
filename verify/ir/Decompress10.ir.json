@@ -1,0 +1,75 @@
+{
+  "name": "Decompress10",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "y",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 1023
+      }
+    }
+  ],
+  "return_type": "uint16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "y32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "y"
+      ]
+    },
+    {
+      "dst": "q32",
+      "op": "const",
+      "type": "uint32",
+      "imm": 3329
+    },
+    {
+      "dst": "p",
+      "op": "mul",
+      "type": "uint32",
+      "args": [
+        "y32",
+        "q32"
+      ]
+    },
+    {
+      "dst": "bias",
+      "op": "const",
+      "type": "uint32",
+      "imm": 512
+    },
+    {
+      "dst": "s",
+      "op": "add",
+      "type": "uint32",
+      "args": [
+        "p",
+        "bias"
+      ]
+    },
+    {
+      "dst": "r",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "s"
+      ],
+      "imm": 10
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "r"
+      ]
+    }
+  ]
+}

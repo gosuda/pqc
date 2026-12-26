@@ -23,43 +23,69 @@ type pkgGlobalAudit struct {
 	allowedNames   map[string]bool
 }
 
-// CheckGlobals enforces PQClean's zero-mutable-global discipline across two stages:
-// Stage 1: Package-wide go/packages + go/types analysis enforcing an immutable allowlist,
+// CheckGlobals enforces PQClean's zero-mutable-global discipline across two stages per GOARCH:
+// Stage 1: Package-wide go/packages + go/types analysis (for both amd64 and arm64) enforcing
 //
-//	rejecting cross-file writes, var _ initializers, pointer-receiver mutations, &var escapes,
-//	and non-RODATA .s GLOBLs (space or tab separated, comment-stripped).
+//	an immutable allowlist, rejecting cross-file writes, var _ initializers, pointer-receiver
+//	mutations, &var escapes, and non-RODATA .s GLOBLs (space or tab separated, comment-stripped).
 //
 // Stage 2: go tool nm cross-check over compiled amd64 and arm64 archives rejecting any
 //
-//	non-synthetic D/d/B/b symbol absent from the Stage-1 immutable allowlist.
+//	non-synthetic D/d/B/b symbol absent from the Stage-1 immutable allowlist for that GOARCH.
 func CheckGlobals(ctx context.Context, repoRoot string, pkgPatterns []string) error {
-	cfg := &packages.Config{
-		Context: ctx,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:     repoRoot,
-		Env:     append(os.Environ(), "CGO_ENABLED=0"),
-	}
-	pkgs, err := packages.Load(cfg, pkgPatterns...) //nolint:contextcheck // ctx passed via packages.Config.Context
-	if err != nil {
-		return fmt.Errorf("ctaudit globals load: %w", err)
-	}
 	tmpDir, err := os.MkdirTemp("", "ctaudit-globals-*")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	for _, pkg := range pkgs {
-		if err := auditSinglePkgGlobals(ctx, repoRoot, tmpDir, pkg); err != nil {
+	targets := []bceTarget{
+		{goarch: "amd64"},
+		{goarch: "arm64"},
+		{goarch: "amd64", tags: "purego"},
+		{goarch: "amd64", goexp: "simd"},
+		{goarch: "arm64", goexp: "simd"},
+	}
+	for _, tgt := range targets {
+		gctx := globalsArchCtx{repoRoot: repoRoot, tmpDir: tmpDir, tgt: tgt}
+		if err := gctx.check(ctx, pkgPatterns); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func auditSinglePkgGlobals(ctx context.Context, repoRoot, tmpDir string, pkg *packages.Package) error {
+type globalsArchCtx struct {
+	repoRoot string
+	tmpDir   string
+	tgt      bceTarget
+}
+
+func (g globalsArchCtx) check(ctx context.Context, pkgPatterns []string) error {
+	cfg := &packages.Config{
+		Context: ctx,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:     g.repoRoot,
+		Env:     g.tgt.env(),
+	}
+	if g.tgt.tags != "" {
+		cfg.BuildFlags = []string{"-tags=" + g.tgt.tags}
+	}
+	pkgs, err := packages.Load(cfg, pkgPatterns...) //nolint:contextcheck // ctx passed via packages.Config.Context
+	if err != nil {
+		return fmt.Errorf("ctaudit globals load (%s): %w", g.tgt.label(), err)
+	}
+	for _, pkg := range pkgs {
+		if err := g.auditSinglePkg(ctx, pkg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g globalsArchCtx) auditSinglePkg(ctx context.Context, pkg *packages.Package) error {
 	if len(pkg.Errors) > 0 {
-		return fmt.Errorf("ctaudit globals pkg %s: %w", pkg.PkgPath, pkg.Errors[0])
+		return fmt.Errorf("ctaudit globals pkg %s (%s): %w", pkg.PkgPath, g.tgt.label(), pkg.Errors[0])
 	}
 	a := newPkgGlobalAudit(pkg)
 	if err := a.runStage1(); err != nil {
@@ -68,12 +94,7 @@ func auditSinglePkgGlobals(ctx context.Context, repoRoot, tmpDir string, pkg *pa
 	if err := auditPkgAsmGlobals(pkg); err != nil {
 		return err
 	}
-	for _, goarch := range []string{"amd64", "arm64"} {
-		if err := a.runStage2NM(ctx, repoRoot, tmpDir, goarch); err != nil {
-			return err
-		}
-	}
-	return nil
+	return a.runStage2NM(ctx, g.repoRoot, g.tmpDir, g.tgt)
 }
 
 func newPkgGlobalAudit(pkg *packages.Package) *pkgGlobalAudit {
@@ -230,31 +251,139 @@ func (a *pkgGlobalAudit) checkVarInitMutations(gen *ast.GenDecl) error {
 }
 
 func (a *pkgGlobalAudit) inspectNodeForMutation(root ast.Node, inInit bool) error {
+	safeSlices := a.collectReadOnlyGlobalSlices(root)
 	var badErr error
 	ast.Inspect(root, func(n ast.Node) bool {
 		if badErr != nil || n == nil {
 			return false
 		}
-		badErr = a.checkMutationNode(n, inInit)
+		badErr = a.checkMutationNode(n, inInit, safeSlices)
 		return badErr == nil
 	})
 	return badErr
 }
 
-func (a *pkgGlobalAudit) checkMutationNode(n ast.Node, inInit bool) error {
+// collectReadOnlyGlobalSlices identifies *ast.SliceExpr nodes passed directly as read-only
+// arguments to type-resolved trusted functions (builtin copy 2nd arg, crypto/subtle.ConstantTimeCompare,
+// bytes.Equal, or keccak.(*Sponge).Write / stdlib hash.Hash.Write / io.Writer.Write).
+func (a *pkgGlobalAudit) collectReadOnlyGlobalSlices(root ast.Node) map[*ast.SliceExpr]bool {
+	safe := make(map[*ast.SliceExpr]bool)
+	ast.Inspect(root, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		a.markSafeReadOnlyCallArgs(call, safe)
+		return true
+	})
+	return safe
+}
+
+func (a *pkgGlobalAudit) markSafeReadOnlyCallArgs(call *ast.CallExpr, safe map[*ast.SliceExpr]bool) {
+	if id, ok := call.Fun.(*ast.Ident); ok {
+		if b, ok := a.pkg.TypesInfo.Uses[id].(*types.Builtin); ok && b.Name() == "copy" && len(call.Args) == 2 {
+			markSliceExpr(call.Args[1], safe)
+		}
+		return
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	a.markSafeReadOnlySelArgs(sel, call.Args, safe)
+}
+
+func (a *pkgGlobalAudit) markSafeReadOnlySelArgs(sel *ast.SelectorExpr, args []ast.Expr, safe map[*ast.SliceExpr]bool) {
+	fnObj, ok := a.pkg.TypesInfo.Uses[sel.Sel].(*types.Func)
+	if !ok || fnObj.Pkg() == nil {
+		return
+	}
+	pkgPath := fnObj.Pkg().Path()
+	if isReadOnlyCompareFunc(pkgPath, fnObj.Name()) {
+		for _, arg := range args {
+			markSliceExpr(arg, safe)
+		}
+		return
+	}
+	if fnObj.Name() == "Write" && len(args) == 1 && isTrustedHashWrite(pkgPath) {
+		markSliceExpr(args[0], safe)
+	}
+}
+
+func isReadOnlyCompareFunc(pkgPath, name string) bool {
+	return (pkgPath == "crypto/subtle" && name == "ConstantTimeCompare") ||
+		(pkgPath == "bytes" && name == "Equal")
+}
+
+func isTrustedHashWrite(pkgPath string) bool {
+	return pkgPath == "gosuda.org/pqc/internal/keccak" ||
+		pkgPath == "io" || pkgPath == "hash" ||
+		strings.HasPrefix(pkgPath, "crypto/")
+}
+
+func markSliceExpr(e ast.Expr, safe map[*ast.SliceExpr]bool) {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		e = p.X
+	}
+	if se, ok := e.(*ast.SliceExpr); ok {
+		safe[se] = true
+	}
+}
+
+func (a *pkgGlobalAudit) checkMutationNode(n ast.Node, inInit bool, safeSlices map[*ast.SliceExpr]bool) error {
 	switch node := n.(type) {
 	case *ast.AssignStmt:
 		return a.checkAssignMutation(node, inInit)
+	case *ast.RangeStmt:
+		return a.checkRangeMutation(node, inInit)
 	case *ast.IncDecStmt:
-		if obj := rootGlobalObject(a.pkg.TypesInfo, node.X, a.pkgVars); obj != nil {
-			return fmt.Errorf("ctaudit globals: inc/dec of %q at %s", obj.Name(), a.pkg.Fset.Position(node.Pos()))
-		}
+		return a.checkIncDecMutation(node)
 	case *ast.UnaryExpr:
 		return a.checkAddrEscape(node)
+	case *ast.SliceExpr:
+		return a.checkSliceEscape(node, safeSlices)
 	case *ast.CallExpr:
 		return a.checkMutatingCall(node)
 	case *ast.SelectorExpr:
 		return a.checkPtrReceiverMethodSel(node)
+	}
+	return nil
+}
+
+func (a *pkgGlobalAudit) checkIncDecMutation(node *ast.IncDecStmt) error {
+	if obj := rootGlobalObject(a.pkg.TypesInfo, node.X, a.pkgVars); obj != nil {
+		return fmt.Errorf("ctaudit globals: inc/dec of %q at %s", obj.Name(), a.pkg.Fset.Position(node.Pos()))
+	}
+	return nil
+}
+
+func (a *pkgGlobalAudit) checkSliceEscape(node *ast.SliceExpr, safeSlices map[*ast.SliceExpr]bool) error {
+	if safeSlices[node] {
+		return nil
+	}
+	if obj := rootGlobalObject(a.pkg.TypesInfo, node.X, a.pkgVars); obj != nil {
+		return fmt.Errorf("ctaudit globals: mutable slice escape of %q at %s", obj.Name(), a.pkg.Fset.Position(node.Pos()))
+	}
+	return nil
+}
+
+func (a *pkgGlobalAudit) checkRangeMutation(node *ast.RangeStmt, inInit bool) error {
+	if node.Tok != token.ASSIGN {
+		return nil
+	}
+	for _, target := range []ast.Expr{node.Key, node.Value} {
+		if target == nil {
+			continue
+		}
+		obj := rootGlobalObject(a.pkg.TypesInfo, target, a.pkgVars)
+		if obj == nil || (inInit && a.cpuInitAllowed[obj]) {
+			continue
+		}
+		return fmt.Errorf("ctaudit globals: range assignment mutates %q at %s", obj.Name(), a.pkg.Fset.Position(node.Pos()))
 	}
 	return nil
 }
@@ -349,23 +478,43 @@ func auditPkgAsmGlobals(pkg *packages.Package) error {
 
 func stripAsmComments(src string) string {
 	var out strings.Builder
-	inBlock := false
-	for i := 0; i < len(src); i++ {
-		if inBlock {
-			if i+1 < len(src) && src[i] == '*' && src[i+1] == '/' {
-				inBlock = false
-				i++
-			}
+	for i := 0; i < len(src); {
+		if strings.HasPrefix(src[i:], "//") {
+			i = skipToNewline(src, i+2, &out)
 			continue
 		}
-		if i+1 < len(src) && src[i] == '/' && src[i+1] == '*' {
-			inBlock = true
-			i++
+		if strings.HasPrefix(src[i:], "/*") {
+			i = skipBlockComment(src, i+2, &out)
 			continue
 		}
 		out.WriteByte(src[i])
+		i++
 	}
 	return out.String()
+}
+
+func skipToNewline(src string, i int, out *strings.Builder) int {
+	for i < len(src) && src[i] != '\n' {
+		i++
+	}
+	if i < len(src) {
+		out.WriteByte('\n')
+		i++
+	}
+	return i
+}
+
+func skipBlockComment(src string, i int, out *strings.Builder) int {
+	for i < len(src) {
+		if strings.HasPrefix(src[i:], "*/") {
+			return i + 2
+		}
+		if src[i] == '\n' {
+			out.WriteByte('\n')
+		}
+		i++
+	}
+	return i
 }
 
 func checkAsmFileRODATA(path string) error {
@@ -400,23 +549,29 @@ func hasAsmFlag(tokens []string, want string) bool {
 	return false
 }
 
-func (a *pkgGlobalAudit) runStage2NM(ctx context.Context, repoRoot, tmpDir, goarch string) error {
+func (a *pkgGlobalAudit) runStage2NM(ctx context.Context, repoRoot, tmpDir string, tgt bceTarget) error {
 	impPath := a.pkg.PkgPath
-	archivePath := filepath.Join(tmpDir, strings.ReplaceAll(impPath, "/", "_")+"_"+goarch+".a")
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", archivePath, impPath) //nolint:gosec // fixed go build invocation
+	tagSlug := strings.NewReplacer("/", "_", "=", "_").Replace(tgt.label())
+	archivePath := filepath.Join(tmpDir, strings.ReplaceAll(impPath, "/", "_")+"_"+tagSlug+".a")
+	buildArgs := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid="}
+	if tgt.tags != "" {
+		buildArgs = append(buildArgs, "-tags="+tgt.tags)
+	}
+	buildArgs = append(buildArgs, "-o", archivePath, impPath)
+	buildCmd := exec.CommandContext(ctx, "go", buildArgs...)
 	buildCmd.Dir = repoRoot
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+goarch)
+	buildCmd.Env = tgt.env()
 	if out, err := buildCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ctaudit globals nm build %s (%s): %w\n%s", impPath, goarch, err, string(out))
+		return fmt.Errorf("ctaudit globals nm build %s (%s): %w\n%s", impPath, tgt.label(), err, string(out))
 	}
 	nmCmd := exec.CommandContext(ctx, "go", "tool", "nm", archivePath) //nolint:gosec // temp archive built above
 	nmOut, err := nmCmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("ctaudit globals nm %s (%s): %w\n%s", impPath, goarch, err, string(nmOut))
+		return fmt.Errorf("ctaudit globals nm %s (%s): %w\n%s", impPath, tgt.label(), err, string(nmOut))
 	}
 	for line := range strings.SplitSeq(string(nmOut), "\n") {
 		if err := checkNMSymbolLine(impPath, line, a.allowedNames); err != nil {
-			return fmt.Errorf("(%s) %w", goarch, err)
+			return fmt.Errorf("(%s) %w", tgt.label(), err)
 		}
 	}
 	return nil

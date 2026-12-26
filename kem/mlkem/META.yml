@@ -1,0 +1,17 @@
+scheme: ML-KEM-512
+tier: 1
+assurance: FIPS-203
+sizes:
+  pk: 800
+  sk_seed: 64
+  sk_expanded: 1632
+  ct: 768
+  ss: 32
+kat-source: NIST-ACVP-FIPS203
+testvectors-sha256: 4d88f25b4a7fe9e834a798513fde9d8284f60b896f8c65ddea72efa2c59b3ee1
+parameter-sets-sha256:
+  ML-KEM-512: 4d88f25b4a7fe9e834a798513fde9d8284f60b896f8c65ddea72efa2c59b3ee1
+  ML-KEM-768: 2ec03ef59cc18fcd513f9da69f4a4cf3877a08960ba13cc18152633c0f389c1c
+  ML-KEM-1024: 8dc78ea2ad493a8fdd8ca3bbee2d7e63300aa4404b6b547d9f9a8425d2130b4f
+pqclean-compat: pqcp-mlkem-native
+final-spec-delta: enforces FIPS 203 Section 7.2 modulus bounds and Section 7.3 H(ek) check

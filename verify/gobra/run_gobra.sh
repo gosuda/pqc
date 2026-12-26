@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+STUBS="$ROOT/verify/gobra/stubs"
+REQUIRE_TOOLS=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --require-tools) REQUIRE_TOOLS=1 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+# Structural Layer 1 checks run even without gobra installed:
+# 1. Verify module marker and stub presence for kernels, keccak, subtleext, and package siblings.
+for f in \
+  "$STUBS/go.mod" \
+  "$STUBS/internal/kernels/scalar.gobra" \
+  "$STUBS/internal/keccak/keccak.gobra" \
+  "$STUBS/internal/subtleext/subtleext.gobra" \
+  "$STUBS/kem/mlkem/siblings.gobra" \
+  "$STUBS/sign/mldsa/siblings.gobra"; do
+  test -s "$f"
+done
+
+# 2. Verify native .gobra syntax, synchronized bounds, struct layouts, and complete Gobra contracts
+#    and loop invariants across all 4 core_verified*.go files.
+python3 - "$ROOT" <<'PY'
+import re, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+
+def extract_struct_fields(text: str, name: str) -> list[str]:
+    m = re.search(rf"type\s+{re.escape(name)}\s+struct\s*\{{([^}}]*)\}}", text, re.S)
+    if not m:
+        raise SystemExit(f"struct {name} not found")
+    fields = []
+    for line in m.group(1).splitlines():
+        s = line.split("//", 1)[0].strip()
+        if not s:
+            continue
+        names_part = s.split()[0]
+        for nm in names_part.split(","):
+            nm = nm.strip()
+            if nm:
+                fields.append(nm)
+    return fields
+
+# Validate native bare Gobra syntax in ALL .gobra stub files (reject commented specs, multi-return pure,
+# and reserved Gobra keywords acc/in used as parameter or variable identifiers).
+stub_files = (
+    "verify/gobra/stubs/internal/kernels/scalar.gobra",
+    "verify/gobra/stubs/internal/keccak/keccak.gobra",
+    "verify/gobra/stubs/internal/subtleext/subtleext.gobra",
+    "verify/gobra/stubs/kem/mlkem/siblings.gobra",
+    "verify/gobra/stubs/sign/mldsa/siblings.gobra",
+)
+multi_ret_pure_re = re.compile(r"^\s*pure\s+func\s+[^(\n]+\([^)]*\)\s*\([^)]*,[^)]*\)", re.M)
+reserved_ident_re = re.compile(r"(?:\bvar\s+(?:[A-Za-z0-9_]+\s*,\s*)*(?:acc|in)\b|(?:\(|,\s*)(?:acc|in)(?:\s*,|\s+(?:\*|\[|\w))|\b(?:acc|in)\s*(?:,\s*[A-Za-z0-9_]+\s*)*:=|^\s*(?:acc|in)(?:\s*,|\s+(?:\*|\[|\w)))")
+for rel in stub_files:
+    stxt = (root / rel).read_text(encoding="utf-8")
+    for line_no, line in enumerate(stxt.splitlines(), 1):
+        stripped = line.lstrip()
+        if stripped.startswith(("// requires", "// ensures", "//@", "// pure")):
+            raise SystemExit(f"invalid commented Gobra annotation in {rel}:{line_no}: {line.strip()}")
+        code_part = line.split("//", 1)[0]
+        if not stripped.startswith(("requires", "ensures")) and reserved_ident_re.search(code_part):
+            raise SystemExit(f"reserved Gobra keyword (acc/in) used as identifier in {rel}:{line_no}: {line.strip()}")
+    if multi_ret_pure_re.search(stxt):
+        raise SystemExit(f"invalid multi-return pure func in {rel}")
+
+# Check keccak.gobra matches real internal/keccak Sponge and Sponge4x struct layouts and returns all slice perms.
+keccak_stub = (root / "verify/gobra/stubs/internal/keccak/keccak.gobra").read_text(encoding="utf-8")
+keccak_go = (root / "internal/keccak/keccak.go").read_text(encoding="utf-8")
+shake4x_go = (root / "internal/keccak/shake4x.go").read_text(encoding="utf-8")
+if extract_struct_fields(keccak_stub, "Sponge") != extract_struct_fields(keccak_go, "Sponge"):
+    raise SystemExit("keccak.gobra Sponge struct fields do not match internal/keccak/keccak.go")
+if extract_struct_fields(keccak_stub, "Sponge4x") != extract_struct_fields(shake4x_go, "Sponge4x"):
+    raise SystemExit("keccak.gobra Sponge4x struct fields do not match internal/keccak/shake4x.go")
+if "ensures acc(&s)" in keccak_stub:
+    raise SystemExit("invalid acc(&s) on value return in keccak.gobra")
+for block in keccak_stub.split("\n\n"):
+    if "func (" not in block and "func " not in block:
+        continue
+    req_slices = set(re.findall(r"requires\s+.*acc\(&([A-Za-z0-9_]+)\[", block))
+    ens_slices = set(re.findall(r"ensures\s+.*acc\(&([A-Za-z0-9_]+)\[", block))
+    missing = req_slices - ens_slices
+    if missing:
+        raise SystemExit(f"keccak.gobra leaks slice permissions {sorted(missing)} in:\n{block}")
+
+# Check ExportGobra.lean and scalar.gobra stay synchronized, including widened MLKEMBaseMulAccum & MLKEMPolyDecode12 bounds.
+export_lean = (root / "spec/lean4/Spec/ExportGobra.lean").read_text(encoding="utf-8")
+scalar_gobra = (root / "verify/gobra/stubs/internal/kernels/scalar.gobra").read_text(encoding="utf-8")
+for must_have in (
+    "-16383 <= f[i] && f[i] <= 16383",
+    "-16383 <= dst[i] && dst[i] <= 16383",
+    "-4095 <= a[i] && a[i] <= 4095",
+    "0 <= dst[i] && dst[i] < 4096",
+    "-2139095040 <= dst[i] && dst[i] <= 2139095040",
+):
+    if must_have not in export_lean or must_have not in scalar_gobra:
+        raise SystemExit(f"ExportGobra.lean / scalar.gobra missing bound {must_have!r}")
+
+# Check sibling stubs carry coefficient-bound ensures for sampling helpers.
+mlkem_sib = (root / "verify/gobra/stubs/kem/mlkem/siblings.gobra").read_text(encoding="utf-8")
+for must in ("0 <= mat[i][j][n] && mat[i][j][n] < 3329", "-3 <= out[n] && out[n] <= 3"):
+    if must not in mlkem_sib:
+        raise SystemExit(f"kem/mlkem/siblings.gobra missing bound {must!r}")
+mldsa_sib = (root / "verify/gobra/stubs/sign/mldsa/siblings.gobra").read_text(encoding="utf-8")
+for must in (
+    "-eta <= out[n] && out[n] <= eta",
+    "-1 <= out[n] && out[n] <= 1",
+    "-spec.gamma1 < y[j][n] && y[j][n] <= spec.gamma1",
+):
+    if must not in mldsa_sib:
+        raise SystemExit(f"sign/mldsa/siblings.gobra missing bound {must!r}")
+
+# Enforce EVERY function in all 4 core_verified*.go files has a complete /*@ ... @*/ contract,
+# EVERY for loop has a preceding //@ invariant, and no unsupported === slice operator appears.
+func_re = re.compile(r"^func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)\(")
+for_re = re.compile(r"^\s*for\b")
+verified_files = (
+    "kem/mlkem/core_verified.go",
+    "kem/mlkem/core_verified_codec.go",
+    "sign/mldsa/core_verified.go",
+    "sign/mldsa/core_verified_sign.go",
+)
+for rel in verified_files:
+    txt = (root / rel).read_text(encoding="utf-8")
+    if "===" in txt:
+        raise SystemExit(f"unsupported Gobra slice operator '===' in {rel}")
+    code = "\n".join(line.split("//", 1)[0] for line in txt.splitlines())
+    for bad in ('"runtime"', '"sync"', '"crypto/subtle"', "clear(", "for range ", ":= range "):
+        if bad in code:
+            raise SystemExit(f"gobra subset violation in {rel}: contains {bad!r}")
+    for line_no, cl in enumerate(code.splitlines(), 1):
+        if reserved_ident_re.search(cl):
+            raise SystemExit(f"reserved Gobra keyword (acc/in) used as Go identifier in {rel}:{line_no}: {cl.strip()}")
+    if "ensures  forall i int :: 0 <= i && i < len(out) ==> true" in txt:
+        raise SystemExit(f"vacuous Gobra postcondition in {rel}")
+    lines = txt.splitlines()
+    fn_count = 0
+    loop_count = 0
+    for idx, line in enumerate(lines):
+        m = func_re.match(line)
+        if m:
+            fn_count += 1
+            fn = m.group(1)
+            header = "\n".join(lines[max(0, idx - 26):idx])
+            has_pure = "/*@ pure @*/" in header
+            has_req_ens = "/*@" in header and "requires" in header and "ensures" in header and "@*/" in header
+            if not (has_pure or has_req_ens):
+                raise SystemExit(f"missing /*@ ... @*/ Gobra contract on {fn} in {rel}")
+        if for_re.match(line):
+            loop_count += 1
+            prev = lines[idx - 1].lstrip() if idx > 0 else ""
+            if not prev.startswith("//@ invariant "):
+                raise SystemExit(f"missing //@ invariant before for loop at {rel}:{idx + 1}: {line.strip()}")
+    if fn_count < 5:
+        raise SystemExit(f"unexpectedly low function count ({fn_count}) in {rel}")
+    if loop_count < 1:
+        raise SystemExit(f"unexpectedly low loop count ({loop_count}) in {rel}")
+
+# Verify sampleMatrixA loop invariants and polyAdd overflow preconditions exist.
+mlkem_txt = (root / "kem/mlkem/core_verified.go").read_text(encoding="utf-8")
+if "-16383 <= a[i] && a[i] <= 16383" not in mlkem_txt:
+    raise SystemExit("kem/mlkem/core_verified.go missing polyAdd overflow precondition")
+if "//@ invariant 0 <= r && r <= k" not in mlkem_txt:
+    raise SystemExit("kem/mlkem/core_verified.go missing sampleMatrixA loop invariant")
+
+print("gobra native stubs, module marker, full-file contracts, and all-loop invariants PASS")
+PY
+
+if ! command -v gobra >/dev/null 2>&1; then
+  if [ "$REQUIRE_TOOLS" -eq 1 ]; then
+    echo "gobra FAIL: gobra not found in PATH (--require-tools)" >&2
+    exit 1
+  fi
+  echo "gobra: gobra not found in PATH; verified stubs and full Gobra-subset contracts"
+  exit 0
+fi
+
+gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
+gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
+echo "gobra PASS"

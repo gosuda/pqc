@@ -1,0 +1,15 @@
+scheme: MLKEM768-P256
+tier: 1
+assurance: draft-ietf-hpke-pq
+sizes:
+  pk: 1249
+  sk_seed: 32
+  ct: 1153
+  ss: 32
+kat-source: stdlib-crypto-hpke-mlkem-ecdh
+testvectors-sha256: ced4096a75680606cd67b6bbb660491e67e0a4bbf81e2dc10f452f9960ad2520
+parameter-sets-sha256:
+  MLKEM768-P256: ced4096a75680606cd67b6bbb660491e67e0a4bbf81e2dc10f452f9960ad2520
+  MLKEM1024-P384: 2ba41e27c2b4ad9e1c5797245bc128d9fafee7d18b371ec469b694d81799e979
+pqclean-compat: n/a
+final-spec-delta: matches draft-ietf-hpke-pq and Go stdlib crypto/hpke MLKEM768P256/MLKEM1024P384

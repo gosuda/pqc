@@ -17,14 +17,28 @@ var roundConstants = [24]uint64{
 	0x0000000080000001, 0x8000000080008008,
 }
 
+//ct:strict
+//go:noinline
+func permute24PureGo(a *[25]uint64) {
+	for i := range 24 { // ct:public-loop
+		kernels.KeccakF1600Round(a, roundConstants[i])
+	}
+}
+
+//ct:strict
+//go:noinline
+func permute12PureGo(a *[25]uint64) {
+	for i := 12; i < 24; i++ { // ct:public-loop
+		kernels.KeccakF1600Round(a, roundConstants[i])
+	}
+}
+
 // Permute24 runs the full 24-round Keccak-f[1600] permutation.
 //
 //ct:strict
 //go:noinline
 func Permute24(a *[25]uint64) {
-	for i := range 24 { // ct:public-loop
-		kernels.KeccakF1600Round(a, roundConstants[i])
-	}
+	permute24Arch(a)
 }
 
 // Permute12 runs the 12-round Keccak-p[1600, 12] permutation used by TurboSHAKE.
@@ -32,9 +46,7 @@ func Permute24(a *[25]uint64) {
 //ct:strict
 //go:noinline
 func Permute12(a *[25]uint64) {
-	for i := 12; i < 24; i++ { // ct:public-loop
-		kernels.KeccakF1600Round(a, roundConstants[i])
-	}
+	permute12Arch(a)
 }
 
 // Permute24x4 executes four independent 24-round Keccak-f[1600] permutations.
@@ -42,8 +54,5 @@ func Permute12(a *[25]uint64) {
 //ct:strict
 //go:noinline
 func Permute24x4(s0, s1, s2, s3 *[25]uint64) {
-	Permute24(s0)
-	Permute24(s1)
-	Permute24(s2)
-	Permute24(s3)
+	permute24x4Arch(s0, s1, s2, s3)
 }

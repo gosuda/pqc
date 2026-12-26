@@ -206,6 +206,28 @@ func TestState4xSqueezeBlocksAndGuards(t *testing.T) {
 	assertPanics("squeeze-before-absorb", func() { x := NewSHAKE128x4(); x.SqueezeBlocks(outs, 1) })
 	assertPanics("negative-blocks", func() { x := NewSHAKE128x4(); x.AbsorbOnce(ins); x.SqueezeBlocks(outs, -1) })
 	assertPanics("unequal-inputs", func() { x := NewSHAKE128x4(); x.AbsorbOnce([4][]byte{{1}, {1, 2}, {1}, {1}}) })
+	assertPanics("sponge4x-long-in-128", func() {
+		var s Sponge4x
+		var big [RateSHAKE128]byte
+		s.InitSHAKE128x4(big[:], big[:1], big[:1], big[:1])
+	})
+	assertPanics("sponge4x-long-in-256", func() {
+		var s Sponge4x
+		var big [RateSHAKE256]byte
+		s.InitSHAKE256x4(big[:1], big[:], big[:1], big[:1])
+	})
+	assertPanics("sponge4x-short-squeeze", func() {
+		var s Sponge4x
+		s.InitSHAKE128x4([]byte{1}, []byte{2}, []byte{3}, []byte{4})
+		var b [RateSHAKE128]byte
+		s.SqueezeBlocks(b[:], b[:], b[:], b[:RateSHAKE128-1])
+	})
+	assertPanics("sponge4x-unequal-read", func() {
+		var s Sponge4x
+		s.InitSHAKE256x4([]byte{1}, []byte{2}, []byte{3}, []byte{4})
+		var a [32]byte
+		s.ReadExact(a[:16], a[:32], a[:16], a[:16])
+	})
 }
 
 func TestZeroAllocHotPaths(t *testing.T) {

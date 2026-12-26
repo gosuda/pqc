@@ -1,6 +1,12 @@
+import Spec.MLKEM
+import Spec.MLDSA
 import Spec.ExportSMT
 import Spec.ExportCL
 import Spec.ExportGobra
+
+def checkExports : Bool :=
+  Spec.ExportSMT.checkBoundarySamples &&
+  Spec.ExportSMT.checkExportConsistency Spec.ExportCL.scalarCryptoLine Spec.ExportGobra.scalarGobraStubs
 
 def writeOutputs : IO Unit :=
   Bind.bind (IO.FS.writeFile "../generated/scalar_mvp.smt2" Spec.ExportSMT.scalarSMTLib) (fun _ =>
@@ -9,7 +15,7 @@ def writeOutputs : IO Unit :=
   IO.println "exported scalar_mvp.smt2, scalar_mvp.cl, and scalar.gobra")))
 
 def main : IO Unit :=
-  if Spec.ExportSMT.checkBoundarySamples then
+  if checkExports then
     writeOutputs
   else
-    throw (IO.userError "Lean 4 boundary sample differential check failed")
+    throw (IO.userError "Lean 4 boundary sample or artifact consistency check failed")

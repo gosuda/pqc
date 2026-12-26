@@ -1,0 +1,11 @@
+scheme: COMPSIG-MLDSA65-Ed25519-SHA512
+tier: 1
+assurance: RFC-10073-LAMPS-Composite
+sizes:
+  pk: 1984
+  sk_seed: 32
+  sig: 3373
+kat-source: draft-ietf-lamps-pq-composite-sigs
+testvectors-sha256: ff10b4190a5b943a0cc73002f0c513dbb5b073e72bedaee0d21d3a18e10b1492
+pqclean-compat: n/a
+final-spec-delta: uses finalized CompositeAlgorithmSignatures2025 prefix and COMPSIG-MLDSA65-Ed25519-SHA512 label

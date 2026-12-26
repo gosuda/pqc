@@ -1,0 +1,143 @@
+//go:build go1.27
+
+package mldsa_test
+
+import (
+	"bytes"
+	"crypto"
+	stdmldsa "crypto/mldsa"
+	"crypto/rand"
+	"crypto/sha3"
+	"errors"
+	"testing"
+
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/sign/mldsa"
+)
+
+type mldsaParityCase struct {
+	p    mldsa.Parameters
+	stdP stdmldsa.Parameters
+}
+
+func TestMLDSAStdlibAndCleanroomParityAllParams(t *testing.T) {
+	cases := []mldsaParityCase{
+		{mldsa.MLDSA44(), stdmldsa.MLDSA44()},
+		{mldsa.MLDSA65(), stdmldsa.MLDSA65()},
+		{mldsa.MLDSA87(), stdmldsa.MLDSA87()},
+	}
+	xof := sha3.NewSHAKE256()
+	_, _ = xof.Write([]byte("gosuda.pqc.mldsa.parity.v1"))
+	var seed [mldsa.SeedSize]byte
+
+	for _, tc := range cases {
+		t.Run(tc.p.String(), func(t *testing.T) {
+			for i := range 20 {
+				_, _ = xof.Read(seed[:])
+				verifyMLDSAParityRound(t, tc, seed[:], i)
+			}
+		})
+	}
+}
+
+func verifyMLDSAParityRound(t *testing.T, tc mldsaParityCase, seed []byte, round int) {
+	t.Helper()
+	msg := []byte("fips204-parity-message")
+	ctxStr := "ctx-parity"
+	if round%2 == 0 {
+		ctxStr = ""
+	}
+	stdSK, err := stdmldsa.NewPrivateKey(tc.stdP, seed)
+	ourSK, err2 := mldsa.NewPrivateKey(tc.p, seed)
+	if err != nil || err2 != nil {
+		t.Fatalf("NewPrivateKey: %v / %v", err, err2)
+	}
+	defer ourSK.Destroy()
+	if !bytes.Equal(stdSK.PublicKey().Bytes(), ourSK.PublicKey().Bytes()) {
+		t.Fatalf("PK mismatch vs Go 1.27 stdlib at round %d", round)
+	}
+	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(tc.p, ourSK.ExpandedBytes())
+	if err != nil {
+		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
+	}
+	defer cleanSK.Destroy()
+
+	stdSig, err := stdSK.SignDeterministic(msg, &stdmldsa.Options{Context: ctxStr})
+	cleanSig, err2 := cleanSK.SignDeterministic(msg, &pqc.SignOptions{Context: ctxStr})
+	if err != nil || err2 != nil || !bytes.Equal(stdSig, cleanSig) {
+		t.Fatalf("cleanroom SignDeterministic != Go 1.27 stdlib at round %d: %v / %v", round, err, err2)
+	}
+	verifyMLDSAPureAndMu(t, mldsaParitySample{pk: ourSK.PublicKey(), msg: msg, ctx: ctxStr, sig: stdSig})
+}
+
+type mldsaParitySample struct {
+	pk  *mldsa.PublicKey
+	msg []byte
+	ctx string
+	sig []byte
+}
+
+func verifyMLDSAPureAndMu(t *testing.T, s mldsaParitySample) {
+	t.Helper()
+	if err := mldsa.Verify(s.pk, s.msg, s.sig, &pqc.SignOptions{Context: s.ctx}); err != nil {
+		t.Fatalf("Verify failed: %v", err)
+	}
+	var tr [64]byte
+	tXof := sha3.NewSHAKE256()
+	_, _ = tXof.Write(s.pk.Bytes())
+	_, _ = tXof.Read(tr[:])
+	mXof := sha3.NewSHAKE256()
+	_, _ = mXof.Write(tr[:])
+	_, _ = mXof.Write([]byte{0x00, byte(len(s.ctx))})
+	_, _ = mXof.Write([]byte(s.ctx))
+	_, _ = mXof.Write(s.msg)
+	var mu [mldsa.MuSize]byte
+	_, _ = mXof.Read(mu[:])
+	if err := mldsa.Verify(s.pk, mu[:], s.sig, &pqc.SignOptions{ExternalMu: true}); err != nil {
+		t.Fatalf("cleanroom ExternalMu Verify failed: %v", err)
+	}
+}
+
+func TestMLDSAStdlibCryptoMLDSAMuOption(t *testing.T) {
+	sk, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	var mu [mldsa.MuSize]byte
+	for i := range mu {
+		mu[i] = byte(i + 7)
+	}
+	sig, err := sk.Sign(rand.Reader, mu[:], crypto.MLDSAMu)
+	if err != nil {
+		t.Fatalf("Sign(crypto.MLDSAMu): %v", err)
+	}
+	if err := mldsa.Verify(sk.PublicKey(), mu[:], sig, &pqc.SignOptions{ExternalMu: true}); err != nil {
+		t.Fatalf("Verify(crypto.MLDSAMu sig): %v", err)
+	}
+	verifySignOptionsMLDSAMu(t, sk, mu[:])
+}
+
+func verifySignOptionsMLDSAMu(t *testing.T, sk *mldsa.PrivateKey, mu []byte) {
+	t.Helper()
+	optsMu := &pqc.SignOptions{Hash: crypto.MLDSAMu}
+	sigOpt, err := sk.SignDeterministic(mu, optsMu)
+	if err != nil {
+		t.Fatalf("SignDeterministic(Hash: crypto.MLDSAMu): %v", err)
+	}
+	if err := mldsa.Verify(sk.PublicKey(), mu, sigOpt, optsMu); err != nil {
+		t.Fatalf("Verify(Hash: crypto.MLDSAMu): %v", err)
+	}
+	if err := mldsa.VerifyDigest(sk.PublicKey(), mu, sigOpt, optsMu); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("VerifyDigest(Hash: crypto.MLDSAMu) err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := sk.SignMessage(rand.Reader, mu, optsMu); err != nil {
+		t.Fatalf("SignMessage(Hash: crypto.MLDSAMu): %v", err)
+	}
+	if _, err := sk.Sign(rand.Reader, mu, &pqc.SignOptions{Hash: crypto.MLDSAMu, Context: "bad"}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("MLDSAMu+Context err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := sk.Sign(rand.Reader, mu, &pqc.SignOptions{Hash: crypto.MLDSAMu, PreHash: pqc.PreHashSHA256}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("MLDSAMu+PreHash err = %v, want ErrInvalidInput", err)
+	}
+}

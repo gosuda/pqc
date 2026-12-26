@@ -10,24 +10,42 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
 
+var zeroizeLeafSuffixes = []string{
+	".ClearBytes", ".Clear32", ".Zeroize", ".Clear", ".clear",
+	".clearExpandedSK", ".clearSignScratch", ".clearSeedSlice",
+	".clearPoly", ".clearPolyVec", ".clearPolyL", ".clearPolyK",
+	".clearHints", ".clearW1", ".clearBlock16", ".clearBuf4",
+	".clearBlk4", ".clearLanes2", ".clearLanes4", ".clearLanes2SIMD", ".clearLanes4SIMD",
+	".clearSIMDVec25", ".clearSIMDVec25Arm64", ".clearSIMDVec5", ".clearSIMDVec5Arm64",
+}
+
+func compileClearLeafRefRe() *regexp.Regexp {
+	names := make([]string, len(zeroizeLeafSuffixes))
+	for i, s := range zeroizeLeafSuffixes {
+		names[i] = regexp.QuoteMeta(strings.TrimPrefix(s, "."))
+	}
+	return regexp.MustCompile(`\.(` + strings.Join(names, "|") + `)\b`)
+}
+
 var (
-	textHeaderRe = regexp.MustCompile(`^TEXT\s+(\S+)\(SB\)`)
-	divAmd64Re   = regexp.MustCompile(`\bI?DIV[BWLQ]?\b`)
-	divArm64Re   = regexp.MustCompile(`\b[SU]DIVW?\b`)
-	condJmpAmd64 = regexp.MustCompile(`\b(J(E|NE|Z|NZ|L|LE|G|GE|B|BE|A|AE|S|NS|O|NO|P|NP|CXZ|ECXZ|RCXZ)|LOOP(E|NE)?)\b`)
-	condJmpArm64 = regexp.MustCompile(`\b(B\.?(EQ|NE|CS|HS|CC|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE)|CBZW?|CBNZW?|TBZ|TBNZ)\b`)
-	callInstRe   = regexp.MustCompile(`\bCALL\s+(\S+)`)
-	callRelocRe  = regexp.MustCompile(`R_CALL[A-Z0-9_]*:(\S+)`)
-	zeroStoreRe  = regexp.MustCompile(`runtime\.memclr|STOS|\$0x0,|MOVUPS\s+X15|XORPS|STP\s+\(ZR,\s*ZR\)|STR[BHW]?\s+ZR,|MOV[BHWDU]\s+ZR,`)
-	retInstRe    = regexp.MustCompile(`\bRET\b`)
-	uncondJmpRe  = regexp.MustCompile(`\b(JMP|B)\s+`)
-	hexTargetRe  = regexp.MustCompile(`0x[0-9a-fA-F]+`)
-	pcRelRe      = regexp.MustCompile(`(-?\d+)\(PC\)`)
+	textHeaderRe   = regexp.MustCompile(`^TEXT\s+(\S+)\(SB\)`)
+	divAmd64Re     = regexp.MustCompile(`\bI?DIV[BWLQ]?\b`)
+	divArm64Re     = regexp.MustCompile(`\b[SU]DIVW?\b`)
+	condJmpAmd64   = regexp.MustCompile(`\b(J(E|NE|Z|NZ|L|LE|G|GE|B|BE|A|AE|S|NS|O|NO|P|NP|CXZ|ECXZ|RCXZ)|LOOP(E|NE)?)\b`)
+	condJmpArm64   = regexp.MustCompile(`\b(B\.?(EQ|NE|CS|HS|CC|LO|MI|PL|VS|VC|HI|LS|GE|LT|GT|LE)|CBZW?|CBNZW?|TBZ|TBNZ)\b`)
+	callInstRe     = regexp.MustCompile(`\bCALL\s+(\S+)`)
+	tailJmpInstRe  = regexp.MustCompile(`\b(?:JMP|B)\s+(\S+)`)
+	indJmpArm64Re  = regexp.MustCompile(`\b(BR|BLR)\s+\S+`)
+	callRelocRe    = regexp.MustCompile(`(?:R_CALL[A-Z0-9_]*|R_PCREL[A-Z0-9_]*):(\S+)`)
+	clearLeafRefRe = compileClearLeafRefRe()
+	retInstRe      = regexp.MustCompile(`\bRET\b`)
+	uncondJmpRe    = regexp.MustCompile(`\b(JMP|B)\s+`)
+	hexTargetRe    = regexp.MustCompile(`0x[0-9a-fA-F]+`)
+	pcRelRe        = regexp.MustCompile(`(-?\d+)\(PC\)`)
 )
 
 type strictFuncMeta struct {
@@ -62,6 +80,8 @@ func CheckObjdump(ctx context.Context, repoRoot string, pkgPatterns []string) er
 		{goarch: "amd64", tags: ""},
 		{goarch: "arm64", tags: ""},
 		{goarch: "amd64", tags: "purego"},
+		{goarch: "amd64", tags: "", goexp: "simd"},
+		{goarch: "arm64", tags: "", goexp: "simd"},
 	}
 	for _, tgt := range targets {
 		if err := checkObjdumpTarget(ctx, repoRoot, pkgPatterns, tgt); err != nil {
@@ -99,7 +119,7 @@ func checkObjdumpTarget(ctx context.Context, repoRoot string, pkgPatterns []stri
 	}
 	for sym := range strictFuncs {
 		if !sess.observed[sym] {
-			return fmt.Errorf("ctaudit objdump (%s/%s): //ct:strict symbol %s missing from disassembly", tgt.goarch, tgt.tags, sym)
+			return fmt.Errorf("ctaudit objdump (%s): //ct:strict symbol %s missing from disassembly", tgt.label(), sym)
 		}
 	}
 	return nil
@@ -189,7 +209,7 @@ func hasNoInlineDirective(doc *ast.CommentGroup) bool {
 }
 
 func (sc strictFileScanner) registerStrictFunc(fn *ast.FuncDecl) error {
-	if !hasNoInlineDirective(fn.Doc) {
+	if fn.Body != nil && !hasNoInlineDirective(fn.Doc) {
 		return fmt.Errorf("ctaudit objdump: //ct:strict function %s in %s must also carry //go:noinline", fn.Name.Name, sc.file)
 	}
 	meta := sc.buildMeta(fn)
@@ -483,16 +503,25 @@ func (s *objdumpSession) auditPkgArchive(ctx context.Context, impPath string) er
 	args = append(args, impPath)
 	buildCmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // fixed go build invocation
 	buildCmd.Dir = s.repoRoot
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+s.tgt.goarch)
+	buildCmd.Env = s.tgt.env()
 	if out, err := buildCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("build archive %s (%s/%s): %w\n%s", impPath, s.tgt.goarch, s.tgt.tags, err, string(out))
+		return fmt.Errorf("build archive %s (%s): %w\n%s", impPath, s.tgt.label(), err, string(out))
 	}
-	dumpCmd := exec.CommandContext(ctx, "go", "tool", "objdump", archivePath) //nolint:gosec // temp archive built above
-	dumpOut, err := dumpCmd.CombinedOutput()
+	objs, err := extractArchiveObjects(archivePath, s.tmpDir, strings.ReplaceAll(impPath, "/", "_"))
 	if err != nil {
-		return fmt.Errorf("objdump %s (%s/%s): %w\n%s", impPath, s.tgt.goarch, s.tgt.tags, err, string(dumpOut))
+		return fmt.Errorf("extract archive %s (%s): %w", impPath, s.tgt.label(), err)
 	}
-	return s.scanOutput(impPath, string(dumpOut))
+	for _, objPath := range objs {
+		dumpCmd := exec.CommandContext(ctx, "go", "tool", "objdump", objPath) //nolint:gosec // temp object extracted above
+		dumpOut, err := dumpCmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("objdump %s (%s): %w\n%s", impPath, s.tgt.label(), err, string(dumpOut))
+		}
+		if err := s.scanOutput(impPath, string(dumpOut)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type objFuncBlock struct {
@@ -537,6 +566,8 @@ func normalizeArchiveSym(impPath, sym string) string {
 
 func (s *objdumpSession) auditBlock(blk objFuncBlock, normSym string, meta strictFuncMeta, isStrict bool) error {
 	morestackPCs := findMorestackLandingPCs(blk.lines)
+	validPCs := collectBlockPCs(blk.lines)
+	loopBranchCounts := make(map[int]int)
 	for _, line := range blk.lines {
 		if s.divRe.MatchString(line) {
 			return fmt.Errorf("forbidden hardware division in %s: %s", normSym, strings.TrimSpace(line))
@@ -544,7 +575,10 @@ func (s *objdumpSession) auditBlock(blk objFuncBlock, normSym string, meta stric
 		if !isStrict {
 			continue
 		}
-		if err := s.checkStrictLine(normSym, line, meta, morestackPCs); err != nil {
+		if err := s.checkStrictLine(strictLineCheck{
+			normSym: normSym, line: line, meta: meta,
+			morestackPCs: morestackPCs, validPCs: validPCs, loopBranchCounts: loopBranchCounts,
+		}); err != nil {
 			return err
 		}
 	}
@@ -554,8 +588,18 @@ func (s *objdumpSession) auditBlock(blk objFuncBlock, normSym string, meta stric
 	return nil
 }
 
-func isZeroizeSymbol(sym string) bool {
-	for _, suffix := range []string{".ClearBytes", ".Clear32", ".Zeroize", ".Clear", ".clear"} {
+func collectBlockPCs(lines []string) map[string]bool {
+	pcs := make(map[string]bool, len(lines))
+	for _, line := range lines {
+		if pc := extractLinePC(line); pc != "" {
+			pcs[pc] = true
+		}
+	}
+	return pcs
+}
+
+func isZeroizeLeafSymbol(sym string) bool {
+	for _, suffix := range zeroizeLeafSuffixes {
 		if strings.HasSuffix(sym, suffix) {
 			return true
 		}
@@ -563,41 +607,118 @@ func isZeroizeSymbol(sym string) bool {
 	return false
 }
 
-func (s *objdumpSession) checkStrictLine(normSym, line string, meta strictFuncMeta, morestackPCs map[string]bool) error {
+func isZeroizeSymbol(sym string) bool {
+	return isZeroizeLeafSymbol(sym) || strings.HasSuffix(sym, ".Destroy")
+}
+
+type strictLineCheck struct {
+	normSym          string
+	line             string
+	meta             strictFuncMeta
+	morestackPCs     map[string]bool
+	validPCs         map[string]bool
+	loopBranchCounts map[int]int
+}
+
+func (s *objdumpSession) checkStrictLine(c strictLineCheck) error {
 	for _, forbidden := range forbiddenStrictRuntimeCalls {
-		if strings.Contains(line, forbidden) {
-			return fmt.Errorf("forbidden runtime call %s in //ct:strict %s: %s", forbidden, normSym, strings.TrimSpace(line))
+		if strings.Contains(c.line, forbidden) {
+			return fmt.Errorf("forbidden runtime call %s in //ct:strict %s: %s", forbidden, c.normSym, strings.TrimSpace(c.line))
 		}
 	}
-	if err := s.checkStrictCallTarget(normSym, line); err != nil {
+	if err := s.checkStrictCallTarget(c.normSym, c.line, c.validPCs); err != nil {
 		return err
 	}
-	if !s.jmpRe.MatchString(line) || isMorestackBranch(line, s.tgt.goarch, morestackPCs) {
+	if !s.jmpRe.MatchString(c.line) || isMorestackBranch(c.line, s.tgt.goarch, c.morestackPCs) {
 		return nil
 	}
-	if !lineMatchesAllowedAnnotation(line, meta) {
-		return fmt.Errorf("unauthorized conditional branch in //ct:strict %s: %s", normSym, strings.TrimSpace(line))
+	if err := s.validateAnnotatedBranch(c); err != nil {
+		return err
 	}
 	return nil
 }
 
-func (s *objdumpSession) checkStrictCallTarget(callerSym, line string) error {
-	m := callInstRe.FindStringSubmatch(line)
+func (s *objdumpSession) validateAnnotatedBranch(c strictLineCheck) error {
+	ln, matched := extractMatchingSourceLine(c.line, c.meta)
+	if !matched {
+		return fmt.Errorf("unauthorized conditional branch in //ct:strict %s: %s", c.normSym, strings.TrimSpace(c.line))
+	}
+	if c.meta.publicBranch[ln] {
+		return nil
+	}
+	if !c.meta.publicLoops[ln] {
+		return fmt.Errorf("unauthorized conditional branch in //ct:strict %s: %s", c.normSym, strings.TrimSpace(c.line))
+	}
+	// CFG validation for // ct:public-loop: branch target must stay within this function's PCs
+	// and each annotated loop header may emit at most 2 loop-control branches (entry check + latch).
+	target := resolveJumpTargetPC(c.line, s.tgt.goarch)
+	if target == "" || !c.validPCs[target] {
+		return fmt.Errorf("public-loop branch target %q outside function CFG in %s: %s", target, c.normSym, strings.TrimSpace(c.line))
+	}
+	c.loopBranchCounts[ln]++
+	if c.loopBranchCounts[ln] > 2 {
+		return fmt.Errorf("excessive branches (%d) on // ct:public-loop line %d in %s", c.loopBranchCounts[ln], ln, c.normSym)
+	}
+	return nil
+}
+
+func resolveJumpTargetPC(line, goarch string) string {
+	if target := resolvePCRelTarget(line, goarch); target != "" {
+		return target
+	}
+	matches := hexTargetRe.FindAllString(line, -1)
+	if len(matches) < 2 {
+		return ""
+	}
+	return strings.ToLower(matches[len(matches)-1])
+}
+
+func (s *objdumpSession) checkStrictCallTarget(callerSym, line string, validPCs map[string]bool) error {
+	if s.tgt.goarch == "arm64" && indJmpArm64Re.MatchString(line) {
+		return fmt.Errorf("indirect branch inside //ct:strict %s: %s", callerSym, strings.TrimSpace(line))
+	}
+	if m := callInstRe.FindStringSubmatch(line); m != nil {
+		return s.validateStrictCallee(callerSym, line, m[1], "CALL")
+	}
+	return s.checkStrictTailJump(callerSym, line, validPCs)
+}
+
+func (s *objdumpSession) checkStrictTailJump(callerSym, line string, validPCs map[string]bool) error {
+	m := tailJmpInstRe.FindStringSubmatch(line)
 	if m == nil {
 		return nil
 	}
-	callee := extractCallCallee(line, m[1])
-	if callee == "" {
-		return fmt.Errorf("indirect or unresolved CALL inside //ct:strict %s: %s", callerSym, strings.TrimSpace(line))
+	op := m[1]
+	if callRelocRe.MatchString(line) {
+		return s.validateStrictCallee(callerSym, line, op, "tail-jump")
 	}
-	if strings.HasPrefix(callee, "runtime.morestack") || strings.HasPrefix(callee, "math/bits.") {
+	if isIntraFuncJump(line, op, s.tgt.goarch, validPCs) {
+		return nil
+	}
+	return s.validateStrictCallee(callerSym, line, op, "tail-jump")
+}
+
+func isIntraFuncJump(line, _ /* op */, goarch string, validPCs map[string]bool) bool {
+	if target := resolveJumpTargetPC(line, goarch); target != "" && validPCs[target] {
+		return true
+	}
+	return false
+}
+
+func (s *objdumpSession) validateStrictCallee(callerSym, line, operand, kind string) error {
+	callee := extractCallCallee(line, operand)
+	if callee == "" {
+		return fmt.Errorf("indirect or unresolved %s inside //ct:strict %s: %s", kind, callerSym, strings.TrimSpace(line))
+	}
+	if strings.HasPrefix(callee, "runtime.morestack") || strings.HasPrefix(callee, "math/bits.") ||
+		strings.Contains(callee, "/internal/cpu.Has") {
 		return nil
 	}
 	norm := normalizeArchiveSym(symbolPkgPath(callerSym), callee)
 	if _, ok := s.strictFuncs[norm]; ok {
 		return nil
 	}
-	return fmt.Errorf("non-//ct:strict callee %s called from //ct:strict %s", norm, callerSym)
+	return fmt.Errorf("non-//ct:strict callee %s via %s from //ct:strict %s", norm, kind, callerSym)
 }
 
 func extractCallCallee(line, operand string) string {
@@ -623,89 +744,4 @@ func symbolPkgPath(fullSym string) string {
 		}
 	}
 	return prefix
-}
-
-func verifyClearNotEliminated(normSym string, lines []string) error {
-	if slices.ContainsFunc(lines, zeroStoreRe.MatchString) {
-		return nil
-	}
-	return fmt.Errorf("ctaudit objdump: zeroing stores eliminated by DSE in %s", normSym)
-}
-
-func findMorestackLandingPCs(lines []string) map[string]bool {
-	pcs := make(map[string]bool)
-	for i, line := range lines {
-		if !strings.Contains(line, "runtime.morestack") {
-			continue
-		}
-		for j := i; j >= 0 && j >= i-12; j-- {
-			if j < i && (retInstRe.MatchString(lines[j]) || uncondJmpRe.MatchString(lines[j])) {
-				break
-			}
-			if pc := extractLinePC(lines[j]); pc != "" {
-				pcs[pc] = true
-			}
-		}
-	}
-	return pcs
-}
-
-func extractLinePC(line string) string {
-	fields := strings.Fields(strings.TrimSpace(line))
-	if len(fields) >= 2 && strings.HasPrefix(fields[1], "0x") {
-		return strings.ToLower(fields[1])
-	}
-	return ""
-}
-
-func resolvePCRelTarget(line, goarch string) string {
-	m := pcRelRe.FindStringSubmatch(line)
-	if m == nil {
-		return ""
-	}
-	var curPC, delta int64
-	if _, err := fmt.Sscanf(extractLinePC(line), "0x%x", &curPC); err != nil {
-		return ""
-	}
-	if _, err := fmt.Sscanf(m[1], "%d", &delta); err != nil {
-		return ""
-	}
-	stride := int64(1)
-	if goarch == "arm64" {
-		stride = 4
-	}
-	return fmt.Sprintf("0x%x", curPC+delta*stride)
-}
-
-func isMorestackBranch(line, goarch string, morestackPCs map[string]bool) bool {
-	if strings.Contains(line, "morestack") {
-		return true
-	}
-	if target := resolvePCRelTarget(line, goarch); target != "" && morestackPCs[target] {
-		return true
-	}
-	matches := hexTargetRe.FindAllString(line, -1)
-	if len(matches) < 2 {
-		return false
-	}
-	return morestackPCs[strings.ToLower(matches[len(matches)-1])]
-}
-
-func lineMatchesAllowedAnnotation(objdumpLine string, meta strictFuncMeta) bool {
-	if meta.file == "" {
-		return false
-	}
-	fields := strings.Fields(strings.TrimSpace(objdumpLine))
-	if len(fields) == 0 {
-		return false
-	}
-	fName, lnStr, ok := strings.Cut(fields[0], ":")
-	if !ok || filepath.Base(fName) != meta.file {
-		return false
-	}
-	var ln int
-	if _, err := fmt.Sscanf(lnStr, "%d", &ln); err != nil {
-		return false
-	}
-	return meta.publicLoops[ln] || meta.publicBranch[ln]
 }

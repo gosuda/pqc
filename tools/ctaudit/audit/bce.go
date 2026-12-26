@@ -20,6 +20,7 @@ var bceLineRe = regexp.MustCompile(`^(.+\.go):(\d+):\d+: Found Is(?:Slice)?InBou
 type bceTarget struct {
 	goarch string
 	tags   string
+	goexp  string
 }
 
 var bceTargets = []bceTarget{
@@ -27,6 +28,27 @@ var bceTargets = []bceTarget{
 	{goarch: "arm64", tags: ""},
 	{goarch: "386", tags: ""},
 	{goarch: "amd64", tags: "purego"},
+	{goarch: "amd64", tags: "", goexp: "simd"},
+	{goarch: "arm64", tags: "", goexp: "simd"},
+}
+
+func (t bceTarget) env() []string {
+	env := append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+t.goarch)
+	if t.goexp != "" {
+		env = append(env, "GOEXPERIMENT="+t.goexp)
+	}
+	return env
+}
+
+func (t bceTarget) label() string {
+	s := t.goarch
+	if t.tags != "" {
+		s += "/" + t.tags
+	}
+	if t.goexp != "" {
+		s += "/goexp=" + t.goexp
+	}
+	return s
 }
 
 type pkgCompiledInfo struct {
@@ -43,7 +65,7 @@ func CheckBCE(ctx context.Context, repoRoot string, pkgPatterns []string) error 
 	}
 	for _, tgt := range bceTargets {
 		if err := checkBCETarget(ctx, repoRoot, pkgPatterns, tgt); err != nil {
-			return fmt.Errorf("bce[%s/%s]: %w", tgt.goarch, tgt.tags, err)
+			return fmt.Errorf("bce[%s]: %w", tgt.label(), err)
 		}
 	}
 	return nil
@@ -87,7 +109,7 @@ func runBCEBuild(ctx context.Context, repoRoot string, pkgPatterns []string, tgt
 	args = append(args, pkgPatterns...)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+tgt.goarch)
+	cmd.Env = tgt.env()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("ctaudit check-bce build failed: %w\n%s", err, string(out))
@@ -213,10 +235,10 @@ func listCompiledPkgs(ctx context.Context, repoRoot string, pkgPatterns []string
 	args = append(args, pkgPatterns...)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+tgt.goarch)
+	cmd.Env = tgt.env()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("go list (%s/%s): %w\n%s", tgt.goarch, tgt.tags, err, string(out))
+		return nil, fmt.Errorf("go list (%s): %w\n%s", tgt.label(), err, string(out))
 	}
 	var infos []pkgCompiledInfo
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {

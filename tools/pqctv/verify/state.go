@@ -326,8 +326,16 @@ func (a *ssaAnalyzer) anyArgTainted(args []ssa.Value) bool {
 func (a *ssaAnalyzer) markPtrArgsTainted(args []ssa.Value) bool {
 	changed := false
 	for _, arg := range args {
-		if _, isPtr := arg.Type().Underlying().(*types.Pointer); isPtr && a.markTaint(arg) {
+		if _, isPtr := arg.Type().Underlying().(*types.Pointer); !isPtr {
+			continue
+		}
+		if a.markTaint(arg) {
 			changed = true
+		}
+		for _, root := range a.ptrRoots[arg] {
+			if a.markTaint(root) {
+				changed = true
+			}
 		}
 	}
 	return changed
@@ -365,16 +373,11 @@ func (a *ssaAnalyzer) verifyMemAndCtrlInstr(instr ssa.Instruction) (bool, error)
 	case *ssa.IndexAddr:
 		return true, a.verifyIndexAddr(ins)
 	case *ssa.Index:
-		if a.tainted[ins.Index] {
-			return true, errors.New("2-hypersafety violation: secret-dependent array index")
-		}
-		return true, nil
+		return true, a.verifyIndex(ins)
 	case *ssa.Store:
 		return true, a.checkPtrAccess(ins.Addr, ins.Val.Type())
-	case *ssa.Return, *ssa.Jump, *ssa.Phi, *ssa.FieldAddr, *ssa.Field, *ssa.Extract, *ssa.DebugRef:
-		return true, nil
 	default:
-		return false, nil
+		return a.verifyAggregateAndCtrlInstr(instr)
 	}
 }
 
@@ -441,25 +444,46 @@ func (a *ssaAnalyzer) verifyIndexAddr(ins *ssa.IndexAddr) error {
 	return nil
 }
 
+func (a *ssaAnalyzer) verifyIndex(ins *ssa.Index) error {
+	if a.tainted[ins.Index] {
+		return errors.New("2-hypersafety violation: secret-dependent array index")
+	}
+	arr, ok := ins.X.Type().Underlying().(*types.Array)
+	if !ok {
+		return errors.New("Index on non-fixed-array type")
+	}
+	c, ok := constInt64(ins.Index)
+	if !ok || c < 0 || c >= arr.Len() {
+		return fmt.Errorf("memory bounds violation: non-constant or OOB array index on [%d]", arr.Len())
+	}
+	a.intervals[ins] = typeDefaultBigInterval(ins.Type(), a.tgt.WordBits)
+	return nil
+}
+
 func (a *ssaAnalyzer) verifyUnOp(ins *ssa.UnOp) error {
 	if isPlatformInt(ins.Type()) {
 		return fmt.Errorf("width portability violation: unary op in platform-width %s", ins.Type())
 	}
-	if ins.Op == token.MUL {
+	switch ins.Op {
+	case token.MUL:
 		if err := a.checkPtrAccess(ins.X, ins.Type()); err != nil {
 			return err
 		}
 		a.intervals[ins] = typeDefaultBigInterval(ins.Type(), a.tgt.WordBits)
 		return nil
-	}
-	if ins.Op == token.SUB {
+	case token.SUB:
 		iv, err := evalUnaryNegInterval(ins, a.intervals, a.wrapAllowed, a.tgt.WordBits)
 		if err != nil {
 			return err
 		}
 		a.intervals[ins] = iv
+		return nil
+	case token.XOR, token.NOT:
+		a.intervals[ins] = typeDefaultBigInterval(ins.Type(), a.tgt.WordBits)
+		return nil
+	default:
+		return fmt.Errorf("unsupported unary op %s inside verified kernel", ins.Op)
 	}
-	return nil
 }
 
 func (a *ssaAnalyzer) verifyConvert(ins *ssa.Convert) error {
@@ -528,29 +552,6 @@ func (a *ssaAnalyzer) verifyCall(ins *ssa.Call) error {
 		return a.verifyMathBitsCall(ins, fn.Name())
 	}
 	return a.verifyDelegateCall(ins, fn)
-}
-
-func (a *ssaAnalyzer) verifyDelegateCall(ins *ssa.Call, callee *ssa.Function) error {
-	if callee.Pkg != ins.Parent().Pkg || a.manifestSpecs == nil {
-		return fmt.Errorf("unverified callee %s forbidden inside verified kernel", callee.String())
-	}
-	spec, ok := a.manifestSpecs[callee.Pkg.Pkg.Path()+"."+callee.Name()]
-	if !ok {
-		return fmt.Errorf("callee %s is not a verified manifest kernel", callee.String())
-	}
-	if len(ins.Call.Args) != len(callee.Params) {
-		return fmt.Errorf("delegate call %s arg count mismatch", callee.Name())
-	}
-	pubSet := make(map[string]bool, len(spec.PublicArgs))
-	for _, p := range spec.PublicArgs {
-		pubSet[p] = true
-	}
-	for i, arg := range ins.Call.Args {
-		if pubSet[callee.Params[i].Name()] && a.tainted[arg] {
-			return fmt.Errorf("2-hypersafety violation: passing secret arg to public param %q of %s", callee.Params[i].Name(), callee.Name())
-		}
-	}
-	return nil
 }
 
 func (a *ssaAnalyzer) verifyBuiltinCall(ins *ssa.Call, b *ssa.Builtin) error {

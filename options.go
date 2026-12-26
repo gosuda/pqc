@@ -95,14 +95,14 @@ func (o *SignOptions) Validate() (PreHash, error) {
 	if len(o.Context) > MaxContextLength {
 		return PreHashNone, ErrContextTooLong
 	}
-	if o.ExternalMu {
+	if o.ExternalMu || isStdExternalMuHash(o.Hash) {
 		return validateExternalMu(o)
 	}
 	return resolvePreHash(o.Hash, o.PreHash)
 }
 
 func validateExternalMu(o *SignOptions) (PreHash, error) {
-	if o.Hash != 0 || o.PreHash != PreHashNone || o.Context != "" {
+	if (o.Hash != 0 && !isStdExternalMuHash(o.Hash)) || o.PreHash != PreHashNone || o.Context != "" {
 		return PreHashNone, ErrInvalidInput
 	}
 	return PreHashNone, nil

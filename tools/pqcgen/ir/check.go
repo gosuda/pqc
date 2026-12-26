@@ -95,7 +95,7 @@ func expectedArity(op OpKind) int {
 		return 0
 	case OpCast, OpNot, OpShl, OpAShr, OpLShr, OpRotL64, OpLoad:
 		return 1
-	case OpAdd, OpSub, OpMul, OpAnd, OpXor, OpStore:
+	case OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor, OpStore:
 		return 2
 	default:
 		return -1
@@ -130,7 +130,7 @@ func checkShiftAndSignedness(kName string, i int, inst Inst, defined map[string]
 			return fmt.Errorf("pqcgen: kernel %s inst %d invalid rotl64 imm %d", kName, i, inst.Imm)
 		}
 		return nil
-	case OpConst, OpAdd, OpSub, OpMul, OpAnd, OpXor, OpCast, OpLoad, OpStore, OpNot:
+	case OpConst, OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor, OpCast, OpLoad, OpStore, OpNot:
 		return nil
 	default:
 		return fmt.Errorf("pqcgen: kernel %s inst %d unsupported op %q", kName, i, inst.Op)
@@ -174,7 +174,7 @@ func checkReturn(k Kernel, defined map[string]Type) error {
 }
 
 func isSignedType(t Type) bool {
-	return t == TypeI16 || t == TypeI32
+	return t == TypeI16 || t == TypeI32 || t == TypeI64
 }
 
 func isUnsignedType(t Type) bool {
@@ -189,7 +189,7 @@ func bitWidth(t Type) int64 {
 		return 16
 	case TypeI32, TypeU32:
 		return 32
-	case TypeU64:
+	case TypeI64, TypeU64:
 		return 64
 	default:
 		return 0

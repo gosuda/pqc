@@ -47,15 +47,17 @@ type Report struct {
 }
 
 type repoVerifySession struct {
-	repoRoot      string
-	manifest      Manifest
-	manifestSpecs map[string]KernelSpec
-	specSMTRaw    []byte
-	queries       map[string]string
+	repoRoot       string
+	manifest       Manifest
+	manifestSpecs  map[string]KernelSpec
+	specSMTRaw     []byte
+	queries        map[string]string
+	scalarPreconds map[string][]bigInterval
 }
 
 // VerifyRepo validates every kernel in verify/pqctv.yml across all StandardTargets,
-// emits and verifies Go-SSA-to-SMT equivalence VCs, and validates C23 LLVM IR & UBSan parity.
+// emits Go-SSA-to-SMT equivalence and 2-hypersafety VCs across every target,
+// lifts C23 LLVM IR to QF_BV + checks UB-absence/equivalence, and runs UBSan parity.
 func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Report, error) {
 	sess, err := initVerifySession(repoRoot)
 	if err != nil {
@@ -83,16 +85,17 @@ func initVerifySession(repoRoot string) (*repoVerifySession, error) {
 		specMap[k.GoPkg+"."+k.GoFunc] = k
 	}
 	return &repoVerifySession{
-		repoRoot:      repoRoot,
-		manifest:      manifest,
-		manifestSpecs: specMap,
-		specSMTRaw:    specSMTRaw,
-		queries:       make(map[string]string),
+		repoRoot:       repoRoot,
+		manifest:       manifest,
+		manifestSpecs:  specMap,
+		specSMTRaw:     specSMTRaw,
+		queries:        make(map[string]string),
+		scalarPreconds: make(map[string][]bigInterval),
 	}, nil
 }
 
 func (s *repoVerifySession) finishExternalChecks(ctx context.Context, opts VerifyOptions) (Report, error) {
-	irPath, err := verifyCHarnessLLVM(ctx, s.repoRoot, s.manifest, opts.RequireClang)
+	irPath, err := s.verifyCHarnessLLVM(ctx, opts.RequireClang)
 	if err != nil {
 		return Report{}, err
 	}
@@ -184,19 +187,38 @@ func (s *repoVerifySession) verifyKernelOnTarget(pkgMap map[string]*ssa.Package,
 	if err := VerifyGoSSAFunctionalSemantics(fn, ks); err != nil {
 		return fmt.Errorf("kernel %s functional equivalence: %w", ks.Name, err)
 	}
-	return s.maybeEmitSMT(fn, ks, tgt)
+	if allParamsScalar(fn) {
+		preMap, err := validateAndParseAllPreconds(fn, ks, tgt.WordBits)
+		if err != nil {
+			return fmt.Errorf("kernel %s preconds: %w", ks.Name, err)
+		}
+		ordered := make([]bigInterval, len(fn.Params))
+		for i, p := range fn.Params {
+			ordered[i] = preMap[p]
+		}
+		s.scalarPreconds[ks.Name] = ordered
+	}
+	return s.emitTargetSMTQueries(fn, ks, tgt)
 }
 
-func (s *repoVerifySession) maybeEmitSMT(fn *ssa.Function, ks KernelSpec, tgt ArchTarget) error {
-	if tgt.GOARCH != "amd64" || tgt.Tags != "" || len(s.specSMTRaw) == 0 {
+func (s *repoVerifySession) emitTargetSMTQueries(fn *ssa.Function, ks KernelSpec, tgt ArchTarget) error {
+	if len(s.specSMTRaw) == 0 {
 		return nil
 	}
-	q, err := EmitKernelSMT(fn, ks, s.specSMTRaw)
+	prefix := fmt.Sprintf("%s/%s/%s", tgt.GOARCH, tgt.Tags, ks.Name)
+	q, err := EmitKernelSMTForTarget(fn, ks, s.specSMTRaw, tgt)
 	if err != nil {
 		return fmt.Errorf("kernel %s emit smt: %w", ks.Name, err)
 	}
 	if q != "" {
-		s.queries[ks.Name] = q
+		s.queries[prefix] = q
+	}
+	q2, err := EmitKernel2HypersafetySMT(fn, ks, tgt)
+	if err != nil {
+		return fmt.Errorf("kernel %s emit 2-hypersafety smt: %w", ks.Name, err)
+	}
+	if q2 != "" {
+		s.queries[prefix+"/ct2"] = q2
 	}
 	return nil
 }
@@ -229,8 +251,8 @@ type cHarnessJob struct {
 	manifest  Manifest
 }
 
-func verifyCHarnessLLVM(ctx context.Context, repoRoot string, m Manifest, require bool) (string, error) {
-	if m.CHarness == "" {
+func (s *repoVerifySession) verifyCHarnessLLVM(ctx context.Context, require bool) (string, error) {
+	if s.manifest.CHarness == "" {
 		return "", nil
 	}
 	clangPath, err := exec.LookPath("clang")
@@ -248,11 +270,11 @@ func verifyCHarnessLLVM(ctx context.Context, repoRoot string, m Manifest, requir
 
 	job := cHarnessJob{
 		clangPath: clangPath,
-		srcPath:   filepath.Join(repoRoot, m.CHarness),
+		srcPath:   filepath.Join(s.repoRoot, s.manifest.CHarness),
 		tmpDir:    tmpDir,
-		manifest:  m,
+		manifest:  s.manifest,
 	}
-	if err := emitAndCheckLLVMIR(ctx, job); err != nil {
+	if err := s.emitAndLiftLLVMIR(ctx, job); err != nil {
 		return "", err
 	}
 	if err := verifyCHarnessBehavior(ctx, job); err != nil {
@@ -261,17 +283,17 @@ func verifyCHarnessLLVM(ctx context.Context, repoRoot string, m Manifest, requir
 	return job.srcPath, nil
 }
 
-func emitAndCheckLLVMIR(ctx context.Context, job cHarnessJob) error {
+func (s *repoVerifySession) emitAndLiftLLVMIR(ctx context.Context, job cHarnessJob) error {
 	llPath := filepath.Join(job.tmpDir, "harness.ll")
 	cmd := exec.CommandContext(ctx, job.clangPath, "-std=c23", "-O0", "-Xclang", "-disable-O0-optnone", "-S", "-emit-llvm", "-D__contract__(x)=", job.srcPath, "-o", llPath) //nolint:gosec // fixed clang invocation on repo harness
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("clang emit-llvm failed: %w\n%s", err, string(out))
 	}
-	if optPath, optErr := exec.LookPath("opt"); optErr == nil {
-		optLL := filepath.Join(job.tmpDir, "harness.mem2reg.ll")
-		optCmd := exec.CommandContext(ctx, optPath, "-passes=mem2reg", "-S", llPath, "-o", optLL) //nolint:gosec // fixed opt invocation
+	if optPath, err := exec.LookPath("opt"); err == nil {
+		optLL := filepath.Join(job.tmpDir, "harness_mem2reg.ll")
+		optCmd := exec.CommandContext(ctx, optPath, "-passes=mem2reg", "-S", llPath, "-o", optLL) //nolint:gosec // fixed opt mem2reg pass
 		if out, err := optCmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("opt mem2reg failed: %w\n%s", err, string(out))
+			return fmt.Errorf("opt -passes=mem2reg failed: %w\n%s", err, string(out))
 		}
 		llPath = optLL
 	}
@@ -279,7 +301,58 @@ func emitAndCheckLLVMIR(ctx context.Context, job cHarnessJob) error {
 	if err != nil {
 		return fmt.Errorf("read llvm ir: %w", err)
 	}
-	return checkLLVMIRContent(string(irBytes), job.manifest)
+	irText := string(irBytes)
+	if err := checkLLVMIRContent(irText, job.manifest); err != nil {
+		return err
+	}
+	return s.verifyLiftedLLVMKernels(irText)
+}
+
+func (s *repoVerifySession) verifyLiftedLLVMKernels(irText string) error {
+	llvmFuncs, err := ParseLLVMFunctions(irText)
+	if err != nil {
+		return fmt.Errorf("parse LLVM IR: %w", err)
+	}
+	for _, ks := range s.manifest.Kernels {
+		if ks.CSymbol == "" {
+			continue
+		}
+		fn, ok := llvmFuncs[ks.CSymbol]
+		if !ok {
+			return fmt.Errorf("C symbol @%s not lifted from LLVM IR", ks.CSymbol)
+		}
+		if err := s.verifyOneLLVMKernel(fn, ks); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *repoVerifySession) verifyOneLLVMKernel(fn *LLVMFunc, ks KernelSpec) error {
+	if preconds, isScalar := s.scalarPreconds[ks.Name]; isScalar {
+		if err := VerifyLLVMScalarSemantics(fn, ks); err != nil {
+			return fmt.Errorf("C-LLVM semantics/UB check for %s (@%s): %w", ks.Name, ks.CSymbol, err)
+		}
+		if len(s.specSMTRaw) > 0 {
+			q, err := EmitLLVMKernelSMT(fn, ks, preconds, s.specSMTRaw)
+			if err != nil {
+				return fmt.Errorf("emit C-LLVM SMT for %s: %w", ks.Name, err)
+			}
+			s.queries["llvm/"+ks.CSymbol] = q
+		}
+		return nil
+	}
+	if err := VerifyLLVMArraySemantics(fn, ks); err != nil {
+		return fmt.Errorf("C-LLVM array semantics/UB check for %s (@%s): %w", ks.Name, ks.CSymbol, err)
+	}
+	if len(s.specSMTRaw) > 0 {
+		q, err := EmitLLVMArrayKernelSMT(fn, ks, s.specSMTRaw)
+		if err != nil {
+			return fmt.Errorf("emit C-LLVM array SMT for %s: %w", ks.Name, err)
+		}
+		s.queries["llvm/"+ks.CSymbol] = q
+	}
+	return nil
 }
 
 func checkLLVMIRContent(irText string, m Manifest) error {
@@ -302,7 +375,26 @@ const cHarnessDriverSrc = `
 
 extern int16_t mlkem_c_montgomery_reduce(int32_t a);
 extern int16_t mlkem_c_barrett_reduce(int16_t a);
+extern uint16_t mlkem_c_canonicalize(int16_t a);
+extern uint32_t mlkem_c_pack12_pair(uint16_t t0, uint16_t t1);
+extern uint8_t mlkem_c_compress1(uint16_t x);
+extern uint16_t mlkem_c_decompress1(uint8_t y);
 extern uint8_t mlkem_c_compress4(uint16_t x);
+extern uint16_t mlkem_c_decompress4(uint8_t y);
+extern uint8_t mlkem_c_compress5(uint16_t x);
+extern uint16_t mlkem_c_decompress5(uint8_t y);
+extern uint16_t mlkem_c_compress10(uint16_t x);
+extern uint16_t mlkem_c_decompress10(uint16_t y);
+extern uint16_t mlkem_c_compress11(uint16_t x);
+extern uint16_t mlkem_c_decompress11(uint16_t y);
+extern int32_t mldsa_c_montgomery_reduce(int64_t a);
+extern int32_t mldsa_c_reduce32(int32_t a);
+extern uint32_t mldsa_c_freeze(int32_t a);
+extern uint64_t mldsa_c_power2round_packed(uint32_t a);
+extern uint64_t mldsa_c_decompose95232_packed(uint32_t r);
+extern uint64_t mldsa_c_decompose261888_packed(uint32_t r);
+extern uint32_t mldsa_c_usehint95232(uint8_t hint, uint32_t r);
+extern uint32_t mldsa_c_usehint261888(uint8_t hint, uint32_t r);
 extern void gf2_c_xor_block8(uint64_t dst[restrict 8], const uint64_t src[restrict 8]);
 extern void keccak_c_f1600_round(uint64_t a[25], uint64_t rc);
 
@@ -319,17 +411,57 @@ int main(void) {
     for (int32_t x = -32768; x <= 32767; x++) {
         int16_t r = mlkem_c_barrett_reduce((int16_t)x);
         if (r < -1664 || r > 1664 || ((x - r) % 3329) != 0) return 1;
+        uint16_t c = mlkem_c_canonicalize((int16_t)x);
+        if (c >= 3329 || ((x - (int32_t)c) % 3329) != 0) return 10;
     }
+    if (mlkem_c_pack12_pair(3328U, 1665U) != (3328U | (1665U << 12))) return 24;
+    if (mlkem_c_pack12_pair(0U, 3328U) != (3328U << 12)) return 25;
     for (uint16_t x = 0; x < 3329; x++) {
-        uint8_t got = mlkem_c_compress4(x);
-        uint8_t want = (uint8_t)((((uint32_t)x * 32U + 3329U) / 6658U) & 15U);
-        if (got != want) return 2;
+        if (mlkem_c_compress1(x) != (uint8_t)((((uint32_t)x * 4U + 3329U) / 6658U) & 1U)) return 11;
+        if (mlkem_c_compress4(x) != (uint8_t)((((uint32_t)x * 32U + 3329U) / 6658U) & 15U)) return 2;
+        if (mlkem_c_compress5(x) != (uint8_t)((((uint64_t)x * 64ULL + 3329ULL) / 6658ULL) & 31ULL)) return 12;
+        if (mlkem_c_compress10(x) != (uint16_t)((((uint64_t)x * 2048ULL + 3329ULL) / 6658ULL) & 1023ULL)) return 6;
+        if (mlkem_c_compress11(x) != (uint16_t)((((uint64_t)x * 4096ULL + 3329ULL) / 6658ULL) & 2047ULL)) return 13;
+    }
+    if (mlkem_c_decompress1(0) != 0 || mlkem_c_decompress1(1) != 1665) return 14;
+    for (uint8_t y = 0; y < 16; y++) {
+        if (mlkem_c_decompress4(y) != (uint16_t)(((uint32_t)y * 3329U + 8U) >> 4)) return 7;
+    }
+    for (uint8_t y = 0; y < 32; y++) {
+        if (mlkem_c_decompress5(y) != (uint16_t)(((uint32_t)y * 3329U + 16U) >> 5)) return 15;
+    }
+    for (uint16_t y = 0; y < 1024; y++) {
+        if (mlkem_c_decompress10(y) != (uint16_t)(((uint32_t)y * 3329U + 512U) >> 10)) return 16;
+    }
+    for (uint16_t y = 0; y < 2048; y++) {
+        if (mlkem_c_decompress11(y) != (uint16_t)(((uint32_t)y * 3329U + 1024U) >> 11)) return 17;
     }
     for (int32_t a = -109084672; a <= 109084671; a += 2003) {
         int16_t r = mlkem_c_montgomery_reduce(a);
         int64_t diff = (int64_t)r * 65536LL - (int64_t)a;
         if (r <= -3329 || r >= 3329 || (diff % 3329LL) != 0) return 3;
     }
+    const int64_t dsa_samples[9] = {
+        -17996808470921216LL, -17996808470921215LL, -17996804184334337LL,
+        -8380417LL * 8380417LL, -8380417LL, 0LL, 8380417LL, 17996804175953920LL, 17996808470921215LL
+    };
+    for (int i = 0; i < 9; i++) {
+        int32_t r = mldsa_c_montgomery_reduce(dsa_samples[i]);
+        int64_t rem = ((int64_t)r * 4193792LL - (dsa_samples[i] % 8380417LL)) % 8380417LL;
+        if (r <= -8380417 || r >= 8380417 || rem != 0) return 8;
+    }
+    const int32_t r32_samples[8] = {-2147483648, -2143289344, -8380417, -4190209, 0, 8380417, 100000000, 2143289343};
+    for (int i = 0; i < 8; i++) {
+        int32_t r = mldsa_c_reduce32(r32_samples[i]);
+        if (r < -6283009 || r > 6283008 || (((int64_t)r32_samples[i] - (int64_t)r) % 8380417LL) != 0) return 9;
+        uint32_t f = mldsa_c_freeze(r32_samples[i]);
+        if (f >= 8380417U || (((int64_t)r32_samples[i] - (int64_t)f) % 8380417LL) != 0) return 18;
+    }
+    if ((mldsa_c_power2round_packed(8380416U) >> 32) != 1023ULL) return 19;
+    if ((mldsa_c_decompose95232_packed(8285185U) >> 32) != 0ULL) return 20;
+    if ((mldsa_c_decompose261888_packed(8118529U) >> 32) != 0ULL) return 21;
+    if (mldsa_c_usehint95232(1U, 0U) != 43U) return 22;
+    if (mldsa_c_usehint261888(1U, 0U) != 15U) return 23;
     uint64_t d[8] = {1,2,3,4,5,6,7,8}, s[8] = {8,7,6,5,4,3,2,1};
     gf2_c_xor_block8(d, s);
     for (int i = 0; i < 8; i++) {

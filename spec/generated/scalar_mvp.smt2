@@ -8,9 +8,111 @@
     (let ((t (bvashr (bvadd (bvmul #x00004ebf a32) #x02000000) #x0000001a)))
       ((_ extract 15 0) (bvsub a32 (bvmul t #x00000d01))))))
 
+(define-fun spec_mlkem_canonicalize ((a (_ BitVec 16))) (_ BitVec 16)
+  (let ((a32 ((_ sign_extend 16) a)))
+    (let ((t (bvashr (bvadd (bvmul #x00004ebf a32) #x02000000) #x0000001a)))
+      (let ((r (bvsub a32 (bvmul t #x00000d01))))
+        ((_ extract 15 0) (bvadd r (bvand (bvashr r #x0000001f) #x00000d01)))))))
+
+(define-fun spec_mlkem_pack12_pair ((t0 (_ BitVec 16)) (t1 (_ BitVec 16))) (_ BitVec 32)
+  (bvor (bvand ((_ zero_extend 16) t0) #x00000fff)
+        (bvshl (bvand ((_ zero_extend 16) t1) #x00000fff) #x0000000c)))
+
+(define-fun spec_compress1 ((x (_ BitVec 16))) (_ BitVec 8)
+  (let ((d (bvadd (bvshl ((_ zero_extend 16) x) #x00000001) #x00000681)))
+    ((_ extract 7 0) (bvand (bvlshr (bvmul d #x00009d7d) #x0000001b) #x00000001))))
+
+(define-fun spec_decompress1 ((y (_ BitVec 8))) (_ BitVec 16)
+  (bvmul (bvand ((_ zero_extend 8) y) #x0001) #x0681))
+
 (define-fun spec_compress4 ((x (_ BitVec 16))) (_ BitVec 8)
   (let ((d (bvadd (bvshl ((_ zero_extend 16) x) #x00000004) #x00000681)))
     ((_ extract 7 0) (bvand (bvlshr (bvmul d #x00009d7d) #x0000001b) #x0000000f))))
+
+(define-fun spec_decompress4 ((y (_ BitVec 8))) (_ BitVec 16)
+  ((_ extract 15 0) (bvlshr (bvadd (bvmul ((_ zero_extend 24) y) #x00000d01) #x00000008) #x00000004)))
+
+(define-fun spec_compress5 ((x (_ BitVec 16))) (_ BitVec 8)
+  (let ((d (bvadd (bvshl ((_ zero_extend 48) x) #x0000000000000005) #x0000000000000681)))
+    ((_ extract 7 0) (bvand (bvlshr (bvmul d #x0000000000013afb) #x000000000000001c) #x000000000000001f))))
+
+(define-fun spec_decompress5 ((y (_ BitVec 8))) (_ BitVec 16)
+  ((_ extract 15 0) (bvlshr (bvadd (bvmul ((_ zero_extend 24) y) #x00000d01) #x00000010) #x00000005)))
+
+(define-fun spec_compress10 ((x (_ BitVec 16))) (_ BitVec 16)
+  (let ((d (bvadd (bvshl ((_ zero_extend 48) x) #x000000000000000a) #x0000000000000681)))
+    ((_ extract 15 0) (bvand (bvlshr (bvmul d #x000000000013afb7) #x0000000000000020) #x00000000000003ff))))
+
+(define-fun spec_decompress10 ((y (_ BitVec 16))) (_ BitVec 16)
+  ((_ extract 15 0) (bvlshr (bvadd (bvmul ((_ zero_extend 16) y) #x00000d01) #x00000200) #x0000000a)))
+
+(define-fun spec_compress11 ((x (_ BitVec 16))) (_ BitVec 16)
+  (let ((d (bvadd (bvshl ((_ zero_extend 48) x) #x000000000000000b) #x0000000000000681)))
+    ((_ extract 15 0) (bvand (bvlshr (bvmul d #x00000000004ebedd) #x0000000000000022) #x00000000000007ff))))
+
+(define-fun spec_decompress11 ((y (_ BitVec 16))) (_ BitVec 16)
+  ((_ extract 15 0) (bvlshr (bvadd (bvmul ((_ zero_extend 16) y) #x00000d01) #x00000400) #x0000000b)))
+
+(define-fun spec_mldsa_montgomery_reduce ((a (_ BitVec 64))) (_ BitVec 32)
+  (let ((t (bvmul ((_ extract 31 0) a) #x03802001)))
+    ((_ extract 31 0) (bvashr (bvsub a (bvmul ((_ sign_extend 32) t) #x00000000007fe001)) #x0000000000000020))))
+
+(define-fun spec_mldsa_reduce32 ((a (_ BitVec 32))) (_ BitVec 32)
+  (let ((t (bvashr (bvadd a #x00400000) #x00000017)))
+    ((_ extract 31 0) (bvsub ((_ sign_extend 32) a) (bvmul ((_ sign_extend 32) t) #x00000000007fe001)))))
+
+(define-fun spec_mldsa_freeze ((a (_ BitVec 32))) (_ BitVec 32)
+  (let ((t (bvashr (bvadd a #x00400000) #x00000017)))
+    (let ((r (bvsub ((_ sign_extend 32) a) (bvmul ((_ sign_extend 32) t) #x00000000007fe001))))
+      ((_ extract 31 0) (bvadd r (bvand (bvashr r #x000000000000003f) #x00000000007fe001))))))
+
+(define-fun spec_mldsa_power2round_packed ((a (_ BitVec 32))) (_ BitVec 64)
+  (let ((a1 (bvlshr (bvadd a #x00000fff) #x0000000d)))
+    (let ((a0 (bvsub ((_ zero_extend 32) a) (bvshl ((_ zero_extend 32) a1) #x000000000000000d))))
+      (bvor (bvshl ((_ zero_extend 32) a1) #x0000000000000020) ((_ zero_extend 32) ((_ extract 31 0) a0))))))
+
+(define-fun spec_mldsa_decompose95232_packed ((r (_ BitVec 32))) (_ BitVec 64)
+  (let ((r64 ((_ zero_extend 32) r)))
+    (let ((t0 (bvashr (bvadd r64 #x000000000000007f) #x0000000000000007)))
+      (let ((a1raw (bvashr (bvadd (bvmul t0 #x0000000000002c0b) #x0000000000800000) #x0000000000000018)))
+        (let ((a1 (bvxor a1raw (bvand (bvashr (bvsub #x000000000000002b a1raw) #x000000000000003f) a1raw))))
+          (let ((a0raw (bvsub r64 (bvmul a1 #x000000000002e800))))
+            (let ((a0 (bvsub a0raw (bvand (bvashr (bvsub #x00000000003ff000 a0raw) #x000000000000003f) #x00000000007fe001))))
+              (bvor (bvshl a1 #x0000000000000020) ((_ zero_extend 32) ((_ extract 31 0) a0))))))))))
+
+(define-fun spec_mldsa_decompose261888_packed ((r (_ BitVec 32))) (_ BitVec 64)
+  (let ((r64 ((_ zero_extend 32) r)))
+    (let ((t0 (bvashr (bvadd r64 #x000000000000007f) #x0000000000000007)))
+      (let ((a1 (bvand (bvashr (bvadd (bvmul t0 #x0000000000000401) #x0000000000200000) #x0000000000000016) #x000000000000000f)))
+        (let ((a0raw (bvsub r64 (bvmul a1 #x000000000007fe00))))
+          (let ((a0 (bvsub a0raw (bvand (bvashr (bvsub #x00000000003ff000 a0raw) #x000000000000003f) #x00000000007fe001))))
+            (bvor (bvshl a1 #x0000000000000020) ((_ zero_extend 32) ((_ extract 31 0) a0)))))))))
+
+(define-fun spec_mldsa_usehint95232 ((hint (_ BitVec 8)) (r (_ BitVec 32))) (_ BitVec 32)
+  (let ((p (spec_mldsa_decompose95232_packed r)))
+    (let ((a1 (bvlshr p #x0000000000000020))
+          (a0 ((_ sign_extend 32) ((_ extract 31 0) p))))
+      (let ((posMask (bvashr (bvsub #x0000000000000000 a0) #x000000000000003f))
+            (inc0 (bvadd a1 #x0000000000000001))
+            (dec0 (bvsub a1 #x0000000000000001)))
+        (let ((notPos (bvxor posMask #xffffffffffffffff))
+              (inc (bvxor inc0 (bvand (bvashr (bvsub #x000000000000002b inc0) #x000000000000003f) inc0)))
+              (dec (bvadd dec0 (bvand (bvashr dec0 #x000000000000003f) #x000000000000002c))))
+          (let ((adj (bvor (bvand inc posMask) (bvand dec notPos)))
+                (hMask (bvsub #x0000000000000000 (bvand ((_ zero_extend 56) hint) #x0000000000000001))))
+            ((_ extract 31 0) (bvor (bvand adj hMask) (bvand a1 (bvxor hMask #xffffffffffffffff))))))))))
+
+(define-fun spec_mldsa_usehint261888 ((hint (_ BitVec 8)) (r (_ BitVec 32))) (_ BitVec 32)
+  (let ((p (spec_mldsa_decompose261888_packed r)))
+    (let ((a1 (bvlshr p #x0000000000000020))
+          (a0 ((_ sign_extend 32) ((_ extract 31 0) p))))
+      (let ((posMask (bvashr (bvsub #x0000000000000000 a0) #x000000000000003f))
+            (inc (bvand (bvadd a1 #x0000000000000001) #x000000000000000f))
+            (dec (bvand (bvsub a1 #x0000000000000001) #x000000000000000f)))
+        (let ((notPos (bvxor posMask #xffffffffffffffff)))
+          (let ((adj (bvor (bvand inc posMask) (bvand dec notPos)))
+                (hMask (bvsub #x0000000000000000 (bvand ((_ zero_extend 56) hint) #x0000000000000001))))
+            ((_ extract 31 0) (bvor (bvand adj hMask) (bvand a1 (bvxor hMask #xffffffffffffffff)))))))))
 
 (define-fun spec_gf2_xor_lane ((d (_ BitVec 64)) (s (_ BitVec 64))) (_ BitVec 64)
   (bvxor d s))

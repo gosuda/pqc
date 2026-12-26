@@ -1,0 +1,364 @@
+{
+  "name": "MLDSAUseHint261888",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "hint",
+      "type": "uint8",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "r",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 8380416
+      }
+    }
+  ],
+  "return_type": "uint32",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "r64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "r"
+      ]
+    },
+    {
+      "dst": "c127",
+      "op": "const",
+      "type": "int64",
+      "imm": 127
+    },
+    {
+      "dst": "s0",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "r64",
+        "c127"
+      ]
+    },
+    {
+      "dst": "t0",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "s0"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "cmul",
+      "op": "const",
+      "type": "int64",
+      "imm": 1025
+    },
+    {
+      "dst": "p0",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "t0",
+        "cmul"
+      ]
+    },
+    {
+      "dst": "cbias",
+      "op": "const",
+      "type": "int64",
+      "imm": 2097152
+    },
+    {
+      "dst": "s1",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "p0",
+        "cbias"
+      ]
+    },
+    {
+      "dst": "a1raw",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "s1"
+      ],
+      "imm": 22
+    },
+    {
+      "dst": "c15",
+      "op": "const",
+      "type": "int64",
+      "imm": 15
+    },
+    {
+      "dst": "a1",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "a1raw",
+        "c15"
+      ]
+    },
+    {
+      "dst": "c2g",
+      "op": "const",
+      "type": "int64",
+      "imm": 523776
+    },
+    {
+      "dst": "p1",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "a1",
+        "c2g"
+      ]
+    },
+    {
+      "dst": "a0raw",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "r64",
+        "p1"
+      ]
+    },
+    {
+      "dst": "chalf",
+      "op": "const",
+      "type": "int64",
+      "imm": 4190208
+    },
+    {
+      "dst": "dhalf",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "chalf",
+        "a0raw"
+      ]
+    },
+    {
+      "dst": "qmask",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "dhalf"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "cq",
+      "op": "const",
+      "type": "int64",
+      "imm": 8380417
+    },
+    {
+      "dst": "qadj",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "qmask",
+        "cq"
+      ]
+    },
+    {
+      "dst": "a0",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "a0raw",
+        "qadj"
+      ]
+    },
+    {
+      "dst": "zero",
+      "op": "const",
+      "type": "int64"
+    },
+    {
+      "dst": "one",
+      "op": "const",
+      "type": "int64",
+      "imm": 1
+    },
+    {
+      "dst": "neg1",
+      "op": "const",
+      "type": "int64",
+      "imm": -1
+    },
+    {
+      "dst": "negR0",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "zero",
+        "a0"
+      ]
+    },
+    {
+      "dst": "posMask",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "negR0"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "notPos",
+      "op": "xor",
+      "type": "int64",
+      "args": [
+        "posMask",
+        "neg1"
+      ]
+    },
+    {
+      "dst": "inc0",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "a1",
+        "one"
+      ]
+    },
+    {
+      "dst": "inc",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "inc0",
+        "c15"
+      ]
+    },
+    {
+      "dst": "dec0",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "a1",
+        "one"
+      ]
+    },
+    {
+      "dst": "dec",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "dec0",
+        "c15"
+      ]
+    },
+    {
+      "dst": "selInc",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "inc",
+        "posMask"
+      ]
+    },
+    {
+      "dst": "selDec",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "dec",
+        "notPos"
+      ]
+    },
+    {
+      "dst": "adj",
+      "op": "or",
+      "type": "int64",
+      "args": [
+        "selInc",
+        "selDec"
+      ]
+    },
+    {
+      "dst": "h64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "hint"
+      ]
+    },
+    {
+      "dst": "hBit",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "h64",
+        "one"
+      ]
+    },
+    {
+      "dst": "hMask",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "zero",
+        "hBit"
+      ]
+    },
+    {
+      "dst": "notH",
+      "op": "xor",
+      "type": "int64",
+      "args": [
+        "hMask",
+        "neg1"
+      ]
+    },
+    {
+      "dst": "selAdj",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "adj",
+        "hMask"
+      ]
+    },
+    {
+      "dst": "selA1",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "a1",
+        "notH"
+      ]
+    },
+    {
+      "dst": "out64",
+      "op": "or",
+      "type": "int64",
+      "args": [
+        "selAdj",
+        "selA1"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "out64"
+      ]
+    }
+  ]
+}

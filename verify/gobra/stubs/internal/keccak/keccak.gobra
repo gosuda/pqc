@@ -1,0 +1,113 @@
+// Layer 1 Gobra stub for internal/keccak (trusted cryptographic sponge boundary).
+package keccak
+
+const (
+	RateSHA3256  = 136
+	RateSHA3512  = 72
+	RateSHAKE128 = 168
+	RateSHAKE256 = 136
+)
+
+type Sponge struct {
+	a         [25]uint64
+	buf       [RateSHAKE128]byte
+	pos       int
+	rate      int
+	ds        uint8
+	rounds12  bool
+	squeezing bool
+}
+
+type Sponge4x struct {
+	st   [4][25]uint64
+	rate int
+}
+
+ensures true
+func NewSHAKE128() (s Sponge)
+
+ensures true
+func NewSHAKE256() (s Sponge)
+
+requires acc(s) && forall i int :: 0 <= i && i < len(p) ==> acc(&p[i], 1/2)
+ensures  acc(s) && forall i int :: 0 <= i && i < len(p) ==> acc(&p[i], 1/2)
+func (s *Sponge) Write(p []byte)
+
+requires acc(s) && forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
+ensures  acc(s) && forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
+func (s *Sponge) Read(out []byte)
+
+requires acc(s)
+ensures  acc(s)
+func (s *Sponge) Zeroize()
+
+requires acc(s)
+requires len(in0) < RateSHAKE128 && len(in1) < RateSHAKE128 && len(in2) < RateSHAKE128 && len(in3) < RateSHAKE128
+requires forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/2)
+requires forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/2)
+requires forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/2)
+requires forall i int :: 0 <= i && i < len(in3) ==> acc(&in3[i], 1/2)
+ensures  acc(s)
+ensures  forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(in3) ==> acc(&in3[i], 1/2)
+func (s *Sponge4x) InitSHAKE128x4(in0, in1, in2, in3 []byte)
+
+requires acc(s)
+requires len(in0) < RateSHAKE256 && len(in1) < RateSHAKE256 && len(in2) < RateSHAKE256 && len(in3) < RateSHAKE256
+requires forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/2)
+requires forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/2)
+requires forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/2)
+requires forall i int :: 0 <= i && i < len(in3) ==> acc(&in3[i], 1/2)
+ensures  acc(s)
+ensures  forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(in3) ==> acc(&in3[i], 1/2)
+func (s *Sponge4x) InitSHAKE256x4(in0, in1, in2, in3 []byte)
+
+requires acc(s)
+requires (len(out0) == RateSHAKE128 || len(out0) == RateSHAKE256)
+requires len(out1) == len(out0) && len(out2) == len(out0) && len(out3) == len(out0)
+requires forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
+requires forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
+requires forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])
+requires forall i int :: 0 <= i && i < len(out3) ==> acc(&out3[i])
+ensures  acc(s)
+ensures  forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
+ensures  forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
+ensures  forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])
+ensures  forall i int :: 0 <= i && i < len(out3) ==> acc(&out3[i])
+func (s *Sponge4x) SqueezeBlocks(out0, out1, out2, out3 []byte)
+
+requires acc(s)
+requires len(out0) == len(out1) && len(out1) == len(out2) && len(out2) == len(out3)
+requires forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
+requires forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
+requires forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])
+requires forall i int :: 0 <= i && i < len(out3) ==> acc(&out3[i])
+ensures  acc(s)
+ensures  forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
+ensures  forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
+ensures  forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])
+ensures  forall i int :: 0 <= i && i < len(out3) ==> acc(&out3[i])
+func (s *Sponge4x) ReadExact(out0, out1, out2, out3 []byte)
+
+requires acc(s)
+ensures  acc(s)
+func (s *Sponge4x) Zeroize()
+
+requires forall i int :: 0 <= i && i < len(data) ==> acc(&data[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(data) ==> acc(&data[i], 1/2)
+func SumSHA3256(data []byte) [32]byte
+
+requires forall i int :: 0 <= i && i < len(data) ==> acc(&data[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(data) ==> acc(&data[i], 1/2)
+func SumSHA3512(data []byte) [64]byte
+
+requires forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
+requires forall i int :: 0 <= i && i < len(data) ==> acc(&data[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
+ensures  forall i int :: 0 <= i && i < len(data) ==> acc(&data[i], 1/2)
+func SumSHAKE256(out, data []byte)

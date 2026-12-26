@@ -1,0 +1,12 @@
+scheme: MLKEM768-X25519
+tier: 1
+assurance: draft-connolly-cfrg-xwing-kem-11
+sizes:
+  pk: 1216
+  sk_seed: 32
+  ct: 1120
+  ss: 32
+kat-source: stdlib-crypto-hpke-xwing
+testvectors-sha256: aaa3b4676374b170cc770c1c8d5358eed39980a79fbdd40fc6ea1dc432908f97
+pqclean-compat: n/a
+final-spec-delta: matches draft-ietf-hpke-pq and Go stdlib crypto/hpke MLKEM768X25519

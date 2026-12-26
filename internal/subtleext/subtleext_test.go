@@ -101,3 +101,21 @@ func TestIsZeroU8Exhaustive(t *testing.T) {
 		}
 	}
 }
+
+func TestIsNonZeroU32(t *testing.T) {
+	for _, tc := range []struct {
+		in   uint32
+		want uint8
+	}{
+		{0, 0},
+		{1, 1},
+		{2, 1},
+		{0x7FFFFFFF, 1},
+		{0x80000000, 1},
+		{0xFFFFFFFF, 1},
+	} {
+		if got := IsNonZeroU32(tc.in); got != tc.want {
+			t.Fatalf("IsNonZeroU32(%#x) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}

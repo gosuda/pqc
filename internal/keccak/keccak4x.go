@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"math"
 	"runtime"
+
+	"gosuda.org/pqc/internal/subtleext"
 )
 
 // State4x runs four independent equal-length SHAKE128 or SHAKE256 instances in lockstep.
@@ -111,7 +113,7 @@ func (st *State4x) absorbTail(cur [4][]byte, rate, lanes int) {
 		pad[len(pad)-1] ^= 0x80
 		st.xorLaneBlock(k, pad, lanes)
 	}
-	clear(padBuf[:])
+	subtleext.ClearBytes(padBuf[:])
 }
 
 func (st *State4x) checkSqueezeBlocksPrecond(outs [4][]byte, nBlocks int) int {

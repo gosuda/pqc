@@ -17,7 +17,7 @@
   "emit_unsafe": false,
   "body": [
     {
-      "dst": "x32",
+      "dst": "xw",
       "op": "cast",
       "type": "uint32",
       "args": [
@@ -29,7 +29,7 @@
       "op": "shl",
       "type": "uint32",
       "args": [
-        "x32"
+        "xw"
       ],
       "imm": 4
     },

@@ -4,11 +4,11 @@ import (
 	"encoding/binary"
 	"math"
 	"runtime"
-	"unsafe"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -93,13 +93,16 @@ func and16(a, b [16]byte) [16]byte {
 //ct:strict
 //go:noinline
 func (s *state) update(m [16]byte) {
-	tmp := AESRound(s[5], xor16(s[0], m))
-	s[5] = AESRound(s[4], s[5])
-	s[4] = AESRound(s[3], s[4])
-	s[3] = AESRound(s[2], s[3])
-	s[2] = AESRound(s[1], s[2])
-	s[1] = AESRound(s[0], s[1])
-	s[0] = tmp
+	aegisUpdateArch(s, m)
+}
+
+//ct:strict
+//go:noinline
+func clearBlock16(b *[16]byte) {
+	for i := range 16 { // ct:public-loop
+		b[i] = 0
+	}
+	runtime.KeepAlive(b)
 }
 
 //ct:strict
@@ -128,6 +131,12 @@ func (s *state) init(key *[KeySize]byte, nonce *[NonceSize]byte) {
 		s.update(k0n0)
 		s.update(k1n1)
 	}
+	clearBlock16(&k0)
+	clearBlock16(&k1)
+	clearBlock16(&n0)
+	clearBlock16(&n1)
+	clearBlock16(&k0n0)
+	clearBlock16(&k1n1)
 }
 
 //ct:strict
@@ -181,7 +190,7 @@ func (s *state) absorbAD(ad []byte) {
 		copy(blk[:], ad)
 		s.update(blk)
 	}
-	clear(blk[:])
+	subtleext.ClearBytes(blk[:])
 }
 
 func (s *state) encBlocks(dst, plaintext []byte) {
@@ -209,7 +218,7 @@ func (s *state) encBlocks(dst, plaintext []byte) {
 		copy(dst, ci[:])
 		s.update(xi)
 	}
-	clear(xi[:])
+	subtleext.ClearBytes(xi[:])
 }
 
 func (s *state) decBlocks(dst, ciphertext []byte) {
@@ -240,26 +249,12 @@ func (s *state) decBlocks(dst, ciphertext []byte) {
 		}
 		s.update(xi)
 	}
-	clear(ci[:])
-	clear(xi[:])
-}
-
-func anyOverlap(x, y []byte) bool {
-	if len(x) == 0 || len(y) == 0 {
-		return false
-	}
-	x0 := uintptr(unsafe.Pointer(unsafe.SliceData(x)))
-	y0 := uintptr(unsafe.Pointer(unsafe.SliceData(y)))
-	x1 := x0 + uintptr(len(x)-1)
-	y1 := y0 + uintptr(len(y)-1)
-	return x0 <= y1 && y0 <= x1
+	subtleext.ClearBytes(ci[:])
+	subtleext.ClearBytes(xi[:])
 }
 
 func inexactOverlap(x, y []byte) bool {
-	if len(x) == 0 || len(y) == 0 {
-		return false
-	}
-	return &x[0] != &y[0] && anyOverlap(x, y)
+	return slicealias.InexactOverlap(x, y)
 }
 
 func sliceForAppend(in []byte, n int) (head, tail []byte) {
@@ -317,7 +312,7 @@ func (c *Cipher) SealRaw256(dst []byte, nonce *[NonceSize]byte, plaintext, ad []
 		s.encBlocks(ptOut, plaintext)
 		tag := s.finalize256(adBits, ptBits)
 		copy(tagOut, tag[:])
-		clear(tag[:])
+		subtleext.Clear32(&tag)
 		s.clear()
 	})
 	return ret
@@ -334,7 +329,7 @@ func (c *Cipher) SealRaw128(dst []byte, nonce *[NonceSize]byte, plaintext, ad []
 		s.encBlocks(ptOut, plaintext)
 		tag128 := s.finalize128(adBits, ptBits)
 		copy(tagOut, tag128[:])
-		clear(tag128[:])
+		subtleext.ClearBytes(tag128[:])
 		s.clear()
 	})
 	return ret
@@ -365,8 +360,8 @@ func (c *Cipher) OpenRaw256(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag
 		s.decBlocks(pt, ct)
 		gotTag := s.finalize256(adBits, ptBits)
 		ok = subtleext.Equal32(&gotTag, &wantTag)
-		clear(gotTag[:])
-		clear(wantTag[:])
+		subtleext.Clear32(&gotTag)
+		subtleext.Clear32(&wantTag)
 		s.clear()
 	})
 	if ok != 1 {
@@ -391,7 +386,7 @@ func hashADForCMT(ad []byte) [64]byte {
 func (c *Cipher) SealCMT(dst []byte, nonce *[NonceSize]byte, plaintext, ad []byte) []byte {
 	digest := hashADForCMT(ad)
 	ret := c.SealRaw256(dst, nonce, plaintext, digest[:])
-	clear(digest[:])
+	subtleext.ClearBytes(digest[:])
 	return ret
 }
 
@@ -399,6 +394,6 @@ func (c *Cipher) SealCMT(dst []byte, nonce *[NonceSize]byte, plaintext, ad []byt
 func (c *Cipher) OpenCMT(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag, ad []byte) ([]byte, error) {
 	digest := hashADForCMT(ad)
 	ret, err := c.OpenRaw256(dst, nonce, ciphertextAndTag, digest[:])
-	clear(digest[:])
+	subtleext.ClearBytes(digest[:])
 	return ret, err
 }

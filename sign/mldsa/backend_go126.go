@@ -1,0 +1,34 @@
+//go:build !go1.27
+
+package mldsa
+
+import "crypto"
+
+type stdPublicBackend struct{}
+type stdPrivateBackend struct{}
+
+func initStdPublic(_ Parameters, _ []byte) (stdPublicBackend, error) {
+	return stdPublicBackend{}, nil
+}
+
+func initStdPrivate(_ Parameters, _ []byte) (stdPrivateBackend, stdPublicBackend, error) {
+	return stdPrivateBackend{}, stdPublicBackend{}, nil
+}
+
+func (b *stdPrivateBackend) clear() {}
+
+func (b *stdPrivateBackend) signPure(_ []byte, _ string, _ bool) ([]byte, bool, error) {
+	return nil, false, nil
+}
+
+func (b *stdPrivateBackend) signExternalMu(_ []byte, _ bool) ([]byte, bool, error) {
+	return nil, false, nil
+}
+
+func (b *stdPublicBackend) verifyPure(_, _ []byte, _ string) (bool, error) {
+	return false, nil
+}
+
+func isStdExternalMuHash(_ crypto.Hash) bool {
+	return false
+}

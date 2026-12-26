@@ -10,13 +10,33 @@ import (
 )
 
 func buildMVPPhase0Kernels() []ir.Kernel {
-	return []ir.Kernel{
+	base := []ir.Kernel{
 		buildMontgomeryReduce(),
 		buildBarrettReduce(),
+		buildCompress1(),
+		buildDecompress1(),
 		buildCompress4(),
+		buildDecompress4(),
+		buildCompress5(),
+		buildDecompress5(),
+		buildCompress10(),
+		buildDecompress10(),
+		buildCompress11(),
+		buildDecompress11(),
+		buildMLKEMCanonicalize(),
+		buildMLKEMPack12Pair(),
+		buildMLDSAMontgomeryReduce(),
+		buildMLDSAReduce32(),
+		buildMLDSAFreeze(),
+		buildMLDSAPower2RoundPacked(),
+		buildMLDSADecompose95232Packed(),
+		buildMLDSADecompose261888Packed(),
+		buildMLDSAUseHint95232(),
+		buildMLDSAUseHint261888(),
 		buildKeccakF1600Round(),
 		buildGF2XorBlock8(),
 	}
+	return base
 }
 
 func buildMontgomeryReduce() ir.Kernel {
@@ -66,26 +86,117 @@ func buildBarrettReduce() ir.Kernel {
 	}
 }
 
-func buildCompress4() ir.Kernel {
+type compressSpec struct {
+	name    string
+	wideTy  ir.Type
+	retTy   ir.Type
+	bits    int64
+	mulc    int64
+	shift   int64
+	outMask int64
+}
+
+func buildCompressKernel(cs compressSpec) ir.Kernel {
 	return ir.Kernel{
-		Name:    "Compress4",
+		Name:    cs.name,
 		Package: "kernels",
 		Params: []ir.Param{
 			{Name: "x", Type: ir.TypeU16, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, Max: 3328}},
 		},
-		ReturnType: ir.TypeU8,
+		ReturnType: cs.retTy,
 		ReturnExpr: "res",
 		Body: []ir.Inst{
-			{Dst: "x32", Op: ir.OpCast, Type: ir.TypeU32, Args: []string{"x"}},
-			{Dst: "s", Op: ir.OpShl, Type: ir.TypeU32, Args: []string{"x32"}, Imm: 4},
-			{Dst: "half", Op: ir.OpConst, Type: ir.TypeU32, Imm: 1665},
-			{Dst: "d", Op: ir.OpAdd, Type: ir.TypeU32, Args: []string{"s", "half"}},
-			{Dst: "mulc", Op: ir.OpConst, Type: ir.TypeU32, Imm: 40317},
-			{Dst: "p", Op: ir.OpMul, Type: ir.TypeU32, Args: []string{"d", "mulc"}},
-			{Dst: "q", Op: ir.OpLShr, Type: ir.TypeU32, Args: []string{"p"}, Imm: 27},
-			{Dst: "mask", Op: ir.OpConst, Type: ir.TypeU32, Imm: 15},
-			{Dst: "m", Op: ir.OpAnd, Type: ir.TypeU32, Args: []string{"q", "mask"}},
-			{Dst: "res", Op: ir.OpCast, Type: ir.TypeU8, Args: []string{"m"}},
+			{Dst: "xw", Op: ir.OpCast, Type: cs.wideTy, Args: []string{"x"}},
+			{Dst: "s", Op: ir.OpShl, Type: cs.wideTy, Args: []string{"xw"}, Imm: cs.bits},
+			{Dst: "half", Op: ir.OpConst, Type: cs.wideTy, Imm: 1665},
+			{Dst: "d", Op: ir.OpAdd, Type: cs.wideTy, Args: []string{"s", "half"}},
+			{Dst: "mulc", Op: ir.OpConst, Type: cs.wideTy, Imm: cs.mulc},
+			{Dst: "p", Op: ir.OpMul, Type: cs.wideTy, Args: []string{"d", "mulc"}},
+			{Dst: "q", Op: ir.OpLShr, Type: cs.wideTy, Args: []string{"p"}, Imm: cs.shift},
+			{Dst: "mask", Op: ir.OpConst, Type: cs.wideTy, Imm: cs.outMask},
+			{Dst: "m", Op: ir.OpAnd, Type: cs.wideTy, Args: []string{"q", "mask"}},
+			{Dst: "res", Op: ir.OpCast, Type: cs.retTy, Args: []string{"m"}},
+		},
+	}
+}
+
+func buildCompress4() ir.Kernel {
+	return buildCompressKernel(compressSpec{
+		name: "Compress4", wideTy: ir.TypeU32, retTy: ir.TypeU8,
+		bits: 4, mulc: 40317, shift: 27, outMask: 15,
+	})
+}
+
+func buildDecompress4() ir.Kernel {
+	return ir.Kernel{
+		Name:    "Decompress4",
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "y", Type: ir.TypeU8, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, Max: 15}},
+		},
+		ReturnType: ir.TypeU16,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "y32", Op: ir.OpCast, Type: ir.TypeU32, Args: []string{"y"}},
+			{Dst: "q32", Op: ir.OpConst, Type: ir.TypeU32, Imm: 3329},
+			{Dst: "p", Op: ir.OpMul, Type: ir.TypeU32, Args: []string{"y32", "q32"}},
+			{Dst: "bias", Op: ir.OpConst, Type: ir.TypeU32, Imm: 8},
+			{Dst: "s", Op: ir.OpAdd, Type: ir.TypeU32, Args: []string{"p", "bias"}},
+			{Dst: "r", Op: ir.OpLShr, Type: ir.TypeU32, Args: []string{"s"}, Imm: 4},
+			{Dst: "res", Op: ir.OpCast, Type: ir.TypeU16, Args: []string{"r"}},
+		},
+	}
+}
+
+func buildCompress10() ir.Kernel {
+	return buildCompressKernel(compressSpec{
+		name: "Compress10", wideTy: ir.TypeU64, retTy: ir.TypeU16,
+		bits: 10, mulc: 1290167, shift: 32, outMask: 1023,
+	})
+}
+
+func buildMLDSAMontgomeryReduce() ir.Kernel {
+	return ir.Kernel{
+		Name:    "MLDSAMontgomeryReduce",
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "a", Type: ir.TypeI64, Label: ir.LabelSecret, Range: ir.Interval{Min: -17996808470921216, Max: 17996808470921215}},
+		},
+		ReturnType: ir.TypeI32,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "a32", Op: ir.OpCast, Type: ir.TypeI32, Args: []string{"a"}},
+			{Dst: "qinv", Op: ir.OpConst, Type: ir.TypeI32, Imm: 58728449},
+			{Dst: "t", Op: ir.OpMul, Type: ir.TypeI32, Args: []string{"a32", "qinv"}},
+			{Dst: "t64", Op: ir.OpCast, Type: ir.TypeI64, Args: []string{"t"}},
+			{Dst: "q64", Op: ir.OpConst, Type: ir.TypeI64, Imm: 8380417},
+			{Dst: "prod", Op: ir.OpMul, Type: ir.TypeI64, Args: []string{"t64", "q64"}},
+			{Dst: "diff", Op: ir.OpSub, Type: ir.TypeI64, Args: []string{"a", "prod"}},
+			{Dst: "shifted", Op: ir.OpAShr, Type: ir.TypeI64, Args: []string{"diff"}, Imm: 32},
+			{Dst: "res", Op: ir.OpCast, Type: ir.TypeI32, Args: []string{"shifted"}},
+		},
+	}
+}
+
+func buildMLDSAReduce32() ir.Kernel {
+	return ir.Kernel{
+		Name:    "MLDSAReduce32",
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "a", Type: ir.TypeI32, Label: ir.LabelSecret, Range: ir.Interval{Min: -2147483648, Max: 2143289343}},
+		},
+		ReturnType: ir.TypeI32,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "bias", Op: ir.OpConst, Type: ir.TypeI32, Imm: 1 << 22},
+			{Dst: "sum", Op: ir.OpAdd, Type: ir.TypeI32, Args: []string{"a", "bias"}},
+			{Dst: "t", Op: ir.OpAShr, Type: ir.TypeI32, Args: []string{"sum"}, Imm: 23},
+			{Dst: "a64", Op: ir.OpCast, Type: ir.TypeI64, Args: []string{"a"}},
+			{Dst: "t64", Op: ir.OpCast, Type: ir.TypeI64, Args: []string{"t"}},
+			{Dst: "q64", Op: ir.OpConst, Type: ir.TypeI64, Imm: 8380417},
+			{Dst: "tq", Op: ir.OpMul, Type: ir.TypeI64, Args: []string{"t64", "q64"}},
+			{Dst: "diff", Op: ir.OpSub, Type: ir.TypeI64, Args: []string{"a64", "tq"}},
+			{Dst: "res", Op: ir.OpCast, Type: ir.TypeI32, Args: []string{"diff"}},
 		},
 	}
 }
@@ -238,7 +349,39 @@ func generateAll(root string) error {
 	if err := writeGeneratedGo(cleanRoot, kernels); err != nil {
 		return err
 	}
+	if err := writeGeneratedAsm(cleanRoot); err != nil {
+		return err
+	}
 	return writeGeneratedIR(cleanRoot, kernels)
+}
+
+func writeGeneratedAsm(cleanRoot string) error {
+	keccakDir := filepath.Join(cleanRoot, "internal", "keccak")
+	kernelsDir := filepath.Join(cleanRoot, "internal", "kernels")
+	aegisDir := filepath.Join(cleanRoot, "internal", "aegis256")
+	for _, d := range []string{keccakDir, kernelsDir, aegisDir} {
+		if err := os.MkdirAll(d, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+			return fmt.Errorf("mkdir %s: %w", d, err)
+		}
+	}
+	files := [6]struct {
+		dir  string
+		name string
+		data []byte
+	}{
+		{keccakDir, "perm4x_arm64_gen.s", emit.KeccakARM64SHA3Asm()},
+		{keccakDir, "perm4x_amd64_gen.s", emit.KeccakAMD64AVX2Asm()},
+		{kernelsDir, "ntt_arm64_gen.s", emit.NTTARM64NEONAsm()},
+		{kernelsDir, "ntt_amd64_gen.s", emit.NTTAMD64AVX2Asm()},
+		{aegisDir, "aes_arm64_gen.s", emit.AEGISARM64CryptoAsm()},
+		{aegisDir, "aes_amd64_gen.s", emit.AEGISAMD64AESNIAsm()},
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(f.dir, f.name), f.data, 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", f.name, err)
+		}
+	}
+	return nil
 }
 
 func writeGeneratedGo(cleanRoot string, kernels []ir.Kernel) error {

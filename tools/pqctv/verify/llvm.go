@@ -1,0 +1,575 @@
+package verify
+
+import (
+	"bytes"
+	"fmt"
+	"math/big"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// LLVMParam describes one scalar integer or pointer parameter of a parsed LLVM IR function.
+type LLVMParam struct {
+	Name  string
+	Bits  int64
+	IsPtr bool
+}
+
+// LLVMInst represents one parsed straight-line LLVM SSA instruction.
+type LLVMInst struct {
+	Dst     string
+	Op      string
+	Pred    string
+	Bits    int64
+	SrcBits int64
+	IsPtr   bool
+	Args    []string
+	Flags   []string
+}
+
+// LLVMFunc holds a parsed straight-line LLVM IR function for SMT lifting and evaluation.
+type LLVMFunc struct {
+	Name    string
+	Params  []LLVMParam
+	RetBits int64
+	IsVoid  bool
+	Insts   []LLVMInst
+	RetVal  string
+}
+
+// ParseLLVMScalarFunctions parses all straight-line scalar integer functions from LLVM IR text
+// (promoting -O0 local alloca/store/load slots to SSA via mem2reg).
+func ParseLLVMScalarFunctions(irText string) (map[string]*LLVMFunc, error) {
+	all, err := ParseLLVMFunctions(irText)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*LLVMFunc, len(all))
+	for name, fn := range all {
+		if !fn.IsVoid && allLLVMParamsScalar(fn) {
+			out[name] = fn
+		}
+	}
+	return out, nil
+}
+
+func allLLVMParamsScalar(fn *LLVMFunc) bool {
+	for _, p := range fn.Params {
+		if p.IsPtr {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseLLVMFunctions parses every straight-line function (both scalar and pointer-array) in irText.
+// Fails closed if any function contains control-flow branches or unsupported instructions.
+func ParseLLVMFunctions(irText string) (map[string]*LLVMFunc, error) {
+	out := make(map[string]*LLVMFunc)
+	lines := strings.Split(irText, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(line, "define ") || !strings.Contains(line, "@") {
+			continue
+		}
+		fn, endIdx, err := parseOneLLVMFunc(lines, i)
+		if err != nil {
+			return nil, err
+		}
+		i = endIdx
+		out[fn.Name] = fn
+	}
+	return out, nil
+}
+
+func parseOneLLVMFunc(lines []string, start int) (*LLVMFunc, int, error) {
+	end := findFuncEnd(lines, start)
+	if end < 0 {
+		return nil, start, fmt.Errorf("unterminated LLVM function at line %d", start+1)
+	}
+	fn, err := parseLLVMHeader(strings.TrimSpace(lines[start]))
+	if err != nil {
+		return nil, end, err
+	}
+	if err := parseLLVMBodyLines(fn, lines[start+1:end], start+2); err != nil {
+		return nil, end, err
+	}
+	if !fn.IsVoid && fn.RetVal == "" {
+		return nil, end, fmt.Errorf("@%s missing ret instruction", fn.Name)
+	}
+	return fn, end, nil
+}
+
+func parseLLVMBodyLines(fn *LLVMFunc, body []string, firstLine int) error {
+	for idx, raw := range body {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "br ") || strings.HasSuffix(line, ":") {
+			return fmt.Errorf("@%s line %d: non-straight-line control flow %q", fn.Name, firstLine+idx, line)
+		}
+		if err := parseLLVMBodyLine(fn, line); err != nil {
+			return fmt.Errorf("@%s line %d: %w", fn.Name, firstLine+idx, err)
+		}
+	}
+	return nil
+}
+
+func findFuncEnd(lines []string, start int) int {
+	for j := start + 1; j < len(lines); j++ {
+		if strings.TrimSpace(lines[j]) == "}" {
+			return j
+		}
+	}
+	return -1
+}
+
+func parseLLVMHeader(header string) (*LLVMFunc, error) {
+	at := strings.IndexByte(header, '@')
+	lp := strings.IndexByte(header[at:], '(')
+	rp := strings.IndexByte(header[at:], ')')
+	if at < 0 || lp < 0 || rp < lp {
+		return nil, fmt.Errorf("malformed LLVM define header: %s", header)
+	}
+	name := header[at+1 : at+lp]
+	retPrefix := strings.TrimSpace(header[:at])
+	retBits, isInt := extractLastIntTypeWidth(retPrefix)
+	isVoid := !isInt && slices.Contains(strings.Fields(retPrefix), "void")
+	if !isInt && !isVoid {
+		return nil, fmt.Errorf("unsupported LLVM return type in %s", header)
+	}
+	paramList := strings.TrimSpace(header[at+lp+1 : at+rp])
+	params, err := parseLLVMParams(paramList)
+	if err != nil {
+		return nil, err
+	}
+	return &LLVMFunc{Name: name, Params: params, RetBits: retBits, IsVoid: isVoid}, nil
+}
+
+func extractLastIntTypeWidth(prefix string) (int64, bool) {
+	fields := strings.Fields(prefix)
+	for _, f := range slices.Backward(fields) {
+		if w, ok := parseLLVMIntWidth(f); ok {
+			return w, true
+		}
+	}
+	return 0, false
+}
+
+func parseLLVMParams(raw string) ([]LLVMParam, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	params := make([]LLVMParam, 0, len(parts))
+	for _, part := range parts {
+		fields := strings.Fields(strings.TrimSpace(part))
+		if len(fields) < 2 {
+			return nil, fmt.Errorf("malformed LLVM param %q", part)
+		}
+		pName := fields[len(fields)-1]
+		if !strings.HasPrefix(pName, "%") {
+			return nil, fmt.Errorf("expected SSA param name, got %q", pName)
+		}
+		if fields[0] == "ptr" {
+			params = append(params, LLVMParam{Name: pName, IsPtr: true})
+			continue
+		}
+		w, ok := parseLLVMIntWidth(fields[0])
+		if !ok {
+			return nil, fmt.Errorf("unsupported LLVM param type %q", fields[0])
+		}
+		params = append(params, LLVMParam{Name: pName, Bits: w})
+	}
+	return params, nil
+}
+
+func parseLLVMIntWidth(tok string) (int64, bool) {
+	if !strings.HasPrefix(tok, "i") || len(tok) < 2 {
+		return 0, false
+	}
+	w, err := strconv.ParseInt(tok[1:], 10, 64)
+	if err != nil || w <= 0 || w > 128 {
+		return 0, false
+	}
+	return w, true
+}
+
+func parseLLVMBodyLine(fn *LLVMFunc, line string) error {
+	if rest, ok := strings.CutPrefix(line, "ret "); ok {
+		fields := strings.Fields(rest)
+		if len(fields) == 1 && fields[0] == "void" {
+			return nil
+		}
+		if len(fields) < 2 {
+			return fmt.Errorf("malformed ret: %s", line)
+		}
+		fn.RetVal = fields[len(fields)-1]
+		return nil
+	}
+	if strings.HasPrefix(line, "store ") {
+		inst, err := parseLLVMStore(strings.Fields(line)[1:])
+		if err != nil {
+			return err
+		}
+		fn.Insts = append(fn.Insts, inst)
+		return nil
+	}
+	lhs, rhs, ok := strings.Cut(line, "=")
+	if !ok {
+		return fmt.Errorf("expected assignment: %s", line)
+	}
+	dst := strings.TrimSpace(lhs)
+	inst, err := parseLLVMExpr(dst, strings.TrimSpace(rhs))
+	if err != nil {
+		return err
+	}
+	fn.Insts = append(fn.Insts, inst)
+	return nil
+}
+
+func parseLLVMExpr(dst, rhs string) (LLVMInst, error) {
+	fields := strings.Fields(rhs)
+	if len(fields) < 2 {
+		return LLVMInst{}, fmt.Errorf("short LLVM expr: %s", rhs)
+	}
+	op := fields[0]
+	switch op {
+	case "alloca":
+		return parseLLVMAlloca(dst, fields[1:])
+	case "load":
+		return parseLLVMLoad(dst, fields[1:])
+	case "getelementptr":
+		return parseLLVMGEP(dst, fields[1:])
+	case "add", "sub", "mul", "shl", "lshr", "ashr", "and", "or", "xor":
+		return parseLLVMBinOp(dst, op, fields[1:])
+	case "trunc", "sext", "zext":
+		return parseLLVMCast(dst, op, fields[1:])
+	case "icmp":
+		return parseLLVMICmp(dst, fields[1:])
+	case "select":
+		return parseLLVMSelect(dst, fields[1:])
+	default:
+		return LLVMInst{}, fmt.Errorf("unsupported LLVM opcode %q in %s", op, rhs)
+	}
+}
+
+func stripLLVMFlags(tokens []string) (flags, rest []string) {
+	i := 0
+	for i < len(tokens) && isLLVMFlag(tokens[i]) {
+		flags = append(flags, tokens[i])
+		i++
+	}
+	return flags, tokens[i:]
+}
+
+func isLLVMFlag(tok string) bool {
+	return tok == "nsw" || tok == "nuw" || tok == "exact" || tok == "disjoint" || tok == "nneg" || tok == "samesign"
+}
+
+func parseLLVMBinOp(dst, op string, tokens []string) (LLVMInst, error) {
+	flags, rest := stripLLVMFlags(tokens)
+	if len(rest) < 3 {
+		return LLVMInst{}, fmt.Errorf("malformed %s operands", op)
+	}
+	w, ok := parseLLVMIntWidth(rest[0])
+	if !ok {
+		return LLVMInst{}, fmt.Errorf("unsupported %s type %q", op, rest[0])
+	}
+	a0 := strings.TrimSuffix(rest[1], ",")
+	a1 := strings.TrimSuffix(rest[2], ",")
+	return LLVMInst{Dst: dst, Op: op, Bits: w, Args: []string{a0, a1}, Flags: flags}, nil
+}
+
+func parseLLVMCast(dst, op string, tokens []string) (LLVMInst, error) {
+	flags, rest := stripLLVMFlags(tokens)
+	// Expected: <srcTy> <val> to <dstTy>
+	if len(rest) < 4 || rest[2] != "to" {
+		return LLVMInst{}, fmt.Errorf("malformed %s operands: %v", op, rest)
+	}
+	srcW, ok1 := parseLLVMIntWidth(rest[0])
+	dstW, ok2 := parseLLVMIntWidth(rest[3])
+	if !ok1 || !ok2 {
+		return LLVMInst{}, fmt.Errorf("unsupported cast widths %s -> %s", rest[0], rest[3])
+	}
+	return LLVMInst{Dst: dst, Op: op, SrcBits: srcW, Bits: dstW, Args: []string{rest[1]}, Flags: flags}, nil
+}
+
+func parseLLVMICmp(dst string, tokens []string) (LLVMInst, error) {
+	flags, rest := stripLLVMFlags(tokens)
+	if len(rest) < 4 {
+		return LLVMInst{}, fmt.Errorf("malformed icmp operands: %v", rest)
+	}
+	pred := rest[0]
+	w, ok := parseLLVMIntWidth(rest[1])
+	if !ok {
+		return LLVMInst{}, fmt.Errorf("unsupported icmp type %q", rest[1])
+	}
+	a0 := strings.TrimSuffix(rest[2], ",")
+	a1 := strings.TrimSuffix(rest[3], ",")
+	return LLVMInst{Dst: dst, Op: "icmp", Pred: pred, SrcBits: w, Bits: 1, Args: []string{a0, a1}, Flags: flags}, nil
+}
+
+func parseLLVMSelect(dst string, tokens []string) (LLVMInst, error) {
+	// Expected: i1 <cond>, <ty> <tVal>, <ty> <fVal>
+	if len(tokens) < 6 || tokens[0] != "i1" {
+		return LLVMInst{}, fmt.Errorf("malformed select operands: %v", tokens)
+	}
+	cond := strings.TrimSuffix(tokens[1], ",")
+	w, ok := parseLLVMIntWidth(tokens[2])
+	if !ok {
+		return LLVMInst{}, fmt.Errorf("unsupported select type %q", tokens[2])
+	}
+	tVal := strings.TrimSuffix(tokens[3], ",")
+	fVal := strings.TrimSuffix(tokens[5], ",")
+	return LLVMInst{Dst: dst, Op: "select", Bits: w, Args: []string{cond, tVal, fVal}}, nil
+}
+
+// EmitLLVMKernelSMT lowers a parsed C23 LLVM IR scalar function into QF_BV SMT-LIB2,
+// proving both equivalence against ks.SMTSpec and absence of LLVM poison/UB (nsw/nuw/exact/disjoint/shifts).
+func EmitLLVMKernelSMT(fn *LLVMFunc, ks KernelSpec, preconds []bigInterval, specSMTRaw []byte) (string, error) {
+	if len(fn.Params) != len(preconds) || ks.SMTSpec == "" {
+		return "", fmt.Errorf("LLVM SMT param/spec mismatch for %s", ks.Name)
+	}
+	promoted, err := promoteLocalAllocas(fn)
+	if err != nil {
+		return "", fmt.Errorf("@%s mem2reg: %w", fn.Name, err)
+	}
+	var buf bytes.Buffer
+	buf.WriteString("(set-logic QF_BV)\n")
+	buf.Write(specSMTRaw)
+	buf.WriteByte('\n')
+
+	exprs, argNames := declareLLVMScalarParams(&buf, promoted.Params, preconds)
+	defs, ubConds, err := lowerLLVMScalarBody(promoted, exprs)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range defs {
+		buf.WriteString(d)
+		buf.WriteByte('\n')
+	}
+	return finishLLVMScalarSMT(&buf, llvmScalarSMTOut{fn: promoted, specName: ks.SMTSpec, argNames: argNames, exprs: exprs, ubConds: ubConds})
+}
+
+type llvmScalarSMTOut struct {
+	fn       *LLVMFunc
+	specName string
+	argNames []string
+	exprs    map[string]string
+	ubConds  []string
+}
+
+func declareLLVMScalarParams(buf *bytes.Buffer, params []LLVMParam, preconds []bigInterval) (map[string]string, []string) {
+	exprs := make(map[string]string, len(params))
+	argNames := make([]string, 0, len(params))
+	for i, p := range params {
+		sName := fmt.Sprintf("cp_%d", i)
+		fmt.Fprintf(buf, "(declare-const %s (_ BitVec %d))\n", sName, p.Bits)
+		writeLLVMPrecond(buf, sName, p.Bits, preconds[i])
+		exprs[p.Name] = sName
+		argNames = append(argNames, sName)
+	}
+	return exprs, argNames
+}
+
+func lowerLLVMScalarBody(fn *LLVMFunc, exprs map[string]string) (defs, ubConds []string, err error) {
+	for i, inst := range fn.Insts {
+		rhs, ubs, err := lowerLLVMInstSMT(inst, exprs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("@%s inst %d: %w", fn.Name, i, err)
+		}
+		vName := fmt.Sprintf("cv_%d", i)
+		defs = append(defs, fmt.Sprintf("(define-fun %s () (_ BitVec %d) %s)", vName, inst.Bits, rhs))
+		exprs[inst.Dst] = vName
+		ubConds = append(ubConds, ubs...)
+	}
+	return defs, ubConds, nil
+}
+
+func finishLLVMScalarSMT(buf *bytes.Buffer, o llvmScalarSMTOut) (string, error) {
+	retExpr, err := llvmArgSMT(o.fn.RetVal, o.fn.RetBits, o.exprs)
+	if err != nil {
+		return "", err
+	}
+	specCall := fmt.Sprintf("(%s %s)", o.specName, strings.Join(o.argNames, " "))
+	eqFail := fmt.Sprintf("(not (= %s %s))", retExpr, specCall)
+	if len(o.ubConds) == 0 {
+		fmt.Fprintf(buf, "(assert %s)\n(check-sat)\n", eqFail)
+	} else {
+		fmt.Fprintf(buf, "(assert (or %s %s))\n(check-sat)\n", eqFail, strings.Join(o.ubConds, " "))
+	}
+	return buf.String(), nil
+}
+
+func writeLLVMPrecond(buf *bytes.Buffer, name string, bits int64, iv bigInterval) {
+	if iv.lo.Sign() < 0 {
+		fmt.Fprintf(buf, "(assert (bvsle %s %s))\n", formatBVConstBig(iv.lo, bits), name)
+		fmt.Fprintf(buf, "(assert (bvsle %s %s))\n", name, formatBVConstBig(iv.hi, bits))
+		return
+	}
+	fmt.Fprintf(buf, "(assert (bvule %s %s))\n", formatBVConstBig(iv.lo, bits), name)
+	fmt.Fprintf(buf, "(assert (bvule %s %s))\n", name, formatBVConstBig(iv.hi, bits))
+}
+
+func llvmArgSMT(tok string, bits int64, exprs map[string]string) (string, error) {
+	if e, ok := exprs[tok]; ok {
+		return e, nil
+	}
+	if tok == "true" {
+		return "(_ bv1 1)", nil
+	}
+	if tok == "false" {
+		return "(_ bv0 1)", nil
+	}
+	val, ok := new(big.Int).SetString(tok, 10)
+	if !ok {
+		return "", fmt.Errorf("unbound LLVM operand %q", tok)
+	}
+	return formatBVConstBig(val, bits), nil
+}
+
+func lowerLLVMInstSMT(inst LLVMInst, exprs map[string]string) (string, []string, error) {
+	switch inst.Op {
+	case "add", "sub", "mul", "shl", "lshr", "ashr", "and", "or", "xor":
+		return lowerLLVMBinOpSMT(inst, exprs)
+	case "trunc", "sext", "zext":
+		return lowerLLVMCastSMT(inst, exprs)
+	case "icmp":
+		return lowerLLVMICmpSMT(inst, exprs)
+	case "select":
+		return lowerLLVMSelectSMT(inst, exprs)
+	default:
+		return "", nil, fmt.Errorf("unsupported LLVM op %q", inst.Op)
+	}
+}
+
+var llvmBinOpSMT = map[string]string{
+	"add": "bvadd", "sub": "bvsub", "mul": "bvmul",
+	"shl": "bvshl", "lshr": "bvlshr", "ashr": "bvashr",
+	"and": "bvand", "or": "bvor", "xor": "bvxor",
+}
+
+func lowerLLVMBinOpSMT(inst LLVMInst, exprs map[string]string) (string, []string, error) {
+	a, err1 := llvmArgSMT(inst.Args[0], inst.Bits, exprs)
+	b, err2 := llvmArgSMT(inst.Args[1], inst.Bits, exprs)
+	if err1 != nil || err2 != nil {
+		return "", nil, fmt.Errorf("unresolved operands in %s", inst.Op)
+	}
+	ubs := llvmSpecialUBPreds(inst, a, b)
+	ubs = append(ubs, llvmOverflowUBPreds(inst, a, b)...)
+	return fmt.Sprintf("(%s %s %s)", llvmBinOpSMT[inst.Op], a, b), ubs, nil
+}
+
+func llvmSpecialUBPreds(inst LLVMInst, a, b string) []string {
+	var ubs []string
+	if inst.Op == "shl" || inst.Op == "lshr" || inst.Op == "ashr" {
+		ubs = append(ubs, fmt.Sprintf("(bvuge %s (_ bv%d %d))", b, inst.Bits, inst.Bits))
+	}
+	if inst.Op == "or" && slices.Contains(inst.Flags, "disjoint") {
+		ubs = append(ubs, fmt.Sprintf("(not (= (bvand %s %s) (_ bv0 %d)))", a, b, inst.Bits))
+	}
+	if (inst.Op == "lshr" || inst.Op == "ashr") && slices.Contains(inst.Flags, "exact") {
+		ubs = append(ubs, fmt.Sprintf("(not (= (bvshl (%s %s %s) %s) %s))", llvmBinOpSMT[inst.Op], a, b, b, a))
+	}
+	return ubs
+}
+
+func llvmOverflowUBPreds(inst LLVMInst, a, b string) []string {
+	var ubs []string
+	w := inst.Bits
+	if inst.Op == "shl" {
+		if slices.Contains(inst.Flags, "nsw") {
+			ubs = append(ubs, fmt.Sprintf("(not (= (bvashr (bvshl %s %s) %s) %s))", a, b, b, a))
+		}
+		if slices.Contains(inst.Flags, "nuw") {
+			ubs = append(ubs, fmt.Sprintf("(not (= (bvlshr (bvshl %s %s) %s) %s))", a, b, b, a))
+		}
+		return ubs
+	}
+	if inst.Op != "add" && inst.Op != "sub" && inst.Op != "mul" {
+		return nil
+	}
+	op := llvmBinOpSMT[inst.Op]
+	if slices.Contains(inst.Flags, "nsw") {
+		sa := fmt.Sprintf("((_ sign_extend %d) %s)", w, a)
+		sb := fmt.Sprintf("((_ sign_extend %d) %s)", w, b)
+		wide := fmt.Sprintf("(%s %s %s)", op, sa, sb)
+		narrow := fmt.Sprintf("((_ sign_extend %d) (%s %s %s))", w, op, a, b)
+		ubs = append(ubs, fmt.Sprintf("(not (= %s %s))", wide, narrow))
+	}
+	if slices.Contains(inst.Flags, "nuw") {
+		ua := fmt.Sprintf("((_ zero_extend %d) %s)", w, a)
+		ub := fmt.Sprintf("((_ zero_extend %d) %s)", w, b)
+		wide := fmt.Sprintf("(%s %s %s)", op, ua, ub)
+		narrow := fmt.Sprintf("((_ zero_extend %d) (%s %s %s))", w, op, a, b)
+		ubs = append(ubs, fmt.Sprintf("(not (= %s %s))", wide, narrow))
+	}
+	return ubs
+}
+
+func lowerLLVMCastSMT(inst LLVMInst, exprs map[string]string) (string, []string, error) {
+	a, err := llvmArgSMT(inst.Args[0], inst.SrcBits, exprs)
+	if err != nil {
+		return "", nil, err
+	}
+	var ubs []string
+	switch inst.Op {
+	case "trunc":
+		expr := fmt.Sprintf("((_ extract %d 0) %s)", inst.Bits-1, a)
+		if slices.Contains(inst.Flags, "nuw") {
+			ubs = append(ubs, fmt.Sprintf("(not (= ((_ zero_extend %d) %s) %s))", inst.SrcBits-inst.Bits, expr, a))
+		}
+		if slices.Contains(inst.Flags, "nsw") {
+			ubs = append(ubs, fmt.Sprintf("(not (= ((_ sign_extend %d) %s) %s))", inst.SrcBits-inst.Bits, expr, a))
+		}
+		return expr, ubs, nil
+	case "sext":
+		return fmt.Sprintf("((_ sign_extend %d) %s)", inst.Bits-inst.SrcBits, a), nil, nil
+	case "zext":
+		if slices.Contains(inst.Flags, "nneg") {
+			ubs = append(ubs, fmt.Sprintf("(bvslt %s (_ bv0 %d))", a, inst.SrcBits))
+		}
+		return fmt.Sprintf("((_ zero_extend %d) %s)", inst.Bits-inst.SrcBits, a), ubs, nil
+	default:
+		return "", nil, fmt.Errorf("unknown cast %s", inst.Op)
+	}
+}
+
+var llvmICmpSMT = map[string]string{
+	"eq": "=", "slt": "bvslt", "sle": "bvsle", "sgt": "bvsgt", "sge": "bvsge",
+	"ult": "bvult", "ule": "bvule", "ugt": "bvugt", "uge": "bvuge",
+}
+
+func lowerLLVMICmpSMT(inst LLVMInst, exprs map[string]string) (string, []string, error) {
+	a, err1 := llvmArgSMT(inst.Args[0], inst.SrcBits, exprs)
+	b, err2 := llvmArgSMT(inst.Args[1], inst.SrcBits, exprs)
+	if err1 != nil || err2 != nil {
+		return "", nil, fmt.Errorf("unresolved icmp operands")
+	}
+	var ubs []string
+	if slices.Contains(inst.Flags, "samesign") {
+		ubs = append(ubs, fmt.Sprintf("(bvslt (bvxor %s %s) (_ bv0 %d))", a, b, inst.SrcBits))
+	}
+	var cond string
+	if inst.Pred == "ne" {
+		cond = fmt.Sprintf("(not (= %s %s))", a, b)
+	} else if smtOp, ok := llvmICmpSMT[inst.Pred]; ok {
+		cond = fmt.Sprintf("(%s %s %s)", smtOp, a, b)
+	} else {
+		return "", nil, fmt.Errorf("unsupported icmp pred %q", inst.Pred)
+	}
+	return fmt.Sprintf("(ite %s (_ bv1 1) (_ bv0 1))", cond), ubs, nil
+}
+
+func lowerLLVMSelectSMT(inst LLVMInst, exprs map[string]string) (string, []string, error) {
+	c, err0 := llvmArgSMT(inst.Args[0], 1, exprs)
+	t, err1 := llvmArgSMT(inst.Args[1], inst.Bits, exprs)
+	f, err2 := llvmArgSMT(inst.Args[2], inst.Bits, exprs)
+	if err0 != nil || err1 != nil || err2 != nil {
+		return "", nil, fmt.Errorf("unresolved select operands")
+	}
+	return fmt.Sprintf("(ite (= %s (_ bv1 1)) %s %s)", c, t, f), nil, nil
+}

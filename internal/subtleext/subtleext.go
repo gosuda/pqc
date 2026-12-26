@@ -11,6 +11,14 @@ func IsZeroU8(v uint8) uint8 {
 	return 1 ^ nonZero
 }
 
+// IsNonZeroU32 returns 1 if v != 0 and 0 if v == 0 in constant time.
+//
+//ct:strict
+//go:noinline
+func IsNonZeroU32(v uint32) uint8 {
+	return uint8((v | (^v + 1)) >> 31)
+}
+
 // SelectMaskU8 returns 0xFF when cond != 0 and 0x00 when cond == 0 in constant time.
 //
 //ct:strict

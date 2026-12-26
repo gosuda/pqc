@@ -100,6 +100,10 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_purego_gen.go"), pure1},
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_unsafe_le_gen.go"), unsafeSrc},
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_fallback_gen.go"), fallbackSrc},
+		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_arm64_gen.s"), emit.KeccakARM64SHA3Asm()},
+		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_amd64_gen.s"), emit.KeccakAMD64AVX2Asm()},
+		{filepath.Join(repoRoot, "internal", "kernels", "ntt_arm64_gen.s"), emit.NTTARM64NEONAsm()},
+		{filepath.Join(repoRoot, "internal", "kernels", "ntt_amd64_gen.s"), emit.NTTAMD64AVX2Asm()},
 	}
 	for _, c := range checks {
 		got, err := os.ReadFile(c.path)
@@ -108,6 +112,25 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 		}
 		if !bytes.Equal(got, c.want) {
 			t.Fatalf("%s is stale compared to pqcgen output", c.path)
+		}
+	}
+	verifyIRFreshness(t, repoRoot, kernels)
+}
+
+func verifyIRFreshness(t *testing.T, repoRoot string, kernels []ir.Kernel) {
+	t.Helper()
+	for _, k := range kernels {
+		want, err := k.MarshalCanonical()
+		if err != nil {
+			t.Fatalf("marshal %s: %v", k.Name, err)
+		}
+		p := filepath.Join(repoRoot, "verify", "ir", k.Name+".ir.json")
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%s is stale compared to pqcgen IR", p)
 		}
 	}
 }

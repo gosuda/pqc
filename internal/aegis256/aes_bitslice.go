@@ -176,12 +176,19 @@ func xtime(b uint8) uint8 {
 	return (b << 1) ^ (0x1B & hi)
 }
 
-// AESRound computes one AES encryption round: AddRoundKey(MixColumns(ShiftRows(SubBytes(state))), rk).
+// AESRound computes one AES encryption round: AddRoundKey(MixColumns(ShiftRows(SubBytes(st))), rk),
+// using hardware AES-NI / ARMv8 Crypto leaves when available with constant-time bitsliced fallback.
 //
 //ct:strict
 //go:noinline
-func AESRound(state, rk [16]byte) [16]byte {
-	s := aesSBoxBitsliced(state)
+func AESRound(st, rk [16]byte) [16]byte {
+	return aesRoundArch(st, rk)
+}
+
+//ct:strict
+//go:noinline
+func aesRoundBitslice(st, rk [16]byte) [16]byte {
+	s := aesSBoxBitsliced(st)
 
 	var sr [16]byte
 	sr[0], sr[1], sr[2], sr[3] = s[0], s[5], s[10], s[15]
@@ -200,4 +207,16 @@ func AESRound(state, rk [16]byte) [16]byte {
 		out[i+3] = a3 ^ t ^ xtime(a3^a0) ^ rk[i+3]
 	}
 	return out
+}
+
+//ct:strict
+//go:noinline
+func aegisUpdateBitslice(s *state, m [16]byte) {
+	tmp := aesRoundBitslice(s[5], xor16(s[0], m))
+	s[5] = aesRoundBitslice(s[4], s[5])
+	s[4] = aesRoundBitslice(s[3], s[4])
+	s[3] = aesRoundBitslice(s[2], s[3])
+	s[2] = aesRoundBitslice(s[1], s[2])
+	s[1] = aesRoundBitslice(s[0], s[1])
+	s[0] = tmp
 }

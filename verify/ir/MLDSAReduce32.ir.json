@@ -1,0 +1,92 @@
+{
+  "name": "MLDSAReduce32",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "int32",
+      "label": "secret",
+      "range": {
+        "min": -2147483648,
+        "max": 2143289343
+      }
+    }
+  ],
+  "return_type": "int32",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "bias",
+      "op": "const",
+      "type": "int32",
+      "imm": 4194304
+    },
+    {
+      "dst": "sum",
+      "op": "add",
+      "type": "int32",
+      "args": [
+        "a",
+        "bias"
+      ]
+    },
+    {
+      "dst": "t",
+      "op": "ashr",
+      "type": "int32",
+      "args": [
+        "sum"
+      ],
+      "imm": 23
+    },
+    {
+      "dst": "a64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "t64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "t"
+      ]
+    },
+    {
+      "dst": "q64",
+      "op": "const",
+      "type": "int64",
+      "imm": 8380417
+    },
+    {
+      "dst": "tq",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "t64",
+        "q64"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "a64",
+        "tq"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "int32",
+      "args": [
+        "diff"
+      ]
+    }
+  ]
+}

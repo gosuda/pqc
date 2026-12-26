@@ -1,0 +1,120 @@
+{
+  "name": "MLDSAPower2RoundPacked",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 8380416
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "bias",
+      "op": "const",
+      "type": "uint32",
+      "imm": 4095
+    },
+    {
+      "dst": "s",
+      "op": "add",
+      "type": "uint32",
+      "args": [
+        "a",
+        "bias"
+      ]
+    },
+    {
+      "dst": "a1",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "s"
+      ],
+      "imm": 13
+    },
+    {
+      "dst": "a64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "a1_64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "a1"
+      ]
+    },
+    {
+      "dst": "a1_sh",
+      "op": "shl",
+      "type": "int64",
+      "args": [
+        "a1_64"
+      ],
+      "imm": 13
+    },
+    {
+      "dst": "a0_64",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "a64",
+        "a1_sh"
+      ]
+    },
+    {
+      "dst": "a0_u32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "a0_64"
+      ]
+    },
+    {
+      "dst": "hi64",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "a1"
+      ]
+    },
+    {
+      "dst": "hi",
+      "op": "shl",
+      "type": "uint64",
+      "args": [
+        "hi64"
+      ],
+      "imm": 32
+    },
+    {
+      "dst": "lo",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "a0_u32"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "hi",
+        "lo"
+      ]
+    }
+  ]
+}

@@ -20,6 +20,42 @@ kernels:
     public_args: []
     preconds: ["-32768 <= a <= 32767"]
     wrap_allowed_ops: []
+  - name: MLKEMCanonicalize
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLKEMCanonicalize
+    c_symbol: mlkem_c_canonicalize
+    smt_spec: spec_mlkem_canonicalize
+    secret_args: [a]
+    public_args: []
+    preconds: ["-32768 <= a <= 32767"]
+    wrap_allowed_ops: []
+  - name: MLKEMPack12Pair
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLKEMPack12Pair
+    c_symbol: mlkem_c_pack12_pair
+    smt_spec: spec_mlkem_pack12_pair
+    secret_args: [t0, t1]
+    public_args: []
+    preconds: ["0 <= t0 < 3329", "0 <= t1 < 3329"]
+    wrap_allowed_ops: []
+  - name: Compress1
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Compress1
+    c_symbol: mlkem_c_compress1
+    smt_spec: spec_compress1
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x < 3329"]
+    wrap_allowed_ops: []
+  - name: Decompress1
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Decompress1
+    c_symbol: mlkem_c_decompress1
+    smt_spec: spec_decompress1
+    secret_args: [y]
+    public_args: []
+    preconds: ["0 <= y < 2"]
+    wrap_allowed_ops: []
   - name: Compress4
     go_pkg: gosuda.org/pqc/internal/kernels
     go_func: Compress4
@@ -28,6 +64,141 @@ kernels:
     secret_args: [x]
     public_args: []
     preconds: ["0 <= x < 3329"]
+    wrap_allowed_ops: []
+  - name: Decompress4
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Decompress4
+    c_symbol: mlkem_c_decompress4
+    smt_spec: spec_decompress4
+    secret_args: [y]
+    public_args: []
+    preconds: ["0 <= y < 16"]
+    wrap_allowed_ops: []
+  - name: Compress5
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Compress5
+    c_symbol: mlkem_c_compress5
+    smt_spec: spec_compress5
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x < 3329"]
+    wrap_allowed_ops: []
+  - name: Decompress5
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Decompress5
+    c_symbol: mlkem_c_decompress5
+    smt_spec: spec_decompress5
+    secret_args: [y]
+    public_args: []
+    preconds: ["0 <= y < 32"]
+    wrap_allowed_ops: []
+  - name: Compress10
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Compress10
+    c_symbol: mlkem_c_compress10
+    smt_spec: spec_compress10
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x < 3329"]
+    wrap_allowed_ops: []
+  - name: Decompress10
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Decompress10
+    c_symbol: mlkem_c_decompress10
+    smt_spec: spec_decompress10
+    secret_args: [y]
+    public_args: []
+    preconds: ["0 <= y < 1024"]
+    wrap_allowed_ops: []
+  - name: Compress11
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Compress11
+    c_symbol: mlkem_c_compress11
+    smt_spec: spec_compress11
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x < 3329"]
+    wrap_allowed_ops: []
+  - name: Decompress11
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Decompress11
+    c_symbol: mlkem_c_decompress11
+    smt_spec: spec_decompress11
+    secret_args: [y]
+    public_args: []
+    preconds: ["0 <= y < 2048"]
+    wrap_allowed_ops: []
+  - name: MLDSAMontgomeryReduce
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSAMontgomeryReduce
+    c_symbol: mldsa_c_montgomery_reduce
+    smt_spec: spec_mldsa_montgomery_reduce
+    secret_args: [a]
+    public_args: []
+    preconds: ["-17996808470921216 <= a < 17996808470921216"]
+    wrap_allowed_ops: ["mul:int32"]
+  - name: MLDSAReduce32
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSAReduce32
+    c_symbol: mldsa_c_reduce32
+    smt_spec: spec_mldsa_reduce32
+    secret_args: [a]
+    public_args: []
+    preconds: ["-2147483648 <= a <= 2143289343"]
+    wrap_allowed_ops: []
+  - name: MLDSAFreeze
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSAFreeze
+    c_symbol: mldsa_c_freeze
+    smt_spec: spec_mldsa_freeze
+    secret_args: [a]
+    public_args: []
+    preconds: ["-2147483648 <= a <= 2143289343"]
+    wrap_allowed_ops: []
+  - name: MLDSAPower2RoundPacked
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSAPower2RoundPacked
+    c_symbol: mldsa_c_power2round_packed
+    smt_spec: spec_mldsa_power2round_packed
+    secret_args: [a]
+    public_args: []
+    preconds: ["0 <= a < 8380417"]
+    wrap_allowed_ops: []
+  - name: MLDSADecompose95232Packed
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSADecompose95232Packed
+    c_symbol: mldsa_c_decompose95232_packed
+    smt_spec: spec_mldsa_decompose95232_packed
+    secret_args: [r]
+    public_args: []
+    preconds: ["0 <= r < 8380417"]
+    wrap_allowed_ops: []
+  - name: MLDSADecompose261888Packed
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSADecompose261888Packed
+    c_symbol: mldsa_c_decompose261888_packed
+    smt_spec: spec_mldsa_decompose261888_packed
+    secret_args: [r]
+    public_args: []
+    preconds: ["0 <= r < 8380417"]
+    wrap_allowed_ops: []
+  - name: MLDSAUseHint95232
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSAUseHint95232
+    c_symbol: mldsa_c_usehint95232
+    smt_spec: spec_mldsa_usehint95232
+    secret_args: [hint, r]
+    public_args: []
+    preconds: ["0 <= hint <= 1", "0 <= r < 8380417"]
+    wrap_allowed_ops: []
+  - name: MLDSAUseHint261888
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: MLDSAUseHint261888
+    c_symbol: mldsa_c_usehint261888
+    smt_spec: spec_mldsa_usehint261888
+    secret_args: [hint, r]
+    public_args: []
+    preconds: ["0 <= hint <= 1", "0 <= r < 8380417"]
     wrap_allowed_ops: []
   - name: KeccakF1600Round
     go_pkg: gosuda.org/pqc/internal/kernels

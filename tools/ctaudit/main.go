@@ -3,14 +3,36 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 
 	"gosuda.org/pqc/tools/ctaudit/audit"
 )
 
 var (
-	bcePkgs     = []string{"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256"}
-	allCorePkgs = []string{".", "./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/cpu", "./internal/wire", "./internal/secretmem"}
+	bcePkgs = []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+	}
+	fixedWidthPkgs = []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+	}
+	objdumpPkgs = []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+	}
+	allCorePkgs = []string{
+		".",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256",
+		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+	}
 )
 
 func runCommand(ctx context.Context, args []string) error {
@@ -45,11 +67,11 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 	case "check-bce":
 		return audit.CheckBCE(ctx, root, bcePkgs)
 	case "objdump":
-		return audit.CheckObjdump(ctx, root, bcePkgs)
+		return audit.CheckObjdump(ctx, root, objdumpPkgs)
 	case "globals":
 		return audit.CheckGlobals(ctx, root, allCorePkgs)
 	case "fixedwidth":
-		return audit.CheckFixedWidth(ctx, root, bcePkgs)
+		return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs)
 	case "all":
 		return runAllAudits(ctx, root)
 	default:
@@ -60,9 +82,10 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 func runAllAudits(ctx context.Context, root string) error {
 	checks := []func() error{
 		func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
-		func() error { return audit.CheckObjdump(ctx, root, bcePkgs) },
+		func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
 		func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
-		func() error { return audit.CheckFixedWidth(ctx, root, bcePkgs) },
+		func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
+		func() error { return validateAllMetaFiles(root) },
 	}
 	for _, fn := range checks {
 		if err := fn(); err != nil {
@@ -70,6 +93,25 @@ func runAllAudits(ctx context.Context, root string) error {
 		}
 	}
 	return nil
+}
+
+func validateAllMetaFiles(root string) error {
+	cleanRoot := filepath.Clean(root)
+	return filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, err error) error { //nolint:gosec // CLI audit root directory
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == "META.yml" {
+			return audit.ValidateMetaFile(path)
+		}
+		return nil
+	})
 }
 
 func main() {

@@ -1,0 +1,262 @@
+{
+  "name": "MLDSADecompose95232Packed",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "r",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 8380416
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "r64",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "r"
+      ]
+    },
+    {
+      "dst": "c127",
+      "op": "const",
+      "type": "int64",
+      "imm": 127
+    },
+    {
+      "dst": "s0",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "r64",
+        "c127"
+      ]
+    },
+    {
+      "dst": "t0",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "s0"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "cmul",
+      "op": "const",
+      "type": "int64",
+      "imm": 11275
+    },
+    {
+      "dst": "p0",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "t0",
+        "cmul"
+      ]
+    },
+    {
+      "dst": "cbias",
+      "op": "const",
+      "type": "int64",
+      "imm": 8388608
+    },
+    {
+      "dst": "s1",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "p0",
+        "cbias"
+      ]
+    },
+    {
+      "dst": "a1raw",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "s1"
+      ],
+      "imm": 24
+    },
+    {
+      "dst": "c43",
+      "op": "const",
+      "type": "int64",
+      "imm": 43
+    },
+    {
+      "dst": "d43",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "c43",
+        "a1raw"
+      ]
+    },
+    {
+      "dst": "wmask",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "d43"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "wclr",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "wmask",
+        "a1raw"
+      ]
+    },
+    {
+      "dst": "a1x",
+      "op": "xor",
+      "type": "int64",
+      "args": [
+        "a1raw",
+        "wclr"
+      ]
+    },
+    {
+      "dst": "c63",
+      "op": "const",
+      "type": "int64",
+      "imm": 63
+    },
+    {
+      "dst": "a1",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "a1x",
+        "c63"
+      ]
+    },
+    {
+      "dst": "c2g",
+      "op": "const",
+      "type": "int64",
+      "imm": 190464
+    },
+    {
+      "dst": "p1",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "a1",
+        "c2g"
+      ]
+    },
+    {
+      "dst": "a0raw",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "r64",
+        "p1"
+      ]
+    },
+    {
+      "dst": "chalf",
+      "op": "const",
+      "type": "int64",
+      "imm": 4190208
+    },
+    {
+      "dst": "dhalf",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "chalf",
+        "a0raw"
+      ]
+    },
+    {
+      "dst": "qmask",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "dhalf"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "cq",
+      "op": "const",
+      "type": "int64",
+      "imm": 8380417
+    },
+    {
+      "dst": "qadj",
+      "op": "and",
+      "type": "int64",
+      "args": [
+        "qmask",
+        "cq"
+      ]
+    },
+    {
+      "dst": "a0",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "a0raw",
+        "qadj"
+      ]
+    },
+    {
+      "dst": "hi64",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "a1"
+      ]
+    },
+    {
+      "dst": "hi",
+      "op": "shl",
+      "type": "uint64",
+      "args": [
+        "hi64"
+      ],
+      "imm": 32
+    },
+    {
+      "dst": "lo32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "a0"
+      ]
+    },
+    {
+      "dst": "lo",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "lo32"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "hi",
+        "lo"
+      ]
+    }
+  ]
+}

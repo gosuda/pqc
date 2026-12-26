@@ -1,0 +1,154 @@
+// Layer 1 Gobra sibling declarations for sign/mldsa/core_verified.go and core_verified_sign.go
+// (mirrors constants, types, packing helpers, and zeroization leaves in params.go, pack.go, sample.go, zeroize.go).
+package mldsa
+
+const (
+	SeedSize    = 32
+	MuSize      = 64
+	polyT1Bytes = 320
+	polyT0Bytes = 416
+)
+
+type poly [256]int32
+
+type paramSpec struct {
+	name         string
+	k            int
+	l            int
+	eta          int32
+	tau          int
+	beta         int32
+	gamma1       int32
+	gamma2       int32
+	omega        int
+	ctildeBytes  int
+	polyEtaBytes int
+	polyZBytes   int
+	polyW1Bytes  int
+	pkSize       int
+	skSize       int
+	sigSize      int
+}
+
+requires len(dst) == polyT1Bytes && acc(a, 1/2)
+requires forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+ensures  acc(a, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+func packT1(dst []byte, a *poly)
+
+requires acc(dst) && len(src) == polyT1Bytes
+requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 1024
+func unpackT1(dst *poly, src []byte)
+
+requires len(dst) == polyT0Bytes && acc(a, 1/2)
+requires forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+ensures  acc(a, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+func packT0(dst []byte, a *poly)
+
+requires acc(dst) && len(src) == polyT0Bytes
+requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  forall i int :: 0 <= i && i < 256 ==> -4096 < dst[i] && dst[i] <= 4096
+func unpackT0(dst *poly, src []byte)
+
+requires (eta == 2 && len(dst) == 96) || (eta == 4 && len(dst) == 128)
+requires acc(a, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+ensures  acc(a, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+func packEta(dst []byte, a *poly, eta int32)
+
+requires (eta == 2 && len(src) == 96) || (eta == 4 && len(src) == 128)
+requires acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  ok ==> forall i int :: 0 <= i && i < 256 ==> -eta <= dst[i] && dst[i] <= eta
+func unpackEta(dst *poly, src []byte, eta int32) (ok bool)
+
+requires (gamma1 == 131072 && len(dst) == 576) || (gamma1 == 524288 && len(dst) == 640)
+requires acc(a, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+ensures  acc(a, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+func packZ(dst []byte, a *poly, gamma1 int32)
+
+requires (gamma1 == 131072 && len(src) == 576) || (gamma1 == 524288 && len(src) == 640)
+requires acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+ensures  forall i int :: 0 <= i && i < 256 ==> -gamma1 < dst[i] && dst[i] <= gamma1
+func unpackZ(dst *poly, src []byte, gamma1 int32)
+
+requires (gamma2 == 95232 && len(dst) == 192) || (gamma2 == 261888 && len(dst) == 128)
+requires acc(w1, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+ensures  acc(w1, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+func packW1(dst []byte, w1 *[256]uint32, gamma2 int32)
+
+requires 0 < k && k <= maxK && omega >= 0 && len(dst) == omega+k
+requires acc(hints, 1/2) && forall idx int :: 0 <= idx && idx < len(dst) ==> acc(&dst[idx])
+ensures  acc(hints, 1/2) && forall idx int :: 0 <= idx && idx < len(dst) ==> acc(&dst[idx])
+func packHints(dst []byte, hints *[maxK][256]uint8, k, omega int)
+
+requires 0 < k && k <= maxK && omega >= 0 && len(src) == omega+k
+requires acc(hints) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx], 1/2)
+ensures  acc(hints) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx], 1/2)
+ensures  ok ==> forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> hints[i][n] <= 1
+func unpackHints(hints *[maxK][256]uint8, src []byte, k, omega int) (ok bool)
+
+requires acc(rho, 1/2)
+ensures  acc(rho, 1/2)
+ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= out[n] && out[n] < 8380417
+func rejNTTPoly(rho *[32]byte, col, row uint8) (out poly)
+
+requires acc(rho, 1/2) && acc(out)
+ensures  acc(rho, 1/2) && acc(out)
+ensures  forall lane int, n int :: 0 <= lane && lane < 4 && 0 <= n && n < 256 ==> 0 <= out[lane][n] && out[lane][n] < 8380417
+func rejNTTPoly4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly)
+
+requires acc(rhop, 1/2) && (eta == 2 || eta == 4)
+ensures  acc(rhop, 1/2)
+ensures  forall n int :: 0 <= n && n < 256 ==> -eta <= out[n] && out[n] <= eta
+func rejBoundedPoly(rhop *[64]byte, nonce uint16, eta int32) (out poly)
+
+requires 0 <= tau && tau <= 256
+requires forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/2)
+ensures  forall n int :: 0 <= n && n < 256 ==> -1 <= out[n] && out[n] <= 1
+func sampleInBall(ctilde []byte, tau int) (out poly)
+
+requires acc(rhopp, 1/2) && acc(y) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
+requires spec.gamma1 == 131072 || spec.gamma1 == 524288
+ensures  acc(rhopp, 1/2) && acc(y)
+ensures  forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -spec.gamma1 < y[j][n] && y[j][n] <= spec.gamma1
+func expandMaskVec(rhopp *[64]byte, kappa uint16, spec paramSpec, y *[maxL]poly)
+
+requires acc(p)
+ensures  acc(p)
+func clearPoly(p *poly)
+
+requires acc(v)
+ensures  acc(v)
+func clearPolyL(v *[maxL]poly)
+
+requires acc(v)
+ensures  acc(v)
+func clearPolyK(v *[maxK]poly)
+
+requires acc(sk)
+ensures  acc(sk)
+func clearExpandedSK(sk *expandedSK)
+
+requires acc(sc)
+ensures  acc(sc)
+func clearSignScratch(sc *signScratch)
+
+requires acc(h)
+ensures  acc(h)
+func clearHints(h *[maxK][256]uint8)
+
+requires acc(w)
+ensures  acc(w)
+func clearW1(w *[256]uint32)
+
+pure func ctEqualZeroI32(v int32) bool
+
+requires forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/2)
+requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/2)
+func ctEqualBytes(a, b []byte) bool

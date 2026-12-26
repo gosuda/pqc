@@ -1,0 +1,16 @@
+scheme: ML-DSA-65
+tier: 1
+assurance: FIPS-204
+sizes:
+  pk: 1952
+  sk_seed: 32
+  sk_expanded: 4032
+  sig: 3309
+kat-source: NIST-ACVP-FIPS204-stdlib-go127
+testvectors-sha256: 5a02274e60c13badbedcb75e31e9cfe9c12bdc02916c00a8e0aa071cb40ddcb3
+parameter-sets-sha256:
+  ML-DSA-44: 7de0693234c0f9a50eaa43243ac3a9b54246d4b5f979c629dcbb1085f660e23a
+  ML-DSA-65: 5a02274e60c13badbedcb75e31e9cfe9c12bdc02916c00a8e0aa071cb40ddcb3
+  ML-DSA-87: dbbe438d19109a24dd1a1e9191f3fb90d370f9748d9132d9c4228731d04a4f58
+pqclean-compat: pqcp-mldsa-native
+final-spec-delta: includes FIPS 204 k/l domain bytes, 64B tr, ExternalMu, HashML-DSA, and strict HintBitUnpack

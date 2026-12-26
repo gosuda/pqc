@@ -4,119 +4,204 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"regexp"
 	"strings"
+
+	"golang.org/x/tools/go/packages"
 )
 
 var hex64Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// CheckFixedWidth enforces PQClean fixed-width integer discipline in cryptographic kernels:
-// bans platform-width int/uint/uintptr in struct fields, array elements, ^0 masks, and
-// //ct:strict params, returns, local vars, and data casts.
+// CheckFixedWidth enforces PQClean fixed-width integer discipline in cryptographic kernels
+// across amd64, arm64, purego, and goexperiment.simd using go/packages + go/types:
+// bans platform-width int/uint/uintptr (including type aliases) in struct fields, array elements,
+// ^0/^int/^uint/^uintptr masks, and //ct:strict params, returns, local vars, and data casts.
 func CheckFixedWidth(ctx context.Context, repoRoot string, pkgPatterns []string) error {
-	files, err := collectGoFiles(ctx, repoRoot, pkgPatterns)
-	if err != nil {
-		return err
+	targets := []bceTarget{
+		{goarch: "amd64"},
+		{goarch: "arm64"},
+		{goarch: "amd64", tags: "purego"},
+		{goarch: "amd64", goexp: "simd"},
+		{goarch: "arm64", goexp: "simd"},
 	}
-	for _, file := range files {
-		if err := checkFileFixedWidth(file); err != nil {
+	for _, tgt := range targets {
+		if err := checkFixedWidthTarget(ctx, repoRoot, pkgPatterns, tgt); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkFileFixedWidth(file string) error {
-	raw, err := os.ReadFile(file) //nolint:gosec // package Go file
-	if err != nil {
-		return err
+func checkFixedWidthTarget(ctx context.Context, repoRoot string, pkgPatterns []string, tgt bceTarget) error {
+	cfg := &packages.Config{
+		Context: ctx,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:     repoRoot,
+		Env:     tgt.env(),
 	}
-	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, file, raw, parser.ParseComments)
-	if err != nil {
-		return fmt.Errorf("parse %s: %w", file, err)
+	if tgt.tags != "" {
+		cfg.BuildFlags = []string{"-tags=" + tgt.tags}
 	}
-	var badErr error
-	ast.Inspect(parsed, func(n ast.Node) bool {
-		if badErr != nil || n == nil {
-			return false
+	pkgs, err := packages.Load(cfg, pkgPatterns...) //nolint:contextcheck // ctx passed via packages.Config.Context
+	if err != nil {
+		return fmt.Errorf("ctaudit fixedwidth load (%s): %w", tgt.label(), err)
+	}
+	for _, pkg := range pkgs {
+		if len(pkg.Errors) > 0 {
+			return fmt.Errorf("ctaudit fixedwidth pkg %s (%s): %w", pkg.PkgPath, tgt.label(), pkg.Errors[0])
 		}
-		badErr = inspectFixedWidthNode(fset, file, n)
-		return badErr == nil
-	})
-	return badErr
-}
-
-func inspectFixedWidthNode(fset *token.FileSet, file string, n ast.Node) error {
-	switch node := n.(type) {
-	case *ast.ArrayType:
-		if name := platformWidthTypeName(node.Elt); name != "" {
-			return fmt.Errorf("ctaudit fixedwidth: platform-width element type %s at %s:%d", name, file, fset.Position(node.Pos()).Line)
-		}
-	case *ast.StructType:
-		return checkStructFieldsFixedWidth(fset, file, node)
-	case *ast.UnaryExpr:
-		return checkZeroMaskExpr(fset, file, node)
-	case *ast.FuncDecl:
-		if node.Doc != nil && docContains(node.Doc, "//ct:strict") {
-			return checkStrictFuncFixedWidth(fset, file, node)
+		if err := checkPkgFixedWidth(pkg); err != nil {
+			return fmt.Errorf("(%s) %w", tgt.label(), err)
 		}
 	}
 	return nil
 }
 
-func checkStructFieldsFixedWidth(fset *token.FileSet, file string, st *ast.StructType) error {
+func checkPkgFixedWidth(pkg *packages.Package) error {
+	if err := checkPkgNoUintptr(pkg); err != nil {
+		return err
+	}
+	for _, file := range pkg.Syntax {
+		fileName := pkg.Fset.File(file.Pos()).Name()
+		structNames := collectNamedStructTypes(file)
+		var badErr error
+		ast.Inspect(file, func(n ast.Node) bool {
+			if badErr != nil || n == nil {
+				return false
+			}
+			badErr = inspectFixedWidthNode(pkg, fileName, n, structNames)
+			return badErr == nil
+		})
+		if badErr != nil {
+			return badErr
+		}
+	}
+	return nil
+}
+
+// checkPkgNoUintptr bans uintptr expressions, conversions, aliases, and declarations anywhere
+// in audited packages (both strict and non-strict functions).
+func checkPkgNoUintptr(pkg *packages.Package) error {
+	for expr, tv := range pkg.TypesInfo.Types {
+		if tv.Type != nil && platformWidthType(tv.Type) == "uintptr" {
+			pos := pkg.Fset.Position(expr.Pos())
+			return fmt.Errorf("ctaudit fixedwidth: forbidden uintptr expression at %s:%d", pos.Filename, pos.Line)
+		}
+	}
+	for id, obj := range pkg.TypesInfo.Defs {
+		if obj != nil && obj.Type() != nil && platformWidthType(obj.Type()) == "uintptr" {
+			pos := pkg.Fset.Position(id.Pos())
+			return fmt.Errorf("ctaudit fixedwidth: forbidden uintptr declaration %q at %s:%d", id.Name, pos.Filename, pos.Line)
+		}
+	}
+	return nil
+}
+
+func collectNamedStructTypes(file *ast.File) map[*ast.StructType]string {
+	names := make(map[*ast.StructType]string)
+	ast.Inspect(file, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+		if st, ok := ts.Type.(*ast.StructType); ok && ts.Name != nil {
+			names[st] = ts.Name.Name
+		}
+		return true
+	})
+	return names
+}
+
+func inspectFixedWidthNode(pkg *packages.Package, file string, n ast.Node, structNames map[*ast.StructType]string) error {
+	switch node := n.(type) {
+	case *ast.ArrayType:
+		if name := platformWidthResolvedName(pkg.TypesInfo, node.Elt); name != "" {
+			return fmt.Errorf("ctaudit fixedwidth: platform-width element type %s at %s:%d", name, file, pkg.Fset.Position(node.Pos()).Line)
+		}
+	case *ast.StructType:
+		return checkStructFieldsFixedWidth(pkg, file, node, structNames[node])
+	case *ast.UnaryExpr:
+		return checkZeroMaskExpr(pkg, file, node)
+	case *ast.FuncDecl:
+		if node.Doc != nil && docContains(node.Doc, "//ct:strict") {
+			return checkStrictFuncFixedWidth(pkg, file, node)
+		}
+	}
+	return nil
+}
+
+func checkStructFieldsFixedWidth(pkg *packages.Package, file string, st *ast.StructType, structName string) error {
 	if st.Fields == nil {
 		return nil
 	}
 	for _, f := range st.Fields.List {
-		// Permit private cursor/rate fields in streaming sponge structs; ban platform-width fields in //ct:strict or kernel structs.
-		if name := platformWidthTypeName(f.Type); name != "" && name == "uintptr" {
-			return fmt.Errorf("ctaudit fixedwidth: platform-width struct field %s at %s:%d", name, file, fset.Position(f.Pos()).Line)
+		name := platformWidthResolvedName(pkg.TypesInfo, f.Type)
+		if name == "uintptr" {
+			return fmt.Errorf("ctaudit fixedwidth: platform-width struct field %s at %s:%d", name, file, pkg.Fset.Position(f.Pos()).Line)
 		}
-		if name := platformWidthTypeName(f.Type); (name == "int" || name == "uint") && !isCursorField(f.Names) {
-			return fmt.Errorf("ctaudit fixedwidth: platform-width struct field %s at %s:%d", name, file, fset.Position(f.Pos()).Line)
+		if (name == "int" || name == "uint") && !isCursorField(structName, f.Names) {
+			return fmt.Errorf("ctaudit fixedwidth: platform-width struct field %s in %s at %s:%d", name, structName, file, pkg.Fset.Position(f.Pos()).Line)
 		}
 	}
 	return nil
 }
 
-func isCursorField(names []*ast.Ident) bool {
+func isCursorField(structName string, names []*ast.Ident) bool {
 	if len(names) == 0 {
 		return false
 	}
+	allowed := allowedCursorFieldsForStruct(structName)
+	if allowed == nil {
+		return false
+	}
 	for _, id := range names {
-		switch id.Name {
-		case "pos", "rate":
-			continue
-		default:
+		if !allowed[id.Name] {
 			return false
 		}
 	}
 	return true
 }
 
-func checkZeroMaskExpr(fset *token.FileSet, file string, node *ast.UnaryExpr) error {
+func allowedCursorFieldsForStruct(structName string) map[string]bool {
+	switch structName {
+	case "Sponge", "State4x", "Sponge4x":
+		return map[string]bool{"pos": true, "rate": true}
+	case "PublicKey", "PrivateKey":
+		return map[string]bool{"rawLen": true, "dkLen": true, "skLen": true}
+	case "wots4xState":
+		return map[string]bool{"n": true}
+	case "paramSpec":
+		return map[string]bool{
+			"k": true, "l": true, "n": true, "h": true, "d": true, "hp": true, "a": true, "m": true,
+			"eta1": true, "du": true, "dv": true, "tau": true, "omega": true,
+			"pkSize": true, "ctSize": true, "dkSize": true, "dkPKELen": true, "skSize": true, "sigSize": true,
+			"ctildeBytes": true, "polyEtaBytes": true, "polyZBytes": true, "polyW1Bytes": true,
+			"pqPKSize": true, "pqCTSize": true, "ecdhSize": true, "encSeedSize": true, "seedSize": true,
+		}
+	default:
+		return nil
+	}
+}
+
+func checkZeroMaskExpr(pkg *packages.Package, file string, node *ast.UnaryExpr) error {
 	if node.Op != token.XOR {
 		return nil
 	}
 	if lit, ok := node.X.(*ast.BasicLit); ok && (lit.Value == "0" || lit.Value == "0x0") {
 		return fmt.Errorf("ctaudit fixedwidth: untyped %s mask at %s:%d (use ^uint32(0) or ^uint64(0))",
-			lit.Value, file, fset.Position(node.Pos()).Line)
+			lit.Value, file, pkg.Fset.Position(node.Pos()).Line)
 	}
-	if call, ok := node.X.(*ast.CallExpr); ok {
-		if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "int" || id.Name == "uint") {
-			return fmt.Errorf("ctaudit fixedwidth: platform-width ^%s(...) mask at %s:%d", id.Name, file, fset.Position(node.Pos()).Line)
-		}
+	if name := platformWidthType(pkg.TypesInfo.TypeOf(node.X)); name != "" {
+		return fmt.Errorf("ctaudit fixedwidth: platform-width ^%s(...) mask at %s:%d", name, file, pkg.Fset.Position(node.Pos()).Line)
 	}
 	return nil
 }
 
-func checkStrictFuncFixedWidth(fset *token.FileSet, file string, fn *ast.FuncDecl) error {
-	ctx := strictWidthCtx{fset: fset, file: file, fnName: fn.Name.Name}
+func checkStrictFuncFixedWidth(pkg *packages.Package, file string, fn *ast.FuncDecl) error {
+	ctx := strictWidthCtx{pkg: pkg, file: file, fnName: fn.Name.Name}
 	if err := ctx.checkFieldList("param", fn.Type.Params); err != nil {
 		return err
 	}
@@ -126,21 +211,60 @@ func checkStrictFuncFixedWidth(fset *token.FileSet, file string, fn *ast.FuncDec
 	if fn.Body == nil {
 		return nil
 	}
+	ctx.loopVars = collectLoopIndexVars(pkg.TypesInfo, fn.Body)
 	var badErr error
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		if badErr != nil || n == nil {
 			return false
 		}
-		badErr = checkStrictBodyWidthNode(fset, file, fn.Name.Name, n)
+		badErr = ctx.checkBodyWidthNode(n)
 		return badErr == nil
 	})
 	return badErr
 }
 
+// collectLoopIndexVars records loop induction variables declared in for/range headers
+// (and index expressions directly derived from them inside //ct:strict fixed-bound loops).
+func collectLoopIndexVars(info *types.Info, body *ast.BlockStmt) map[types.Object]bool {
+	vars := make(map[types.Object]bool)
+	ast.Inspect(body, func(n ast.Node) bool {
+		recordLoopHeaderVars(info, n, vars)
+		return true
+	})
+	return vars
+}
+
+func recordLoopHeaderVars(info *types.Info, n ast.Node, vars map[types.Object]bool) {
+	if rs, ok := n.(*ast.RangeStmt); ok {
+		markDefIdent(info, rs.Key, vars)
+		return
+	}
+	fs, ok := n.(*ast.ForStmt)
+	if !ok {
+		return
+	}
+	as, ok := fs.Init.(*ast.AssignStmt)
+	if !ok || as.Tok != token.DEFINE {
+		return
+	}
+	for _, lhs := range as.Lhs {
+		markDefIdent(info, lhs, vars)
+	}
+}
+
+func markDefIdent(info *types.Info, e ast.Expr, vars map[types.Object]bool) {
+	if id, ok := e.(*ast.Ident); ok {
+		if obj := info.Defs[id]; obj != nil {
+			vars[obj] = true
+		}
+	}
+}
+
 type strictWidthCtx struct {
-	fset   *token.FileSet
-	file   string
-	fnName string
+	pkg      *packages.Package
+	file     string
+	fnName   string
+	loopVars map[types.Object]bool
 }
 
 func (c strictWidthCtx) checkFieldList(role string, fl *ast.FieldList) error {
@@ -148,33 +272,116 @@ func (c strictWidthCtx) checkFieldList(role string, fl *ast.FieldList) error {
 		return nil
 	}
 	for _, f := range fl.List {
-		if name := platformWidthTypeName(f.Type); name != "" {
+		if name := platformWidthResolvedName(c.pkg.TypesInfo, f.Type); name != "" {
 			return fmt.Errorf("ctaudit fixedwidth: platform-width %s %s in //ct:strict %s (%s:%d)",
-				role, name, c.fnName, c.file, c.fset.Position(f.Pos()).Line)
+				role, name, c.fnName, c.file, c.pkg.Fset.Position(f.Pos()).Line)
 		}
 	}
 	return nil
 }
 
-func checkStrictBodyWidthNode(fset *token.FileSet, file, fnName string, n ast.Node) error {
+func (c strictWidthCtx) checkBodyWidthNode(n ast.Node) error {
 	switch node := n.(type) {
 	case *ast.ValueSpec:
-		if name := platformWidthTypeName(node.Type); name != "" {
+		if name := platformWidthResolvedName(c.pkg.TypesInfo, node.Type); name != "" {
 			return fmt.Errorf("ctaudit fixedwidth: platform-width local var %s in //ct:strict %s (%s:%d)",
-				name, fnName, file, fset.Position(node.Pos()).Line)
+				name, c.fnName, c.file, c.pkg.Fset.Position(node.Pos()).Line)
+		}
+	case *ast.AssignStmt:
+		if node.Tok == token.DEFINE {
+			return c.checkShortVarDef(node)
 		}
 	case *ast.CallExpr:
-		id, ok := node.Fun.(*ast.Ident)
-		if !ok || (id.Name != "int" && id.Name != "uint" && id.Name != "uintptr") {
-			return nil
-		}
-		if isLenOrCapCast(node) {
-			return nil
-		}
-		return fmt.Errorf("ctaudit fixedwidth: forbidden cast %s(...) in //ct:strict %s (%s:%d)",
-			id.Name, fnName, file, fset.Position(node.Pos()).Line)
+		return c.checkForbiddenCast(node)
 	}
 	return nil
+}
+
+func (c strictWidthCtx) checkForbiddenCast(call *ast.CallExpr) error {
+	tv, ok := c.pkg.TypesInfo.Types[call.Fun]
+	if !ok || !tv.IsType() {
+		return nil
+	}
+	name := platformWidthType(tv.Type)
+	if name == "" || isLenOrCapCast(call) {
+		return nil
+	}
+	return fmt.Errorf("ctaudit fixedwidth: forbidden cast %s(...) in //ct:strict %s (%s:%d)",
+		name, c.fnName, c.file, c.pkg.Fset.Position(call.Pos()).Line)
+}
+
+func (c strictWidthCtx) checkShortVarDef(as *ast.AssignStmt) error {
+	for i, lhs := range as.Lhs {
+		id, ok := lhs.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			continue
+		}
+		obj := c.pkg.TypesInfo.Defs[id]
+		if obj == nil || c.loopVars[obj] {
+			continue
+		}
+		name := platformWidthType(obj.Type())
+		if name == "" {
+			continue
+		}
+		// Allow pure index expressions derived strictly from public loop variables + integer constants
+		// (e.g. base := b * 128, i0 := (base + j) & 255, off := 3 * i) and mark them as loop-derived.
+		if i < len(as.Rhs) && isLoopIndexExpr(c.pkg.TypesInfo, as.Rhs[i], c.loopVars) {
+			c.loopVars[obj] = true
+			continue
+		}
+		return fmt.Errorf("ctaudit fixedwidth: platform-width short var %q (%s) in //ct:strict %s (%s:%d)",
+			id.Name, name, c.fnName, c.file, c.pkg.Fset.Position(id.Pos()).Line)
+	}
+	return nil
+}
+
+type loopIndexCheck struct {
+	info       *types.Info
+	loopVars   map[types.Object]bool
+	ok         bool
+	hasLoopVar bool
+}
+
+func isLoopIndexExpr(info *types.Info, e ast.Expr, loopVars map[types.Object]bool) bool {
+	chk := loopIndexCheck{info: info, loopVars: loopVars, ok: true}
+	ast.Inspect(e, func(n ast.Node) bool {
+		if !chk.ok || n == nil {
+			return false
+		}
+		return chk.visit(n)
+	})
+	return chk.ok && chk.hasLoopVar
+}
+
+func (c *loopIndexCheck) visit(n ast.Node) bool {
+	switch x := n.(type) {
+	case *ast.Ident:
+		obj := c.info.Uses[x]
+		if obj == nil {
+			return true
+		}
+		if c.loopVars[obj] {
+			c.hasLoopVar = true
+			return true
+		}
+		if _, isConst := obj.(*types.Const); !isConst {
+			c.ok = false
+		}
+		return c.ok
+	case *ast.CallExpr:
+		if isLenOrCapCast(x) {
+			c.hasLoopVar = true
+		} else {
+			c.ok = false
+		}
+		return false
+	case *ast.BinaryExpr, *ast.ParenExpr, *ast.BasicLit:
+		return true
+	default:
+		c.ok = false
+		return false
+	}
 }
 
 func isLenOrCapCast(call *ast.CallExpr) bool {
@@ -189,16 +396,49 @@ func isLenOrCapCast(call *ast.CallExpr) bool {
 	return ok && (sid.Name == "len" || sid.Name == "cap")
 }
 
-func platformWidthTypeName(e ast.Expr) string {
+func platformWidthResolvedName(info *types.Info, e ast.Expr) string {
+	if e == nil {
+		return ""
+	}
+	if t := info.TypeOf(e); t != nil {
+		return platformWidthType(t)
+	}
 	switch t := e.(type) {
 	case *ast.Ident:
 		if t.Name == "int" || t.Name == "uint" || t.Name == "uintptr" {
 			return t.Name
 		}
 	case *ast.StarExpr:
-		return platformWidthTypeName(t.X)
+		return platformWidthResolvedName(info, t.X)
 	}
 	return ""
+}
+
+func platformWidthType(t types.Type) string {
+	if t == nil {
+		return ""
+	}
+	for {
+		ptr, ok := t.Underlying().(*types.Pointer)
+		if !ok {
+			break
+		}
+		t = ptr.Elem()
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	if !ok {
+		return ""
+	}
+	switch b.Kind() {
+	case types.Int:
+		return "int"
+	case types.Uint:
+		return "uint"
+	case types.Uintptr:
+		return "uintptr"
+	default:
+		return ""
+	}
 }
 
 // ValidateMetaFile strictly parses and validates a PQClean-style META.yml manifest.
@@ -207,48 +447,72 @@ func ValidateMetaFile(path string) error {
 	if err != nil {
 		return fmt.Errorf("ctaudit meta: read %s: %w", path, err)
 	}
-	fields, hasSizesChildren := parseMetaYAML(string(raw))
+	parsed := parseMetaYAML(string(raw))
 	scalarRequired := []string{
 		"scheme", "tier", "assurance",
 		"kat-source", "testvectors-sha256", "pqclean-compat", "final-spec-delta",
 	}
 	for _, key := range scalarRequired {
-		if strings.TrimSpace(fields[key]) == "" {
+		if strings.TrimSpace(parsed.fields[key]) == "" {
 			return fmt.Errorf("ctaudit meta: %s missing or empty scalar key %q", path, key)
 		}
 	}
-	if !hasSizesChildren {
+	if !parsed.hasSizesChildren {
 		return fmt.Errorf("ctaudit meta: %s missing non-empty sizes mapping", path)
 	}
-	if !hex64Re.MatchString(fields["testvectors-sha256"]) {
+	if !hex64Re.MatchString(parsed.fields["testvectors-sha256"]) {
 		return fmt.Errorf("ctaudit meta: %s testvectors-sha256 must be 64 lowercase hex chars", path)
+	}
+	for param, digest := range parsed.paramDigests {
+		if !hex64Re.MatchString(digest) {
+			return fmt.Errorf("ctaudit meta: %s parameter-sets-sha256[%q] must be 64 lowercase hex chars", path, param)
+		}
 	}
 	return nil
 }
 
-func parseMetaYAML(text string) (map[string]string, bool) {
-	fields := make(map[string]string)
-	inSizes := false
-	hasSizesChildren := false
+type parsedMeta struct {
+	fields           map[string]string
+	hasSizesChildren bool
+	paramDigests     map[string]string
+}
+
+func parseMetaYAML(text string) parsedMeta {
+	res := parsedMeta{
+		fields:       make(map[string]string),
+		paramDigests: make(map[string]string),
+	}
+	section := ""
 	for line := range strings.SplitSeq(text, "\n") {
 		trim := strings.TrimSpace(line)
 		if trim == "" || strings.HasPrefix(trim, "#") {
 			continue
 		}
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
-			if inSizes && strings.Contains(trim, ":") {
-				hasSizesChildren = true
-			}
+			handleMetaChildLine(section, trim, &res)
 			continue
 		}
 		k, v, ok := strings.Cut(trim, ":")
 		if !ok {
-			inSizes = false
+			section = ""
 			continue
 		}
 		key := strings.TrimSpace(k)
-		inSizes = key == "sizes"
-		fields[key] = strings.Trim(strings.TrimSpace(v), `"'`)
+		section = key
+		res.fields[key] = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
-	return fields, hasSizesChildren
+	return res
+}
+
+func handleMetaChildLine(section, trim string, res *parsedMeta) {
+	k, v, ok := strings.Cut(trim, ":")
+	if !ok {
+		return
+	}
+	switch section {
+	case "sizes":
+		res.hasSizesChildren = true
+	case "parameter-sets-sha256":
+		res.paramDigests[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+	}
 }

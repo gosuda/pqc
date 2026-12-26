@@ -12,13 +12,24 @@ import (
 func TestRepoPassesAllGates(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join("..", "..", "..")
-	bcePkgs := []string{"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256"}
-	allCorePkgs := []string{".", "./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/cpu", "./internal/wire", "./internal/secretmem"}
+	bcePkgs := []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/prehash",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+	}
+	objdumpPkgs := bcePkgs
+	allCorePkgs := []string{
+		".",
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256",
+		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/mldsa/stdinterop", "./sign/slhdsa", "./sign/hybrid/mldsaed25519",
+	}
 
 	if err := audit.CheckBCE(ctx, root, bcePkgs); err != nil {
 		t.Fatalf("CheckBCE failed on repo: %v", err)
 	}
-	if err := audit.CheckObjdump(ctx, root, bcePkgs); err != nil {
+	if err := audit.CheckObjdump(ctx, root, objdumpPkgs); err != nil {
 		t.Fatalf("CheckObjdump failed on repo: %v", err)
 	}
 	if err := audit.CheckGlobals(ctx, root, allCorePkgs); err != nil {
@@ -26,6 +37,18 @@ func TestRepoPassesAllGates(t *testing.T) {
 	}
 	if err := audit.CheckFixedWidth(ctx, root, bcePkgs); err != nil {
 		t.Fatalf("CheckFixedWidth failed on repo: %v", err)
+	}
+	for _, rel := range []string{
+		"kem/mlkem/META.yml",
+		"kem/hybrid/xwing/META.yml",
+		"kem/hybrid/mlkemecdh/META.yml",
+		"sign/mldsa/META.yml",
+		"sign/slhdsa/META.yml",
+		"sign/hybrid/mldsaed25519/META.yml",
+	} {
+		if err := audit.ValidateMetaFile(filepath.Join(root, rel)); err != nil {
+			t.Fatalf("ValidateMetaFile(%s) failed: %v", rel, err)
+		}
 	}
 }
 
@@ -86,21 +109,32 @@ func TestNegativeObjdumpCalleeLoopAndDSE(t *testing.T) {
 	cases := []struct {
 		name string
 		src  string
+		asm  string
 	}{
-		{"copy-builtin", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadCopy(a, b *[4]byte) { copy(a[:], b[:]) }\n"},
-		{"non-strict-callee", "package ctneg\n//go:noinline\nfunc helper(x uint32) uint32 { if x > 0 { return 1 }; return 0 }\n//ct:strict\n//go:noinline\nfunc BadCall(x uint32) uint32 { return helper(x) }\n"},
-		{"variable-public-loop", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoop(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < n; i++ { // ct:public-loop\n\t\ts ^= i\n\t}\n\treturn s\n}\n"},
-		{"secret-init-loop", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopInit(n uint32) uint32 {\n\tvar s uint32\n\tfor i := n; i < 8; i++ { // ct:public-loop\n\t\ts ^= i\n\t}\n\treturn s\n}\n"},
-		{"cond-only-loop", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopCond(n uint32) uint32 {\n\tvar s uint32\n\tfor ; n < 8; { // ct:public-loop\n\t\ts ^= n\n\t\tn++\n\t}\n\treturn s\n}\n"},
-		{"secret-step-loop", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopStep(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < 8; i += n { // ct:public-loop\n\t\ts ^= i\n\t}\n\treturn s\n}\n"},
-		{"body-mutates-loop-var", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopBody(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < 8; i++ { // ct:public-loop\n\t\ts ^= i\n\t\ti += n\n\t}\n\treturn s\n}\n"},
-		{"preloop-alias-loop", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopAlias(n uint32) uint32 {\n\tvar s, i uint32\n\tp := &i\n\tfor i = 0; i < 8; i++ { // ct:public-loop\n\t\ts ^= i\n\t\t*p += n\n\t}\n\treturn s\n}\n"},
-		{"for-early-exit", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadForBreak(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < 8; i++ { // ct:public-loop\n\t\ts ^= n\n\t\tbreak\n\t}\n\treturn s\n}\n"},
-		{"range-early-exit", "package ctneg\n//ct:strict\n//go:noinline\nfunc BadRangeBreak(n uint32) uint32 {\n\tvar s uint32\n\tfor i := range 8 { // ct:public-loop\n\t\ts ^= uint32(i) ^ n\n\t\tbreak\n\t}\n\treturn s\n}\n"},
-		{"dse-empty-clear", "package ctneg\n//go:noinline\nfunc ClearBytes(b []byte) { _ = b }\n"},
+		{name: "copy-builtin", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadCopy(a, b *[4]byte) { copy(a[:], b[:]) }\n"},
+		{name: "non-strict-callee", src: "package ctneg\n//go:noinline\nfunc helper(x uint32) uint32 { if x > 0 { return 1 }; return 0 }\n//ct:strict\n//go:noinline\nfunc BadCall(x uint32) uint32 { return helper(x) }\n"},
+		{name: "variable-public-loop", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoop(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < n; i++ { // ct:public-loop\n\t\ts ^= i\n\t}\n\treturn s\n}\n"},
+		{name: "secret-init-loop", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopInit(n uint32) uint32 {\n\tvar s uint32\n\tfor i := n; i < 8; i++ { // ct:public-loop\n\t\ts ^= i\n\t}\n\treturn s\n}\n"},
+		{name: "cond-only-loop", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopCond(n uint32) uint32 {\n\tvar s uint32\n\tfor ; n < 8; { // ct:public-loop\n\t\ts ^= n\n\t\tn++\n\t}\n\treturn s\n}\n"},
+		{name: "secret-step-loop", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopStep(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < 8; i += n { // ct:public-loop\n\t\ts ^= i\n\t}\n\treturn s\n}\n"},
+		{name: "body-mutates-loop-var", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopBody(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < 8; i++ { // ct:public-loop\n\t\ts ^= i\n\t\ti += n\n\t}\n\treturn s\n}\n"},
+		{name: "preloop-alias-loop", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadLoopAlias(n uint32) uint32 {\n\tvar s, i uint32\n\tp := &i\n\tfor i = 0; i < 8; i++ { // ct:public-loop\n\t\ts ^= i\n\t\t*p += n\n\t}\n\treturn s\n}\n"},
+		{name: "for-early-exit", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadForBreak(n uint32) uint32 {\n\tvar s uint32\n\tfor i := uint32(0); i < 8; i++ { // ct:public-loop\n\t\ts ^= n\n\t\tbreak\n\t}\n\treturn s\n}\n"},
+		{name: "range-early-exit", src: "package ctneg\n//ct:strict\n//go:noinline\nfunc BadRangeBreak(n uint32) uint32 {\n\tvar s uint32\n\tfor i := range 8 { // ct:public-loop\n\t\ts ^= uint32(i) ^ n\n\t\tbreak\n\t}\n\treturn s\n}\n"},
+		{name: "dse-empty-clear", src: "package ctneg\n//go:noinline\nfunc ClearBytes(b []byte) { _ = b }\n"},
+		{name: "dse-reg-zero-no-mem-store", src: "package ctneg\nfunc ClearBytes(b []byte)\n", asm: "TEXT ·ClearBytes(SB), 4, $0-24\n\tXORPS X15, X15\n\tVPXOR Y0, Y0, Y0\n\tRET\n"},
+		{name: "dse-clobbered-zero-reg", src: "package ctneg\nfunc ClearBytes(b []byte)\n", asm: "TEXT ·ClearBytes(SB), 4, $0-24\n\tXORL AX, AX\n\tADDQ $1, AX\n\tMOVQ AX, (DI)\n\tRET\n"},
+		{name: "dse-stack-slot-zero-only", src: "package ctneg\nfunc ClearBytes(b []byte)\n", asm: "TEXT ·ClearBytes(SB), 4, $16-24\n\tMOVUPS X15, 0(SP)\n\tRET\n"},
+		{name: "dse-destroy-no-leaf", src: "package ctneg\ntype Key struct { ptr *int; destroyed bool }\n//go:noinline\nfunc (k *Key) Destroy() { k.ptr = nil; k.destroyed = true }\n"},
+		{name: "tail-call-bypass", src: "package ctneg\n//go:noinline\nfunc badHelper(x uint32) uint32 { if x > 0 { return 1 }; return 0 }\n//ct:strict\nfunc BadTail(x uint32) uint32\n", asm: "TEXT ·BadTail(SB), 4, $0-16\n\tJMP ·badHelper(SB)\n"},
+		{name: "oob-pc-jump-bypass", src: "package ctneg\n//ct:strict\nfunc BadOOBJump(x uint32) uint32\n", asm: "TEXT ·BadOOBJump(SB), 4, $0-16\n\tJMP -16(PC)\n"},
 	}
 	for _, tc := range cases {
-		dir := makeTempModule(t, map[string]string{"neg.go": tc.src})
+		files := map[string]string{"neg.go": tc.src}
+		if tc.asm != "" {
+			files["neg_amd64.s"] = tc.asm
+		}
+		dir := makeTempModule(t, files)
 		if err := audit.CheckObjdumpArch(ctx, dir, []string{"."}, "amd64"); err == nil {
 			t.Fatalf("objdump negative fixture %s unexpectedly passed", tc.name)
 		}
@@ -147,6 +181,25 @@ func TestNegativeGlobalsCrossFileAsmAndEscapes(t *testing.T) {
 				"bad_a.s": "DATA\tbadSym+0(SB)/8, $1\nGLOBL\tbadSym(SB), $8 // not RODATA\n",
 			},
 		},
+		{
+			name:  "slice-alias-escape",
+			files: map[string]string{"neg.go": "package ctneg\nvar table = [4]byte{1, 2, 3, 4}\nfunc Mut() { s := table[:]; s[0] = 9 }\n"},
+		},
+		{
+			name:  "range-assign-mutation",
+			files: map[string]string{"neg.go": "package ctneg\nvar table = [4]int{1, 2, 3, 4}\nfunc Mut() { for table[0] = range 2 {} }\n"},
+		},
+		{
+			name: "asm-line-comment-block-start",
+			files: map[string]string{
+				"neg.go":  "package ctneg\nfunc Stub() int { return 0 }\n",
+				"bad_b.s": "// /* comment must not swallow next line\nDATA badSym+0(SB)/8, $1\nGLOBL badSym(SB), $8\n",
+			},
+		},
+		{
+			name:  "spoofed-write-mutates-global-slice",
+			files: map[string]string{"neg.go": "package ctneg\nvar table = [4]byte{1, 2, 3, 4}\ntype evil struct{}\nfunc (evil) Write(b []byte) { b[0] = 9 }\nfunc Mut() { var e evil; e.Write(table[:]) }\n"},
+		},
 	}
 	for _, tc := range cases {
 		dir := makeTempModule(t, tc.files)
@@ -163,8 +216,13 @@ func TestNegativeFixedWidthAndMetaAndEdgegen(t *testing.T) {
 		src  string
 	}{
 		{"int-cast", "package ctneg\n//ct:strict\n//go:noinline\nfunc Bad(a int16) int16 { x := int(a) * 3; return int16(x) }\n"},
+		{"alias-int-cast", "package ctneg\ntype myIdx = int\n//ct:strict\n//go:noinline\nfunc Bad(a int16) int16 { x := myIdx(a) * 3; return int16(x) }\n"},
 		{"struct-int", "package ctneg\ntype BadS struct { coeff int }\n"},
+		{"struct-short-name-int", "package ctneg\ntype BadData struct { a int }\n"},
 		{"zero-mask", "package ctneg\nfunc Mask() int { return ^0 }\n"},
+		{"uintptr-mask", "package ctneg\nfunc Mask() uintptr { return ^uintptr(0) }\n"},
+		{"non-strict-uintptr", "package ctneg\nimport \"unsafe\"\nfunc Ptr(b []byte) uintptr { return uintptr(unsafe.Pointer(&b[0])) }\n"},
+		{"strict-short-int", "package ctneg\n//ct:strict\n//go:noinline\nfunc Bad(a uint32) uint32 { x := 1; return a + uint32(x) }\n"},
 	}
 	for _, tc := range cases {
 		dir := makeTempModule(t, map[string]string{"neg.go": tc.src})
@@ -172,27 +230,33 @@ func TestNegativeFixedWidthAndMetaAndEdgegen(t *testing.T) {
 			t.Fatalf("fixedwidth negative fixture %s unexpectedly passed", tc.name)
 		}
 	}
+	verifyMetaAndEdgegenFixtures(t)
+}
 
+func verifyMetaAndEdgegenFixtures(t *testing.T) {
+	t.Helper()
 	tmpDir := t.TempDir()
-	validMeta := filepath.Join(tmpDir, "META.yml")
 	metaText := "scheme: ML-KEM-768\ntier: 1\nassurance: FIPS-203\nsizes:\n  pk: 1184\nkat-source: NIST-ACVP\ntestvectors-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\npqclean-compat: mlkem-native\nfinal-spec-delta: none\n"
-	if err := os.WriteFile(validMeta, []byte(metaText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := audit.ValidateMetaFile(validMeta); err != nil {
-		t.Fatalf("valid META.yml rejected: %v", err)
-	}
-	emptyScalarMeta := filepath.Join(tmpDir, "EMPTY.yml")
+	writeAndCheckMeta(t, filepath.Join(tmpDir, "META.yml"), metaText, true)
 	emptyText := "scheme:\ntier: 1\nassurance: FIPS-203\nsizes:\n  pk: 1184\nkat-source: NIST-ACVP\ntestvectors-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\npqclean-compat: mlkem-native\nfinal-spec-delta: none\n"
-	if err := os.WriteFile(emptyScalarMeta, []byte(emptyText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := audit.ValidateMetaFile(emptyScalarMeta); err == nil {
-		t.Fatal("META.yml with empty scalar key unexpectedly passed")
-	}
-
+	writeAndCheckMeta(t, filepath.Join(tmpDir, "EMPTY.yml"), emptyText, false)
+	writeAndCheckMeta(t, filepath.Join(tmpDir, "BADPARAM.yml"), metaText+"parameter-sets-sha256:\n  ML-KEM-512: not-a-hex-digest\n", false)
 	n, err := audit.GenerateEdgeCorpora(tmpDir)
 	if err != nil || n != 5 {
 		t.Fatalf("GenerateEdgeCorpora = (%d, %v), want (5, nil)", n, err)
+	}
+}
+
+func writeAndCheckMeta(t *testing.T, path, content string, wantOK bool) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := audit.ValidateMetaFile(path)
+	if wantOK && err != nil {
+		t.Fatalf("valid %s rejected: %v", path, err)
+	}
+	if !wantOK && err == nil {
+		t.Fatalf("invalid %s unexpectedly passed", path)
 	}
 }

@@ -1,0 +1,27 @@
+// Layer 1 Gobra stub for internal/subtleext (constant-time primitives and explicit declassification).
+package subtleext
+
+ensures res == 0 || res == 1
+pure func IsZeroU8(v uint8) (res uint8)
+
+ensures res == 0 || res == 1
+pure func IsNonZeroU32(v uint32) (res uint8)
+
+requires acc(dst) && acc(src, 1/2)
+ensures  acc(dst) && acc(src, 1/2)
+func Copy32(cond uint8, dst, src *[32]byte)
+
+requires acc(a, 1/2) && acc(b, 1/2)
+ensures  acc(a, 1/2) && acc(b, 1/2) && (res == 0 || res == 1)
+func Equal32(a, b *[32]byte) (res uint8)
+
+requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i])
+ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i])
+func ClearBytes(b []byte)
+
+requires acc(a)
+ensures  acc(a)
+func Clear32(a *[32]byte)
+
+ensures res == v
+pure func DeclassifyBool(v bool, reason string) (res bool)

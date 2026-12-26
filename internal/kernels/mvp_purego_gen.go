@@ -39,13 +39,44 @@ func BarrettReduce(a int16) int16 {
 	return res
 }
 
+// Compress1 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Compress1(x uint16) uint8 {
+	xw := uint32(x)
+	s := xw << 1
+	half := uint32(1665)
+	d := s + half
+	mulc := uint32(40317)
+	p := d * mulc
+	q := p >> 27
+	mask := uint32(1)
+	m := q & mask
+	res := uint8(m)
+	return res
+}
+
+// Decompress1 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Decompress1(y uint8) uint16 {
+	y16 := uint16(y)
+	one := uint16(1)
+	bit := y16 & one
+	halfq := uint16(1665)
+	res := bit * halfq
+	return res
+}
+
 // Compress4 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
 //
 //ct:strict
 //go:noinline
 func Compress4(x uint16) uint8 {
-	x32 := uint32(x)
-	s := x32 << 4
+	xw := uint32(x)
+	s := xw << 4
 	half := uint32(1665)
 	d := s + half
 	mulc := uint32(40317)
@@ -54,6 +85,410 @@ func Compress4(x uint16) uint8 {
 	mask := uint32(15)
 	m := q & mask
 	res := uint8(m)
+	return res
+}
+
+// Decompress4 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Decompress4(y uint8) uint16 {
+	y32 := uint32(y)
+	q32 := uint32(3329)
+	p := y32 * q32
+	bias := uint32(8)
+	s := p + bias
+	r := s >> 4
+	res := uint16(r)
+	return res
+}
+
+// Compress5 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Compress5(x uint16) uint8 {
+	xw := uint64(x)
+	s := xw << 5
+	half := uint64(1665)
+	d := s + half
+	mulc := uint64(80635)
+	p := d * mulc
+	q := p >> 28
+	mask := uint64(31)
+	m := q & mask
+	res := uint8(m)
+	return res
+}
+
+// Decompress5 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Decompress5(y uint8) uint16 {
+	y32 := uint32(y)
+	q32 := uint32(3329)
+	p := y32 * q32
+	bias := uint32(16)
+	s := p + bias
+	r := s >> 5
+	res := uint16(r)
+	return res
+}
+
+// Compress10 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Compress10(x uint16) uint16 {
+	xw := uint64(x)
+	s := xw << 10
+	half := uint64(1665)
+	d := s + half
+	mulc := uint64(1290167)
+	p := d * mulc
+	q := p >> 32
+	mask := uint64(1023)
+	m := q & mask
+	res := uint16(m)
+	return res
+}
+
+// Decompress10 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Decompress10(y uint16) uint16 {
+	y32 := uint32(y)
+	q32 := uint32(3329)
+	p := y32 * q32
+	bias := uint32(512)
+	s := p + bias
+	r := s >> 10
+	res := uint16(r)
+	return res
+}
+
+// Compress11 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Compress11(x uint16) uint16 {
+	xw := uint64(x)
+	s := xw << 11
+	half := uint64(1665)
+	d := s + half
+	mulc := uint64(5160669)
+	p := d * mulc
+	q := p >> 34
+	mask := uint64(2047)
+	m := q & mask
+	res := uint16(m)
+	return res
+}
+
+// Decompress11 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func Decompress11(y uint16) uint16 {
+	y32 := uint32(y)
+	q32 := uint32(3329)
+	p := y32 * q32
+	bias := uint32(1024)
+	s := p + bias
+	r := s >> 11
+	res := uint16(r)
+	return res
+}
+
+// MLKEMCanonicalize is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLKEMCanonicalize(a int16) uint16 {
+	v := int32(20159)
+	a32 := int32(a)
+	va := v * a32
+	bias := int32(33554432)
+	sum := va + bias
+	qhat := sum >> 26
+	q32 := int32(3329)
+	tq := qhat * q32
+	r := a32 - tq
+	sign := r >> 31
+	adj := sign & q32
+	canon := r + adj
+	res := uint16(canon)
+	return res
+}
+
+// MLKEMPack12Pair is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLKEMPack12Pair(t0 uint16, t1 uint16) uint32 {
+	a0 := uint32(t0)
+	a1 := uint32(t1)
+	mask12 := uint32(4095)
+	m0 := a0 & mask12
+	m1 := a1 & mask12
+	hi := m1 << 12
+	res := m0 | hi
+	return res
+}
+
+// MLDSAMontgomeryReduce is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSAMontgomeryReduce(a int64) int32 {
+	a32 := int32(a)
+	qinv := int32(58728449)
+	t := a32 * qinv
+	t64 := int64(t)
+	q64 := int64(8380417)
+	prod := t64 * q64
+	diff := a - prod
+	shifted := diff >> 32
+	res := int32(shifted)
+	return res
+}
+
+// MLDSAReduce32 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSAReduce32(a int32) int32 {
+	bias := int32(4194304)
+	sum := a + bias
+	t := sum >> 23
+	a64 := int64(a)
+	t64 := int64(t)
+	q64 := int64(8380417)
+	tq := t64 * q64
+	diff := a64 - tq
+	res := int32(diff)
+	return res
+}
+
+// MLDSAFreeze is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSAFreeze(a int32) uint32 {
+	bias := int32(4194304)
+	sum := a + bias
+	t := sum >> 23
+	a64 := int64(a)
+	t64 := int64(t)
+	q64 := int64(8380417)
+	tq := t64 * q64
+	r := a64 - tq
+	sign := r >> 63
+	adj := sign & q64
+	canon := r + adj
+	res := uint32(canon)
+	return res
+}
+
+// MLDSAPower2RoundPacked is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSAPower2RoundPacked(a uint32) uint64 {
+	bias := uint32(4095)
+	s := a + bias
+	a1 := s >> 13
+	a64 := int64(a)
+	a1_64 := int64(a1)
+	a1_sh := a1_64 << 13
+	a0_64 := a64 - a1_sh
+	a0_u32 := uint32(a0_64)
+	hi64 := uint64(a1)
+	hi := hi64 << 32
+	lo := uint64(a0_u32)
+	res := hi | lo
+	return res
+}
+
+// MLDSADecompose95232Packed is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSADecompose95232Packed(r uint32) uint64 {
+	r64 := int64(r)
+	c127 := int64(127)
+	s0 := r64 + c127
+	t0 := s0 >> 7
+	cmul := int64(11275)
+	p0 := t0 * cmul
+	cbias := int64(8388608)
+	s1 := p0 + cbias
+	a1raw := s1 >> 24
+	c43 := int64(43)
+	d43 := c43 - a1raw
+	wmask := d43 >> 63
+	wclr := wmask & a1raw
+	a1x := a1raw ^ wclr
+	c63 := int64(63)
+	a1 := a1x & c63
+	c2g := int64(190464)
+	p1 := a1 * c2g
+	a0raw := r64 - p1
+	chalf := int64(4190208)
+	dhalf := chalf - a0raw
+	qmask := dhalf >> 63
+	cq := int64(8380417)
+	qadj := qmask & cq
+	a0 := a0raw - qadj
+	hi64 := uint64(a1)
+	hi := hi64 << 32
+	lo32 := uint32(a0)
+	lo := uint64(lo32)
+	res := hi | lo
+	return res
+}
+
+// MLDSADecompose261888Packed is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSADecompose261888Packed(r uint32) uint64 {
+	r64 := int64(r)
+	c127 := int64(127)
+	s0 := r64 + c127
+	t0 := s0 >> 7
+	cmul := int64(1025)
+	p0 := t0 * cmul
+	cbias := int64(2097152)
+	s1 := p0 + cbias
+	a1raw := s1 >> 22
+	c15 := int64(15)
+	a1 := a1raw & c15
+	c2g := int64(523776)
+	p1 := a1 * c2g
+	a0raw := r64 - p1
+	chalf := int64(4190208)
+	dhalf := chalf - a0raw
+	qmask := dhalf >> 63
+	cq := int64(8380417)
+	qadj := qmask & cq
+	a0 := a0raw - qadj
+	hi64 := uint64(a1)
+	hi := hi64 << 32
+	lo32 := uint32(a0)
+	lo := uint64(lo32)
+	res := hi | lo
+	return res
+}
+
+// MLDSAUseHint95232 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSAUseHint95232(hint uint8, r uint32) uint32 {
+	r64 := int64(r)
+	c127 := int64(127)
+	s0 := r64 + c127
+	t0 := s0 >> 7
+	cmul := int64(11275)
+	p0 := t0 * cmul
+	cbias := int64(8388608)
+	s1 := p0 + cbias
+	a1raw := s1 >> 24
+	c43 := int64(43)
+	d43 := c43 - a1raw
+	wmask := d43 >> 63
+	wclr := wmask & a1raw
+	a1x := a1raw ^ wclr
+	c63 := int64(63)
+	a1 := a1x & c63
+	c2g := int64(190464)
+	p1 := a1 * c2g
+	a0raw := r64 - p1
+	chalf := int64(4190208)
+	dhalf := chalf - a0raw
+	qmask := dhalf >> 63
+	cq := int64(8380417)
+	qadj := qmask & cq
+	a0 := a0raw - qadj
+	zero := int64(0)
+	one := int64(1)
+	neg1 := int64(-1)
+	negR0 := zero - a0
+	posMask := negR0 >> 63
+	notPos := posMask ^ neg1
+	inc0 := a1 + one
+	incD := c43 - inc0
+	incM := incD >> 63
+	incC := incM & inc0
+	inc := inc0 ^ incC
+	dec0 := a1 - one
+	decM := dec0 >> 63
+	c44 := int64(44)
+	decA := decM & c44
+	dec := dec0 + decA
+	selInc := inc & posMask
+	selDec := dec & notPos
+	adj := selInc | selDec
+	h64 := int64(hint)
+	hBit := h64 & one
+	hMask := zero - hBit
+	notH := hMask ^ neg1
+	selAdj := adj & hMask
+	selA1 := a1 & notH
+	out64 := selAdj | selA1
+	res := uint32(out64)
+	return res
+}
+
+// MLDSAUseHint261888 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func MLDSAUseHint261888(hint uint8, r uint32) uint32 {
+	r64 := int64(r)
+	c127 := int64(127)
+	s0 := r64 + c127
+	t0 := s0 >> 7
+	cmul := int64(1025)
+	p0 := t0 * cmul
+	cbias := int64(2097152)
+	s1 := p0 + cbias
+	a1raw := s1 >> 22
+	c15 := int64(15)
+	a1 := a1raw & c15
+	c2g := int64(523776)
+	p1 := a1 * c2g
+	a0raw := r64 - p1
+	chalf := int64(4190208)
+	dhalf := chalf - a0raw
+	qmask := dhalf >> 63
+	cq := int64(8380417)
+	qadj := qmask & cq
+	a0 := a0raw - qadj
+	zero := int64(0)
+	one := int64(1)
+	neg1 := int64(-1)
+	negR0 := zero - a0
+	posMask := negR0 >> 63
+	notPos := posMask ^ neg1
+	inc0 := a1 + one
+	inc := inc0 & c15
+	dec0 := a1 - one
+	dec := dec0 & c15
+	selInc := inc & posMask
+	selDec := dec & notPos
+	adj := selInc | selDec
+	h64 := int64(hint)
+	hBit := h64 & one
+	hMask := zero - hBit
+	notH := hMask ^ neg1
+	selAdj := adj & hMask
+	selA1 := a1 & notH
+	out64 := selAdj | selA1
+	res := uint32(out64)
 	return res
 }
 

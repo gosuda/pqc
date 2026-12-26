@@ -139,6 +139,7 @@ var binaryOpSymbols = map[ir.OpKind]string{
 	ir.OpSub: "-",
 	ir.OpMul: "*",
 	ir.OpAnd: "&",
+	ir.OpOr:  "|",
 	ir.OpXor: "^",
 }
 
@@ -228,7 +229,7 @@ func elemByteStride(t ir.Type) int {
 		return 2
 	case ir.TypeI32, ir.TypeU32:
 		return 4
-	case ir.TypeU64:
+	case ir.TypeI64, ir.TypeU64:
 		return 8
 	default:
 		return 0

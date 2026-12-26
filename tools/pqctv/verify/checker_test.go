@@ -20,8 +20,176 @@ func TestVerifyRepoMVP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyRepo failed: %v", err)
 	}
-	if rep.CheckedKernels != 6 || rep.CheckedTargets != 5 || rep.EmittedQueries != 6 || rep.CHarnessIRPath == "" {
+	if rep.CheckedKernels != 25 || rep.CheckedTargets != 5 || rep.EmittedQueries != 274 || rep.CHarnessIRPath == "" {
 		t.Fatalf("unexpected report: %+v", rep)
+	}
+}
+
+func TestLLVMIRUBDetectorRejectsNSWShiftAndSameSign(t *testing.T) {
+	const badIR = `
+define i16 @bad_nsw(i16 noundef %0) {
+  %2 = add nsw i16 %0, 1
+  ret i16 %2
+}
+define i16 @bad_shl_nsw(i16 noundef %0) {
+  %2 = shl nsw i16 %0, 1
+  ret i16 %2
+}
+define i16 @bad_shl_nuw(i16 noundef %0) {
+  %2 = shl nuw i16 %0, 1
+  ret i16 %2
+}
+define i1 @bad_samesign(i16 noundef %0, i16 noundef %1) {
+  %3 = icmp samesign slt i16 %0, %1
+  ret i1 %3
+}
+`
+	funcs, err := verify.ParseLLVMFunctions(badIR)
+	if err != nil {
+		t.Fatalf("ParseLLVMFunctions: %v", err)
+	}
+	cases := []struct {
+		name string
+		args []int64
+		want string
+	}{
+		{"bad_nsw", []int64{32767}, "nsw"},
+		{"bad_shl_nsw", []int64{16384}, "shl nsw"},
+		{"bad_shl_nuw", []int64{32768}, "shl nuw"},
+		{"bad_samesign", []int64{-1, 1}, "samesign"},
+	}
+	for _, tc := range cases {
+		if _, err := verify.EvalLLVMScalar(funcs[tc.name], tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: expected %q UB error, got %v", tc.name, tc.want, err)
+		}
+	}
+}
+
+func TestNonVacuous2HypersafetyAndSwappedWrapperRejected(t *testing.T) {
+	checkBadShiftAndPtrLaunder(t)
+	checkSwappedWrapperRejected(t)
+	checkValArrAndStride2Hypersafety(t)
+}
+
+func checkBadShiftAndPtrLaunder(t *testing.T) {
+	t.Helper()
+	_, fnSecShift := loadFixturePkgAndFunc(t,
+		"package negfix\nfunc BadShift(a, b uint32) uint32 { return a << (b & 7) }",
+		"BadShift", "amd64")
+	q, err := verify.EmitKernel2HypersafetySMT(fnSecShift, verify.KernelSpec{
+		Name: "BadShift", SecretArgs: []string{"a", "b"},
+	}, verify.StandardTargets[2])
+	if err != nil {
+		t.Fatalf("EmitKernel2HypersafetySMT: %v", err)
+	}
+	if strings.Contains(q, "trace_copy1") || !strings.Contains(q, "(not (= s1_v") {
+		t.Fatalf("2-hypersafety SMT must assert divergence on real lifted shift observation:\n%s", q)
+	}
+	_, fnPtrLaunder := loadFixturePkgAndFunc(t,
+		"package negfix\nfunc helper(out *uint64, s uint64) { *out = s }\nfunc BadPtrLaunder(s uint64) uint64 { var tmp [1]uint64; helper(&tmp[0], s); if tmp[0] == 0 { return 1 }; return 2 }",
+		"BadPtrLaunder", "amd64")
+	if err := verify.VerifySSAFunction(fnPtrLaunder, verify.KernelSpec{Name: "BadPtrLaunder", SecretArgs: []string{"s"}}, verify.StandardTargets[2]); err == nil {
+		t.Fatal("pointer-root taint laundering unexpectedly passed")
+	}
+}
+
+func checkSwappedWrapperRejected(t *testing.T) {
+	t.Helper()
+	_, fnSwapped := loadFixturePkgAndFunc(t,
+		"package negfix\nfunc GF2XorBlock8PureGo(dst, src *[8]uint64) { dst[0] ^= src[0] }\nfunc GF2XorBlock8(dst, src *[8]uint64) { GF2XorBlock8PureGo(src, dst) }",
+		"GF2XorBlock8", "amd64")
+	if err := verify.VerifyGoSSAFunctionalSemantics(fnSwapped, verify.KernelSpec{Name: "GF2XorBlock8"}); err == nil {
+		t.Fatal("swapped-argument GF2XorBlock8 wrapper unexpectedly passed functional semantics")
+	}
+	specRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "generated", "scalar_mvp.smt2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verify.EmitKernelSMT(fnSwapped, verify.KernelSpec{Name: "GF2XorBlock8", SMTSpec: "spec_gf2_xor_lane"}, specRaw); err == nil {
+		t.Fatal("swapped-argument GF2XorBlock8 wrapper unexpectedly passed SMT emission")
+	}
+}
+
+func checkValArrAndStride2Hypersafety(t *testing.T) {
+	t.Helper()
+	assert2HyperContains(t, hyperCase{
+		src: "package negfix\nfunc BadValArrShift(a [4]uint64) uint64 { return a[1] << (a[0] & 7) }",
+		fn:  "BadValArrShift", secArg: "a", wants: []string{"s1_a_0", "s2_a_0", "(not (= s1_v"},
+	})
+	assert2HyperContains(t, hyperCase{
+		src: "package negfix\nfunc BadDerefIdx(p *[4]uint64) uint64 { v := *p; return v[1] << (v[0] & 7) }",
+		fn:  "BadDerefIdx", secArg: "p", wants: []string{"s1_p_0", "s2_p_0", "(not (= s1_v"},
+	})
+
+	// Dynamic stride unsafe.Add on *[4]uint16 must accept stride-2 offsets and reject stride-1 offsets.
+	_, fnStride2 := loadFixturePkgAndFunc(t,
+		"package negfix\nimport \"unsafe\"\nfunc Stride2(a *[4]uint16) uint16 { p := unsafe.Pointer(&a[0]); return *(*uint16)(unsafe.Add(p, 2)) }",
+		"Stride2", "amd64")
+	if _, err := verify.EmitKernel2HypersafetySMT(fnStride2, verify.KernelSpec{
+		Name: "Stride2", SecretArgs: []string{"a"},
+	}, verify.StandardTargets[2]); err != nil {
+		t.Fatalf("EmitKernel2HypersafetySMT(Stride2) rejected valid 2-byte stride: %v", err)
+	}
+	checkMisalignedStrideRejected(t)
+}
+
+type hyperCase struct {
+	src    string
+	fn     string
+	secArg string
+	wants  []string
+}
+
+func assert2HyperContains(t *testing.T, hc hyperCase) {
+	t.Helper()
+	_, fn := loadFixturePkgAndFunc(t, hc.src, hc.fn, "amd64")
+	q, err := verify.EmitKernel2HypersafetySMT(fn, verify.KernelSpec{
+		Name: hc.fn, SecretArgs: []string{hc.secArg},
+	}, verify.StandardTargets[2])
+	if err != nil {
+		t.Fatalf("EmitKernel2HypersafetySMT(%s): %v", hc.fn, err)
+	}
+	for _, w := range hc.wants {
+		if !strings.Contains(q, w) {
+			t.Fatalf("%s 2-hypersafety missing %q:\n%s", hc.fn, w, q)
+		}
+	}
+}
+
+func checkMisalignedStrideRejected(t *testing.T) {
+	t.Helper()
+	badCases := []struct {
+		name string
+		src  string
+		fn   string
+		sec  []string
+	}{
+		{
+			name: "stride-1-misaligned-u16",
+			src:  "package negfix\nimport \"unsafe\"\nfunc BadStride1(a *[4]uint16) uint16 { p := unsafe.Pointer(&a[0]); return *(*uint16)(unsafe.Add(p, 1)) }",
+			fn:   "BadStride1",
+			sec:  []string{"a"},
+		},
+		{
+			name: "non-const-indexaddr",
+			src:  "package negfix\nfunc BadDynIdxAddr(a *[4]uint64, i uint32) uint64 { return a[i&3] }",
+			fn:   "BadDynIdxAddr",
+			sec:  []string{"a"},
+		},
+		{
+			name: "non-const-unsafe-add",
+			src:  "package negfix\nimport \"unsafe\"\nfunc BadDynAdd(a *[4]uint16, off uint32) uint16 { p := unsafe.Pointer(&a[0]); return *(*uint16)(unsafe.Add(p, (off&1)*2)) }",
+			fn:   "BadDynAdd",
+			sec:  []string{"a"},
+		},
+	}
+	for _, tc := range badCases {
+		_, fn := loadFixturePkgAndFunc(t, tc.src, tc.fn, "amd64")
+		if _, err := verify.EmitKernel2HypersafetySMT(fn, verify.KernelSpec{
+			Name: tc.fn, SecretArgs: tc.sec,
+		}, verify.StandardTargets[2]); err == nil {
+			t.Fatalf("EmitKernel2HypersafetySMT(%s) unexpectedly accepted %s", tc.fn, tc.name)
+		}
 	}
 }
 
@@ -183,22 +351,40 @@ func TestKeccakSymbolicSMTAndFailClosedArrayLowering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read spec smt: %v", err)
 	}
+	checkKeccakQFABVQueries(t, specRaw)
+	checkFailClosedArrayLoweringNegatives(t, specRaw)
+}
+
+func checkKeccakQFABVQueries(t *testing.T, specRaw []byte) {
+	t.Helper()
 	_, fnKeccak := loadFixturePkgAndFunc(t,
 		"package negfix\nfunc KeccakF1600Round(a *[25]uint64, rc uint64) { a[0] = a[0] ^ rc }",
 		"KeccakF1600Round", "amd64")
-	q, err := verify.EmitKernelSMT(fnKeccak, verify.KernelSpec{
-		Name:    "KeccakF1600Round",
-		SMTSpec: "spec_keccak_f1600_round_ok",
-	}, specRaw)
+	ks := verify.KernelSpec{Name: "KeccakF1600Round", SMTSpec: "spec_keccak_f1600_round_ok"}
+	q, err := verify.EmitKernelSMT(fnKeccak, ks, specRaw)
 	if err != nil {
 		t.Fatalf("EmitKernelSMT(Keccak) failed: %v", err)
+	}
+	for _, want := range []string{"(set-logic QF_ABV)", "(Array (_ BitVec 64) (_ BitVec 8))", "(assert (not (spec_keccak_f1600_round_ok a_0 ", " a_24 p_rc "} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("Keccak SMT query missing %q:\n%s", want, q)
+		}
 	}
 	if strings.Contains(q, "(= a_0 (_ bv0 64))") {
 		t.Fatal("Keccak SMT query unexpectedly fixed a_0 to zero")
 	}
-	if !strings.Contains(q, "(assert (not (spec_keccak_f1600_round_ok a_0 ") || !strings.Contains(q, " a_24 p_rc ") {
-		t.Fatalf("Keccak SMT query missing full 25-lane symbolic check:\n%s", q)
+	qBE, err := verify.EmitKernelSMTForTarget(fnKeccak, ks, specRaw, verify.StandardTargets[1]) // mips 32-bit BE
+	if err != nil {
+		t.Fatalf("EmitKernelSMTForTarget(mips BE): %v", err)
 	}
+	if !strings.Contains(qBE, "(Array (_ BitVec 32) (_ BitVec 8))") ||
+		!strings.Contains(qBE, "(concat (select m addr) (select m (bvadd addr (_ bv1 32)))") {
+		t.Fatalf("mips BE QF_ABV query missing 32-bit big-endian byte layout:\n%s", qBE)
+	}
+}
+
+func checkFailClosedArrayLoweringNegatives(t *testing.T, specRaw []byte) {
+	t.Helper()
 
 	negCases := []struct {
 		name string
