@@ -1,0 +1,49 @@
+schema_version: 1
+family: pqs
+domain_prefix: gosuda.org/pqc/cascadepqs
+kdf: SHAKE256
+hash: SHAKE256
+domains:
+  hinit: gosuda.org/pqc/cascadepqs/hinit/v1
+  ckinit: gosuda.org/pqc/cascadepqs/ckinit/v1
+  mixh: gosuda.org/pqc/cascadepqs/mixh/v1
+  step: gosuda.org/pqc/cascadepqs/step/v1
+  split: gosuda.org/pqc/cascadepqs/split/v1
+  keygen: gosuda.org/pqc/cascadepqs/keygen/v1
+  nonce: gosuda.org/pqc/cascadepqs/nonce/v1
+  rekey: gosuda.org/pqc/cascadepqs/rekey/v1
+  ratchet: gosuda.org/pqc/cascadepqs/ratchet/v1
+  ratchet_step: gosuda.org/pqc/cascadepqs/ratchet-step/v1
+  ratchet_split: gosuda.org/pqc/cascadepqs/ratchet-split/v1
+stages:
+  - index: 0
+    role: outer_classical
+    kind: dh
+    optional: false
+  - index: 1
+    role: inner_pq1
+    kind: kem
+    optional: false
+  - index: 2
+    role: inner_pq2
+    kind: kem
+    optional: true
+patterns:
+  - cik
+  - cxx
+transitions:
+  - init_h0
+  - init_ck0
+  - update_h
+  - step_kdf
+  - aead_seal
+  - aead_open
+  - split_keys
+security_scenarios:
+  - cascade_pqs_cik_normal_fs
+  - cascade_pqs_cik_crqc_stage0
+  - cascade_pqs_cxx_normal_fs
+  - cascade_pqs_cxx_crqc_stage0
+  - cascade_pqs_cxx_pq1_broken
+  - cascade_pqs_cxx_3stage_crqc_and_pq1
+  - cascade_pqs_pcs_2epoch

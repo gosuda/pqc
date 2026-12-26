@@ -1,0 +1,53 @@
+schema_version: 1
+family: ies
+domain_prefix: gosuda.org/pqc/cascade
+kdf: SHAKE256
+hash: SHAKE256
+domains:
+  pkhash: gosuda.org/pqc/pkhash/v1
+  h0: gosuda.org/pqc/cascade/h0/v1
+  ck0: gosuda.org/pqc/cascade/ck0/v1
+  ck0_psk: gosuda.org/pqc/cascade/ck0-psk/v1
+  hi: gosuda.org/pqc/cascade/hi/v1
+  step: gosuda.org/pqc/cascade/step/v1
+  psk_final: gosuda.org/pqc/cascade/psk-final/v1
+  stream: gosuda.org/pqc/cascade/stream/v1
+  keygen: gosuda.org/pqc/keygen/v1
+  authbox_sig: gosuda.org/pqc/authbox/sig/v1
+  authbox_ctx: gosuda.org/pqc/authbox/v1
+stages:
+  - index: 0
+    role: outer_classical
+    kind: dh
+    optional: false
+  - index: 1
+    role: inner_pq1
+    kind: kem
+    optional: false
+  - index: 2
+    role: inner_pq2
+    kind: kem
+    optional: true
+modes:
+  - sealbox
+  - authbox
+  - psk
+transitions:
+  - init_h0
+  - init_ck0
+  - step_kdf
+  - aead_seal
+  - aead_open
+  - update_h
+  - mix_psk
+  - derive_stream
+security_scenarios:
+  - sealbox_2stage_normal
+  - sealbox_2stage_crqc_stage0
+  - sealbox_2stage_pq1_broken
+  - sealbox_3stage_crqc_and_pq1
+  - authbox_2stage_normal
+  - authbox_2stage_crqc_stage0
+  - authbox_3stage_crqc_and_pq1
+  - psk_2stage_normal
+  - psk_2stage_crqc_stage0

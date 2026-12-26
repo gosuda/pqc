@@ -1,6 +1,6 @@
 GO_BUILD_FLAGS := -trimpath -buildvcs=false -ldflags="-buildid="
 
-.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci lean4 lean4-ci gobra gobra-ci cryptoline cryptoline-ci binsec binsec-ci audit-reproduce
+.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci lean4 lean4-ci gobra gobra-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci audit-reproduce
 
 build:
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) ./...
@@ -67,6 +67,12 @@ binsec:
 
 binsec-ci:
 	./verify/binsec/run_binsec.sh --require-tools
+
+proverif:
+	./verify/proverif/run_proverif.sh
+
+proverif-ci:
+	./verify/proverif/run_proverif.sh --require-tools
 
 lean4:
 	@bash -euo pipefail -c ' \

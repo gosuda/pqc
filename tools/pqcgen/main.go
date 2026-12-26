@@ -369,7 +369,11 @@ func generateAll(root string) error {
 	irKernels := make([]ir.Kernel, 0, len(p2Kernels)+len(x448Kernels))
 	irKernels = append(irKernels, p2Kernels...)
 	irKernels = append(irKernels, x448Kernels...)
-	return writeGeneratedPhase2IR(cleanRoot, irKernels)
+	if err := writeGeneratedPhase2IR(cleanRoot, irKernels); err != nil {
+		return err
+	}
+	_, err = generateProtocols(cleanRoot, filepath.Join(cleanRoot, "spec", "protocol"))
+	return err
 }
 
 func writeGeneratedRootX448Go(cleanRoot string, kernels []ir.Kernel) error {
@@ -540,12 +544,47 @@ func writeGeneratedIR(cleanRoot string, kernels []ir.Kernel) error {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: pqcgen <repo-root>\n")
+		fmt.Fprintf(os.Stderr, "usage: pqcgen <repo-root> | pqcgen protocol --spec-dir <dir> --repo-root <root>\n")
 		os.Exit(2)
+	}
+	if os.Args[1] == "protocol" {
+		specDir := filepath.Join("spec", "protocol")
+		repoRoot := "."
+		for i := 2; i < len(os.Args); i++ {
+			switch os.Args[i] {
+			case "--spec-dir":
+				if i+1 < len(os.Args) {
+					specDir = os.Args[i+1]
+					i++
+				}
+			case "--repo-root":
+				if i+1 < len(os.Args) {
+					repoRoot = os.Args[i+1]
+					i++
+				}
+			}
+		}
+		absRoot, err := filepath.Abs(filepath.Clean(repoRoot))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pqcgen protocol: %v\n", err)
+			os.Exit(1)
+		}
+		absSpec, err := filepath.Abs(filepath.Clean(specDir))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pqcgen protocol: %v\n", err)
+			os.Exit(1)
+		}
+		n, err := generateProtocols(absRoot, absSpec)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pqcgen protocol: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("pqcgen: generated cascaded Go protocols and %d ProVerif models\n", n)
+		return
 	}
 	if err := generateAll(os.Args[1]); err != nil {
 		fmt.Fprintf(os.Stderr, "pqcgen: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("pqcgen: generated %d MVP kernels and %d Phase 2 kernels\n", len(buildMVPPhase0Kernels()), len(buildPhase2ConservativeKernels()))
+	fmt.Printf("pqcgen: generated %d MVP kernels, %d Phase 2 kernels, and cascaded protocols\n", len(buildMVPPhase0Kernels()), len(buildPhase2ConservativeKernels()))
 }
