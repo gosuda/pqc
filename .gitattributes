@@ -1,0 +1,5 @@
+*.rsp text eol=lf
+*.pv text eol=lf
+*.smt2 text eol=lf
+*.cl text eol=lf
+*.sh text eol=lf

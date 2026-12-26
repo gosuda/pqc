@@ -407,21 +407,34 @@ jobs:
           cache-dependency-path: |
             tools/pqcgen/go.sum
 
+      - name: Cache ProVerif 2.05
+        id: cache-proverif
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pqc-proverif
+          key: pqc-proverif-2.05-linux-x86_64
+
       - name: Install ProVerif 2.05
+        if: steps.cache-proverif.outputs.cache-hit != 'true'
         run: |
+          mkdir -p "$HOME/.local/pqc-proverif"
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends proverif || {
-            sudo apt-get install -y --no-install-recommends opam ocaml m4 build-essential bubblewrap
+          if sudo apt-get install -y --no-install-recommends proverif; then
+            install -m 0755 "$(command -v proverif)" "$HOME/.local/pqc-proverif/proverif"
+          else
+            sudo apt-get install -y --no-install-recommends opam ocaml m4 build-essential bubblewrap pkg-config libgtk2.0-dev
             opam init -y --disable-sandboxing --bare
+            opam option --global depext=false
             opam switch create pv 4.14.2 -y
             eval "$(opam env --switch=pv)"
-            opam install -y proverif.2.05
-            sudo install -m 0755 "$(command -v proverif)" /usr/local/bin/proverif
-          }
-          proverif -help | head -n 5
+            opam install -y --assume-depexts proverif.2.05
+            install -m 0755 "$(command -v proverif)" "$HOME/.local/pqc-proverif/proverif"
+          fi
 
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
+          export PATH="$HOME/.local/pqc-proverif:$PATH"
+          proverif -help | head -n 5
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
           git diff --exit-code internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/
           make proverif-ci

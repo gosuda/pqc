@@ -213,7 +213,10 @@ func TestAppendSealOpenZeroAllocAEGISAndAliasing(t *testing.T) {
 		t.Fatalf("overlapping AppendOpen err = %v, want ErrInvalidInput", err)
 	}
 
-	// Zero-allocation check on AEGIS-256-CMT.
+	// Zero-allocation check on AEGIS-256-CMT (skipped under -race instrumentation).
+	if raceDetectorEnabled {
+		return
+	}
 	allocsSeal := testing.AllocsPerRun(100, func() {
 		out, err := secretbox.AppendSeal(ctBuf[:0], k, pt, aad)
 		if err != nil {

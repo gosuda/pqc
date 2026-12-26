@@ -229,7 +229,9 @@ func rqRecip3Scalar(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
 	st.f[n-1] = -1
 	st.f[n] = -1
 	for i := range n {
-		st.g[n-1-i] = fqFreeze(p, 3*int32(in[i]))
+		if idx := uint(n - 1 - i); idx < maxP {
+			st.g[idx] = fqFreeze(p, 3*int32(in[i]))
+		}
 	}
 	delta := int32(1)
 	for range 2*n - 1 {
@@ -237,7 +239,9 @@ func rqRecip3Scalar(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
 	}
 	scale := int32(fqRecip(p, st.f[0]))
 	for i := range n {
-		out[i] = fqFreeze(p, scale*int32(st.v[n-1-i]))
+		if idx := uint(n - 1 - i); idx < maxP {
+			out[i] = fqFreeze(p, scale*int32(st.v[idx]))
+		}
 	}
 	ok := sntrupRecipCheck(delta)
 	clear(st.f[:])

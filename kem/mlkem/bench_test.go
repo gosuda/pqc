@@ -48,6 +48,9 @@ func TestZeroAllocHotPath(t *testing.T) {
 	if fips140.Enabled() {
 		t.Skip("fips140 mode delegates to stdlib allocating wrappers")
 	}
+	if raceEnabled {
+		t.Skip("race detector instrumentation adds heap allocations")
+	}
 	for _, params := range []mlkem.Parameters{mlkem.MLKEM512(), mlkem.MLKEM768(), mlkem.MLKEM1024()} {
 		sk, err := mlkem.GenerateKey(params)
 		if err != nil {

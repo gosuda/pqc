@@ -50,6 +50,9 @@ func BenchmarkSecretBox(b *testing.B) {
 }
 
 func TestZeroAllocAEGIS256CMT(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("race detector instrumentation adds heap allocations")
+	}
 	k, err := secretbox.GenerateKey(secretbox.SuiteAEGIS256CMT())
 	if err != nil {
 		t.Fatal(err)

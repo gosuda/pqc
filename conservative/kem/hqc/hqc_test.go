@@ -186,6 +186,7 @@ func TestHQCMetaDigest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read testdata/hqc-1_kat.rsp: %v", err)
 	}
+	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
 	sum := sha256.Sum256(raw)
 	got := hex.EncodeToString(sum[:])
 	metaRaw, err := os.ReadFile("META.yml")
