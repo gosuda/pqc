@@ -478,36 +478,119 @@ func llvmSpecialUBPreds(inst LLVMInst, a, b string) []string {
 }
 
 func llvmOverflowUBPreds(inst LLVMInst, a, b string) []string {
-	var ubs []string
-	w := inst.Bits
 	if inst.Op == "shl" {
-		if slices.Contains(inst.Flags, "nsw") {
-			ubs = append(ubs, fmt.Sprintf("(not (= (bvashr (bvshl %s %s) %s) %s))", a, b, b, a))
-		}
-		if slices.Contains(inst.Flags, "nuw") {
-			ubs = append(ubs, fmt.Sprintf("(not (= (bvlshr (bvshl %s %s) %s) %s))", a, b, b, a))
-		}
-		return ubs
+		return llvmShlOverflowUBPreds(inst, a, b)
 	}
 	if inst.Op != "add" && inst.Op != "sub" && inst.Op != "mul" {
 		return nil
 	}
-	op := llvmBinOpSMT[inst.Op]
-	if slices.Contains(inst.Flags, "nsw") {
-		sa := fmt.Sprintf("((_ sign_extend %d) %s)", w, a)
-		sb := fmt.Sprintf("((_ sign_extend %d) %s)", w, b)
-		wide := fmt.Sprintf("(%s %s %s)", op, sa, sb)
-		narrow := fmt.Sprintf("((_ sign_extend %d) (%s %s %s))", w, op, a, b)
-		ubs = append(ubs, fmt.Sprintf("(not (= %s %s))", wide, narrow))
-	}
-	if slices.Contains(inst.Flags, "nuw") {
-		ua := fmt.Sprintf("((_ zero_extend %d) %s)", w, a)
-		ub := fmt.Sprintf("((_ zero_extend %d) %s)", w, b)
-		wide := fmt.Sprintf("(%s %s %s)", op, ua, ub)
-		narrow := fmt.Sprintf("((_ zero_extend %d) (%s %s %s))", w, op, a, b)
-		ubs = append(ubs, fmt.Sprintf("(not (= %s %s))", wide, narrow))
+	var ubs []string
+	for _, flag := range []struct {
+		name   string
+		signed bool
+	}{{"nsw", true}, {"nuw", false}} {
+		if slices.Contains(inst.Flags, flag.name) {
+			if p := llvmOverflowPred(inst, a, b, flag.signed); p != "" {
+				ubs = append(ubs, p)
+			}
+		}
 	}
 	return ubs
+}
+
+func llvmShlOverflowUBPreds(inst LLVMInst, a, b string) []string {
+	var ubs []string
+	if slices.Contains(inst.Flags, "nsw") {
+		ubs = append(ubs, fmt.Sprintf("(not (= (bvashr (bvshl %s %s) %s) %s))", a, b, b, a))
+	}
+	if slices.Contains(inst.Flags, "nuw") {
+		ubs = append(ubs, fmt.Sprintf("(not (= (bvlshr (bvshl %s %s) %s) %s))", a, b, b, a))
+	}
+	return ubs
+}
+
+func llvmOverflowPred(inst LLVMInst, a, b string, signed bool) string {
+	w := inst.Bits
+	if inst.Op == "mul" {
+		if pred, ok := llvmConstMulOverflowPred(inst, a, b, signed); ok {
+			return pred
+		}
+	}
+	extW := w
+	if inst.Op == "add" || inst.Op == "sub" {
+		extW = 1
+	}
+	op := llvmBinOpSMT[inst.Op]
+	ext := "zero_extend"
+	if signed {
+		ext = "sign_extend"
+	}
+	sa := fmt.Sprintf("((_ %s %d) %s)", ext, extW, a)
+	sb := fmt.Sprintf("((_ %s %d) %s)", ext, extW, b)
+	wide := fmt.Sprintf("(%s %s %s)", op, sa, sb)
+	narrow := fmt.Sprintf("((_ %s %d) (%s %s %s))", ext, extW, op, a, b)
+	return fmt.Sprintf("(not (= %s %s))", wide, narrow)
+}
+
+func llvmConstMulOverflowPred(inst LLVMInst, a, b string, signed bool) (string, bool) {
+	varExpr, cVal, ok := splitConstMulArgs(inst.Args[0], inst.Args[1], a, b)
+	if !ok {
+		return "", false
+	}
+	w := inst.Bits
+	if !signed {
+		mod := new(big.Int).Lsh(big.NewInt(1), uint(w)) //nolint:gosec // LLVM bit width is 1..128
+		cU := new(big.Int).Mod(cVal, mod)
+		if cU.Sign() == 0 {
+			return "", true
+		}
+		maxU := new(big.Int).Sub(mod, big.NewInt(1))
+		hi := new(big.Int).Quo(maxU, cU)
+		return fmt.Sprintf("(bvugt %s %s)", varExpr, formatBVConstBig(hi, w)), true
+	}
+	lo, hi, neverOverflows := signedMulNoOverflowBounds(cVal, w)
+	if neverOverflows {
+		return "", true
+	}
+	return fmt.Sprintf("(or (bvslt %s %s) (bvsgt %s %s))",
+		varExpr, formatBVConstBig(lo, w), varExpr, formatBVConstBig(hi, w)), true
+}
+
+func splitConstMulArgs(rawA, rawB, smtA, smtB string) (varExpr string, cVal *big.Int, ok bool) {
+	if v, isConst := new(big.Int).SetString(rawB, 10); isConst {
+		return smtA, v, true
+	}
+	if v, isConst := new(big.Int).SetString(rawA, 10); isConst {
+		return smtB, v, true
+	}
+	return "", nil, false
+}
+
+// signedMulNoOverflowBounds returns exact inclusive [lo, hi] bounds for a signed w-bit integer v
+// such that v * c fits in [-2^(w-1), 2^(w-1)-1]. Returns neverOverflows=true when c == 0.
+func signedMulNoOverflowBounds(cRaw *big.Int, w int64) (lo, hi *big.Int, neverOverflows bool) {
+	half := new(big.Int).Lsh(big.NewInt(1), uint(w-1)) //nolint:gosec // LLVM bit width is 1..128
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(w))    //nolint:gosec // LLVM bit width is 1..128
+	c := new(big.Int).Mod(cRaw, mod)
+	if c.Cmp(half) >= 0 {
+		c.Sub(c, mod)
+	}
+	if c.Sign() == 0 {
+		return nil, nil, true
+	}
+	maxPos := new(big.Int).Sub(half, big.NewInt(1))
+	if c.Sign() > 0 {
+		lo = new(big.Int).Neg(new(big.Int).Quo(half, c))
+		hi = new(big.Int).Quo(maxPos, c)
+		return lo, hi, false
+	}
+	absC := new(big.Int).Neg(c)
+	lo = new(big.Int).Neg(new(big.Int).Quo(maxPos, absC))
+	hi = new(big.Int).Quo(half, absC)
+	if hi.Cmp(maxPos) > 0 {
+		hi.Set(maxPos)
+	}
+	return lo, hi, false
 }
 
 func lowerLLVMCastSMT(inst LLVMInst, exprs map[string]string) (string, []string, error) {

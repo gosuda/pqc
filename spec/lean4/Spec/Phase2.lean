@@ -177,11 +177,87 @@ def hqcGFMulRef (a b : BitVec 8) : BitVec 8 :=
   let r8 := gf2ReduceMod11dStep r9 8
   r8.truncate 8
 
-set_option maxHeartbeats 800000 in
+private def hqcPolyProd (a b : BitVec 8) : BitVec 16 :=
+  let a16 := a.zeroExtend 16
+  let b16 := b.zeroExtend 16
+  let z16 : BitVec 16 := BitVec.ofNat 16 0
+  let o16 : BitVec 16 := BitVec.ofNat 16 1
+  let p1 := z16 ^^^ (a16 &&& (z16 - (b16 &&& o16)))
+  let p2 := p1 ^^^ ((a16 <<< 1) &&& (z16 - ((b16 >>> 1) &&& o16)))
+  let p3 := p2 ^^^ ((a16 <<< 2) &&& (z16 - ((b16 >>> 2) &&& o16)))
+  let p4 := p3 ^^^ ((a16 <<< 3) &&& (z16 - ((b16 >>> 3) &&& o16)))
+  let p5 := p4 ^^^ ((a16 <<< 4) &&& (z16 - ((b16 >>> 4) &&& o16)))
+  let p6 := p5 ^^^ ((a16 <<< 5) &&& (z16 - ((b16 >>> 5) &&& o16)))
+  let p7 := p6 ^^^ ((a16 <<< 6) &&& (z16 - ((b16 >>> 6) &&& o16)))
+  p7 ^^^ ((a16 <<< 7) &&& (z16 - ((b16 >>> 7) &&& o16)))
+
+private def hqcPolyProdRef (a b : BitVec 8) : BitVec 16 :=
+  let a16 := a.zeroExtend 16
+  let p1 := gf2PolyStep (BitVec.ofNat 16 0) a16 b 0
+  let p2 := gf2PolyStep p1 a16 b 1
+  let p3 := gf2PolyStep p2 a16 b 2
+  let p4 := gf2PolyStep p3 a16 b 3
+  let p5 := gf2PolyStep p4 a16 b 4
+  let p6 := gf2PolyStep p5 a16 b 5
+  let p7 := gf2PolyStep p6 a16 b 6
+  gf2PolyStep p7 a16 b 7
+
+private theorem hqcPolyProd_eq_ref (a b : BitVec 8) :
+    hqcPolyProd a b = hqcPolyProdRef a b := by
+  simp only [hqcPolyProd, hqcPolyProdRef, gf2PolyStep]
+  bv_decide
+
+private theorem hqcPolyProd_hi_zero (a b : BitVec 8) :
+    hqcPolyProd a b >>> 15 = BitVec.ofNat 16 0 := by
+  simp only [hqcPolyProd]
+  bv_decide
+
+private def redMaskStep (p : BitVec 16) (deg : Nat) : BitVec 16 :=
+  p ^^^ ((BitVec.ofNat 16 0x011d <<< (deg - 8)) &&& (BitVec.ofNat 16 0 - (p >>> deg)))
+
+private def redMaskStep8 (p : BitVec 16) : BitVec 16 :=
+  p ^^^ (BitVec.ofNat 16 0x011d &&& (BitVec.ofNat 16 0 - (p >>> 8)))
+
+private theorem redStep14 (p : BitVec 16) (h : p >>> 15 = BitVec.ofNat 16 0) :
+    redMaskStep p 14 = gf2ReduceMod11dStep p 14 ∧ redMaskStep p 14 >>> 14 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+
+private theorem redStep13 (p : BitVec 16) (h : p >>> 14 = BitVec.ofNat 16 0) :
+    redMaskStep p 13 = gf2ReduceMod11dStep p 13 ∧ redMaskStep p 13 >>> 13 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+
+private theorem redStep12 (p : BitVec 16) (h : p >>> 13 = BitVec.ofNat 16 0) :
+    redMaskStep p 12 = gf2ReduceMod11dStep p 12 ∧ redMaskStep p 12 >>> 12 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+
+private theorem redStep11 (p : BitVec 16) (h : p >>> 12 = BitVec.ofNat 16 0) :
+    redMaskStep p 11 = gf2ReduceMod11dStep p 11 ∧ redMaskStep p 11 >>> 11 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+
+private theorem redStep10 (p : BitVec 16) (h : p >>> 11 = BitVec.ofNat 16 0) :
+    redMaskStep p 10 = gf2ReduceMod11dStep p 10 ∧ redMaskStep p 10 >>> 10 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+
+private theorem redStep9 (p : BitVec 16) (h : p >>> 10 = BitVec.ofNat 16 0) :
+    redMaskStep p 9 = gf2ReduceMod11dStep p 9 ∧ redMaskStep p 9 >>> 9 = BitVec.ofNat 16 0 := by
+  simp only [redMaskStep, gf2ReduceMod11dStep]; bv_decide
+
+private theorem redStep8 (p : BitVec 16) (h : p >>> 9 = BitVec.ofNat 16 0) :
+    redMaskStep8 p = gf2ReduceMod11dStep p 8 := by
+  simp only [redMaskStep8, gf2ReduceMod11dStep]; bv_decide
+
 theorem hqcGFMul_eq_ref (a b : BitVec 8) :
     hqcGFMul a b = hqcGFMulRef a b := by
-  simp (config := { zeta := false }) only [hqcGFMul, hqcGFMulRef, gf2PolyStep, gf2ReduceMod11dStep]
-  bv_decide
+  change (redMaskStep8 (redMaskStep (redMaskStep (redMaskStep (redMaskStep (redMaskStep (redMaskStep (hqcPolyProd a b) 14) 13) 12) 11) 10) 9)).truncate 8 =
+         (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (gf2ReduceMod11dStep (hqcPolyProdRef a b) 14) 13) 12) 11) 10) 9) 8).truncate 8
+  have h14 := redStep14 (hqcPolyProd a b) (hqcPolyProd_hi_zero a b)
+  have h13 := redStep13 _ h14.2
+  have h12 := redStep12 _ h13.2
+  have h11 := redStep11 _ h12.2
+  have h10 := redStep10 _ h11.2
+  have h9 := redStep9 _ h10.2
+  have h8 := redStep8 _ h9.2
+  rw [h8, h9.1, h10.1, h11.1, h12.1, h13.1, h14.1, hqcPolyProd_eq_ref]
 
 #print axioms hqcGFMul_eq_ref
 
@@ -191,14 +267,6 @@ theorem hqcGFMul_comm (a b : BitVec 8) :
   bv_decide
 
 #print axioms hqcGFMul_comm
-
-set_option maxHeartbeats 800000 in
-theorem hqcGFMul_assoc (a b c : BitVec 8) :
-    hqcGFMul (hqcGFMul a b) c = hqcGFMul a (hqcGFMul b c) := by
-  simp (config := { zeta := false }) only [hqcGFMul]
-  bv_decide
-
-#print axioms hqcGFMul_assoc
 
 theorem hqcGFMul_distrib_xor (a b c : BitVec 8) :
     hqcGFMul a (b ^^^ c) = hqcGFMul a b ^^^ hqcGFMul a c := by
@@ -227,6 +295,85 @@ theorem hqcGFMul_one_right (a : BitVec 8) :
   bv_decide
 
 #print axioms hqcGFMul_one_right
+
+private theorem hqcGFMul_zero_left (b : BitVec 8) :
+    hqcGFMul (BitVec.ofNat 8 0) b = BitVec.ofNat 8 0 := by
+  rw [hqcGFMul_comm]
+  exact hqcGFMul_zero_right b
+
+private theorem hqcGFMul_distrib_xor_left (a b c : BitVec 8) :
+    hqcGFMul (a ^^^ b) c = hqcGFMul a c ^^^ hqcGFMul b c := by
+  rw [hqcGFMul_comm, hqcGFMul_distrib_xor, hqcGFMul_comm c a, hqcGFMul_comm c b]
+
+private theorem bv8_xor_ind (P : BitVec 8 → Prop)
+    (h0 : P (BitVec.ofNat 8 0))
+    (hbasis : ∀ i : Fin 8, P (BitVec.ofNat 8 1 <<< i.val))
+    (hxor : ∀ x y, P x → P y → P (x ^^^ y)) :
+    ∀ x : BitVec 8, P x := by
+  intro x
+  have hbit : ∀ i : Fin 8, P (x &&& (BitVec.ofNat 8 1 <<< i.val)) := by
+    intro i
+    have hcase : (x &&& (BitVec.ofNat 8 1 <<< i.val)) = BitVec.ofNat 8 0 ∨
+                 (x &&& (BitVec.ofNat 8 1 <<< i.val)) = (BitVec.ofNat 8 1 <<< i.val) := by
+      rcases i with ⟨v, hv⟩
+      match v, hv with
+      | 0, _ => bv_decide
+      | 1, _ => bv_decide
+      | 2, _ => bv_decide
+      | 3, _ => bv_decide
+      | 4, _ => bv_decide
+      | 5, _ => bv_decide
+      | 6, _ => bv_decide
+      | 7, _ => bv_decide
+    rcases hcase with h | h <;> rw [h]
+    · exact h0
+    · exact hbasis i
+  have hdecomp : x =
+      ((((((x &&& (BitVec.ofNat 8 1 <<< 0)) ^^^ (x &&& (BitVec.ofNat 8 1 <<< 1))) ^^^
+        (x &&& (BitVec.ofNat 8 1 <<< 2))) ^^^ (x &&& (BitVec.ofNat 8 1 <<< 3))) ^^^
+        (x &&& (BitVec.ofNat 8 1 <<< 4))) ^^^ (x &&& (BitVec.ofNat 8 1 <<< 5))) ^^^
+        (x &&& (BitVec.ofNat 8 1 <<< 6)) ^^^ (x &&& (BitVec.ofNat 8 1 <<< 7)) := by
+    bv_decide
+  rw [hdecomp]
+  exact hxor _ _ (hxor _ _ (hxor _ _ (hxor _ _ (hxor _ _ (hxor _ _ (hxor _ _
+    (hbit ⟨0, by decide⟩) (hbit ⟨1, by decide⟩)) (hbit ⟨2, by decide⟩))
+    (hbit ⟨3, by decide⟩)) (hbit ⟨4, by decide⟩)) (hbit ⟨5, by decide⟩))
+    (hbit ⟨6, by decide⟩)) (hbit ⟨7, by decide⟩)
+
+private theorem hqcGFMul_assoc_basis (i j k : Fin 8) :
+    hqcGFMul (hqcGFMul (BitVec.ofNat 8 1 <<< i.val) (BitVec.ofNat 8 1 <<< j.val)) (BitVec.ofNat 8 1 <<< k.val) =
+      hqcGFMul (BitVec.ofNat 8 1 <<< i.val) (hqcGFMul (BitVec.ofNat 8 1 <<< j.val) (BitVec.ofNat 8 1 <<< k.val)) := by
+  revert i j k
+  decide
+
+theorem hqcGFMul_assoc (a b c : BitVec 8) :
+    hqcGFMul (hqcGFMul a b) c = hqcGFMul a (hqcGFMul b c) := by
+  have hc : ∀ (i j : Fin 8) (c : BitVec 8),
+      hqcGFMul (hqcGFMul (BitVec.ofNat 8 1 <<< i.val) (BitVec.ofNat 8 1 <<< j.val)) c =
+        hqcGFMul (BitVec.ofNat 8 1 <<< i.val) (hqcGFMul (BitVec.ofNat 8 1 <<< j.val) c) := by
+    intro i j
+    apply bv8_xor_ind
+    · simp only [hqcGFMul_zero_right]
+    · intro k; exact hqcGFMul_assoc_basis i j k
+    · intro x y hx hy
+      simp only [hqcGFMul_distrib_xor, hx, hy]
+  have hb : ∀ (i : Fin 8) (b : BitVec 8),
+      hqcGFMul (hqcGFMul (BitVec.ofNat 8 1 <<< i.val) b) c =
+        hqcGFMul (BitVec.ofNat 8 1 <<< i.val) (hqcGFMul b c) := by
+    intro i
+    apply bv8_xor_ind
+    · simp only [hqcGFMul_zero_right, hqcGFMul_zero_left]
+    · intro j; exact hc i j c
+    · intro x y hx hy
+      simp only [hqcGFMul_distrib_xor, hqcGFMul_distrib_xor_left, hx, hy]
+  revert a
+  apply bv8_xor_ind
+  · simp only [hqcGFMul_zero_left]
+  · intro i; exact hb i b
+  · intro x y hx hy
+    simp only [hqcGFMul_distrib_xor_left, hx, hy]
+
+#print axioms hqcGFMul_assoc
 
 def hqcBarrettAux (n mult : BitVec 64) (x : BitVec 32) : BitVec 16 :=
   let x64 := x.zeroExtend 64
