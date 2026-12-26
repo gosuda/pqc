@@ -4,11 +4,10 @@ package xwing
 
 import (
 	"crypto/ecdh"
-	stdmlkem "crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
 // EncapsulateWithSeedForKAT performs derandomized X-Wing encapsulation for known-answer testing.
@@ -19,7 +18,7 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	if len(seed) != EncapsulationSeedSize {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	ssPQ, ctPQ, err := mlkemtest.Encapsulate768(pk.pq, seed[:32])
+	ssPQ, ctPQ, err := pk.pq.EncapsulateWithSeedForKAT(seed[:32])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -34,11 +33,11 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	}
 	defer subtleext.ClearBytes(ssX)
 	ctX := ephX.PublicKey().Bytes()
-	ss := combineSharedSecret(ssPQ, ssX, ctX, pk.raw[stdmlkem.EncapsulationKeySize768:])
+	ss := combineSharedSecret(ssPQ, ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
 
 	ct := make([]byte, CiphertextSize)
-	copy(ct[:stdmlkem.CiphertextSize768], ctPQ)
-	copy(ct[stdmlkem.CiphertextSize768:], ctX)
+	copy(ct[:mlkem.MLKEM768CiphertextSize], ctPQ)
+	copy(ct[mlkem.MLKEM768CiphertextSize:], ctX)
 	out := append([]byte(nil), ss[:]...)
 	subtleext.Clear32(&ss)
 	return out, ct, nil

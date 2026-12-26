@@ -11,6 +11,9 @@ import (
 type stdPublicBackend struct{}
 type stdPrivateBackend struct{}
 
+func (b *stdPublicBackend) usesStdlib() bool  { return false }
+func (b *stdPrivateBackend) usesStdlib() bool { return false }
+
 func initStdPublic(_ Parameters, _ []byte) (stdPublicBackend, error) {
 	return stdPublicBackend{}, nil
 }

@@ -29,6 +29,14 @@ var (
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 	}, optionalGo127Pkgs()...)
+	zeroizePkgs = []string{
+		".",
+		"./x448",
+		"./internal/cascade", "./internal/boxaead",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key",
+	}
 	allCorePkgs = append([]string{
 		".",
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/cascade", "./internal/ed448",
@@ -56,6 +64,12 @@ var (
 		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
 		"./kem/frodo", "./kem/mceliece",
 		"./sign/stateful/lms", "./sign/stateful/xmss",
+	}
+	consZeroizePkgs = []string{
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
+		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss",
+		"./suite",
 	}
 	consAllPkgs = []string{
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
@@ -113,6 +127,11 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 			func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
 			func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
 		)
+	case "zeroize":
+		return runPair(
+			func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) },
+			func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) },
+		)
 	case "globals":
 		expRoot := filepath.Join(root, "exp")
 		if err := audit.CheckGlobals(ctx, root, allCorePkgs); err != nil {
@@ -160,6 +179,8 @@ func runAllAudits(ctx context.Context, root string) error {
 		func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
 		func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
 		func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
+		func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) },
+		func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) },
 		func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
 		func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
 		func() error { return audit.CheckGlobals(ctx, expRoot, expAllPkgs) },

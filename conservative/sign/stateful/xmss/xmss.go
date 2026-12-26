@@ -392,7 +392,7 @@ type PrivateKey struct {
 	// +checklocks:mu
 	destroyed  bool
 	params     Parameters
-	keyID      [32]byte
+	keyID      [32]byte // zeroize:public
 	createdPID int64
 	store      stateful.StateStore
 	// +checklocks:mu
@@ -706,7 +706,7 @@ func (kctx xmssCtx) signLayer(topTree [][32]byte, curMsg *[32]byte, coord treeCo
 	ephemeral := int(coord.layer) != p.layers-1
 	if ephemeral {
 		nodes = kctx.buildSubtree(coord.layer, coord.tree)
-		defer clear(nodes)
+		defer subtleext.Clear32Slice(nodes)
 	}
 	if otsBytes <= 0 || len(rem) < otsBytes || len(nodes) < 2 {
 		return rem, false
@@ -858,6 +858,6 @@ func (sk *PrivateKey) Destroy() {
 	subtleext.Clear32(&sk.skSeed)
 	subtleext.Clear32(&sk.skPRF)
 	subtleext.ClearBytes(sk.leaseID[:])
-	clear(sk.topTree)
+	subtleext.Clear32Slice(sk.topTree)
 	sk.destroyed = true
 }

@@ -756,7 +756,9 @@ func (sk *PrivateKey) Destroy() {
 	}
 	subtleext.ClearBytes(sk.seed[:])
 	subtleext.Clear32(&sk.s)
-	clear(sk.sT[:])
+	for r := range nBar {
+		subtleext.ClearU16(sk.sT[r][:])
+	}
 	subtleext.ClearBytes(sk.raw[:])
 	sk.destroyed = true
 }

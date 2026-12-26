@@ -82,6 +82,27 @@ func (ws *Workspace) Parameters() Parameters {
 	return ws.params
 }
 
+// +checklocks:ws.mu
+func (ws *Workspace) clearScratchLocked() {
+	subtleext.ClearU64(ws.mat)
+	subtleext.ClearU64(ws.rowTmp)
+	subtleext.ClearU64(ws.sortBuf)
+	subtleext.ClearU16(ws.perm)
+	subtleext.ClearU16(ws.support)
+	subtleext.ClearU16(ws.gPoly)
+	subtleext.ClearU16(ws.beta)
+	subtleext.ClearU16(ws.polyMat)
+	subtleext.ClearU16(ws.invG)
+	subtleext.ClearBytes(ws.prgBuf)
+	subtleext.ClearBytes(ws.benes.layers)
+	subtleext.ClearU64(ws.benes.sortA)
+	subtleext.ClearU16(ws.benes.inv)
+	subtleext.ClearU16(ws.benes.step)
+	subtleext.ClearU16(ws.benes.cmin)
+	subtleext.ClearU16(ws.benes.nxt)
+	subtleext.ClearU16(ws.benes.mStack)
+}
+
 // Destroy zeroes all workspace scratch buffers and marks ws closed.
 func (ws *Workspace) Destroy() {
 	if ws == nil {
@@ -92,23 +113,7 @@ func (ws *Workspace) Destroy() {
 	if ws.closed {
 		return
 	}
-	subtleext.ClearU64(ws.mat)
-	subtleext.ClearU64(ws.rowTmp)
-	subtleext.ClearU64(ws.sortBuf)
-	clear(ws.perm)
-	clear(ws.support)
-	clear(ws.gPoly)
-	clear(ws.beta)
-	clear(ws.polyMat)
-	clear(ws.invG)
-	subtleext.ClearBytes(ws.prgBuf)
-	subtleext.ClearBytes(ws.benes.layers)
-	subtleext.ClearU64(ws.benes.sortA)
-	clear(ws.benes.inv)
-	clear(ws.benes.step)
-	clear(ws.benes.cmin)
-	clear(ws.benes.nxt)
-	clear(ws.benes.mStack)
+	ws.clearScratchLocked()
 	ws.closed = true
 }
 

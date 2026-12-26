@@ -3,6 +3,7 @@
 package mlkem
 
 import (
+	"crypto/fips140"
 	"crypto/mlkem/mlkemtest"
 
 	"gosuda.org/pqc"
@@ -18,11 +19,13 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	if len(seed) != EncapsulationSeedSize {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	if pk.std768 != nil {
-		return mlkemtest.Encapsulate768(pk.std768, seed)
-	}
-	if pk.std1k != nil {
-		return mlkemtest.Encapsulate1024(pk.std1k, seed)
+	if fips140.Enabled() {
+		if pk.std768 != nil {
+			return mlkemtest.Encapsulate768(pk.std768, seed)
+		}
+		if pk.std1k != nil {
+			return mlkemtest.Encapsulate1024(pk.std1k, seed)
+		}
 	}
 	spec, err := pk.params.spec()
 	if err != nil {

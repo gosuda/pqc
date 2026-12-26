@@ -141,7 +141,7 @@ type StreamWriter struct {
 	// +checklocks:mu
 	w io.Writer
 	// +checklocks:mu
-	senderSK *SigningKey
+	senderSK *SigningKey // zeroize:borrowed
 	// +checklocks:mu
 	ephSK crypto.Signer
 	// +checklocks:mu

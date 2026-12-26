@@ -159,7 +159,7 @@ type PrivateKey struct {
 	x448SK     *x448.PrivateKey
 	ecdhSK     *ecdh.PrivateKey
 	stageSKs   []any
-	pub        *PublicKey
+	pub        *PublicKey // zeroize:public
 	destroyed  bool
 }
 
@@ -294,9 +294,6 @@ func (sk *PrivateKey) Destroy() {
 		sk.stageSKs[i] = nil
 	}
 	sk.stageSKs = nil
-	if sk.pub != nil {
-		subtleext.Clear32(&sk.pub.PKHash)
-	}
 	sk.destroyed = true
 }
 
@@ -313,7 +310,7 @@ type HeaderParams struct {
 // SealResult holds the sealed CascadedEnc header and final DEM/stream state.
 // Callers must wipe DEMKey, DEMNonce, and call State.Destroy().
 type SealResult struct {
-	Enc            []byte
+	Enc            []byte // zeroize:public
 	State          State
 	DEMKey         [32]byte
 	DEMNonce       []byte

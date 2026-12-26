@@ -3,7 +3,6 @@ package xwing
 import (
 	"crypto"
 	"crypto/ecdh"
-	stdmlkem "crypto/mlkem"
 	"crypto/rand"
 	"crypto/subtle"
 	"sync"
@@ -13,15 +12,16 @@ import (
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
 const (
 	// SeedSize is the 32-byte X-Wing master private key seed length.
 	SeedSize = 32
 	// PublicKeySize is the X-Wing encapsulation key length (1184B ML-KEM-768 || 32B X25519).
-	PublicKeySize = stdmlkem.EncapsulationKeySize768 + 32
+	PublicKeySize = mlkem.MLKEM768PublicKeySize + 32
 	// CiphertextSize is the X-Wing ciphertext length (1088B ML-KEM-768 || 32B X25519).
-	CiphertextSize = stdmlkem.CiphertextSize768 + 32
+	CiphertextSize = mlkem.MLKEM768CiphertextSize + 32
 	// SharedKeySize is the X-Wing combined shared secret length in bytes.
 	SharedKeySize = 32
 	// EncapsulationSeedSize is the deterministic encapsulation randomness length (32B ML-KEM || 32B X25519).
@@ -45,7 +45,7 @@ func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) [SharedKeySize]byte {
 
 // PublicKey is an immutable X-Wing (MLKEM768-X25519) encapsulation key implementing crypto.Encapsulator.
 type PublicKey struct {
-	pq  *stdmlkem.EncapsulationKey768
+	pq  *mlkem.PublicKey
 	x   *ecdh.PublicKey
 	raw [PublicKeySize]byte
 	ok  bool
@@ -57,11 +57,11 @@ func NewPublicKey(b []byte) (*PublicKey, error) {
 	if len(b) != PublicKeySize {
 		return nil, pqc.ErrInvalidKey
 	}
-	pq, err := stdmlkem.NewEncapsulationKey768(b[:stdmlkem.EncapsulationKeySize768])
+	pq, err := mlkem.NewPublicKey(mlkem.MLKEM768(), b[:mlkem.MLKEM768PublicKeySize])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	xPub, err := ecdh.X25519().NewPublicKey(b[stdmlkem.EncapsulationKeySize768:])
+	xPub, err := ecdh.X25519().NewPublicKey(b[mlkem.MLKEM768PublicKeySize:])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -142,17 +142,22 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 		return pqc.ErrInvalidKey
 	}
 	ctX := ephX.PublicKey().Bytes()
-	ssPQ, ctPQ := pk.pq.Encapsulate()
+	var ssPQ [mlkem.SharedKeySize]byte
+	var ctPQ [mlkem.MLKEM768CiphertextSize]byte
+	if err := pk.pq.EncapsulateTo(ssPQ[:], ctPQ[:]); err != nil {
+		subtleext.ClearBytes(ssX)
+		return err
+	}
 
 	var ss [SharedKeySize]byte
 	var ctBuf [CiphertextSize]byte
 	secretmem.Do(func() {
-		ss = combineSharedSecret(ssPQ, ssX, ctX, pk.raw[stdmlkem.EncapsulationKeySize768:])
-		subtleext.ClearBytes(ssPQ)
+		ss = combineSharedSecret(ssPQ[:], ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
+		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssX)
 	})
-	copy(ctBuf[:stdmlkem.CiphertextSize768], ctPQ)
-	copy(ctBuf[stdmlkem.CiphertextSize768:], ctX)
+	copy(ctBuf[:mlkem.MLKEM768CiphertextSize], ctPQ[:])
+	copy(ctBuf[mlkem.MLKEM768CiphertextSize:], ctX)
 	copy(sharedKey, ss[:])
 	copy(ciphertext, ctBuf[:])
 	subtleext.Clear32(&ss)
@@ -167,10 +172,10 @@ type PrivateKey struct {
 	// +checklocks:mu
 	seed [SeedSize]byte
 	// +checklocks:mu
-	pq *stdmlkem.DecapsulationKey768
+	pq *mlkem.PrivateKey
 	// +checklocks:mu
 	x   *ecdh.PrivateKey
-	pub *PublicKey
+	pub *PublicKey // zeroize:public
 }
 
 // GenerateKey generates a fresh random X-Wing private key.
@@ -194,18 +199,19 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	xof.Zeroize()
 	defer subtleext.ClearBytes(expanded[:])
 
-	pq, err := stdmlkem.NewDecapsulationKey768(expanded[:64])
+	pq, err := mlkem.NewPrivateKey(mlkem.MLKEM768(), expanded[:64])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
 	xPriv, err := ecdh.X25519().NewPrivateKey(expanded[64:96])
 	if err != nil {
+		pq.Destroy()
 		return nil, pqc.ErrInvalidKey
 	}
 	var rawPK [PublicKeySize]byte
-	copy(rawPK[:stdmlkem.EncapsulationKeySize768], pq.EncapsulationKey().Bytes())
-	copy(rawPK[stdmlkem.EncapsulationKeySize768:], xPriv.PublicKey().Bytes())
-	pub := &PublicKey{pq: pq.EncapsulationKey(), x: xPriv.PublicKey(), raw: rawPK, ok: true}
+	copy(rawPK[:mlkem.MLKEM768PublicKeySize], pq.PublicKey().Bytes())
+	copy(rawPK[mlkem.MLKEM768PublicKeySize:], xPriv.PublicKey().Bytes())
+	pub := &PublicKey{pq: pq.PublicKey(), x: xPriv.PublicKey(), raw: rawPK, ok: true}
 
 	var seedBuf [SeedSize]byte
 	copy(seedBuf[:], seed)
@@ -314,27 +320,28 @@ func (sk *PrivateKey) decapsLocked(sharedKey, ciphertext []byte) error {
 	if len(ciphertext) != CiphertextSize {
 		return pqc.ErrInvalidCiphertext
 	}
-	ctPQ := ciphertext[:stdmlkem.CiphertextSize768]
-	ctX := ciphertext[stdmlkem.CiphertextSize768:]
-	ssPQ, err := sk.pq.Decapsulate(ctPQ)
-	if err != nil {
+	ctPQ := ciphertext[:mlkem.MLKEM768CiphertextSize]
+	ctX := ciphertext[mlkem.MLKEM768CiphertextSize:]
+	var ssPQ [mlkem.SharedKeySize]byte
+	if err := sk.pq.DecapsulateTo(ssPQ[:], ctPQ); err != nil {
+		subtleext.Clear32(&ssPQ)
 		return pqc.ErrInvalidCiphertext
 	}
 	peerX, err := ecdh.X25519().NewPublicKey(ctX)
 	if err != nil {
-		subtleext.ClearBytes(ssPQ)
+		subtleext.Clear32(&ssPQ)
 		return pqc.ErrInvalidCiphertext
 	}
 	ssX, err := sk.x.ECDH(peerX)
 	if err != nil {
-		subtleext.ClearBytes(ssPQ)
+		subtleext.Clear32(&ssPQ)
 		return pqc.ErrInvalidCiphertext
 	}
 	var ss [SharedKeySize]byte
-	pkX := sk.pub.raw[stdmlkem.EncapsulationKeySize768:]
+	pkX := sk.pub.raw[mlkem.MLKEM768PublicKeySize:]
 	secretmem.Do(func() {
-		ss = combineSharedSecret(ssPQ, ssX, ctX, pkX)
-		subtleext.ClearBytes(ssPQ)
+		ss = combineSharedSecret(ssPQ[:], ssX, ctX, pkX)
+		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssX)
 	})
 	copy(sharedKey, ss[:])
@@ -353,6 +360,9 @@ func (sk *PrivateKey) Destroy() {
 		return
 	}
 	subtleext.Clear32(&sk.seed)
+	if sk.pq != nil {
+		sk.pq.Destroy()
+	}
 	sk.pq = nil
 	sk.x = nil
 	sk.destroyed = true

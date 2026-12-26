@@ -69,7 +69,7 @@ type hpkeCtx struct {
 	// +checklocks:mu
 	aead AEAD
 	// +checklocks:mu
-	suiteID []byte
+	suiteID []byte // zeroize:public
 	// +checklocks:mu
 	cipherAEAD cipher.AEAD
 	// +checklocks:mu

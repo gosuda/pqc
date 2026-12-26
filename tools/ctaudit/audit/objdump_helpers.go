@@ -120,19 +120,146 @@ func normRegName(r string) string {
 
 // hasZeroMemoryStore verifies that a zeroization leaf actually writes zero to caller memory
 // (excluding register-only zeroing and compiler prologue stack-slot zeroing via SP/RSP).
+// Uses fixed-point must-zero dataflow intersection across basic blocks so loop-invariant
+// zero registers survive loop back-edges while registers zeroed on only one branch are
+// invalidated at CFG merge points.
 func hasZeroMemoryStore(lines []string) bool {
-	// ABIInternal guarantees X15 == 0 on amd64 and ZR == 0 on arm64.
-	zeroRegs := map[string]bool{"X15": true, "ZR": true}
-	for _, line := range lines {
+	if len(lines) == 0 {
+		return false
+	}
+	pcToIdx := make(map[string]int, len(lines))
+	for i, line := range lines {
+		if pc := extractLinePC(line); pc != "" {
+			pcToIdx[pc] = i
+		}
+	}
+	morestack := findMorestackLandingPCs(lines)
+	preds := buildLinePredecessors(lines, pcToIdx, morestack)
+	inSets := solveMustZeroRegs(lines, preds)
+	for i, line := range lines {
 		if isDirectZeroMemStore(line) {
 			return true
 		}
-		if isStoreFromZeroReg(line, zeroRegs) {
+		if isStoreFromZeroReg(line, inSets[i]) {
 			return true
 		}
-		updateZeroRegs(line, zeroRegs)
 	}
 	return false
+}
+
+func buildLinePredecessors(lines []string, pcToIdx map[string]int, morestack map[string]bool) [][]int {
+	n := len(lines)
+	preds := make([][]int, n)
+	for i, line := range lines {
+		isCond := condJmpAmd64.MatchString(line) || condJmpArm64.MatchString(line)
+		isUncond := !isCond && uncondJmpRe.MatchString(line)
+		isRet := retInstRe.MatchString(line)
+		if isCond || isUncond {
+			for _, arch := range []string{"amd64", "arm64"} {
+				if target := resolveJumpTargetPC(line, arch); target != "" && !morestack[target] {
+					if tIdx, ok := pcToIdx[target]; ok {
+						preds[tIdx] = append(preds[tIdx], i)
+						break
+					}
+				}
+			}
+		}
+		if !isUncond && !isRet && i+1 < n {
+			preds[i+1] = append(preds[i+1], i)
+		}
+	}
+	return preds
+}
+
+func baseZeroRegs() map[string]bool {
+	// ABIInternal guarantees X15 == 0 on amd64 and ZR == 0 on arm64.
+	return map[string]bool{"X15": true, "ZR": true}
+}
+
+func solveMustZeroRegs(lines []string, preds [][]int) []map[string]bool {
+	n := len(lines)
+	inSets := make([]map[string]bool, n)
+	outSets := make([]map[string]bool, n)
+	visited := make([]bool, n)
+	for i := range n {
+		inSets[i] = baseZeroRegs()
+		outSets[i] = baseZeroRegs()
+	}
+	for iter := 0; iter < n+8; iter++ {
+		changed := false
+		for i, line := range lines {
+			nextIn, ready := computeLineInSet(i, preds[i], outSets, visited)
+			if !ready {
+				continue
+			}
+			wasVisited := visited[i]
+			visited[i] = true
+			if !wasVisited || !sameRegSet(inSets[i], nextIn) {
+				inSets[i] = nextIn
+				changed = true
+			}
+			nextOut := cloneRegSet(inSets[i])
+			updateZeroRegs(line, nextOut)
+			if !wasVisited || !sameRegSet(outSets[i], nextOut) {
+				outSets[i] = nextOut
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return inSets
+}
+
+func computeLineInSet(idx int, predList []int, outSets []map[string]bool, visited []bool) (map[string]bool, bool) {
+	if idx == 0 {
+		return baseZeroRegs(), true
+	}
+	if len(predList) == 0 {
+		return baseZeroRegs(), false
+	}
+	var inter map[string]bool
+	for _, p := range predList {
+		if !visited[p] {
+			continue
+		}
+		if inter == nil {
+			inter = cloneRegSet(outSets[p])
+			continue
+		}
+		for r := range inter {
+			if !outSets[p][r] {
+				delete(inter, r)
+			}
+		}
+	}
+	if inter == nil {
+		return nil, false
+	}
+	inter["X15"] = true
+	inter["ZR"] = true
+	return inter, true
+}
+
+func cloneRegSet(src map[string]bool) map[string]bool {
+	dst := make(map[string]bool, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func sameRegSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
 }
 
 func isDirectZeroMemStore(line string) bool {

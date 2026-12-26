@@ -206,6 +206,7 @@ func GenerateKeyBytesWithWorkspace(ws *Workspace, seed, pkDst, skDst []byte) err
 	if ws.closed {
 		return pqc.ErrKeyDestroyed
 	}
+	defer ws.clearScratchLocked()
 	return ws.generateSeededLocked(seed, pkDst, skDst)
 }
 
@@ -497,10 +498,10 @@ func verifyPKSKFreivalds(p Parameters, sk *PrivateKey, pub *PublicKey) bool {
 	}
 	var support [maxQ]uint16
 	recoverSupport(p, &support, sk.cbits)
-	defer clear(support[:q])
+	defer subtleext.ClearU16(support[:q])
 
 	var invG [maxQ]uint16
-	defer clear(invG[:n])
+	defer subtleext.ClearU16(invG[:n])
 	if !computeInvGEvals(p, sk.g[:t+1], support[:n], invG[:n]) {
 		return false
 	}
@@ -724,7 +725,7 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 		decapsCore(sk.params, &ssBuf, ctIn, &snap)
 	})
 	copy(sharedKey, ssBuf[:])
-	clear(snap.g[:])
+	subtleext.ClearU16(snap.g[:])
 	subtleext.ClearBytes(snap.s[:])
 	subtleext.Clear32(&ssBuf)
 	subtleext.ClearBytes(ctLocal[:])
@@ -742,7 +743,7 @@ func (sk *PrivateKey) Destroy() {
 		return
 	}
 	subtleext.Clear32(&sk.seed)
-	clear(sk.g[:])
+	subtleext.ClearU16(sk.g[:])
 	subtleext.ClearBytes(sk.cbits)
 	subtleext.ClearBytes(sk.s[:])
 	subtleext.ClearBytes(sk.raw)

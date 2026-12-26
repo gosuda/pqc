@@ -3,7 +3,6 @@ package mlkemecdh
 import (
 	"crypto"
 	"crypto/ecdh"
-	stdmlkem "crypto/mlkem"
 	"crypto/rand"
 	"crypto/subtle"
 	"sync"
@@ -13,6 +12,7 @@ import (
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
 const (
@@ -21,10 +21,10 @@ const (
 	// SharedKeySize is the 32-byte combined shared secret length.
 	SharedKeySize = 32
 
-	MLKEM768P256PublicKeySize   = stdmlkem.EncapsulationKeySize768 + 65
-	MLKEM768P256CiphertextSize  = stdmlkem.CiphertextSize768 + 65
-	MLKEM1024P384PublicKeySize  = stdmlkem.EncapsulationKeySize1024 + 97
-	MLKEM1024P384CiphertextSize = stdmlkem.CiphertextSize1024 + 97
+	MLKEM768P256PublicKeySize   = mlkem.MLKEM768PublicKeySize + 65
+	MLKEM768P256CiphertextSize  = mlkem.MLKEM768CiphertextSize + 65
+	MLKEM1024P384PublicKeySize  = mlkem.MLKEM1024PublicKeySize + 97
+	MLKEM1024P384CiphertextSize = mlkem.MLKEM1024CiphertextSize + 97
 )
 
 type paramID uint8
@@ -60,13 +60,13 @@ type paramSpec struct {
 var paramTable = [3]paramSpec{
 	param768P256: {
 		name: "MLKEM768-P256", label: "MLKEM768-P256",
-		pqPKSize: stdmlkem.EncapsulationKeySize768, pqCTSize: stdmlkem.CiphertextSize768,
+		pqPKSize: mlkem.MLKEM768PublicKeySize, pqCTSize: mlkem.MLKEM768CiphertextSize,
 		ecdhSize: 32,
 		pkSize:   MLKEM768P256PublicKeySize, ctSize: MLKEM768P256CiphertextSize, encSeedSize: 64,
 	},
 	param1024P384: {
 		name: "MLKEM1024-P384", label: "MLKEM1024-P384",
-		pqPKSize: stdmlkem.EncapsulationKeySize1024, pqCTSize: stdmlkem.CiphertextSize1024,
+		pqPKSize: mlkem.MLKEM1024PublicKeySize, pqCTSize: mlkem.MLKEM1024CiphertextSize,
 		ecdhSize: 48,
 		pkSize:   MLKEM1024P384PublicKeySize, ctSize: MLKEM1024P384CiphertextSize, encSeedSize: 80,
 	},
@@ -136,7 +136,7 @@ func (s paramSpec) combineSharedSecret(ssPQ, ssT, ctT, pkT []byte) [SharedKeySiz
 // PublicKey is an immutable ML-KEM + NIST ECDH hybrid public key implementing crypto.Encapsulator.
 type PublicKey struct {
 	params Parameters
-	pq     crypto.Encapsulator
+	pq     *mlkem.PublicKey
 	t      *ecdh.PublicKey
 	raw    [MLKEM1024P384PublicKeySize]byte
 	rawLen int
@@ -165,11 +165,11 @@ func NewPublicKey(params Parameters, b []byte) (*PublicKey, error) {
 	return pk, nil
 }
 
-func parsePQPublicKey(id paramID, b []byte) (crypto.Encapsulator, error) {
+func parsePQPublicKey(id paramID, b []byte) (*mlkem.PublicKey, error) {
 	if id == param1024P384 {
-		return stdmlkem.NewEncapsulationKey1024(b)
+		return mlkem.NewPublicKey(mlkem.MLKEM1024(), b)
 	}
-	return stdmlkem.NewEncapsulationKey768(b)
+	return mlkem.NewPublicKey(mlkem.MLKEM768(), b)
 }
 
 // Parameters returns the hybrid parameter set of pk.
@@ -282,13 +282,24 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 		return pqc.ErrInvalidKey
 	}
 	ctT := ephT.PublicKey().Bytes()
-	ssPQ, ctPQ := pk.pq.Encapsulate()
+	var ssPQ [mlkem.SharedKeySize]byte
+	var ctPQBuf [mlkem.MLKEM1024CiphertextSize]byte
+	pqCTSize := spec.pqCTSize
+	if pqCTSize <= 0 || pqCTSize > mlkem.MLKEM1024CiphertextSize {
+		subtleext.ClearBytes(ssT)
+		return pqc.ErrInvalidKey
+	}
+	ctPQ := ctPQBuf[:pqCTSize]
+	if err := pk.pq.EncapsulateTo(ssPQ[:], ctPQ); err != nil {
+		subtleext.ClearBytes(ssT)
+		return err
+	}
 
 	var ss [SharedKeySize]byte
 	var ctBuf [MLKEM1024P384CiphertextSize]byte
 	secretmem.Do(func() {
-		ss = spec.combineSharedSecret(ssPQ, ssT, ctT, pkT)
-		subtleext.ClearBytes(ssPQ)
+		ss = spec.combineSharedSecret(ssPQ[:], ssT, ctT, pkT)
+		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssT)
 	})
 	writeHybridCT(ctBuf[:], ctPQ, ctT, spec)
@@ -307,10 +318,10 @@ type PrivateKey struct {
 	// +checklocks:mu
 	seed [SeedSize]byte
 	// +checklocks:mu
-	pq crypto.Decapsulator
+	pq *mlkem.PrivateKey
 	// +checklocks:mu
 	t   *ecdh.PrivateKey
-	pub *PublicKey
+	pub *PublicKey // zeroize:public
 }
 
 // GenerateKey generates a fresh random MLKEM768-P256 or MLKEM1024-P384 private key.
@@ -338,7 +349,7 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	xof.Write(seed)
 	defer xof.Zeroize()
 
-	var pqSeed [stdmlkem.SeedSize]byte
+	var pqSeed [mlkem.SeedSize]byte
 	xof.Read(pqSeed[:])
 	defer subtleext.ClearBytes(pqSeed[:])
 
@@ -348,17 +359,19 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	}
 	tPriv, err := sampleECDHPrivateKey(params.curve(), &xof, spec.ecdhSize)
 	if err != nil {
+		pq.Destroy()
 		return nil, err
 	}
 
 	pqPKSize, pkSize := spec.pqPKSize, spec.pkSize
 	if pqPKSize < 0 || pqPKSize > pkSize || pkSize > MLKEM1024P384PublicKeySize {
+		pq.Destroy()
 		return nil, pqc.ErrInvalidKey
 	}
 	var rawPK [MLKEM1024P384PublicKeySize]byte
-	copy(rawPK[:pqPKSize], pq.Encapsulator().Bytes())
+	copy(rawPK[:pqPKSize], pq.PublicKey().Bytes())
 	copy(rawPK[pqPKSize:pkSize], tPriv.PublicKey().Bytes())
-	pub := &PublicKey{params: params, pq: pq.Encapsulator(), t: tPriv.PublicKey(), raw: rawPK, rawLen: pkSize}
+	pub := &PublicKey{params: params, pq: pq.PublicKey(), t: tPriv.PublicKey(), raw: rawPK, rawLen: pkSize}
 
 	var seedBuf [SeedSize]byte
 	copy(seedBuf[:], seed)
@@ -367,11 +380,11 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	return sk, nil
 }
 
-func newPQPrivateKey(id paramID, seed []byte) (crypto.Decapsulator, error) {
+func newPQPrivateKey(id paramID, seed []byte) (*mlkem.PrivateKey, error) {
 	if id == param1024P384 {
-		return stdmlkem.NewDecapsulationKey1024(seed)
+		return mlkem.NewPrivateKey(mlkem.MLKEM1024(), seed)
 	}
-	return stdmlkem.NewDecapsulationKey768(seed)
+	return mlkem.NewPrivateKey(mlkem.MLKEM768(), seed)
 }
 
 func sampleECDHPrivateKey(curve ecdh.Curve, xof *keccak.Sponge, seedSize int) (*ecdh.PrivateKey, error) {
@@ -504,25 +517,26 @@ func (sk *PrivateKey) decapsLocked(spec paramSpec, sharedKey, ciphertext []byte)
 	}
 	ctPQ := ciphertext[:pqCTSize]
 	ctT := ciphertext[pqCTSize:]
-	ssPQ, err := sk.pq.Decapsulate(ctPQ)
-	if err != nil {
+	var ssPQ [mlkem.SharedKeySize]byte
+	if err := sk.pq.DecapsulateTo(ssPQ[:], ctPQ); err != nil {
+		subtleext.Clear32(&ssPQ)
 		return pqc.ErrInvalidCiphertext
 	}
 	peerT, err := sk.t.Curve().NewPublicKey(ctT)
 	if err != nil {
-		subtleext.ClearBytes(ssPQ)
+		subtleext.Clear32(&ssPQ)
 		return pqc.ErrInvalidCiphertext
 	}
 	ssT, err := sk.t.ECDH(peerT)
 	if err != nil {
-		subtleext.ClearBytes(ssPQ)
+		subtleext.Clear32(&ssPQ)
 		return pqc.ErrInvalidCiphertext
 	}
 	var ss [SharedKeySize]byte
 	pkT := sk.pub.raw[pqPKSize:pkSize]
 	secretmem.Do(func() {
-		ss = spec.combineSharedSecret(ssPQ, ssT, ctT, pkT)
-		subtleext.ClearBytes(ssPQ)
+		ss = spec.combineSharedSecret(ssPQ[:], ssT, ctT, pkT)
+		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssT)
 	})
 	copy(sharedKey, ss[:])
@@ -541,6 +555,9 @@ func (sk *PrivateKey) Destroy() {
 		return
 	}
 	subtleext.Clear32(&sk.seed)
+	if sk.pq != nil {
+		sk.pq.Destroy()
+	}
 	sk.pq = nil
 	sk.t = nil
 	sk.destroyed = true

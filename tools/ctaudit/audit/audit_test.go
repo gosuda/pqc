@@ -30,6 +30,26 @@ func TestRepoPassesAllGates(t *testing.T) {
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",
 	}, optionalGo127Pkgs()...)
+	consBcePkgs := []string{
+		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
+		"./sign/stateful/lms", "./sign/stateful/xmss",
+	}
+	zeroizePkgs := []string{
+		".",
+		"./x448",
+		"./internal/cascade", "./internal/boxaead",
+		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
+		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
+		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key",
+	}
+	consZeroizePkgs := []string{
+		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
+		"./kem/frodo", "./kem/mceliece",
+		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss",
+		"./suite",
+	}
 	consAllPkgs := []string{
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
 		"./internal/cpu", "./internal/secretmem", "./internal/slicealias",
@@ -44,6 +64,21 @@ func TestRepoPassesAllGates(t *testing.T) {
 	}
 
 	assertAuditGates(t, ctx, repoGateCfg{root: root, bcePkgs: bcePkgs, allCorePkgs: allCorePkgs})
+	if err := audit.CheckBCE(ctx, consRoot, consBcePkgs); err != nil {
+		t.Fatalf("CheckBCE(conservative) failed: %v", err)
+	}
+	if err := audit.CheckObjdump(ctx, consRoot, consBcePkgs); err != nil {
+		t.Fatalf("CheckObjdump(conservative) failed: %v", err)
+	}
+	if err := audit.CheckFixedWidth(ctx, consRoot, consBcePkgs); err != nil {
+		t.Fatalf("CheckFixedWidth(conservative) failed: %v", err)
+	}
+	if err := audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs); err != nil {
+		t.Fatalf("CheckZeroizeObjdump(root) failed: %v", err)
+	}
+	if err := audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs); err != nil {
+		t.Fatalf("CheckZeroizeObjdump(conservative) failed: %v", err)
+	}
 	if err := audit.CheckGlobals(ctx, consRoot, consAllPkgs); err != nil {
 		t.Fatalf("CheckGlobals(conservative) failed: %v", err)
 	}
@@ -395,5 +430,49 @@ func writeAndCheckMeta(t *testing.T, path, content string, wantOK bool) {
 	}
 	if !wantOK && err == nil {
 		t.Fatalf("invalid %s unexpectedly passed", path)
+	}
+}
+
+func TestNegativeZeroizeObjdump(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		src  string
+		asm  string
+	}{
+		{
+			name: "raw-clear-in-destroy",
+			src:  "package ctneg\ntype K struct { s [32]byte }\n//go:noinline\nfunc (k *K) Destroy() { clear(k.s[:]) }\n",
+		},
+		{
+			name: "unwiped-secret-field",
+			src:  "package ctneg\nimport \"runtime\"\n//go:noinline\nfunc ClearBytes(b []byte) { clear(b); runtime.KeepAlive(b) }\ntype K struct { s [32]byte; extra [32]byte }\n//go:noinline\nfunc (k *K) Destroy() { ClearBytes(k.s[:]) }\n",
+		},
+		{
+			name: "empty-destroy",
+			src:  "package ctneg\ntype K struct { id uint64 }\n//go:noinline\nfunc (k *K) Destroy() { k.id = 0 }\n",
+		},
+		{
+			name: "cfg-merge-clobbers-zero-reg",
+			src:  "package ctneg\nfunc ClearBytes(b []byte)\n",
+			asm:  "TEXT ·ClearBytes(SB), 4, $0-24\n\tTESTQ BX, BX\n\tJE target\n\tXORL AX, AX\ntarget:\n\tMOVQ AX, (DI)\n\tRET\n",
+		},
+	}
+	for _, tc := range cases {
+		files := map[string]string{"neg.go": tc.src}
+		if tc.asm != "" {
+			files["neg_amd64.s"] = tc.asm
+		}
+		dir := makeTempModule(t, files)
+		var err error
+		if tc.name == "cfg-merge-clobbers-zero-reg" {
+			err = audit.CheckObjdumpArch(ctx, dir, []string{"."}, "amd64")
+		} else {
+			err = audit.CheckZeroizeObjdumpArch(ctx, dir, []string{"."}, "amd64")
+		}
+		if err == nil {
+			t.Fatalf("zeroize negative fixture %s unexpectedly passed", tc.name)
+		}
 	}
 }

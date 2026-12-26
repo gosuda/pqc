@@ -373,6 +373,7 @@ func (sk *PrivateKey) deriveNonceLocked(r io.Reader, ctxStr string, msg []byte, 
 		return nonce, nil
 	}
 	xof := sha3.NewSHAKE256()
+	defer xof.Reset()
 	_, _ = xof.Write([]byte(domNonce))
 	_, _ = xof.Write([]byte{sk.params.id, byte(len(ctxStr))}) //nolint:gosec // bounded <= 255
 	_, _ = xof.Write([]byte(ctxStr))
@@ -413,6 +414,8 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 	p := sk.params
 	n := p.degree()
 	t0, t1 := sk.targetBasisFFT(c)
+	defer clearComplexSlice(t0)
+	defer clearComplexSlice(t1)
 	cBytes := encodePointBytes(c)
 	compLen := p.sigSize - 1 - nonceSize
 
@@ -427,6 +430,7 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 		_, _ = xof.Write(cBuf[:])
 
 		z0, z1 := ffSampling(t0, t1, sk.tree, &samplerRNG{xof: xof})
+		xof.Reset()
 		d0, d1 := fftSub(t0, z0), fftSub(t1, z1)
 		s1F := ifftReal(fftAdd(fftMul(d0, sk.basis.b00), fftMul(d1, sk.basis.b10)))
 		s2F := ifftReal(fftAdd(fftMul(d0, sk.basis.b01), fftMul(d1, sk.basis.b11)))
@@ -438,10 +442,18 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 			normSq += uint64(v1*v1 + v2*v2) //nolint:gosec // sum of squares >= 0
 			s2[i] = int16(v2)               //nolint:gosec // checked by beta2 and compEncode
 		}
+		clearComplexSlice(z0)
+		clearComplexSlice(z1)
+		clearComplexSlice(d0)
+		clearComplexSlice(d1)
+		clearFloatSlice(s1F)
+		clearFloatSlice(s2F)
 		if normSq > p.beta2 {
+			clearInt16Slice(s2)
 			continue
 		}
 		comp, ok := compEncode(s2, compLen)
+		clearInt16Slice(s2)
 		if !ok {
 			continue
 		}
@@ -452,6 +464,14 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 		return sig, nil
 	}
 	return nil, pqc.ErrInvalidSignature
+}
+
+func clearFloatSlice(s []float64) {
+	clear(s)
+}
+
+func clearInt16Slice(s []int16) {
+	clear(s)
 }
 
 func validateVerifyInputs(pk *PublicKey, sig []byte, opts *pqc.SignOptions) (string, error) {

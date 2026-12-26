@@ -92,7 +92,7 @@ type PrivateKey struct {
 	// +checklocks:mu
 	destroyed  bool
 	params     Parameters
-	keyID      [32]byte
+	keyID      [32]byte // zeroize:public
 	createdPID int64
 	store      stateful.StateStore
 	// +checklocks:mu

@@ -636,8 +636,8 @@ func (sk *PrivateKey) Destroy() {
 		return
 	}
 	subtleext.Clear32(&sk.seed)
-	clear(sk.f[:])
-	clear(sk.v[:])
+	subtleext.ClearI8(sk.f[:])
+	subtleext.ClearI8(sk.v[:])
 	subtleext.ClearBytes(sk.rho[:])
 	subtleext.ClearBytes(sk.raw[:])
 	sk.destroyed = true

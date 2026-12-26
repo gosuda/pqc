@@ -106,6 +106,12 @@ func pointAdd(dst, p, q *projPoint) {
 	feMul(&dst.z, &f, &g)
 }
 
+func clearProjPoint(p *projPoint) {
+	subtleext.ClearU64(p.x[:])
+	subtleext.ClearU64(p.y[:])
+	subtleext.ClearU64(p.z[:])
+}
+
 // pointScalarMult computes dst = [s]p in constant time using a 4-bit fixed window
 // with constant-time table selection over 16 projective points.
 func pointScalarMult(dst, p *projPoint, s *scalar) {
@@ -132,6 +138,11 @@ func pointScalarMult(dst, p *projPoint, s *scalar) {
 		pointAdd(&acc, &acc, &selected)
 	}
 	*dst = acc
+	for i := range table {
+		clearProjPoint(&table[i])
+	}
+	clearProjPoint(&acc)
+	clearProjPoint(&selected)
 }
 
 func pointEncode(out *[PublicKeySize]byte, p *projPoint) {
@@ -245,7 +256,7 @@ func NewKeyFromSeed(seed *[SeedSize]byte, dst *[PrivateKeySize]byte) {
 
 	subtleext.ClearBytes(h[:])
 	subtleext.ClearBytes(clamped[:])
-	clear(s[:])
+	subtleext.ClearU64(s[:])
 }
 
 func hashDom4Scalar(dst *scalar, ctx []byte, parts ...[]byte) {
@@ -300,9 +311,9 @@ func Sign(sk *[PrivateKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) {
 
 	subtleext.ClearBytes(h[:])
 	subtleext.ClearBytes(clamped[:])
-	clear(s[:])
-	clear(r[:])
-	clear(bigS[:])
+	subtleext.ClearU64(s[:])
+	subtleext.ClearU64(r[:])
+	subtleext.ClearU64(bigS[:])
 }
 
 // Verify strictly verifies an Ed448 signature under RFC 8032 (rejecting non-canonical

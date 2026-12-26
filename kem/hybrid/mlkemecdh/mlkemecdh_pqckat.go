@@ -3,10 +3,7 @@
 package mlkemecdh
 
 import (
-	"crypto"
 	"crypto/ecdh"
-	stdmlkem "crypto/mlkem"
-	"crypto/mlkem/mlkemtest"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
@@ -36,7 +33,7 @@ func (pk *PublicKey) encapsulateSeedValidated(spec paramSpec, pkT, seed []byte) 
 	if len(seed) < 32 {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	ssPQ, ctPQ, err := encapsPQDeterministic(pk.pq, seed[:32])
+	ssPQ, ctPQ, err := pk.pq.EncapsulateWithSeedForKAT(seed[:32])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -55,17 +52,6 @@ func (pk *PublicKey) encapsulateSeedValidated(spec paramSpec, pkT, seed []byte) 
 	out := append([]byte(nil), ss[:]...)
 	subtleext.Clear32(&ss)
 	return out, ct, nil
-}
-
-func encapsPQDeterministic(pq crypto.Encapsulator, seed []byte) ([]byte, []byte, error) {
-	switch k := pq.(type) {
-	case *stdmlkem.EncapsulationKey768:
-		return mlkemtest.Encapsulate768(k, seed)
-	case *stdmlkem.EncapsulationKey1024:
-		return mlkemtest.Encapsulate1024(k, seed)
-	default:
-		return nil, nil, pqc.ErrInvalidKey
-	}
 }
 
 func deriveECDHKeyFromSeed(curve ecdh.Curve, raw []byte) *ecdh.PrivateKey {

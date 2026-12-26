@@ -4,6 +4,7 @@ package mldsa
 
 import (
 	"crypto"
+	"crypto/fips140"
 	stdmldsa "crypto/mldsa"
 	"crypto/rand"
 
@@ -17,6 +18,10 @@ type stdPublicBackend struct {
 type stdPrivateBackend struct {
 	sk *stdmldsa.PrivateKey
 }
+
+func (b *stdPublicBackend) usesStdlib() bool { return b.pk != nil }
+
+func (b *stdPrivateBackend) usesStdlib() bool { return b.sk != nil }
 
 func toStdParams(p Parameters) (stdmldsa.Parameters, bool) {
 	switch p.id {
@@ -32,6 +37,9 @@ func toStdParams(p Parameters) (stdmldsa.Parameters, bool) {
 }
 
 func initStdPublic(p Parameters, raw []byte) (stdPublicBackend, error) {
+	if !fips140.Enabled() {
+		return stdPublicBackend{}, nil
+	}
 	sp, ok := toStdParams(p)
 	if !ok {
 		return stdPublicBackend{}, pqc.ErrInvalidKey
@@ -44,6 +52,9 @@ func initStdPublic(p Parameters, raw []byte) (stdPublicBackend, error) {
 }
 
 func initStdPrivate(p Parameters, seed []byte) (stdPrivateBackend, stdPublicBackend, error) {
+	if !fips140.Enabled() {
+		return stdPrivateBackend{}, stdPublicBackend{}, nil
+	}
 	sp, ok := toStdParams(p)
 	if !ok {
 		return stdPrivateBackend{}, stdPublicBackend{}, pqc.ErrInvalidKey

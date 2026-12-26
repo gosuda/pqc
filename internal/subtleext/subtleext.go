@@ -149,6 +149,38 @@ func ClearU64(b []uint64) {
 	runtime.KeepAlive(b)
 }
 
+// ClearI8 overwrites a slice of int8 values with zeros.
+//
+//go:noinline
+func ClearI8(b []int8) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+// ClearU16 overwrites a slice of uint16 values with zeros.
+//
+//go:noinline
+func ClearU16(b []uint16) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+// ClearU32 overwrites a slice of uint32 values with zeros.
+//
+//go:noinline
+func ClearU32(b []uint32) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+// Clear32Slice overwrites a slice of 32-byte arrays with zeros.
+//
+//go:noinline
+func Clear32Slice(b [][32]byte) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
 // DeclassifyBool marks an explicitly justified public rejection-sampling branch
 // (such as FIPS 204 signing aborts or sntrup invertibility checks).
 // It must never be invoked inside //ct:strict kernels.
