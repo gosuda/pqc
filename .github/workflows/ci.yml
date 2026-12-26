@@ -73,6 +73,10 @@ jobs:
             (cd "$d" && gglint run -mode strict ./...)
           done
 
+      - name: Enforce 100% Tier 1/2 GoDoc coverage (ctaudit docs)
+        run: |
+          (cd tools/ctaudit && CGO_ENABLED=0 go run -trimpath -buildvcs=false -ldflags="-buildid=" . docs ../..)
+
       - name: Hygiene scan (zero em-dashes and zero embedded local paths)
         run: |
           python3 - <<'PY'
@@ -129,6 +133,8 @@ jobs:
           make build
           make test
           make test-purego
+          CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          (cd conservative && CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
 
       - name: C23/UBSan differential harness tests
         run: |

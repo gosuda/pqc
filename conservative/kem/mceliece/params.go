@@ -1,9 +1,13 @@
 // Package mceliece implements ISO/IEC 18033-2:2006/Amd 2:2026 Classic McEliece
-// (348864 through 8192128 and their semi-systematic 'f' variants) plus hybrid wrappers.
+// (348864 through 8192128 and their semi-systematic 'f' variants) with caller-owned
+// reusable workspaces and 128-bit Freivalds PK/SK verification on expanded loads.
 //
-// Security advisory: BSI TR-02102-1 (2026) no longer recommends standalone Classic McEliece
-// for new deployments following Binary Goppa distinguisher advances. Use only for ISO
-// interoperability or inside a hybrid wrapper (e.g., McEliece460896X448).
+// Security model: Classic McEliece is an IND-CCA2 code-based key encapsulation
+// mechanism (DFR = 0), not a public-key encryption scheme. Encapsulate only
+// encapsulates fresh internal uniform randomness and must never wrap arbitrary user
+// bytes. Decapsulation uses implicit rejection on invalid ciphertexts. BSI TR-02102-1
+// (2026) recommends serial cascaded hybrid use via gosuda.org/pqc/conservative/suite
+// rather than standalone Classic McEliece for new deployments.
 package mceliece
 
 // Parameters identifies an ISO/IEC 18033-2 Classic McEliece parameter set.

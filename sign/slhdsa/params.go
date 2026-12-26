@@ -25,17 +25,40 @@ type Parameters struct {
 	id paramID
 }
 
-func SLHDSASHA2_128s() Parameters  { return Parameters{id: paramSHA2_128s} }
-func SLHDSASHA2_128f() Parameters  { return Parameters{id: paramSHA2_128f} }
-func SLHDSASHA2_192s() Parameters  { return Parameters{id: paramSHA2_192s} }
-func SLHDSASHA2_192f() Parameters  { return Parameters{id: paramSHA2_192f} }
-func SLHDSASHA2_256s() Parameters  { return Parameters{id: paramSHA2_256s} }
-func SLHDSASHA2_256f() Parameters  { return Parameters{id: paramSHA2_256f} }
+// SLHDSASHA2_128s returns the FIPS 205 SLH-DSA-SHA2-128s parameter set.
+func SLHDSASHA2_128s() Parameters { return Parameters{id: paramSHA2_128s} }
+
+// SLHDSASHA2_128f returns the FIPS 205 SLH-DSA-SHA2-128f parameter set.
+func SLHDSASHA2_128f() Parameters { return Parameters{id: paramSHA2_128f} }
+
+// SLHDSASHA2_192s returns the FIPS 205 SLH-DSA-SHA2-192s parameter set.
+func SLHDSASHA2_192s() Parameters { return Parameters{id: paramSHA2_192s} }
+
+// SLHDSASHA2_192f returns the FIPS 205 SLH-DSA-SHA2-192f parameter set.
+func SLHDSASHA2_192f() Parameters { return Parameters{id: paramSHA2_192f} }
+
+// SLHDSASHA2_256s returns the FIPS 205 SLH-DSA-SHA2-256s parameter set.
+func SLHDSASHA2_256s() Parameters { return Parameters{id: paramSHA2_256s} }
+
+// SLHDSASHA2_256f returns the FIPS 205 SLH-DSA-SHA2-256f parameter set.
+func SLHDSASHA2_256f() Parameters { return Parameters{id: paramSHA2_256f} }
+
+// SLHDSASHAKE_128s returns the FIPS 205 SLH-DSA-SHAKE-128s parameter set.
 func SLHDSASHAKE_128s() Parameters { return Parameters{id: paramSHAKE_128s} }
+
+// SLHDSASHAKE_128f returns the FIPS 205 SLH-DSA-SHAKE-128f parameter set.
 func SLHDSASHAKE_128f() Parameters { return Parameters{id: paramSHAKE_128f} }
+
+// SLHDSASHAKE_192s returns the FIPS 205 SLH-DSA-SHAKE-192s parameter set.
 func SLHDSASHAKE_192s() Parameters { return Parameters{id: paramSHAKE_192s} }
+
+// SLHDSASHAKE_192f returns the FIPS 205 SLH-DSA-SHAKE-192f parameter set.
 func SLHDSASHAKE_192f() Parameters { return Parameters{id: paramSHAKE_192f} }
+
+// SLHDSASHAKE_256s returns the FIPS 205 SLH-DSA-SHAKE-256s parameter set.
 func SLHDSASHAKE_256s() Parameters { return Parameters{id: paramSHAKE_256s} }
+
+// SLHDSASHAKE_256f returns the FIPS 205 SLH-DSA-SHAKE-256f parameter set.
 func SLHDSASHAKE_256f() Parameters { return Parameters{id: paramSHAKE_256f} }
 
 type paramSpec struct {

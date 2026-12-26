@@ -270,14 +270,46 @@ check_reproducible_privacy_build() {
 	verify_binary_privacy_and_repro "pqc-all-modules" "$WORK_TMP/pqc-app-a" "$WORK_TMP/pqc-app-b" || return 1
 }
 
-run_or_fail "Layer 0 Lean 4" check_lean4
-run_or_fail "Layer 2 tools/pqctv" check_pqctv
-run_or_fail "Layer 1 Gobra" check_gobra
-run_or_fail "Layer 3 CryptoLine" check_cryptoline
-run_or_fail "Binsec/Rel ABIInternal" check_binsec
-run_or_fail "Layer 4 ProVerif" check_proverif
-run_or_fail "tools/ctaudit all" check_ctaudit
-run_or_fail "Two-path reproducible privacy builds" check_reproducible_privacy_build
+layer_mode() {
+	local mode="ARTIFACT_CHECK_ONLY"
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		mode="LIVE_PROVED"
+	else
+		local all_present=1
+		for cmd in "$@"; do
+			if ! command -v "$cmd" >/dev/null 2>&1; then
+				all_present=0
+				break
+			fi
+		done
+		if [ "$all_present" -eq 1 ]; then
+			mode="LIVE_PROVED"
+		fi
+	fi
+	printf "%s" "$mode"
+}
+
+run_layer() {
+	local label="$1"
+	local mode="$2"
+	shift 2
+	log_step "START: $label [$mode]"
+	if "$@"; then
+		log_step "PASS:  $label [$mode]"
+	else
+		log_step "FAIL:  $label [$mode]"
+		exit 1
+	fi
+}
+
+run_layer "Layer 0 Lean 4" "$(layer_mode lake)" check_lean4
+run_layer "Layer 2 tools/pqctv" "$(layer_mode bitwuzla z3 clang)" check_pqctv
+run_layer "Layer 1 Gobra" "$(layer_mode gobra)" check_gobra
+run_layer "Layer 3 CryptoLine" "$(layer_mode cv)" check_cryptoline
+run_layer "Binsec/Rel ABIInternal" "$(layer_mode binsec)" check_binsec
+run_layer "Layer 4 ProVerif" "$(layer_mode proverif)" check_proverif
+run_layer "tools/ctaudit all" "LIVE_PROVED" check_ctaudit
+run_layer "Two-path reproducible privacy builds" "LIVE_PROVED" check_reproducible_privacy_build
 
 if [ -n "$OUT_DIR" ]; then
 	mkdir -p "$OUT_DIR"

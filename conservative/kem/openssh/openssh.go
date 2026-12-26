@@ -1,7 +1,11 @@
 // Package openssh implements the OpenSSH wire-compatible hybrid key exchange
 // sntrup761x25519-sha512 (draft-ietf-sshm-ntruprime-ssh).
 //
-// Security note: Per the OpenSSH wire specification, the combiner computes
+// Security model: sntrup761x25519-sha512 is a key encapsulation mechanism for
+// OpenSSH interoperability, not a public-key encryption scheme. Encapsulate only
+// encapsulates fresh internal uniform randomness and must never wrap arbitrary user
+// bytes. Decapsulation uses mixed rejection (explicit X25519 rejection, implicit
+// sntrup761 rejection). Per the OpenSSH wire specification, the combiner computes
 // SHA-512(ss_sntrup761 || ss_x25519) without binding pk or ct, so it does not
 // provide MAL-BIND-K-CT. Prefer gosuda.org/pqc/conservative/suite for new protocols.
 package openssh

@@ -37,74 +37,92 @@ func OIDX448() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{1, 3, 101, 111}
 }
 
+// OIDMLKEM512 returns the NIST CSOR OID for ML-KEM-512 (2.16.840.1.101.3.4.4.1).
 func OIDMLKEM512() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 1}
 }
 
+// OIDMLKEM768 returns the NIST CSOR OID for ML-KEM-768 (2.16.840.1.101.3.4.4.2).
 func OIDMLKEM768() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 2}
 }
 
+// OIDMLKEM1024 returns the NIST CSOR OID for ML-KEM-1024 (2.16.840.1.101.3.4.4.3).
 func OIDMLKEM1024() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 4, 3}
 }
 
+// OIDMLDSA44 returns the NIST CSOR OID for ML-DSA-44 (2.16.840.1.101.3.4.3.17).
 func OIDMLDSA44() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 17}
 }
 
+// OIDMLDSA65 returns the NIST CSOR OID for ML-DSA-65 (2.16.840.1.101.3.4.3.18).
 func OIDMLDSA65() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
 }
 
+// OIDMLDSA87 returns the NIST CSOR OID for ML-DSA-87 (2.16.840.1.101.3.4.3.19).
 func OIDMLDSA87() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
 }
 
+// OIDSLHDSASHA2128s returns the NIST CSOR OID for SLH-DSA-SHA2-128s.
 func OIDSLHDSASHA2128s() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 20}
 }
 
+// OIDSLHDSASHA2128f returns the NIST CSOR OID for SLH-DSA-SHA2-128f.
 func OIDSLHDSASHA2128f() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 21}
 }
 
+// OIDSLHDSASHA2192s returns the NIST CSOR OID for SLH-DSA-SHA2-192s.
 func OIDSLHDSASHA2192s() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 22}
 }
 
+// OIDSLHDSASHA2192f returns the NIST CSOR OID for SLH-DSA-SHA2-192f.
 func OIDSLHDSASHA2192f() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 23}
 }
 
+// OIDSLHDSASHA2256s returns the NIST CSOR OID for SLH-DSA-SHA2-256s.
 func OIDSLHDSASHA2256s() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 24}
 }
 
+// OIDSLHDSASHA2256f returns the NIST CSOR OID for SLH-DSA-SHA2-256f.
 func OIDSLHDSASHA2256f() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 25}
 }
 
+// OIDSLHDSASHAKE128s returns the NIST CSOR OID for SLH-DSA-SHAKE-128s.
 func OIDSLHDSASHAKE128s() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 26}
 }
 
+// OIDSLHDSASHAKE128f returns the NIST CSOR OID for SLH-DSA-SHAKE-128f.
 func OIDSLHDSASHAKE128f() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 27}
 }
 
+// OIDSLHDSASHAKE192s returns the NIST CSOR OID for SLH-DSA-SHAKE-192s.
 func OIDSLHDSASHAKE192s() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 28}
 }
 
+// OIDSLHDSASHAKE192f returns the NIST CSOR OID for SLH-DSA-SHAKE-192f.
 func OIDSLHDSASHAKE192f() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 29}
 }
 
+// OIDSLHDSASHAKE256s returns the NIST CSOR OID for SLH-DSA-SHAKE-256s.
 func OIDSLHDSASHAKE256s() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 30}
 }
 
+// OIDSLHDSASHAKE256f returns the NIST CSOR OID for SLH-DSA-SHAKE-256f.
 func OIDSLHDSASHAKE256f() asn1.ObjectIdentifier {
 	return asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 31}
 }

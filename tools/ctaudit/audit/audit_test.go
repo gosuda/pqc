@@ -97,6 +97,9 @@ func TestRepoPassesAllGates(t *testing.T) {
 	if err := audit.CheckModuleIsolation(ctx, root); err != nil {
 		t.Fatalf("CheckModuleIsolation failed: %v", err)
 	}
+	if err := audit.CheckDocs(ctx, root); err != nil {
+		t.Fatalf("CheckDocs failed: %v", err)
+	}
 }
 
 type repoGateCfg struct {

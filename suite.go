@@ -13,6 +13,7 @@ const (
 // Kind identifies the high-level wire packet family in FixedHeader.
 type Kind uint8
 
+// Packet Kind constants for GPQC FixedHeader.
 const (
 	KindSecretBox    Kind = 0x01
 	KindSecretStream Kind = 0x02
@@ -27,6 +28,7 @@ const (
 // Flags carries bit flags in FixedHeader. Bits 2..7 are reserved and must be zero.
 type Flags uint8
 
+// FixedHeader bit flags.
 const (
 	FlagNone              Flags = 0x00
 	FlagProvisionalSpec   Flags = 0x01
@@ -37,6 +39,7 @@ const (
 // KeyKind identifies the purpose of a GPQK serialized key.
 type KeyKind uint8
 
+// KeyKind constants for GPQK serialized box keys.
 const (
 	KeyKindSealPK         KeyKind = 0x01
 	KeyKindSealSK         KeyKind = 0x02
@@ -53,6 +56,7 @@ const (
 // SuiteID uniquely identifies an immutable cryptographic profile.
 type SuiteID uint16
 
+// Registered SuiteID constants across Tier 1 root and Tier 2 conservative suites.
 const (
 	// Symmetric secretbox suites (0x0001..0x0005).
 	SuiteSecretBoxAEGIS256CMT        SuiteID = 0x0001
@@ -91,6 +95,7 @@ const (
 // AEADID identifies the symmetric CMT-4 AEAD construction bound to a suite.
 type AEADID uint16
 
+// Committing AEADID constants.
 const (
 	AEADNone                 AEADID = 0x0000
 	AEADAEGIS256CMT          AEADID = 0x0001
@@ -103,6 +108,7 @@ const (
 // ClassicalKEMID identifies the Stage 0 classical ECDH/DH KEM in a serial cascaded IES suite.
 type ClassicalKEMID uint8
 
+// Stage 0 classical KEM identifiers for serial cascaded suites.
 const (
 	ClassicalKEMNone ClassicalKEMID = 0
 	ClassicalKEMX448 ClassicalKEMID = 1

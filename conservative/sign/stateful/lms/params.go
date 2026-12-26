@@ -6,6 +6,7 @@ type LMSType uint32
 // LMOTSType identifies a supported NIST SP 800-208 / RFC 8554 LM-OTS one-time signature parameter set.
 type LMOTSType uint32
 
+// Supported NIST SP 800-208 / RFC 8554 LMS and LM-OTS type codes.
 const (
 	LMSSHA256M32H5   LMSType = 5
 	LMSSHA256M32H10  LMSType = 6

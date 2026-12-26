@@ -8,6 +8,7 @@ const MaxContextLength = 255
 // PreHash identifies a FIPS 204/205 pre-hash function, including XOFs absent from crypto.Hash.
 type PreHash uint8
 
+// Supported FIPS 204/205 pre-hash algorithms.
 const (
 	PreHashNone PreHash = iota
 	PreHashSHA224

@@ -2,6 +2,7 @@ package mldsa
 
 import "gosuda.org/pqc"
 
+// FIPS 204 ML-DSA key, signature, seed, and ExternalMu sizes in bytes.
 const (
 	// SeedSize is the 32-byte FIPS 204 ML-DSA private key seed length (xi).
 	SeedSize = 32

@@ -15,6 +15,7 @@ import (
 	"gosuda.org/pqc/kem/mlkem"
 )
 
+// Sizes in bytes for draft-ietf-hpke-pq ML-KEM + NIST ECDH hybrid keys and ciphertexts.
 const (
 	// SeedSize is the 32-byte master private key seed length.
 	SeedSize = 32

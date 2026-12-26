@@ -2,6 +2,7 @@ package mlkem
 
 import "gosuda.org/pqc"
 
+// FIPS 203 ML-KEM key, ciphertext, seed, and shared-secret sizes in bytes.
 const (
 	// SeedSize is the FIPS 203 ML-KEM decapsulation key seed length in bytes (d || z).
 	SeedSize = 64

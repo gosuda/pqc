@@ -157,6 +157,8 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 			return err
 		}
 		return audit.CheckNoPanic(ctx, expRoot, expAllPkgs)
+	case "docs":
+		return audit.CheckDocs(ctx, root)
 	case "all":
 		return runAllAudits(ctx, root)
 	default:
@@ -190,6 +192,7 @@ func runAllAudits(ctx context.Context, root string) error {
 		func() error { return audit.CheckNoPanic(ctx, root, allCorePkgs) },
 		func() error { return audit.CheckNoPanic(ctx, consRoot, consAllPkgs) },
 		func() error { return audit.CheckNoPanic(ctx, expRoot, expAllPkgs) },
+		func() error { return audit.CheckDocs(ctx, root) },
 		func() error { return validateAllMetaFiles(root) },
 	}
 	for _, fn := range checks {
