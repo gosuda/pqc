@@ -61,7 +61,7 @@ func (p Parameters) String() string {
 	}
 	return p.name
 }
-func (p Parameters) degree() int    { return 1 << p.logn }
+func (p Parameters) degree() int { return 1 << p.logn }
 
 // PublicKeySize returns 897 bytes (FN-DSA-512) or 1793 bytes (FN-DSA-1024).
 func (p Parameters) PublicKeySize() int {
@@ -92,17 +92,7 @@ func resolveContext(opts crypto.SignerOpts) (string, error) {
 	case nil:
 		return "", nil
 	case *pqc.SignOptions:
-		if o == nil {
-			return "", nil
-		}
-		ph, err := o.Validate()
-		if err != nil {
-			return "", err
-		}
-		if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
-			return "", pqc.ErrInvalidInput
-		}
-		return o.Context, nil
+		return resolveSignOptions(o)
 	case crypto.Hash:
 		if o != 0 {
 			return "", pqc.ErrInvalidInput
@@ -111,6 +101,20 @@ func resolveContext(opts crypto.SignerOpts) (string, error) {
 	default:
 		return "", pqc.ErrInvalidInput
 	}
+}
+
+func resolveSignOptions(o *pqc.SignOptions) (string, error) {
+	if o == nil {
+		return "", nil
+	}
+	ph, err := o.Validate()
+	if err != nil {
+		return "", err
+	}
+	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
+		return "", pqc.ErrInvalidInput
+	}
+	return o.Context, nil
 }
 
 // PublicKey is an immutable FN-DSA verification key.
@@ -414,8 +418,8 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 	p := sk.params
 	n := p.degree()
 	t0, t1 := sk.targetBasisFFT(c)
-	defer clearComplexSlice(t0)
-	defer clearComplexSlice(t1)
+	defer clearComplex128(t0)
+	defer clearComplex128(t1)
 	cBytes := encodePointBytes(c)
 	compLen := p.sigSize - 1 - nonceSize
 
@@ -442,10 +446,10 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 			normSq += uint64(v1*v1 + v2*v2) //nolint:gosec // sum of squares >= 0
 			s2[i] = int16(v2)               //nolint:gosec // checked by beta2 and compEncode
 		}
-		clearComplexSlice(z0)
-		clearComplexSlice(z1)
-		clearComplexSlice(d0)
-		clearComplexSlice(d1)
+		clearComplex128(z0)
+		clearComplex128(z1)
+		clearComplex128(d0)
+		clearComplex128(d1)
 		clearFloatSlice(s1F)
 		clearFloatSlice(s2F)
 		if normSq > p.beta2 {

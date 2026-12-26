@@ -116,7 +116,12 @@ func (p Parameters) cdf() (tbl [13]uint16, n int) {
 }
 
 // String returns the canonical FrodoKEM parameter set name.
-func (p Parameters) String() string { return p.name }
+func (p Parameters) String() string {
+	if !p.valid() {
+		return "frodokem-invalid"
+	}
+	return p.name
+}
 
 // PublicKeySize returns the encoded public key size in bytes.
 func (p Parameters) PublicKeySize() int { return p.pkBytes }

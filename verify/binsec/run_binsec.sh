@@ -316,11 +316,11 @@ for arch in amd64 arm64; do
   # Build production scalar ELFs with -tags=purego so amd64 and arm64 uniformly analyze the
   # Go ABIInternal scalar/core paths (Tier C AVX2/NEON vector leaves are separately verified
   # by Layer 3 CryptoLine ELF lifting and ctaudit objdump).
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_K" ./internal/kernels)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_KEM" ./kem/mlkem)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_DSA" ./sign/mldsa)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_CK" ./internal/kernels)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -trimpath -buildvcs=false -ldflags="-buildid=" -c -o "$ELF_SNT" ./kem/sntrup)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_K" ./internal/kernels)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_KEM" ./kem/mlkem)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_DSA" ./sign/mldsa)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_CK" ./internal/kernels)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SNT" ./kem/sntrup)
 
   run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_K" "${SCALAR_KERNELS[@]}"
   run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K" "${PTR_KERNELS[@]}"

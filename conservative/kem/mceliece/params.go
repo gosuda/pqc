@@ -138,10 +138,23 @@ func (p Parameters) valid() bool {
 }
 
 // String returns the canonical parameter set name.
-func (p Parameters) String() string { return p.name }
+func (p Parameters) String() string {
+	if !p.valid() {
+		return "mceliece-invalid"
+	}
+	return p.name
+}
 
 // PublicKeySize returns the public key size in bytes.
 func (p Parameters) PublicKeySize() int { return p.pkBytes }
+
+// SeedSize returns the deterministic seed length in bytes (32), or 0 for invalid parameters.
+func (p Parameters) SeedSize() int {
+	if !p.valid() {
+		return 0
+	}
+	return SeedSize
+}
 
 // PrivateKeySize returns the expanded private key size in bytes.
 func (p Parameters) PrivateKeySize() int { return p.skBytes }
@@ -149,8 +162,13 @@ func (p Parameters) PrivateKeySize() int { return p.skBytes }
 // CiphertextSize returns the ciphertext size in bytes.
 func (p Parameters) CiphertextSize() int { return p.ctBytes }
 
-// SharedKeySize returns the shared secret size in bytes (32).
-func (p Parameters) SharedKeySize() int { return SharedKeySize }
+// SharedKeySize returns the shared secret size in bytes (32), or 0 for invalid parameters.
+func (p Parameters) SharedKeySize() int {
+	if !p.valid() {
+		return 0
+	}
+	return SharedKeySize
+}
 
 func (p Parameters) rowWordsAligned() int {
 	words := (p.n + 63) / 64

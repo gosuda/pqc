@@ -14,16 +14,40 @@ import (
 	"gosuda.org/pqc/sealbox"
 )
 
-func mlkem1024Stage() pqc.StageKEM {
-	params := mlkem.MLKEM1024()
+type kemPublicKey interface {
+	Bytes() []byte
+	Encapsulate() (sharedKey, ciphertext []byte)
+}
+
+type kemPrivateKey[PK kemPublicKey] interface {
+	PublicKey() PK
+	Decapsulate(ciphertext []byte) ([]byte, error)
+	Destroy()
+}
+
+type kemStageSpec[PK kemPublicKey, SK kemPrivateKey[PK]] struct {
+	name           string
+	seedSize       int
+	publicKeySize  int
+	ciphertextSize int
+	sharedKeySize  int
+	newPublicKey   func([]byte) (PK, error)
+	newPrivateKey  func([]byte) (SK, error)
+}
+
+func buildKEMStage[PK kemPublicKey, SK kemPrivateKey[PK]](spec kemStageSpec[PK, SK]) pqc.StageKEM {
 	return pqc.StageKEM{
-		Name:           params.String(),
-		SeedSize:       mlkem.SeedSize,
-		PublicKeySize:  params.PublicKeySize(),
-		CiphertextSize: params.CiphertextSize(),
-		SharedKeySize:  params.SharedKeySize(),
+		Name:           spec.name,
+		SeedSize:       spec.seedSize,
+		PublicKeySize:  spec.publicKeySize,
+		CiphertextSize: spec.ciphertextSize,
+		SharedKeySize:  spec.sharedKeySize,
+		ValidatePublicKey: func(pk []byte) error {
+			_, err := spec.newPublicKey(pk)
+			return err
+		},
 		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := mlkem.NewPrivateKey(params, seed)
+			sk, err := spec.newPrivateKey(seed)
 			if err != nil {
 				return nil, err
 			}
@@ -31,15 +55,15 @@ func mlkem1024Stage() pqc.StageKEM {
 			return sk.PublicKey().Bytes(), nil
 		},
 		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return mlkem.NewPrivateKey(params, seed)
+			return spec.newPrivateKey(seed)
 		},
 		DestroyPrivateKey: func(sk any) {
-			if k, ok := sk.(*mlkem.PrivateKey); ok {
+			if k, ok := sk.(SK); ok {
 				k.Destroy()
 			}
 		},
 		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-			pub, err := mlkem.NewPublicKey(params, pk)
+			pub, err := spec.newPublicKey(pk)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -47,180 +71,77 @@ func mlkem1024Stage() pqc.StageKEM {
 			return ss, ct, nil
 		},
 		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
-			k, ok := sk.(*mlkem.PrivateKey)
+			k, ok := sk.(SK)
 			if !ok {
 				return nil, pqc.ErrInvalidKey
 			}
 			return k.Decapsulate(ct)
 		},
 	}
+}
+
+func mlkem1024Stage() pqc.StageKEM {
+	params := mlkem.MLKEM1024()
+	return buildKEMStage(kemStageSpec[*mlkem.PublicKey, *mlkem.PrivateKey]{
+		name:           params.String(),
+		seedSize:       mlkem.SeedSize,
+		publicKeySize:  params.PublicKeySize(),
+		ciphertextSize: params.CiphertextSize(),
+		sharedKeySize:  params.SharedKeySize(),
+		newPublicKey:   func(pk []byte) (*mlkem.PublicKey, error) { return mlkem.NewPublicKey(params, pk) },
+		newPrivateKey:  func(seed []byte) (*mlkem.PrivateKey, error) { return mlkem.NewPrivateKey(params, seed) },
+	})
 }
 
 func hqc5Stage() pqc.StageKEM {
 	params := hqc.HQC5()
-	return pqc.StageKEM{
-		Name:           params.String(),
-		SeedSize:       hqc.SeedSize,
-		PublicKeySize:  params.PublicKeySize(),
-		CiphertextSize: params.CiphertextSize(),
-		SharedKeySize:  params.SharedKeySize(),
-		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := hqc.NewPrivateKey(params, seed)
-			if err != nil {
-				return nil, err
-			}
-			defer sk.Destroy()
-			return sk.PublicKey().Bytes(), nil
-		},
-		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return hqc.NewPrivateKey(params, seed)
-		},
-		DestroyPrivateKey: func(sk any) {
-			if k, ok := sk.(*hqc.PrivateKey); ok {
-				k.Destroy()
-			}
-		},
-		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-			pub, err := hqc.NewPublicKey(params, pk)
-			if err != nil {
-				return nil, nil, err
-			}
-			ss, ct := pub.Encapsulate()
-			return ss, ct, nil
-		},
-		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
-			k, ok := sk.(*hqc.PrivateKey)
-			if !ok {
-				return nil, pqc.ErrInvalidKey
-			}
-			return k.Decapsulate(ct)
-		},
-	}
+	return buildKEMStage(kemStageSpec[*hqc.PublicKey, *hqc.PrivateKey]{
+		name:           params.String(),
+		seedSize:       hqc.SeedSize,
+		publicKeySize:  params.PublicKeySize(),
+		ciphertextSize: params.CiphertextSize(),
+		sharedKeySize:  params.SharedKeySize(),
+		newPublicKey:   func(pk []byte) (*hqc.PublicKey, error) { return hqc.NewPublicKey(params, pk) },
+		newPrivateKey:  func(seed []byte) (*hqc.PrivateKey, error) { return hqc.NewPrivateKey(params, seed) },
+	})
 }
 
 func sntrupStage(params sntrup.Parameters) pqc.StageKEM {
-	return pqc.StageKEM{
-		Name:           params.String(),
-		SeedSize:       sntrup.SeedSize,
-		PublicKeySize:  params.PublicKeySize(),
-		CiphertextSize: params.CiphertextSize(),
-		SharedKeySize:  params.SharedKeySize(),
-		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := sntrup.NewPrivateKey(params, seed)
-			if err != nil {
-				return nil, err
-			}
-			defer sk.Destroy()
-			return sk.PublicKey().Bytes(), nil
-		},
-		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return sntrup.NewPrivateKey(params, seed)
-		},
-		DestroyPrivateKey: func(sk any) {
-			if k, ok := sk.(*sntrup.PrivateKey); ok {
-				k.Destroy()
-			}
-		},
-		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-			pub, err := sntrup.NewPublicKey(params, pk)
-			if err != nil {
-				return nil, nil, err
-			}
-			ss, ct := pub.Encapsulate()
-			return ss, ct, nil
-		},
-		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
-			k, ok := sk.(*sntrup.PrivateKey)
-			if !ok {
-				return nil, pqc.ErrInvalidKey
-			}
-			return k.Decapsulate(ct)
-		},
-	}
+	return buildKEMStage(kemStageSpec[*sntrup.PublicKey, *sntrup.PrivateKey]{
+		name:           params.String(),
+		seedSize:       sntrup.SeedSize,
+		publicKeySize:  params.PublicKeySize(),
+		ciphertextSize: params.CiphertextSize(),
+		sharedKeySize:  params.SharedKeySize(),
+		newPublicKey:   func(pk []byte) (*sntrup.PublicKey, error) { return sntrup.NewPublicKey(params, pk) },
+		newPrivateKey:  func(seed []byte) (*sntrup.PrivateKey, error) { return sntrup.NewPrivateKey(params, seed) },
+	})
 }
 
 func frodo976Stage() pqc.StageKEM {
 	params := frodo.FrodoKEM976SHAKE()
-	return pqc.StageKEM{
-		Name:           params.String(),
-		SeedSize:       params.SeedSize(),
-		PublicKeySize:  params.PublicKeySize(),
-		CiphertextSize: params.CiphertextSize(),
-		SharedKeySize:  params.SharedKeySize(),
-		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := frodo.NewPrivateKey(params, seed)
-			if err != nil {
-				return nil, err
-			}
-			defer sk.Destroy()
-			return sk.PublicKey().Bytes(), nil
-		},
-		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return frodo.NewPrivateKey(params, seed)
-		},
-		DestroyPrivateKey: func(sk any) {
-			if k, ok := sk.(*frodo.PrivateKey); ok {
-				k.Destroy()
-			}
-		},
-		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-			pub, err := frodo.NewPublicKey(params, pk)
-			if err != nil {
-				return nil, nil, err
-			}
-			ss, ct := pub.Encapsulate()
-			return ss, ct, nil
-		},
-		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
-			k, ok := sk.(*frodo.PrivateKey)
-			if !ok {
-				return nil, pqc.ErrInvalidKey
-			}
-			return k.Decapsulate(ct)
-		},
-	}
+	return buildKEMStage(kemStageSpec[*frodo.PublicKey, *frodo.PrivateKey]{
+		name:           params.String(),
+		seedSize:       params.SeedSize(),
+		publicKeySize:  params.PublicKeySize(),
+		ciphertextSize: params.CiphertextSize(),
+		sharedKeySize:  params.SharedKeySize(),
+		newPublicKey:   func(pk []byte) (*frodo.PublicKey, error) { return frodo.NewPublicKey(params, pk) },
+		newPrivateKey:  func(seed []byte) (*frodo.PrivateKey, error) { return frodo.NewPrivateKey(params, seed) },
+	})
 }
 
 func mceliece460896Stage() pqc.StageKEM {
 	params := mceliece.McEliece460896()
-	return pqc.StageKEM{
-		Name:           "Classic-McEliece-460896",
-		SeedSize:       mceliece.SeedSize,
-		PublicKeySize:  params.PublicKeySize(),
-		CiphertextSize: params.CiphertextSize(),
-		SharedKeySize:  params.SharedKeySize(),
-		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := mceliece.NewPrivateKey(params, seed)
-			if err != nil {
-				return nil, err
-			}
-			defer sk.Destroy()
-			return sk.PublicKey().Bytes(), nil
-		},
-		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return mceliece.NewPrivateKey(params, seed)
-		},
-		DestroyPrivateKey: func(sk any) {
-			if k, ok := sk.(*mceliece.PrivateKey); ok {
-				k.Destroy()
-			}
-		},
-		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-			pub, err := mceliece.NewPublicKey(params, pk)
-			if err != nil {
-				return nil, nil, err
-			}
-			ss, ct := pub.Encapsulate()
-			return ss, ct, nil
-		},
-		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
-			k, ok := sk.(*mceliece.PrivateKey)
-			if !ok {
-				return nil, pqc.ErrInvalidKey
-			}
-			return k.Decapsulate(ct)
-		},
-	}
+	return buildKEMStage(kemStageSpec[*mceliece.PublicKey, *mceliece.PrivateKey]{
+		name:           "Classic-McEliece-460896",
+		seedSize:       mceliece.SeedSize,
+		publicKeySize:  params.PublicKeySize(),
+		ciphertextSize: params.CiphertextSize(),
+		sharedKeySize:  params.SharedKeySize(),
+		newPublicKey:   func(pk []byte) (*mceliece.PublicKey, error) { return mceliece.NewPublicKey(params, pk) },
+		newPrivateKey:  func(seed []byte) (*mceliece.PrivateKey, error) { return mceliece.NewPrivateKey(params, seed) },
+	})
 }
 
 func buildSealBox(id pqc.SuiteID, stages ...pqc.StageKEM) sealbox.Suite {

@@ -79,6 +79,19 @@ func verifySealBoxSuite(t *testing.T, s sealbox.Suite) {
 	verifySealBoxStreaming(t, pkParsed, skParsed, aad)
 }
 
+func verifySealBoxKeyKindIsolation(t *testing.T, s sealbox.Suite, pkBin, skBin []byte) {
+	t.Helper()
+	if len(skBin) != 40 {
+		t.Fatalf("GPQK private key len = %d, want 40", len(skBin))
+	}
+	if _, err := s.UnmarshalPublicKey(skBin); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("KeyKind confusion sk->pk err = %v, want ErrInvalidKey", err)
+	}
+	if _, err := s.UnmarshalPrivateKey(pkBin); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("KeyKind confusion pk->sk err = %v, want ErrInvalidKey", err)
+	}
+}
+
 func roundTripSealBoxKeys(t *testing.T, s sealbox.Suite, sk *sealbox.PrivateKey) (*sealbox.PublicKey, *sealbox.PrivateKey) {
 	t.Helper()
 	pkBin, err := sk.PublicKey().MarshalBinary()
@@ -93,15 +106,7 @@ func roundTripSealBoxKeys(t *testing.T, s sealbox.Suite, sk *sealbox.PrivateKey)
 	if err != nil {
 		t.Fatalf("sk MarshalBinary: %v", err)
 	}
-	if len(skBin) != 40 {
-		t.Fatalf("GPQK private key len = %d, want 40", len(skBin))
-	}
-	if _, err := s.UnmarshalPublicKey(skBin); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("KeyKind confusion sk->pk err = %v, want ErrInvalidKey", err)
-	}
-	if _, err := s.UnmarshalPrivateKey(pkBin); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("KeyKind confusion pk->sk err = %v, want ErrInvalidKey", err)
-	}
+	verifySealBoxKeyKindIsolation(t, s, pkBin, skBin)
 	skParsed, err := s.UnmarshalPrivateKey(skBin)
 	if err != nil || !skParsed.Equal(sk) {
 		t.Fatalf("UnmarshalPrivateKey: %v", err)

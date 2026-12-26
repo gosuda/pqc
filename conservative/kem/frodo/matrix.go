@@ -390,3 +390,98 @@ func ctEqualU16(a, b []uint16) uint8 {
 	}
 	return 1 ^ subtleext.IsNonZeroU32(uint32(diff))
 }
+
+func flattenNBarRows(dst *[nBar * maxN]uint16, src *[nBar][maxN]uint16, n int) {
+	if n <= 0 || n > maxN {
+		return
+	}
+	flatRem := dst[:nBar*n]
+	for m := range nBar {
+		if len(flatRem) < n {
+			break
+		}
+		copy(flatRem[:n], src[m][:n])
+		flatRem = flatRem[n:]
+	}
+}
+
+func unflattenNBarRows(dst *[nBar][maxN]uint16, src *[nBar * maxN]uint16, n int) {
+	if n <= 0 || n > maxN {
+		return
+	}
+	flatRem := src[:nBar*n]
+	for m := range nBar {
+		if len(flatRem) < n {
+			break
+		}
+		copy(dst[m][:n], flatRem[:n])
+		flatRem = flatRem[n:]
+	}
+}
+
+func sampleNBarRows(p Parameters, dst *[nBar][maxN]uint16, rem []byte) []byte {
+	n := p.n
+	if n <= 0 || n > maxN {
+		return rem
+	}
+	rowBytes := 2 * n
+	for m := range nBar {
+		if len(rem) < rowBytes {
+			break
+		}
+		sampleNoise(p, dst[m][:n], rem[:rowBytes])
+		rem = rem[rowBytes:]
+	}
+	return rem
+}
+
+func packSTMatrix(dst []byte, sT *[nBar][maxN]uint16, n int) []byte {
+	if n <= 0 || n > maxN {
+		return dst
+	}
+	for m := range nBar {
+		for j := range n {
+			if len(dst) < 2 {
+				return dst
+			}
+			binary.LittleEndian.PutUint16(dst[:2], sT[m][j])
+			dst = dst[2:]
+		}
+	}
+	return dst
+}
+
+func unpackSTMatrix(dst *[nBar][maxN]uint16, src []byte, n int) ([]byte, bool) {
+	if n <= 0 || n > maxN {
+		return nil, false
+	}
+	rem := src
+	for m := range nBar {
+		for j := range n {
+			if len(rem) < 2 {
+				return nil, false
+			}
+			dst[m][j] = binary.LittleEndian.Uint16(rem[:2])
+			rem = rem[2:]
+		}
+	}
+	return rem, true
+}
+
+type ctMatPair struct {
+	bp      *[nBar][maxN]uint16
+	bpCheck *[nBar][maxN]uint16
+	cMat    *[nBar * nBar]uint16
+	cCheck  *[nBar * nBar]uint16
+}
+
+func ctEqualMatrices(m ctMatPair, n int) uint8 {
+	if n <= 0 || n > maxN {
+		return 0
+	}
+	eq := ctEqualU16(m.cMat[:], m.cCheck[:])
+	for r := range nBar {
+		eq &= ctEqualU16(m.bp[r][:n], m.bpCheck[r][:n])
+	}
+	return eq
+}

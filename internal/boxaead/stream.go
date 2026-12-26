@@ -453,7 +453,8 @@ type ChunkWriter struct {
 	// +checklocks:mu
 	w io.Writer
 	// +checklocks:mu
-	state     *StreamState
+	state *StreamState
+	// +checklocks:mu
 	chunkSize int
 	// +checklocks:mu
 	buf []byte

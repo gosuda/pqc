@@ -48,22 +48,26 @@ func buildCompositeMessageRep(dst *[len(compositePrefix) + len(compositeLabel) +
 	return dst[:end]
 }
 
+func resolveSignOptions(o *pqc.SignOptions) (string, error) {
+	if o == nil {
+		return "", nil
+	}
+	ph, err := o.Validate()
+	if err != nil {
+		return "", err
+	}
+	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
+		return "", pqc.ErrInvalidInput
+	}
+	return o.Context, nil
+}
+
 func resolveContext(opts crypto.SignerOpts) (string, error) {
 	switch o := opts.(type) {
 	case nil:
 		return "", nil
 	case *pqc.SignOptions:
-		if o == nil {
-			return "", nil
-		}
-		ph, err := o.Validate()
-		if err != nil {
-			return "", err
-		}
-		if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
-			return "", pqc.ErrInvalidInput
-		}
-		return o.Context, nil
+		return resolveSignOptions(o)
 	case crypto.Hash:
 		if o != 0 {
 			return "", pqc.ErrInvalidInput

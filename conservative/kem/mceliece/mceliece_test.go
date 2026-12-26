@@ -51,6 +51,12 @@ func checkMcElieceSetRoundTrip(t *testing.T, tc mcTestCase) {
 	var _ crypto.Decapsulator = sk
 	var _ crypto.Encapsulator = sk.PublicKey()
 
+	checkMcElieceSeedRoundTrip(t, ws, sk)
+	checkMcElieceKeysAndEncap(t, p, sk)
+}
+
+func checkMcElieceSeedRoundTrip(t *testing.T, ws *mceliece.Workspace, sk *mceliece.PrivateKey) {
+	t.Helper()
 	seed, err := sk.Seed()
 	if err != nil || len(seed) != mceliece.SeedSize {
 		t.Fatalf("Seed failed: err=%v", err)
@@ -60,8 +66,6 @@ func checkMcElieceSetRoundTrip(t *testing.T, tc mcTestCase) {
 		t.Fatalf("NewPrivateKeyWithWorkspace(seed) mismatch: %v", err)
 	}
 	defer skSeed.Destroy()
-
-	checkMcElieceKeysAndEncap(t, p, sk)
 }
 
 func checkMcElieceKeysAndEncap(t *testing.T, p mceliece.Parameters, sk *mceliece.PrivateKey) {

@@ -270,6 +270,69 @@ func Seal(key *Key, plaintext, aad []byte) ([]byte, error) {
 	return AppendSeal(nil, key, plaintext, aad)
 }
 
+func checkAppendAlias(dst []byte, needed int, in, aad []byte) error {
+	if len(dst) > math.MaxInt-needed {
+		return pqc.ErrMessageTooLarge
+	}
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
+		if slicealias.AnyOverlap(outRegion, in) || slicealias.AnyOverlap(outRegion, aad) {
+			return pqc.ErrInvalidInput
+		}
+	}
+	return nil
+}
+
+func growAppendBuf(dst []byte, needed int) []byte {
+	origLen := len(dst)
+	if cap(dst)-origLen >= needed {
+		return dst
+	}
+	grown := make([]byte, origLen, origLen+needed)
+	copy(grown, dst)
+	return grown
+}
+
+func wipeFailedAppend(dst []byte, origLen, ptLen int) {
+	if cap(dst)-origLen >= ptLen {
+		subtleext.ClearBytes(dst[origLen : origLen+ptLen])
+	}
+}
+
+type ctxBoxParams struct {
+	spec   pqc.SuiteSpec
+	raw    *[KeySize]byte
+	header []byte
+	aad    []byte
+}
+
+func sealSecretBoxCTX(p ctxBoxParams, dst, plaintext []byte) ([]byte, error) {
+	var aadStack [256]byte
+	aadIn := boxaead.AppendSingleAAD(aadStack[:0], p.header, p.aad)
+	subkey, nonceArr, nn, err := boxaead.DeriveSecretBoxKeyNonce(p.spec.AEAD, p.header[:wire.FixedHeaderSize], p.raw[:], p.header[wire.FixedHeaderSize:])
+	if err != nil {
+		return nil, err
+	}
+	defer subtleext.Clear32(&subkey)
+	defer subtleext.Clear32(&nonceArr)
+	return boxaead.SealSingle(boxaead.Op{
+		AEADID: p.spec.AEAD, Key: &subkey, Nonce: nonceArr[:nn], AAD: aadIn,
+	}, dst, plaintext)
+}
+
+func openSecretBoxCTX(p ctxBoxParams, dst, body []byte) ([]byte, error) {
+	var aadStack [256]byte
+	aadIn := boxaead.AppendSingleAAD(aadStack[:0], p.header, p.aad)
+	subkey, nonceArr, nn, err := boxaead.DeriveSecretBoxKeyNonce(p.spec.AEAD, p.header[:wire.FixedHeaderSize], p.raw[:], p.header[wire.FixedHeaderSize:])
+	if err != nil {
+		return nil, pqc.ErrOpenFailed
+	}
+	defer subtleext.Clear32(&subkey)
+	defer subtleext.Clear32(&nonceArr)
+	return boxaead.OpenSingle(boxaead.Op{
+		AEADID: p.spec.AEAD, Key: &subkey, Nonce: nonceArr[:nn], AAD: aadIn,
+	}, dst, body)
+}
+
 // AppendSeal encrypts plaintext and appends the complete GPQC packet to dst.
 // On AEGIS-256-CMT with sufficient dst capacity and len(aad) <= 207, AppendSeal performs zero heap allocations.
 func AppendSeal(dst []byte, key *Key, plaintext, aad []byte) ([]byte, error) {
@@ -284,32 +347,22 @@ func AppendSeal(dst []byte, key *Key, plaintext, aad []byte) ([]byte, error) {
 		return nil, pqc.ErrMessageTooLarge
 	}
 	needed := overhead + len(plaintext)
-	if err := boxaead.CheckAEADLimits(spec.AEAD, uint64(len(plaintext)), uint64(wire.FixedHeaderSize+spec.EncOrSaltSize+8+len(aad))); err != nil {
+	aadLen := uint64(len(aad)) + wire.FixedHeaderSize + boxaead.SaltSize + 8
+	if err := boxaead.CheckAEADLimits(spec.AEAD, uint64(len(plaintext)), aadLen); err != nil {
 		return nil, err
 	}
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
-		if slicealias.AnyOverlap(outRegion, plaintext) || slicealias.AnyOverlap(outRegion, aad) {
-			return nil, pqc.ErrInvalidInput
-		}
+	if err := checkAppendAlias(dst, needed, plaintext, aad); err != nil {
+		return nil, err
 	}
 
 	origLen := len(dst)
 	var header [wire.FixedHeaderSize + boxaead.SaltSize]byte
 	fh := wire.EncodeFixedHeader(wire.FixedHeader{
-		Version: pqc.WireVersion,
-		Kind:    pqc.KindSecretBox,
-		SuiteID: spec.ID,
-		Flags:   spec.RequiredFlags,
+		Version: pqc.WireVersion, Kind: pqc.KindSecretBox, SuiteID: spec.ID, Flags: spec.RequiredFlags,
 	})
 	copy(header[:wire.FixedHeaderSize], fh[:])
 	_, _ = rand.Read(header[wire.FixedHeaderSize:])
-
-	if cap(dst)-origLen < needed {
-		grown := make([]byte, origLen, origLen+needed)
-		copy(grown, dst)
-		dst = grown
-	}
-	dst = append(dst, header[:]...)
+	dst = append(growAppendBuf(dst, needed), header[:]...)
 
 	var sealed []byte
 	if spec.AEAD == pqc.AEADAEGIS256CMT {
@@ -317,21 +370,12 @@ func AppendSeal(dst []byte, key *Key, plaintext, aad []byte) ([]byte, error) {
 		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header[:], aad)
 		var nonceArr [boxaead.SaltSize]byte
 		copy(nonceArr[:], header[wire.FixedHeaderSize:])
-		sealed, err = boxaead.SealAEGIS256CMT(&raw, &nonceArr, dst, plaintext, aadIn)
+		sealed, err = boxaead.SealAEGIS256CMT(boxaead.AEGIS256CMTOp{
+			Key: &raw, Nonce: &nonceArr, AAD: aadIn,
+		}, dst, plaintext)
 		subtleext.Clear32(&nonceArr)
 	} else {
-		var aadStack [256]byte
-		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header[:], aad)
-		subkey, nonceArr, nn, kerr := boxaead.DeriveSecretBoxKeyNonce(spec.AEAD, fh[:], raw[:], header[wire.FixedHeaderSize:])
-		if kerr != nil {
-			subtleext.ClearBytes(dst[origLen:])
-			return nil, kerr
-		}
-		sealed, err = boxaead.SealSingle(boxaead.Op{
-			AEADID: spec.AEAD, Key: &subkey, Nonce: nonceArr[:nn], AAD: aadIn,
-		}, dst, plaintext)
-		subtleext.Clear32(&subkey)
-		subtleext.Clear32(&nonceArr)
+		sealed, err = sealSecretBoxCTX(ctxBoxParams{spec: spec, raw: &raw, header: header[:], aad: aad}, dst, plaintext)
 	}
 	if err != nil {
 		subtleext.ClearBytes(dst[origLen:])
@@ -362,40 +406,29 @@ func AppendOpen(dst []byte, key *Key, ciphertext, aad []byte) ([]byte, error) {
 		return nil, pqc.ErrOpenFailed
 	}
 	ptLen := len(ciphertext) - headerLen - spec.TagSize
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, ptLen); willReuse {
-		if slicealias.AnyOverlap(outRegion, ciphertext) || slicealias.AnyOverlap(outRegion, aad) {
-			return nil, pqc.ErrInvalidInput
-		}
+	if err := checkAppendAlias(dst, ptLen, ciphertext, aad); err != nil {
+		return nil, err
 	}
 
 	origLen := len(dst)
 	header := ciphertext[:headerLen]
 	body := ciphertext[headerLen:]
 
-	salt := header[wire.FixedHeaderSize:]
 	var out []byte
 	if spec.AEAD == pqc.AEADAEGIS256CMT {
 		var aadStack [256]byte
 		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
 		var nonceArr [boxaead.SaltSize]byte
-		copy(nonceArr[:], salt)
-		out, err = boxaead.OpenAEGIS256CMT(&raw, &nonceArr, dst, body, aadIn)
+		copy(nonceArr[:], header[wire.FixedHeaderSize:])
+		out, err = boxaead.OpenAEGIS256CMT(boxaead.AEGIS256CMTOp{
+			Key: &raw, Nonce: &nonceArr, AAD: aadIn,
+		}, dst, body)
 		subtleext.Clear32(&nonceArr)
 	} else {
-		var aadStack [256]byte
-		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
-		subkey, nonceArr, nn, kerr := boxaead.DeriveSecretBoxKeyNonce(spec.AEAD, header[:wire.FixedHeaderSize], raw[:], salt)
-		if kerr != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		out, err = boxaead.OpenSingle(boxaead.Op{AEADID: spec.AEAD, Key: &subkey, Nonce: nonceArr[:nn], AAD: aadIn}, dst, body)
-		subtleext.Clear32(&subkey)
-		subtleext.Clear32(&nonceArr)
+		out, err = openSecretBoxCTX(ctxBoxParams{spec: spec, raw: &raw, header: header, aad: aad}, dst, body)
 	}
 	if err != nil {
-		if cap(dst) >= origLen+ptLen {
-			subtleext.ClearBytes(dst[origLen : origLen+ptLen])
-		}
+		wipeFailedAppend(dst, origLen, ptLen)
 		return nil, err
 	}
 	return out, nil
@@ -573,31 +606,22 @@ func (k *DeterministicKey) AppendSeal(dst, plaintext, aad []byte) ([]byte, error
 		return nil, pqc.ErrMessageTooLarge
 	}
 	needed := DeterministicSealOverhead + len(plaintext)
-	if err := boxaead.CheckAEADLimits(pqc.AEADAES256GCMSIVDetCTX, uint64(len(plaintext)), uint64(wire.FixedHeaderSize+8+len(aad))); err != nil {
+	aadLen := uint64(len(aad)) + wire.FixedHeaderSize + 8
+	if err := boxaead.CheckAEADLimits(pqc.AEADAES256GCMSIVDetCTX, uint64(len(plaintext)), aadLen); err != nil {
 		return nil, err
 	}
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
-		if slicealias.AnyOverlap(outRegion, plaintext) || slicealias.AnyOverlap(outRegion, aad) {
-			return nil, pqc.ErrInvalidInput
-		}
+	if err := checkAppendAlias(dst, needed, plaintext, aad); err != nil {
+		return nil, err
 	}
 
 	origLen := len(dst)
 	fh := wire.EncodeFixedHeader(wire.FixedHeader{
-		Version: pqc.WireVersion,
-		Kind:    pqc.KindSecretBox,
-		SuiteID: pqc.SuiteSecretBoxAES256GCMSIVDetCTX,
-		Flags:   pqc.FlagNone,
+		Version: pqc.WireVersion, Kind: pqc.KindSecretBox,
+		SuiteID: pqc.SuiteSecretBoxAES256GCMSIVDetCTX, Flags: pqc.FlagNone,
 	})
 	var aadStack [256]byte
 	aadIn := boxaead.AppendSingleAAD(aadStack[:0], fh[:], aad)
-
-	if cap(dst)-origLen < needed {
-		grown := make([]byte, origLen, origLen+needed)
-		copy(grown, dst)
-		dst = grown
-	}
-	dst = append(dst, fh[:]...)
+	dst = append(growAppendBuf(dst, needed), fh[:]...)
 
 	var zeroNonce [12]byte
 	sealed, err := boxaead.SealSingle(boxaead.Op{
@@ -629,25 +653,19 @@ func (k *DeterministicKey) AppendOpen(dst, ciphertext, aad []byte) ([]byte, erro
 		return nil, pqc.ErrOpenFailed
 	}
 	ptLen := len(ciphertext) - DeterministicSealOverhead
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, ptLen); willReuse {
-		if slicealias.AnyOverlap(outRegion, ciphertext) || slicealias.AnyOverlap(outRegion, aad) {
-			return nil, pqc.ErrInvalidInput
-		}
+	if err := checkAppendAlias(dst, ptLen, ciphertext, aad); err != nil {
+		return nil, err
 	}
 
 	origLen := len(dst)
-	header := ciphertext[:wire.FixedHeaderSize]
-	body := ciphertext[wire.FixedHeaderSize:]
 	var aadStack [256]byte
-	aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
+	aadIn := boxaead.AppendSingleAAD(aadStack[:0], ciphertext[:wire.FixedHeaderSize], aad)
 	var zeroNonce [12]byte
 	out, err := boxaead.OpenSingle(boxaead.Op{
 		AEADID: pqc.AEADAES256GCMSIVDetCTX, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn,
-	}, dst, body)
+	}, dst, ciphertext[wire.FixedHeaderSize:])
 	if err != nil {
-		if cap(dst) >= origLen+ptLen {
-			subtleext.ClearBytes(dst[origLen : origLen+ptLen])
-		}
+		wipeFailedAppend(dst, origLen, ptLen)
 		return nil, err
 	}
 	return out, nil

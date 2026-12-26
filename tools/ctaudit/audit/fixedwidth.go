@@ -8,6 +8,7 @@ import (
 	"go/types"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -201,11 +202,21 @@ func checkZeroMaskExpr(pkg *packages.Package, file string, node *ast.UnaryExpr) 
 	if node.Op != token.XOR {
 		return nil
 	}
-	if lit, ok := node.X.(*ast.BasicLit); ok && (lit.Value == "0" || lit.Value == "0x0") {
-		return fmt.Errorf("ctaudit fixedwidth: untyped %s mask at %s:%d (use ^uint32(0) or ^uint64(0))",
-			lit.Value, file, pkg.Fset.Position(node.Pos()).Line)
+	inner := node.X
+	for {
+		pe, ok := inner.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		inner = pe.X
 	}
-	if name := platformWidthType(pkg.TypesInfo.TypeOf(node.X)); name != "" {
+	if lit, ok := inner.(*ast.BasicLit); ok && lit.Kind == token.INT {
+		if v, err := strconv.ParseInt(lit.Value, 0, 64); err == nil && v == 0 {
+			return fmt.Errorf("ctaudit fixedwidth: untyped %s mask at %s:%d (use ^uint32(0) or ^uint64(0))",
+				lit.Value, file, pkg.Fset.Position(node.Pos()).Line)
+		}
+	}
+	if name := platformWidthType(pkg.TypesInfo.TypeOf(inner)); name != "" {
 		return fmt.Errorf("ctaudit fixedwidth: platform-width ^%s(...) mask at %s:%d", name, file, pkg.Fset.Position(node.Pos()).Line)
 	}
 	return nil
@@ -213,6 +224,9 @@ func checkZeroMaskExpr(pkg *packages.Package, file string, node *ast.UnaryExpr) 
 
 func checkStrictFuncFixedWidth(pkg *packages.Package, file string, fn *ast.FuncDecl) error {
 	ctx := strictWidthCtx{pkg: pkg, file: file, fnName: fn.Name.Name}
+	if err := ctx.checkFieldList("receiver", fn.Recv); err != nil {
+		return err
+	}
 	if err := ctx.checkFieldList("param", fn.Type.Params); err != nil {
 		return err
 	}
@@ -294,16 +308,44 @@ func (c strictWidthCtx) checkFieldList(role string, fl *ast.FieldList) error {
 func (c strictWidthCtx) checkBodyWidthNode(n ast.Node) error {
 	switch node := n.(type) {
 	case *ast.ValueSpec:
-		if name := platformWidthResolvedName(c.pkg.TypesInfo, node.Type); name != "" {
-			return fmt.Errorf("ctaudit fixedwidth: platform-width local var %s in //ct:strict %s (%s:%d)",
-				name, c.fnName, c.file, c.pkg.Fset.Position(node.Pos()).Line)
-		}
+		return c.checkValueSpec(node)
 	case *ast.AssignStmt:
 		if node.Tok == token.DEFINE {
 			return c.checkShortVarDef(node)
 		}
 	case *ast.CallExpr:
 		return c.checkForbiddenCast(node)
+	}
+	return nil
+}
+
+func (c strictWidthCtx) checkValueSpec(node *ast.ValueSpec) error {
+	if node.Type != nil {
+		if name := platformWidthResolvedName(c.pkg.TypesInfo, node.Type); name != "" {
+			return fmt.Errorf("ctaudit fixedwidth: platform-width local var %s in //ct:strict %s (%s:%d)",
+				name, c.fnName, c.file, c.pkg.Fset.Position(node.Pos()).Line)
+		}
+		return nil
+	}
+	for _, id := range node.Names {
+		if err := c.checkInferredVarIdent(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c strictWidthCtx) checkInferredVarIdent(id *ast.Ident) error {
+	if id.Name == "_" {
+		return nil
+	}
+	obj := c.pkg.TypesInfo.Defs[id]
+	if obj == nil {
+		return nil
+	}
+	if name := platformWidthType(obj.Type()); name != "" {
+		return fmt.Errorf("ctaudit fixedwidth: platform-width inferred var %q (%s) in //ct:strict %s (%s:%d)",
+			id.Name, name, c.fnName, c.file, c.pkg.Fset.Position(id.Pos()).Line)
 	}
 	return nil
 }
@@ -459,6 +501,19 @@ func ValidateMetaFile(path string) error {
 		return fmt.Errorf("ctaudit meta: read %s: %w", path, err)
 	}
 	parsed := parseMetaYAML(string(raw))
+	if err := validateMetaRequiredScalars(path, parsed); err != nil {
+		return err
+	}
+	if err := validateMetaProvenance(path, parsed); err != nil {
+		return err
+	}
+	if !parsed.hasSizesChildren {
+		return fmt.Errorf("ctaudit meta: %s missing non-empty sizes mapping", path)
+	}
+	return validateMetaDigests(path, parsed)
+}
+
+func validateMetaRequiredScalars(path string, parsed parsedMeta) error {
 	scalarRequired := []string{
 		"scheme", "tier", "assurance",
 		"kat-provenance", "kat-source", "testvectors-sha256", "pqclean-compat", "final-spec-delta",
@@ -468,6 +523,10 @@ func ValidateMetaFile(path string) error {
 			return fmt.Errorf("ctaudit meta: %s missing or empty scalar key %q", path, key)
 		}
 	}
+	return nil
+}
+
+func validateMetaProvenance(path string, parsed parsedMeta) error {
 	prov := strings.TrimSpace(parsed.fields["kat-provenance"])
 	switch prov {
 	case "official-external":
@@ -479,9 +538,10 @@ func ValidateMetaFile(path string) error {
 	default:
 		return fmt.Errorf("ctaudit meta: %s invalid kat-provenance %q", path, prov)
 	}
-	if !parsed.hasSizesChildren {
-		return fmt.Errorf("ctaudit meta: %s missing non-empty sizes mapping", path)
-	}
+	return nil
+}
+
+func validateMetaDigests(path string, parsed parsedMeta) error {
 	if !hex64Re.MatchString(parsed.fields["testvectors-sha256"]) {
 		return fmt.Errorf("ctaudit meta: %s testvectors-sha256 must be 64 lowercase hex chars", path)
 	}

@@ -83,8 +83,8 @@ func (p Parameters) String() string {
 	}
 	return p.name
 }
-func (p Parameters) m() int         { return p.n - p.k }
-func (p Parameters) blockLen() int  { return p.n / p.blocks }
+func (p Parameters) m() int        { return p.n - p.k }
+func (p Parameters) blockLen() int { return p.n / p.blocks }
 
 // PublicKeySize returns seedH(16B) || syndrome(m bytes).
 func (p Parameters) PublicKeySize() int {
@@ -308,17 +308,7 @@ func resolveContext(opts crypto.SignerOpts) (string, error) {
 	case nil:
 		return "", nil
 	case *pqc.SignOptions:
-		if o == nil {
-			return "", nil
-		}
-		ph, err := o.Validate()
-		if err != nil {
-			return "", err
-		}
-		if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
-			return "", pqc.ErrInvalidInput
-		}
-		return o.Context, nil
+		return resolveSignOptions(o)
 	case crypto.Hash:
 		if o != 0 {
 			return "", pqc.ErrInvalidInput
@@ -327,6 +317,20 @@ func resolveContext(opts crypto.SignerOpts) (string, error) {
 	default:
 		return "", pqc.ErrInvalidInput
 	}
+}
+
+func resolveSignOptions(o *pqc.SignOptions) (string, error) {
+	if o == nil {
+		return "", nil
+	}
+	ph, err := o.Validate()
+	if err != nil {
+		return "", err
+	}
+	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
+		return "", pqc.ErrInvalidInput
+	}
+	return o.Context, nil
 }
 
 // PublicKey is an immutable SDitH-GF(256) public key (seedH || syndrome y).

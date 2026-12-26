@@ -2,6 +2,33 @@ package mceliece
 
 import "testing"
 
+func assertMCZeroBytes(t *testing.T, name string, b []byte) {
+	t.Helper()
+	for i, v := range b {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after zeroize", name, i, v)
+		}
+	}
+}
+
+func assertMCZeroU16(t *testing.T, name string, s []uint16) {
+	t.Helper()
+	for i, v := range s {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after zeroize", name, i, v)
+		}
+	}
+}
+
+func assertMCZeroU64(t *testing.T, name string, s []uint64) {
+	t.Helper()
+	for i, v := range s {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after zeroize", name, i, v)
+		}
+	}
+}
+
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	ws, err := NewWorkspace(McEliece348864f())
 	if err != nil {
@@ -12,47 +39,27 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 		t.Fatalf("GenerateKeyWithWorkspace: %v", err)
 	}
 	// Verify post-call workspace wipe already cleared scratch buffers.
-	for i, w := range ws.mat {
-		if w != 0 {
-			t.Fatalf("ws.mat[%d] = %#x after GenerateKeyWithWorkspace", i, w)
-		}
-	}
-	for i, b := range ws.prgBuf {
-		if b != 0 {
-			t.Fatalf("ws.prgBuf[%d] = %#x after GenerateKeyWithWorkspace", i, b)
-		}
-	}
+	ws.mu.Lock()
+	assertMCZeroU64(t, "ws.mat", ws.mat)
+	assertMCZeroBytes(t, "ws.prgBuf", ws.prgBuf)
+	ws.mu.Unlock()
+
 	ws.Destroy()
-	if !ws.closed {
+	ws.mu.Lock()
+	wsClosed := ws.closed
+	ws.mu.Unlock()
+	if !wsClosed {
 		t.Fatal("ws.closed = false after Destroy")
 	}
 
 	sk.Destroy()
-	for i, b := range sk.seed {
-		if b != 0 {
-			t.Fatalf("sk.seed[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, v := range sk.g {
-		if v != 0 {
-			t.Fatalf("sk.g[%d] = %#x after Destroy", i, v)
-		}
-	}
-	for i, b := range sk.cbits {
-		if b != 0 {
-			t.Fatalf("sk.cbits[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.s {
-		if b != 0 {
-			t.Fatalf("sk.s[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.raw {
-		if b != 0 {
-			t.Fatalf("sk.raw[%d] = %#x after Destroy", i, b)
-		}
-	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	assertMCZeroBytes(t, "sk.seed", sk.seed[:])
+	assertMCZeroU16(t, "sk.g", sk.g[:])
+	assertMCZeroBytes(t, "sk.cbits", sk.cbits)
+	assertMCZeroBytes(t, "sk.s", sk.s[:])
+	assertMCZeroBytes(t, "sk.raw", sk.raw)
 	if !sk.destroyed {
 		t.Fatal("sk.destroyed = false after Destroy")
 	}

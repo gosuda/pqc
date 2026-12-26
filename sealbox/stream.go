@@ -210,3 +210,8 @@ func (sr *StreamReader) Close() error {
 	}
 	return sr.cr.Close()
 }
+
+// Destroy wipes buffered plaintext and destroys stream key state early. Repeated calls are idempotent.
+func (sr *StreamReader) Destroy() {
+	_ = sr.Close()
+}

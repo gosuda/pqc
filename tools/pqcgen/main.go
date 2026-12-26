@@ -542,39 +542,42 @@ func writeGeneratedIR(cleanRoot string, kernels []ir.Kernel) error {
 	return nil
 }
 
+func parseProtocolArgs(args []string) (specDir, repoRoot string) {
+	specDir = filepath.Join("spec", "protocol")
+	repoRoot = "."
+	for i := 0; i+1 < len(args); i++ {
+		switch args[i] {
+		case "--spec-dir":
+			specDir = args[i+1]
+			i++
+		case "--repo-root":
+			repoRoot = args[i+1]
+			i++
+		}
+	}
+	return specDir, repoRoot
+}
+
+func runProtocolCommand(args []string) (int, error) {
+	specDir, repoRoot := parseProtocolArgs(args)
+	absRoot, err := filepath.Abs(filepath.Clean(repoRoot))
+	if err != nil {
+		return 0, err
+	}
+	absSpec, err := filepath.Abs(filepath.Clean(specDir))
+	if err != nil {
+		return 0, err
+	}
+	return generateProtocols(absRoot, absSpec)
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintf(os.Stderr, "usage: pqcgen <repo-root> | pqcgen protocol --spec-dir <dir> --repo-root <root>\n")
 		os.Exit(2)
 	}
 	if os.Args[1] == "protocol" {
-		specDir := filepath.Join("spec", "protocol")
-		repoRoot := "."
-		for i := 2; i < len(os.Args); i++ {
-			switch os.Args[i] {
-			case "--spec-dir":
-				if i+1 < len(os.Args) {
-					specDir = os.Args[i+1]
-					i++
-				}
-			case "--repo-root":
-				if i+1 < len(os.Args) {
-					repoRoot = os.Args[i+1]
-					i++
-				}
-			}
-		}
-		absRoot, err := filepath.Abs(filepath.Clean(repoRoot))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "pqcgen protocol: %v\n", err)
-			os.Exit(1)
-		}
-		absSpec, err := filepath.Abs(filepath.Clean(specDir))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "pqcgen protocol: %v\n", err)
-			os.Exit(1)
-		}
-		n, err := generateProtocols(absRoot, absSpec)
+		n, err := runProtocolCommand(os.Args[2:])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "pqcgen protocol: %v\n", err)
 			os.Exit(1)

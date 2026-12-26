@@ -62,23 +62,31 @@ const (
 
 // StageKEM describes a pluggable post-quantum KEM stage (Stage 1 or Stage 2) for CascadePQS.
 type StageKEM struct {
-	Name           string
-	SeedSize       int
-	PublicKeySize  int
-	CiphertextSize int
-	SharedKeySize  int
-	GenerateKey    func() (pk []byte, sk any, err error)
-	DeriveKeyPair  func(seed []byte) (pk []byte, sk any, err error)
-	DestroyKey     func(sk any)
-	Encapsulate    func(pk []byte) (ss, ct []byte, err error)
-	Decapsulate    func(sk any, ct []byte) (ss []byte, err error)
+	Name              string
+	SeedSize          int
+	PublicKeySize     int
+	CiphertextSize    int
+	SharedKeySize     int
+	GenerateKey       func() (pk []byte, sk any, err error)
+	DeriveKeyPair     func(seed []byte) (pk []byte, sk any, err error)
+	ValidatePublicKey func(pk []byte) error
+	DestroyKey        func(sk any)
+	Encapsulate       func(pk []byte) (ss, ct []byte, err error)
+	Decapsulate       func(sk any, ct []byte) (ss []byte, err error)
 }
 
 func (st StageKEM) valid() bool {
+	return st.validSizes() && st.validFuncs()
+}
+
+func (st StageKEM) validSizes() bool {
 	return st.Name != "" && st.SeedSize >= 32 && st.PublicKeySize > 0 &&
-		st.CiphertextSize > 0 && st.SharedKeySize >= 32 &&
-		st.GenerateKey != nil && st.DeriveKeyPair != nil && st.DestroyKey != nil &&
-		st.Encapsulate != nil && st.Decapsulate != nil
+		st.CiphertextSize > 0 && st.SharedKeySize >= 32
+}
+
+func (st StageKEM) validFuncs() bool {
+	return st.GenerateKey != nil && st.DeriveKeyPair != nil && st.ValidatePublicKey != nil &&
+		st.DestroyKey != nil && st.Encapsulate != nil && st.Decapsulate != nil
 }
 
 // Suite defines a validated 2-stage or 3-stage CascadePQS cryptographic profile.
@@ -111,6 +119,10 @@ func mlkem1024StageKEM() StageKEM {
 				return nil, nil, err
 			}
 			return sk.PublicKey().Bytes(), sk, nil
+		},
+		ValidatePublicKey: func(pk []byte) error {
+			_, err := mlkem.NewPublicKey(params, pk)
+			return err
 		},
 		DestroyKey: func(sk any) {
 			if k, ok := sk.(*mlkem.PrivateKey); ok {
@@ -305,7 +317,11 @@ func parseRawStaticPublicKey(s Suite, raw []byte) (*StaticPublicKey, error) {
 	off := pk0Len
 	for i, st := range s.stages {
 		end := off + st.PublicKeySize
-		pk.stagePKs[i] = buf[off:end]
+		stagePK := buf[off:end]
+		if err := st.ValidatePublicKey(stagePK); err != nil {
+			return nil, pqc.ErrInvalidKey
+		}
+		pk.stagePKs[i] = stagePK
 		off = end
 	}
 	return pk, nil
@@ -399,6 +415,28 @@ func ParseStaticKeyPair(s Suite, encoded []byte) (*StaticKeyPair, error) {
 	return expandStaticKeyPair(s, raw)
 }
 
+func deriveClassicalStaticKey(s Suite, masterSeed []byte) (*x448.PrivateKey, *ecdh.PrivateKey, []byte, error) {
+	seed0 := deriveStaticStageSeed(uint16(s.id), 0, s.classical.String(), masterSeed, s.classical.SeedSize())
+	defer pqc.ClearBytes(seed0)
+
+	switch s.classical {
+	case pqc.ClassicalKEMX448:
+		xsk, err := x448.NewPrivateKey(seed0)
+		if err != nil {
+			return nil, nil, nil, pqc.ErrInvalidKey
+		}
+		return xsk, nil, xsk.PublicKey().Bytes(), nil
+	case pqc.ClassicalKEMP384:
+		esk, err := deriveP384KeyPair(seed0)
+		if err != nil {
+			return nil, nil, nil, pqc.ErrInvalidKey
+		}
+		return nil, esk, esk.PublicKey().Bytes(), nil
+	default:
+		return nil, nil, nil, pqc.ErrUnsupportedSuite
+	}
+}
+
 func expandStaticKeyPair(s Suite, masterSeed []byte) (*StaticKeyPair, error) {
 	kp := &StaticKeyPair{
 		suite:    s.clone(),
@@ -406,31 +444,13 @@ func expandStaticKeyPair(s Suite, masterSeed []byte) (*StaticKeyPair, error) {
 	}
 	copy(kp.masterSeed[:], masterSeed)
 
-	seed0 := deriveStaticStageSeed(uint16(s.id), 0, s.classical.String(), kp.masterSeed[:], s.classical.SeedSize())
-	defer pqc.ClearBytes(seed0)
-
-	var pk0 []byte
-	switch s.classical {
-	case pqc.ClassicalKEMX448:
-		xsk, err := x448.NewPrivateKey(seed0)
-		if err != nil {
-			kp.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		kp.x448SK = xsk
-		pk0 = xsk.PublicKey().Bytes()
-	case pqc.ClassicalKEMP384:
-		esk, err := deriveP384KeyPair(seed0)
-		if err != nil {
-			kp.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		kp.ecdhSK = esk
-		pk0 = esk.PublicKey().Bytes()
-	default:
+	xsk, esk, pk0, err := deriveClassicalStaticKey(s, kp.masterSeed[:])
+	if err != nil {
 		kp.Destroy()
-		return nil, pqc.ErrUnsupportedSuite
+		return nil, err
 	}
+	kp.x448SK = xsk
+	kp.ecdhSK = esk
 
 	rawPK := make([]byte, 0, s.publicKeyRawSize())
 	rawPK = append(rawPK, pk0...)
@@ -520,6 +540,16 @@ func (kp *StaticKeyPair) Destroy() {
 	kp.destroyed = true
 }
 
+func (kp *StaticKeyPair) snapshotSeed() (pqc.SuiteID, [32]byte, bool) {
+	var seed [32]byte
+	kp.mu.RLock()
+	defer kp.mu.RUnlock()
+	if kp.destroyed || !kp.suite.valid() {
+		return 0, seed, false
+	}
+	return kp.suite.id, kp.masterSeed, true
+}
+
 // Equal reports whether x is a StaticKeyPair with identical SuiteID and master seed.
 func (kp *StaticKeyPair) Equal(x crypto.PrivateKey) bool {
 	other, ok := x.(*StaticKeyPair)
@@ -527,22 +557,18 @@ func (kp *StaticKeyPair) Equal(x crypto.PrivateKey) bool {
 		return false
 	}
 	if kp == other {
-		kp.mu.RLock()
-		alive := !kp.destroyed && kp.suite.valid()
-		kp.mu.RUnlock()
+		_, s, alive := kp.snapshotSeed()
+		pqc.ClearBytes(s[:])
 		return alive
 	}
-	if kp.suite.id != other.suite.id {
+	idA, seedA, okA := kp.snapshotSeed()
+	defer pqc.ClearBytes(seedA[:])
+	idB, seedB, okB := other.snapshotSeed()
+	defer pqc.ClearBytes(seedB[:])
+	if !okA || !okB || idA != idB {
 		return false
 	}
-	kp.mu.RLock()
-	defer kp.mu.RUnlock()
-	other.mu.RLock()
-	defer other.mu.RUnlock()
-	if kp.destroyed || other.destroyed {
-		return false
-	}
-	return subtle.ConstantTimeCompare(kp.masterSeed[:], other.masterSeed[:]) == 1
+	return subtle.ConstantTimeCompare(seedA[:], seedB[:]) == 1
 }
 
 func (kp *StaticKeyPair) checkAlive() error {
@@ -580,19 +606,18 @@ func decodeGPCSHeader(b []byte, wantKind uint8, wantSuite pqc.SuiteID) ([]byte, 
 	return b[StaticKeyHeaderSize:], nil
 }
 
-func encodeGPCPHeader(pattern uint8, suiteID pqc.SuiteID, flight, flags uint8) [HandshakeHeaderSize]byte {
+func encodeGPCPHeader(pattern uint8, suiteID pqc.SuiteID, flight uint8) [HandshakeHeaderSize]byte {
 	var h [HandshakeHeaderSize]byte
 	h[0], h[1], h[2], h[3] = 'G', 'P', 'C', 'P'
 	h[4] = WireVersion
 	h[5] = pattern
 	binary.BigEndian.PutUint16(h[6:8], uint16(suiteID))
 	h[8] = flight
-	h[9] = flags
 	return h
 }
 
 func validateGPCPHeader(b []byte, wantPattern uint8, wantSuite pqc.SuiteID, wantFlight uint8) error {
-	if len(b) < HandshakeHeaderSize || b[0] != 'G' || b[1] != 'P' || b[2] != 'C' || b[3] != 'P' {
+	if len(b) < HandshakeHeaderSize || string(b[:4]) != "GPCP" {
 		return pqc.ErrOpenFailed
 	}
 	if b[4] != WireVersion {
@@ -616,7 +641,7 @@ func deriveP384KeyPair(ikm []byte) (*ecdh.PrivateKey, error) {
 		candLabel    = "candidate"
 		nsk          = 48
 	)
-	var suiteID = [5]byte{'K', 'E', 'M', 0x00, 0x11}
+	suiteID := [5]byte{'K', 'E', 'M', 0x00, 0x11}
 	labeledIKM := make([]byte, 0, len(versionLabel)+len(suiteID)+len(prkLabel)+len(ikm))
 	labeledIKM = append(labeledIKM, versionLabel...)
 	labeledIKM = append(labeledIKM, suiteID[:]...)
@@ -657,6 +682,19 @@ type classicalEph struct {
 	x448SK *x448.PrivateKey
 	ecdhSK *ecdh.PrivateKey
 	pk     []byte
+}
+
+func validateClassicalPublicKey(c pqc.ClassicalKEMID, pk []byte) error {
+	switch c {
+	case pqc.ClassicalKEMX448:
+		_, err := x448.NewPublicKey(pk)
+		return err
+	case pqc.ClassicalKEMP384:
+		_, err := ecdh.P384().NewPublicKey(pk)
+		return err
+	default:
+		return pqc.ErrUnsupportedSuite
+	}
 }
 
 func generateClassicalEph(c pqc.ClassicalKEMID) (classicalEph, error) {

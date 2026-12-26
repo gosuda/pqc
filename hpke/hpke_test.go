@@ -176,38 +176,43 @@ func TestHPKEModePSKRFC9180Vector(t *testing.T) {
 	}
 }
 
+func verifyDeriveKeyPairAndStdlib(t *testing.T, k KEM, ikm []byte) {
+	t.Helper()
+	sk, err := k.DeriveKeyPair(ikm)
+	if err != nil {
+		t.Fatalf("%s DeriveKeyPair: %v", k.Name(), err)
+	}
+	defer sk.Destroy()
+
+	stdK, _ := stdlibKEM(k.ID())
+	stdSK, err := stdK.DeriveKeyPair(ikm)
+	if err != nil {
+		t.Fatalf("%s std DeriveKeyPair: %v", k.Name(), err)
+	}
+	if !bytes.Equal(sk.PublicKey().Bytes(), stdSK.PublicKey().Bytes()) {
+		t.Fatalf("%s DeriveKeyPair public key diverged from Go stdlib crypto/hpke", k.Name())
+	}
+
+	fromPK, err := FromStdlibPublicKey(stdSK.PublicKey())
+	if err != nil || !fromPK.Equal(sk.PublicKey()) {
+		t.Fatalf("%s FromStdlibPublicKey failed: %v", k.Name(), err)
+	}
+	fromSK, err := FromStdlibPrivateKey(stdSK)
+	if err != nil || !fromSK.Equal(sk) {
+		t.Fatalf("%s FromStdlibPrivateKey failed: %v", k.Name(), err)
+	}
+	defer fromSK.Destroy()
+
+	buf := make([]byte, k.PrivateKeySize())
+	if err := sk.BytesTo(buf); err != nil {
+		t.Fatalf("%s BytesTo: %v", k.Name(), err)
+	}
+}
+
 func TestDeriveKeyPairAndStdlibInterop(t *testing.T) {
 	ikm := bytes.Repeat([]byte{0x33}, 64)
 	for _, k := range []KEM{MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), XWing()} {
-		sk, err := k.DeriveKeyPair(ikm)
-		if err != nil {
-			t.Fatalf("%s DeriveKeyPair: %v", k.Name(), err)
-		}
-		defer sk.Destroy()
-
-		stdK, _ := stdlibKEM(k.ID())
-		stdSK, err := stdK.DeriveKeyPair(ikm)
-		if err != nil {
-			t.Fatalf("%s std DeriveKeyPair: %v", k.Name(), err)
-		}
-		if !bytes.Equal(sk.PublicKey().Bytes(), stdSK.PublicKey().Bytes()) {
-			t.Fatalf("%s DeriveKeyPair public key diverged from Go stdlib crypto/hpke", k.Name())
-		}
-
-		fromPK, err := FromStdlibPublicKey(stdSK.PublicKey())
-		if err != nil || !fromPK.Equal(sk.PublicKey()) {
-			t.Fatalf("%s FromStdlibPublicKey failed: %v", k.Name(), err)
-		}
-		fromSK, err := FromStdlibPrivateKey(stdSK)
-		if err != nil || !fromSK.Equal(sk) {
-			t.Fatalf("%s FromStdlibPrivateKey failed: %v", k.Name(), err)
-		}
-		defer fromSK.Destroy()
-
-		buf := make([]byte, k.PrivateKeySize())
-		if err := sk.BytesTo(buf); err != nil {
-			t.Fatalf("%s BytesTo: %v", k.Name(), err)
-		}
+		verifyDeriveKeyPairAndStdlib(t, k, ikm)
 	}
 	if _, err := MLKEM1024().DeriveKeyPair(ikm[:16]); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("short ikm err = %v, want ErrInvalidInput", err)

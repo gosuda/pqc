@@ -2,32 +2,38 @@ package sntrup
 
 import "testing"
 
+func assertSNTRUPZeroBytes(t *testing.T, name string, b []byte) {
+	t.Helper()
+	for i, v := range b {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after Destroy", name, i, v)
+		}
+	}
+}
+
+func assertSNTRUPZeroI8(t *testing.T, name string, s []int8) {
+	t.Helper()
+	for i, v := range s {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after Destroy", name, i, v)
+		}
+	}
+}
+
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	sk, err := GenerateKey(SNTRUP761())
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	sk.Destroy()
-	for i, b := range sk.seed {
-		if b != 0 {
-			t.Fatalf("sk.seed[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, v := range sk.f {
-		if v != 0 || sk.v[i] != 0 {
-			t.Fatalf("sk.f/v[%d] non-zero after Destroy", i)
-		}
-	}
-	for i, b := range sk.rho {
-		if b != 0 {
-			t.Fatalf("sk.rho[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.raw {
-		if b != 0 {
-			t.Fatalf("sk.raw[%d] = %#x after Destroy", i, b)
-		}
-	}
+
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	assertSNTRUPZeroBytes(t, "sk.seed", sk.seed[:])
+	assertSNTRUPZeroI8(t, "sk.f", sk.f[:])
+	assertSNTRUPZeroI8(t, "sk.v", sk.v[:])
+	assertSNTRUPZeroBytes(t, "sk.rho", sk.rho[:])
+	assertSNTRUPZeroBytes(t, "sk.raw", sk.raw[:])
 	if !sk.destroyed {
 		t.Fatal("sk.destroyed = false after Destroy")
 	}

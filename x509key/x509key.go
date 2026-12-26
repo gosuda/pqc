@@ -10,9 +10,7 @@ import (
 	"crypto/subtle"
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"encoding/pem"
 	"errors"
-	"strings"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/ed448"
@@ -23,11 +21,6 @@ import (
 	"gosuda.org/pqc/sign/mldsa"
 	"gosuda.org/pqc/sign/slhdsa"
 	"gosuda.org/pqc/x448"
-)
-
-const (
-	pemTypePublicKey  = "PUBLIC KEY"
-	pemTypePrivateKey = "PRIVATE KEY"
 )
 
 // Standard NIST CSOR (FIPS 203/204/205), RFC 8410 (X448), and IETF LAMPS RFC 10073 Object Identifiers.
@@ -240,6 +233,14 @@ func parseAlgorithmIdentifierNoParams(algBody []byte) (asn1.ObjectIdentifier, er
 	return oid, nil
 }
 
+func parseBitStringNoUnusedBits(src []byte) ([]byte, error) {
+	bitTag, bitBody, trailing, err := readTLV(src)
+	if err != nil || bitTag != derTagBitString || len(trailing) != 0 || len(bitBody) < 1 || bitBody[0] != 0 {
+		return nil, pqc.ErrInvalidKey
+	}
+	return bitBody[1:], nil
+}
+
 // ParsePKIXPublicKey strictly parses a canonical DER SubjectPublicKeyInfo into a Tier 1 public key.
 func ParsePKIXPublicKey(der []byte) (any, error) {
 	seqBody, err := readExactTLV(der, derTagSequence)
@@ -254,11 +255,11 @@ func ParsePKIXPublicKey(der []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	bitTag, bitBody, trailing, err := readTLV(rest)
-	if err != nil || bitTag != derTagBitString || len(trailing) != 0 || len(bitBody) < 1 || bitBody[0] != 0 {
-		return nil, pqc.ErrInvalidKey
+	rawPub, err := parseBitStringNoUnusedBits(rest)
+	if err != nil {
+		return nil, err
 	}
-	return decodePublicKeyByOID(oid, bitBody[1:])
+	return decodePublicKeyByOID(oid, rawPub)
 }
 
 func decodePublicKeyByOID(oid asn1.ObjectIdentifier, raw []byte) (any, error) {
@@ -287,6 +288,8 @@ func decodePublicKeyByOID(oid asn1.ObjectIdentifier, raw []byte) (any, error) {
 // Seed-backed ML-KEM (RFC 9935) and ML-DSA (RFC 9881) keys encode as [0] IMPLICIT seed; expanded-only
 // keys encode as OCTET STRING expandedKey. X448 encodes per RFC 8410 (inner OCTET STRING 56B seed).
 // LAMPS composite keys encode per RFC 10073 as mldsaSeed || classicalSeed (64B / 89B).
+//
+//go:noinline
 func MarshalPKCS8PrivateKey(priv any) ([]byte, error) {
 	oid, inner, err := extractPrivateKeyParts(priv)
 	if err != nil {
@@ -325,6 +328,7 @@ func extractPrivateKeyParts(priv any) (asn1.ObjectIdentifier, []byte, error) {
 	}
 }
 
+//go:noinline
 func extractX448PrivateKey(k *x448.PrivateKey) (asn1.ObjectIdentifier, []byte, error) {
 	if k == nil {
 		return nil, nil, pqc.ErrInvalidKey
@@ -337,6 +341,7 @@ func extractX448PrivateKey(k *x448.PrivateKey) (asn1.ObjectIdentifier, []byte, e
 	return OIDX448(), marshalTLV(derTagOctetString, seed), nil
 }
 
+//go:noinline
 func extractMLKEMPrivateKey(k *mlkem.PrivateKey) (asn1.ObjectIdentifier, []byte, error) {
 	if k == nil || k.PublicKey() == nil {
 		return nil, nil, pqc.ErrInvalidKey
@@ -361,6 +366,7 @@ func extractMLKEMPrivateKey(k *mlkem.PrivateKey) (asn1.ObjectIdentifier, []byte,
 	return oid, marshalTLV(derTagOctetString, exp), nil
 }
 
+//go:noinline
 func extractMLDSAPrivateKey(k *mldsa.PrivateKey) (asn1.ObjectIdentifier, []byte, error) {
 	if k == nil || k.PublicKey() == nil {
 		return nil, nil, pqc.ErrInvalidKey
@@ -400,6 +406,7 @@ func extractSLHDSAPrivateKey(k *slhdsa.PrivateKey) (asn1.ObjectIdentifier, []byt
 	return oid, raw, nil
 }
 
+//go:noinline
 func extractCompositeSeeds(oid asn1.ObjectIdentifier, fn func() ([]byte, []byte, error)) (asn1.ObjectIdentifier, []byte, error) {
 	pqSeed, tradSeed, err := fn()
 	if err != nil {
@@ -413,41 +420,64 @@ func extractCompositeSeeds(oid asn1.ObjectIdentifier, fn func() ([]byte, []byte,
 	return oid, out, nil
 }
 
+func parseOptionalV1PublicKey(ver int, rest []byte) ([]byte, error) {
+	if len(rest) == 0 {
+		return nil, nil
+	}
+	optTag, optVal, tail, err := readTLV(rest)
+	if err != nil || len(tail) != 0 || optTag == derTagAttributes || optTag != derTagImplicit1 || ver == 0 {
+		return nil, pqc.ErrInvalidKey
+	}
+	if len(optVal) < 1 || optVal[0] != 0 {
+		return nil, pqc.ErrInvalidKey
+	}
+	return optVal[1:], nil
+}
+
+func parsePKCS8VersionAndOID(der []byte) (ver int, oid asn1.ObjectIdentifier, rest []byte, err error) {
+	seqBody, err := readExactTLV(der, derTagSequence)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	ver, rest, err = readSmallNonNegInt(seqBody)
+	if err != nil || (ver != 0 && ver != 1) {
+		return 0, nil, nil, pqc.ErrInvalidKey
+	}
+	algTag, algBody, rest, err := readTLV(rest)
+	if err != nil || algTag != derTagSequence {
+		return 0, nil, nil, pqc.ErrInvalidKey
+	}
+	oid, err = parseAlgorithmIdentifierNoParams(algBody)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	return ver, oid, rest, nil
+}
+
+func parsePKCS8Envelope(der []byte) (oid asn1.ObjectIdentifier, pkBytes, wantPub []byte, err error) {
+	ver, oid, rest, err := parsePKCS8VersionAndOID(der)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pkTag, pkBytes, rest, err := readTLV(rest)
+	if err != nil || pkTag != derTagOctetString {
+		return nil, nil, nil, pqc.ErrInvalidKey
+	}
+	wantPub, err = parseOptionalV1PublicKey(ver, rest)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return oid, pkBytes, wantPub, nil
+}
+
 // ParsePKCS8PrivateKey strictly parses a canonical DER PKCS#8 (OneAsymmetricKey v0 or v1)
 // private key into a Tier 1 private key.
 // Rejects [0] IMPLICIT Attributes, rejects [1] publicKey in v0, verifies [1] publicKey in v1
 // against the derived public key, and supports all three RFC 9881/9935 CHOICE forms for ML-DSA/ML-KEM.
 func ParsePKCS8PrivateKey(der []byte) (any, error) {
-	seqBody, err := readExactTLV(der, derTagSequence)
+	oid, pkBytes, wantPub, err := parsePKCS8Envelope(der)
 	if err != nil {
 		return nil, err
-	}
-	ver, rest, err := readSmallNonNegInt(seqBody)
-	if err != nil || (ver != 0 && ver != 1) {
-		return nil, pqc.ErrInvalidKey
-	}
-	algTag, algBody, rest, err := readTLV(rest)
-	if err != nil || algTag != derTagSequence {
-		return nil, pqc.ErrInvalidKey
-	}
-	oid, err := parseAlgorithmIdentifierNoParams(algBody)
-	if err != nil {
-		return nil, err
-	}
-	pkTag, pkBytes, rest, err := readTLV(rest)
-	if err != nil || pkTag != derTagOctetString {
-		return nil, pqc.ErrInvalidKey
-	}
-	var wantPub []byte
-	if len(rest) > 0 {
-		optTag, optVal, tail, err := readTLV(rest)
-		if err != nil || len(tail) != 0 || optTag == derTagAttributes || optTag != derTagImplicit1 || ver == 0 {
-			return nil, pqc.ErrInvalidKey
-		}
-		if len(optVal) < 1 || optVal[0] != 0 {
-			return nil, pqc.ErrInvalidKey
-		}
-		wantPub = optVal[1:]
 	}
 	priv, err := decodePrivateKeyByOID(oid, pkBytes)
 	if err != nil {
@@ -524,74 +554,84 @@ func parseBothChoiceSequence(seqBody []byte) (seed, expanded []byte, err error) 
 	return seed, expanded, nil
 }
 
-func decodeRFCChoiceMLKEM(p mlkem.Parameters, inner []byte) (*mlkem.PrivateKey, error) {
+type rfcChoiceKey interface {
+	ExpandedBytes() ([]byte, error)
+	Destroy()
+}
+
+type rfcChoiceCodec struct {
+	fromSeed     func([]byte) (rfcChoiceKey, error)
+	fromExpanded func([]byte) (rfcChoiceKey, error)
+}
+
+//go:noinline
+func decodeRFCChoiceBoth(fromSeed func([]byte) (rfcChoiceKey, error), val []byte) (rfcChoiceKey, error) {
+	seed, expanded, err := parseBothChoiceSequence(val)
+	if err != nil {
+		return nil, err
+	}
+	derived, err := fromSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	derivedExp, err := derived.ExpandedBytes()
+	if err != nil {
+		derived.Destroy()
+		return nil, err
+	}
+	defer subtleext.ClearBytes(derivedExp)
+	if subtle.ConstantTimeCompare(derivedExp, expanded) != 1 {
+		derived.Destroy()
+		return nil, pqc.ErrInvalidKey
+	}
+	return derived, nil
+}
+
+func decodeRFCChoice(codec rfcChoiceCodec, inner []byte) (rfcChoiceKey, error) {
 	tag, val, rest, err := readTLV(inner)
 	if err != nil || len(rest) != 0 {
 		return nil, pqc.ErrInvalidKey
 	}
 	switch tag {
 	case derTagImplicit0:
-		return mlkem.NewPrivateKey(p, val)
+		return codec.fromSeed(val)
 	case derTagOctetString:
-		return mlkem.NewPrivateKeyFromExpanded(p, val)
+		return codec.fromExpanded(val)
 	case derTagSequence:
-		seed, expanded, err := parseBothChoiceSequence(val)
-		if err != nil {
-			return nil, err
-		}
-		derived, err := mlkem.NewPrivateKey(p, seed)
-		if err != nil {
-			return nil, err
-		}
-		derivedExp, err := derived.ExpandedBytes()
-		if err != nil {
-			derived.Destroy()
-			return nil, err
-		}
-		defer subtleext.ClearBytes(derivedExp)
-		if subtle.ConstantTimeCompare(derivedExp, expanded) != 1 {
-			derived.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		return derived, nil
+		return decodeRFCChoiceBoth(codec.fromSeed, val)
 	default:
 		return nil, pqc.ErrInvalidKey
 	}
 }
 
+func decodeRFCChoiceMLKEM(p mlkem.Parameters, inner []byte) (*mlkem.PrivateKey, error) {
+	k, err := decodeRFCChoice(rfcChoiceCodec{
+		fromSeed:     func(s []byte) (rfcChoiceKey, error) { return mlkem.NewPrivateKey(p, s) },
+		fromExpanded: func(e []byte) (rfcChoiceKey, error) { return mlkem.NewPrivateKeyFromExpanded(p, e) },
+	}, inner)
+	if err != nil {
+		return nil, err
+	}
+	out, ok := k.(*mlkem.PrivateKey)
+	if !ok {
+		return nil, pqc.ErrInvalidKey
+	}
+	return out, nil
+}
+
 func decodeRFCChoiceMLDSA(p mldsa.Parameters, inner []byte) (*mldsa.PrivateKey, error) {
-	tag, val, rest, err := readTLV(inner)
-	if err != nil || len(rest) != 0 {
+	k, err := decodeRFCChoice(rfcChoiceCodec{
+		fromSeed:     func(s []byte) (rfcChoiceKey, error) { return mldsa.NewPrivateKey(p, s) },
+		fromExpanded: func(e []byte) (rfcChoiceKey, error) { return mldsa.NewPrivateKeyFromExpanded(p, e) },
+	}, inner)
+	if err != nil {
+		return nil, err
+	}
+	out, ok := k.(*mldsa.PrivateKey)
+	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
-	switch tag {
-	case derTagImplicit0:
-		return mldsa.NewPrivateKey(p, val)
-	case derTagOctetString:
-		return mldsa.NewPrivateKeyFromExpanded(p, val)
-	case derTagSequence:
-		seed, expanded, err := parseBothChoiceSequence(val)
-		if err != nil {
-			return nil, err
-		}
-		derived, err := mldsa.NewPrivateKey(p, seed)
-		if err != nil {
-			return nil, err
-		}
-		derivedExp, err := derived.ExpandedBytes()
-		if err != nil {
-			derived.Destroy()
-			return nil, err
-		}
-		defer subtleext.ClearBytes(derivedExp)
-		if subtle.ConstantTimeCompare(derivedExp, expanded) != 1 {
-			derived.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		return derived, nil
-	default:
-		return nil, pqc.ErrInvalidKey
-	}
+	return out, nil
 }
 
 func decodeCompositePrivateKeyByOID(oid asn1.ObjectIdentifier, inner []byte) (any, error) {
@@ -608,65 +648,6 @@ func decodeCompositePrivateKeyByOID(oid asn1.ObjectIdentifier, inner []byte) (an
 		return mldsaed448.NewPrivateKeyFromComponentSeeds(inner[:mldsa.SeedSize], inner[mldsa.SeedSize:])
 	}
 	return nil, pqc.ErrUnsupportedSuite
-}
-
-// MarshalPublicKeyPEM encodes pub as a PEM "PUBLIC KEY" block.
-func MarshalPublicKeyPEM(pub any) ([]byte, error) {
-	der, err := MarshalPKIXPublicKey(pub)
-	if err != nil {
-		return nil, err
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: pemTypePublicKey, Bytes: der}), nil
-}
-
-func validStrictSinglePEM(pemBytes []byte, wantType string) bool {
-	trimmed := bytes.TrimSpace(pemBytes)
-	begin := "-----BEGIN " + wantType + "-----"
-	end := "\n-----END " + wantType + "-----"
-	if !bytes.HasPrefix(trimmed, []byte(begin+"\n")) && !bytes.HasPrefix(trimmed, []byte(begin+"\r\n")) {
-		return false
-	}
-	if !bytes.HasSuffix(trimmed, []byte(end)) {
-		return false
-	}
-	return bytes.Count(trimmed, []byte("-----BEGIN ")) == 1 && bytes.Count(trimmed, []byte("-----END ")) == 1
-}
-
-// ParsePublicKeyPEM strictly decodes a single PEM "PUBLIC KEY" block with no preamble or trailing data.
-func ParsePublicKeyPEM(pemBytes []byte) (any, error) {
-	if !validStrictSinglePEM(pemBytes, pemTypePublicKey) {
-		return nil, pqc.ErrInvalidKey
-	}
-	blk, rest := pem.Decode(pemBytes)
-	if blk == nil || blk.Type != pemTypePublicKey || len(blk.Headers) != 0 || strings.TrimSpace(string(rest)) != "" {
-		return nil, pqc.ErrInvalidKey
-	}
-	return ParsePKIXPublicKey(blk.Bytes)
-}
-
-// MarshalPrivateKeyPEM encodes priv as a PEM "PRIVATE KEY" block.
-func MarshalPrivateKeyPEM(priv any) ([]byte, error) {
-	der, err := MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return nil, err
-	}
-	defer subtleext.ClearBytes(der)
-	return pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: der}), nil
-}
-
-// ParsePrivateKeyPEM strictly decodes a single PEM "PRIVATE KEY" block with no preamble or trailing data.
-func ParsePrivateKeyPEM(pemBytes []byte) (any, error) {
-	if !validStrictSinglePEM(pemBytes, pemTypePrivateKey) {
-		return nil, pqc.ErrInvalidKey
-	}
-	blk, rest := pem.Decode(pemBytes)
-	if blk != nil {
-		defer subtleext.ClearBytes(blk.Bytes)
-	}
-	if blk == nil || blk.Type != pemTypePrivateKey || len(blk.Headers) != 0 || strings.TrimSpace(string(rest)) != "" {
-		return nil, pqc.ErrInvalidKey
-	}
-	return ParsePKCS8PrivateKey(blk.Bytes)
 }
 
 func mlkemOID(p mlkem.Parameters) (asn1.ObjectIdentifier, bool) {

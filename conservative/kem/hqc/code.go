@@ -102,8 +102,7 @@ func computeSyndromes(p Parameters, synd *[2 * maxDelta]uint8, r *[maxN1]uint8) 
 	}
 }
 
-func bmStepSigma(sig, xSigRho []uint8, delta, mu int, coef uint8) {
-	limit := min(mu+1, delta)
+func bmStepSigma(sig, xSigRho []uint8, limit int, coef uint8) {
 	if limit < 1 || limit >= len(sig) || limit >= len(xSigRho) {
 		return
 	}
@@ -165,7 +164,7 @@ func berlekampMasseyCT(delta int, sigma *[maxDelta + 1]uint8, synd *[2 * maxDelt
 		degSigmaMu := degSigma
 
 		coef := kernels.HQCGFMul(dMu, gfInv(dRho))
-		bmStepSigma(sig, xRho, delta, mu, coef)
+		bmStepSigma(sig, xRho, min(mu+1, delta), coef)
 
 		degXSigmaRho := (mu16 - rho) + degSigmaRho
 		growBit := (degSigmaMu - degXSigmaRho) >> 15
@@ -190,12 +189,11 @@ func berlekampMasseyCT(delta int, sigma *[maxDelta + 1]uint8, synd *[2 * maxDelt
 	subtleext.ClearBytes(xSigmaRho[:])
 }
 
-func computeZAndSigmaOdd(delta int, z, sigOdd, sigma *[maxDelta + 1]uint8, synd *[2 * maxDelta]uint8) {
+func computeZPoly(delta int, z, sigma *[maxDelta + 1]uint8, synd *[2 * maxDelta]uint8) {
 	if delta <= 0 || delta > maxDelta {
 		return
 	}
 	clear(z[:])
-	clear(sigOdd[:])
 	z[0] = 1
 	for i := range delta {
 		acc := synd[i] ^ sigma[i+1]
@@ -206,6 +204,13 @@ func computeZAndSigmaOdd(delta int, z, sigOdd, sigma *[maxDelta + 1]uint8, synd 
 		}
 		z[i+1] = acc
 	}
+}
+
+func extractSigmaOdd(delta int, sigOdd, sigma *[maxDelta + 1]uint8) {
+	if delta <= 0 || delta > maxDelta {
+		return
+	}
+	clear(sigOdd[:])
 	for i := range delta + 1 {
 		if i&1 != 0 {
 			sigOdd[i] = sigma[i]
@@ -226,15 +231,34 @@ func evalPolyAtPoint(poly []uint8, point uint8) uint8 {
 	return out
 }
 
+type rsForneyPolys struct {
+	sig []uint8
+	z   []uint8
+	odd []uint8
+}
+
+func rsApplyCorrections(msgOut []byte, r *[maxN1]uint8, msgStart int, polys rsForneyPolys) {
+	for i := range msgOut {
+		pos := msgStart + i
+		betaInv := gfInv(gfPow(hqcGFAlpha, pos))
+		ev := evalPolyAtPoint(polys.sig, betaInv)
+		num := evalPolyAtPoint(polys.z, betaInv)
+		den := evalPolyAtPoint(polys.odd, betaInv)
+		isRoot := subtleext.IsZeroU8(ev)
+		denNZ := 1 ^ subtleext.IsZeroU8(den)
+		validMask := subtleext.SelectMaskU8(isRoot & denNZ)
+		mag := kernels.HQCGFMul(num, gfInv(den))
+		if pos >= 0 && pos < len(r) {
+			msgOut[i] = r[pos] ^ (mag & validMask)
+		}
+	}
+}
+
 // rsDecode performs constant-time HQC v5.1 Reed-Solomon decoding over GF(2^8) mod 0x11b
 // (syndromes, Berlekamp-Massey, message-only Chien search, and Z/sigma_odd Forney evaluation).
 func rsDecode(p Parameters, msgOut []byte, r *[maxN1]uint8) {
 	delta, n1, k := p.delta, p.n1, p.k
-	if delta <= 0 || delta > maxDelta {
-		return
-	}
-	t2 := 2 * delta
-	if n1 <= t2 || n1 > maxN1 || k <= 0 || k > len(msgOut) {
+	if delta <= 0 || delta > maxDelta || n1 <= 2*delta || n1 > maxN1 || k <= 0 || k > len(msgOut) {
 		return
 	}
 	var synd [2 * maxDelta]uint8
@@ -245,27 +269,14 @@ func rsDecode(p Parameters, msgOut []byte, r *[maxN1]uint8) {
 
 	var zPoly [maxDelta + 1]uint8
 	var sigOdd [maxDelta + 1]uint8
-	computeZAndSigmaOdd(delta, &zPoly, &sigOdd, &sigma, &synd)
+	computeZPoly(delta, &zPoly, &sigma, &synd)
+	extractSigmaOdd(delta, &sigOdd, &sigma)
 
-	sigSlice := sigma[:delta+1]
-	zSlice := zPoly[:delta+1]
-	oddSlice := sigOdd[:delta+1]
-	msgOut = msgOut[:k]
-	msgStart := n1 - k
-	for i := range k {
-		pos := msgStart + i
-		betaInv := gfInv(gfPow(hqcGFAlpha, pos))
-		ev := evalPolyAtPoint(sigSlice, betaInv)
-		num := evalPolyAtPoint(zSlice, betaInv)
-		den := evalPolyAtPoint(oddSlice, betaInv)
-		isRoot := subtleext.IsZeroU8(ev)
-		denNZ := 1 ^ subtleext.IsZeroU8(den)
-		validMask := subtleext.SelectMaskU8(isRoot & denNZ)
-		mag := kernels.HQCGFMul(num, gfInv(den))
-		if pos >= 0 && pos < len(r) {
-			msgOut[i] = r[pos] ^ (mag & validMask)
-		}
-	}
+	rsApplyCorrections(msgOut[:k], r, n1-k, rsForneyPolys{
+		sig: sigma[:delta+1],
+		z:   zPoly[:delta+1],
+		odd: sigOdd[:delta+1],
+	})
 
 	subtleext.ClearBytes(synd[:])
 	subtleext.ClearBytes(sigma[:])
@@ -304,8 +315,8 @@ func rmExpandAndSumWord(dst []int16, u32 uint32) {
 		return
 	}
 	dst = dst[:32]
-	for bit := range 32 {
-		dst[bit] += int16((u32 >> uint8(bit^7)) & 1)
+	for bit := range uint8(32) {
+		dst[bit] += int16((u32 >> (bit ^ 7)) & 1)
 	}
 }
 
@@ -354,17 +365,15 @@ func rmFindPeakByte(w *[128]int16) uint8 {
 	peakPos := int32(0)
 	for idx := range 128 { // ct:public-loop
 		t := int32(w[idx])
-		negT := uint32(0) - uint32(t)
-		posMask := int32(0) - int32(negT>>31)
+		posMask := (-t) >> 31
 		absVal := (posMask & t) | (^posMask & -t)
-		diff := uint32(peakAbs - absVal)
-		updMask := int32(0) - int32(diff>>31)
+		updMask := (peakAbs - absVal) >> 31
 		peakVal ^= updMask & (peakVal ^ t)
 		peakPos ^= updMask & (peakPos ^ int32(idx))
 		peakAbs ^= updMask & (peakAbs ^ absVal)
 	}
-	msb := (uint32(0) - uint32(peakVal)) >> 31
-	return uint8((uint32(peakPos) | (msb << 7)) & 0xFF)
+	msb := ((-peakVal) >> 31) & 1
+	return uint8((peakPos | (msb << 7)) & 0xFF)
 }
 
 // rmDecodeByte decodes mult*128 bits (2*mult uint64 words) into 1 byte using the
@@ -377,7 +386,7 @@ func rmDecodeByte(words []uint64, mult int) uint8 {
 	var transform [128]int16
 	rmAccumulateWords(&expanded, words[:2*mult], mult)
 	rmHadamardTransform(&transform, &expanded)
-	transform[0] -= int16((64 * mult) & 0xFFFF)
+	transform[0] -= int16((64 * mult) & 0x7FFF)
 	res := rmFindPeakByte(&transform)
 	clear(expanded[:])
 	clear(transform[:])

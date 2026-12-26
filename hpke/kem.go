@@ -104,10 +104,6 @@ type seedGetter interface {
 	Seed() ([]byte, error)
 }
 
-type legacyBytesGetter interface {
-	Bytes() []byte
-}
-
 type destroyer interface {
 	Destroy()
 }
@@ -115,13 +111,6 @@ type destroyer interface {
 func extractDecapBytes(sk crypto.Decapsulator) ([]byte, error) {
 	if s, ok := sk.(seedGetter); ok {
 		return s.Seed()
-	}
-	if b, ok := sk.(legacyBytesGetter); ok {
-		raw := b.Bytes()
-		if raw == nil {
-			return nil, pqc.ErrKeyDestroyed
-		}
-		return raw, nil
 	}
 	return nil, pqc.ErrInvalidKey
 }
@@ -521,8 +510,12 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed {
 		return
 	}
-	if sk.dec != nil && sk.kem.desc.DestroyPrivateKey != nil {
-		sk.kem.desc.DestroyPrivateKey(sk.dec) // zeroize:callback-destroy
+	if sk.dec != nil {
+		if sk.kem.desc.DestroyPrivateKey != nil {
+			sk.kem.desc.DestroyPrivateKey(sk.dec) // zeroize:callback-destroy
+		} else {
+			destroyDecapKey(sk.dec)
+		}
 	}
 	sk.dec = nil
 	sk.destroyed = true

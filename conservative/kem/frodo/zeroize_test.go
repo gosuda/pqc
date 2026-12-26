@@ -2,34 +2,39 @@ package frodo
 
 import "testing"
 
+func assertZeroBytes(t *testing.T, name string, b []byte) {
+	t.Helper()
+	for i, v := range b {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after Destroy", name, i, v)
+		}
+	}
+}
+
+func assertZeroU16(t *testing.T, name string, s []uint16) {
+	t.Helper()
+	for i, v := range s {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after Destroy", name, i, v)
+		}
+	}
+}
+
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	sk, err := GenerateKey(FrodoKEM640SHAKE())
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	sk.Destroy()
-	for i, b := range sk.seed {
-		if b != 0 {
-			t.Fatalf("sk.seed[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.s {
-		if b != 0 {
-			t.Fatalf("sk.s[%d] = %#x after Destroy", i, b)
-		}
-	}
+
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	assertZeroBytes(t, "sk.seed", sk.seed[:])
+	assertZeroBytes(t, "sk.s", sk.s[:])
 	for r := range sk.sT {
-		for c, v := range sk.sT[r] {
-			if v != 0 {
-				t.Fatalf("sk.sT[%d][%d] = %#x after Destroy", r, c, v)
-			}
-		}
+		assertZeroU16(t, "sk.sT", sk.sT[r][:])
 	}
-	for i, b := range sk.raw {
-		if b != 0 {
-			t.Fatalf("sk.raw[%d] = %#x after Destroy", i, b)
-		}
-	}
+	assertZeroBytes(t, "sk.raw", sk.raw[:])
 	if !sk.destroyed {
 		t.Fatal("sk.destroyed = false after Destroy")
 	}

@@ -98,6 +98,16 @@ func scReduceWords(dst *scalar, w *[15]uint64) {
 	dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6] = x3[0], x3[1], x3[2], x3[3], x3[4], x3[5], x3[6]
 	scSubLOnce(dst)
 	scSubLOnce(dst)
+	for i := range 9 { // ct:public-loop
+		hi1[i] = 0
+		hi2[i] = 0
+		hi3[i] = 0
+	}
+	for i := range 13 { // ct:public-loop
+		x1[i] = 0
+		x2[i] = 0
+		x3[i] = 0
+	}
 }
 
 //ct:strict
@@ -134,6 +144,9 @@ func scReduce114(dst *scalar, src *[114]byte) {
 	}
 	w[14] = uint64(src[112]) | (uint64(src[113]) << 8)
 	scReduceWords(dst, &w)
+	for i := range 15 { // ct:public-loop
+		w[i] = 0
+	}
 }
 
 // scFrom57Clamped reduces a 57-byte clamped Ed448 private scalar modulo L.
@@ -148,6 +161,9 @@ func scFrom57(dst *scalar, src *[57]byte) {
 	}
 	w[7] = uint64(src[56])
 	scReduceWords(dst, &w)
+	for i := range 15 { // ct:public-loop
+		w[i] = 0
+	}
 }
 
 // scMulAdd sets dst = (a * b + c) mod L in constant time.
@@ -170,6 +186,9 @@ func scMulAdd(dst, a, b, c *scalar) {
 		scPropCarry15(&prod, uint64(i&15)+6, carry)
 	}
 	scReduceWords(dst, &prod)
+	for i := range 15 { // ct:public-loop
+		prod[i] = 0
+	}
 }
 
 //ct:strict

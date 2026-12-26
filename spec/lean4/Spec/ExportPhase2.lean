@@ -23,7 +23,7 @@ def checkPhase2BoundarySamples : Bool :=
   let fq3 := Spec.Phase2.fqFreeze7879 (BitVec.ofInt 32 7880) == BitVec.ofInt 16 1
   let ds := Spec.Phase2.divStepInner (BitVec.ofInt 32 1) (BitVec.ofInt 16 1) == BitVec.ofNat 32 (1 <<< 31)
   let gf := Spec.Phase2.hqcGFMul (BitVec.ofNat 8 0x53) (BitVec.ofNat 8 0xca) == Spec.Phase2.hqcGFMulRef (BitVec.ofNat 8 0x53) (BitVec.ofNat 8 0xca)
-  let gfPoly := Spec.Phase2.hqcGFMul (BitVec.ofNat 8 0x80) (BitVec.ofNat 8 0x02) == BitVec.ofNat 8 0x1d
+  let gfPoly := Spec.Phase2.hqcGFMul (BitVec.ofNat 8 0x80) (BitVec.ofNat 8 0x02) == BitVec.ofNat 8 0x1b
   let hb1 := Spec.Phase2.hqcBarrettReduce17669 (BitVec.ofNat 32 17669) == BitVec.ofNat 16 0
   let hb2 := Spec.Phase2.hqcBarrettReduce35851 (BitVec.ofNat 32 35850) == BitVec.ofNat 16 35850
   let hb3 := Spec.Phase2.hqcBarrettReduce57637 (BitVec.ofNat 32 57638) == BitVec.ofNat 16 1

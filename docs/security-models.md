@@ -84,7 +84,7 @@ In `authbox`, the signature sits inside the final DEM ciphertext and signs the c
 
 ### Experimental module (`gosuda.org/pqc/exp`, permanently `v0`)
 
-`exp/cascade` (`CascadePQS`) has symbolic ProVerif proofs for per-flight forward secrecy, 2-epoch post-compromise security via KEM ratcheting, and KCI resistance, but its wire format is unstable. `exp/sign/{fndsa,faest,mayo,sdith,uov}` track FIPS 206 and NIST Round 3 candidates; they are NOT constant-time and are excluded from L0-L3, `Binsec/Rel`, and `ctaudit objdump`.
+`exp/cascade` (`CascadePQS`) has symbolic ProVerif proofs for transport secrecy with forward secrecy, mutual authentication (Responder authentication at handshake completion and Initiator authentication on the first transport frame), and 2-epoch post-compromise security via KEM ratcheting, but its wire format is unstable. `exp/sign/{fndsa,faest,mayo,sdith,uov}` track FIPS 206 and NIST Round 3 candidates; they are NOT constant-time and are excluded from L0-L3, `Binsec/Rel`, and `ctaudit objdump`.
 
 ## Compromise tables
 
@@ -108,7 +108,9 @@ In `authbox`, the signature sits inside the final DEM ciphertext and signs the c
 | `C-IK` Transport | Full FS; 2-epoch PCS after `KEMRatchet` | Explicit mutual PQ auth on Initiator's first transport frame | Encrypted under transport keys |
 | `C-XX` F1 | None | None | None |
 | `C-XX` F2 | Ephemeral classical + PQ | None yet | Passive-only Responder hiding (active MITM learns `rs`) |
-| `C-XX` F3 & F4 | Full FS (classical + PQ) | Full mutual PQ auth | Initiator static hidden from active MITM |
+| `C-XX` F3 | Ephemeral + Responder static (classical + PQ) | None yet (Initiator proves possession of `is` after F4) | Initiator static hidden from active MITM |
+| `C-XX` F4 | Full FS (classical + PQ) | Full PQ Responder auth + implicit PQ Initiator auth | Encrypted under F4 keys |
+| `C-XX` Transport | Full FS; 2-epoch PCS after `KEMRatchet` | Explicit mutual PQ auth on Initiator's first transport frame | Encrypted under transport keys |
 
 ## IPR and specification notes
 

@@ -22,7 +22,6 @@ const (
 	KindAuthBox      Kind = 0x05
 	KindAuthStream   Kind = 0x06
 	KindAuthBoxPSK   Kind = 0x07
-	KindExpSession   Kind = 0x08
 )
 
 // Flags carries bit flags in FixedHeader. Bits 2..7 are reserved and must be zero.
@@ -66,15 +65,15 @@ const (
 	SuiteSecretBoxAES256GCMSIVDetCTX SuiteID = 0x0005
 
 	// Root serial cascaded sealbox suites (0x0111..0x0114).
-	SuiteSealBoxX448MLKEM1024AEGIS256 SuiteID = 0x0111
+	SuiteSealBoxX448MLKEM1024AEGIS256  SuiteID = 0x0111
 	SuiteSealBoxP384MLKEM1024AES256GCM SuiteID = 0x0112
-	SuiteSealBoxP521MLKEM1024AEGIS256 SuiteID = 0x0113
-	SuiteSealBoxX448MLKEM1024XChaCha  SuiteID = 0x0114
+	SuiteSealBoxP521MLKEM1024AEGIS256  SuiteID = 0x0113
+	SuiteSealBoxX448MLKEM1024XChaCha   SuiteID = 0x0114
 
 	// Conservative ISO-frozen serial cascaded sealbox suites (0x0191..0x0193).
-	SuiteSealBoxX448Frodo976           SuiteID = 0x0191
-	SuiteSealBoxX448SNTRUP761Frodo976  SuiteID = 0x0192
-	SuiteSealBoxX448McEliece460896     SuiteID = 0x0193
+	SuiteSealBoxX448Frodo976          SuiteID = 0x0191
+	SuiteSealBoxX448SNTRUP761Frodo976 SuiteID = 0x0192
+	SuiteSealBoxX448McEliece460896    SuiteID = 0x0193
 
 	// Root serial cascaded authbox suites (0x0211..0x0213).
 	SuiteAuthBoxMLDSA87Ed448X448MLKEM1024 SuiteID = 0x0211
@@ -86,9 +85,9 @@ const (
 	SuiteAuthBoxPSKP384MLKEM1024AES256GCM SuiteID = 0x0292
 
 	// Conservative 3-stage Category 5 provisional HQC-5 suites (0x8111..0x8212).
-	SuiteSealBoxX448MLKEM1024HQC5          SuiteID = 0x8111
-	SuiteSealBoxX448SNTRUP1013HQC5         SuiteID = 0x8112
-	SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5 SuiteID = 0x8211
+	SuiteSealBoxX448MLKEM1024HQC5              SuiteID = 0x8111
+	SuiteSealBoxX448SNTRUP1013HQC5             SuiteID = 0x8112
+	SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5  SuiteID = 0x8211
 	SuiteAuthBoxMLDSA87Ed448X448SNTRUP1013HQC5 SuiteID = 0x8212
 )
 
@@ -168,6 +167,7 @@ type StageKEM struct {
 	PublicKeySize     int
 	CiphertextSize    int
 	SharedKeySize     int
+	ValidatePublicKey func(pk []byte) error
 	DerivePublicKey   func(seed []byte) ([]byte, error)
 	ExpandPrivateKey  func(seed []byte) (any, error)
 	DestroyPrivateKey func(sk any)
@@ -263,11 +263,31 @@ type KeyInfo struct {
 	Spec    SuiteSpec
 }
 
+func hasMagic4(b []byte, minLen int, magic string) bool {
+	return len(b) >= minLen && string(b[:4]) == magic
+}
+
+func validatePacketFlags(flags Flags, kind Kind, spec SuiteSpec) error {
+	if flags&FlagReservedMask != 0 {
+		return ErrOpenFailed
+	}
+	if (flags & spec.RequiredFlags) != spec.RequiredFlags {
+		return ErrOpenFailed
+	}
+	allowed := spec.RequiredFlags
+	if kind == KindAuthStream {
+		allowed |= FlagEphemeralDelegate
+	}
+	if flags&^allowed != 0 {
+		return ErrOpenFailed
+	}
+	return nil
+}
+
 // InspectPacket parses and validates the 9-byte GPQC fixed header prefix of wireBytes
 // without decrypting or linking any suite algorithm code.
 func InspectPacket(wireBytes []byte) (PacketInfo, error) {
-	if len(wireBytes) < fixedHeaderSize ||
-		wireBytes[0] != 'G' || wireBytes[1] != 'P' || wireBytes[2] != 'Q' || wireBytes[3] != 'C' {
+	if !hasMagic4(wireBytes, fixedHeaderSize, "GPQC") {
 		return PacketInfo{}, ErrOpenFailed
 	}
 	if wireBytes[4] != WireVersion {
@@ -281,18 +301,8 @@ func InspectPacket(wireBytes []byte) (PacketInfo, error) {
 	if !ok || !spec.SupportsKind(kind) {
 		return PacketInfo{}, ErrUnsupportedSuite
 	}
-	if flags&FlagReservedMask != 0 {
-		return PacketInfo{}, ErrOpenFailed
-	}
-	if (flags & spec.RequiredFlags) != spec.RequiredFlags {
-		return PacketInfo{}, ErrOpenFailed
-	}
-	allowed := spec.RequiredFlags
-	if kind == KindAuthStream {
-		allowed |= FlagEphemeralDelegate
-	}
-	if flags&^allowed != 0 {
-		return PacketInfo{}, ErrOpenFailed
+	if err := validatePacketFlags(flags, kind, spec); err != nil {
+		return PacketInfo{}, err
 	}
 	return PacketInfo{
 		Version: wireBytes[4],
@@ -306,9 +316,7 @@ func InspectPacket(wireBytes []byte) (PacketInfo, error) {
 // InspectKey parses and validates the 8-byte GPQK header prefix of gpqkBytes
 // without linking any suite algorithm code.
 func InspectKey(gpqkBytes []byte) (KeyInfo, error) {
-	if len(gpqkBytes) < keyHeaderSize ||
-		gpqkBytes[0] != 'G' || gpqkBytes[1] != 'P' || gpqkBytes[2] != 'Q' || gpqkBytes[3] != 'K' ||
-		gpqkBytes[4] != WireVersion {
+	if !hasMagic4(gpqkBytes, keyHeaderSize, "GPQK") || gpqkBytes[4] != WireVersion {
 		return KeyInfo{}, ErrInvalidKey
 	}
 	kind := KeyKind(gpqkBytes[5])
@@ -432,14 +440,14 @@ var suiteTable = [21]SuiteSpec{
 	// Root serial cascaded authbox/psk suites.
 	{
 		ID: SuiteAuthBoxPSKX448MLKEM1024AEGIS256, Name: "AuthBoxPSK-X448-MLKEM1024-AEGIS256-CMT",
-		SingleKind: KindAuthBoxPSK,
+		SingleKind:   KindAuthBoxPSK,
 		ClassicalKEM: ClassicalKEMX448, StageCount: 2,
 		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
 		SymKeySize: 32, EncOrSaltSize: 1656, KEMPKSize: 1624, KEMSKSize: 32, TagSize: 32,
 	},
 	{
 		ID: SuiteAuthBoxPSKP384MLKEM1024AES256GCM, Name: "AuthBoxPSK-P384-MLKEM1024-AES256GCM-CTX",
-		SingleKind: KindAuthBoxPSK,
+		SingleKind:   KindAuthBoxPSK,
 		ClassicalKEM: ClassicalKEMP384, StageCount: 2,
 		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAES256GCMCTX,
 		SymKeySize: 32, EncOrSaltSize: 1713, KEMPKSize: 1665, KEMSKSize: 32, TagSize: 48,

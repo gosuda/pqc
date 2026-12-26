@@ -84,6 +84,11 @@ func checkLMSReopenAndFence(t *testing.T, sk *lms.PrivateKey, store stateful.Sta
 	}
 	sk.Destroy()
 
+	checkLMSPostReopenSign(t, ctx, sk2, msg)
+}
+
+func checkLMSPostReopenSign(t *testing.T, ctx context.Context, sk2 *lms.PrivateKey, msg []byte) {
+	t.Helper()
 	sig2, err := sk2.SignMessage(nil, msg, nil)
 	if err != nil || lms.Verify(sk2.PublicKey(), msg, sig2) != nil {
 		t.Fatalf("SignMessage/Verify 2 failed: %v", err)

@@ -14,6 +14,12 @@ type sig_pk.
 type key.
 type nonce.
 
+(* Lossless type converters for typed ProVerif bitstring inputs *)
+fun dpk2bs(dh_pk) : bitstring [typeConverter].
+fun kpk2bs(kem_pk) : bitstring [typeConverter].
+fun spk2bs(sig_pk) : bitstring [typeConverter].
+fun key2bs(key) : bitstring [typeConverter].
+
 (* Diffie-Hellman (X448 / P-384 / P-521) *)
 const G : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.

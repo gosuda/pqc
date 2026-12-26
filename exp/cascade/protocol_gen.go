@@ -182,17 +182,18 @@ func deriveSymRekey(dir uint8, dirKey *[32]byte, epoch uint32) [32]byte {
 	return next
 }
 
-func initRatchetState(i2r, r2i *[32]byte, epoch, ratchetID uint32, re0, ss0 []byte, nonceLen int) (ck [32]byte, k0 [32]byte, n0 []byte) {
+func initRatchetState(i2r, r2i *[32]byte, ratchetEpoch, ratchetID uint32, initBody, re0, ss0 []byte, nonceLen int) (ck [32]byte, k0 [32]byte, n0 []byte) {
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte(domainPQSRatchet))
 	_, _ = xof.Write(i2r[:])
 	_, _ = xof.Write(r2i[:])
 	var meta [8]byte
-	binary.BigEndian.PutUint32(meta[0:4], epoch)
+	binary.BigEndian.PutUint32(meta[0:4], ratchetEpoch)
 	binary.BigEndian.PutUint32(meta[4:8], ratchetID)
 	_, _ = xof.Write(meta[:])
-	_, _ = xof.Write(re0)
-	_, _ = xof.Write(ss0)
+	writeLP(xof, initBody)
+	writeLP(xof, re0)
+	writeLP(xof, ss0)
 	var out [96]byte
 	total := 64 + nonceLen
 	if total > len(out) {

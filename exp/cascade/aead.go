@@ -44,84 +44,121 @@ func aeadTagSize(id pqc.AEADID) (int, error) {
 	}
 }
 
-func aeadSeal(id pqc.AEADID, key *[32]byte, nonce, dst, pt, aad []byte) ([]byte, error) {
+func aeadSizes(id pqc.AEADID) (nonceLen, tagSz int, maxPT uint64, err error) {
 	switch id {
 	case pqc.AEADAEGIS256CMT:
-		if len(nonce) != aegisNonceSize {
-			return nil, pqc.ErrInvalidInput
-		}
-		var n [aegisNonceSize]byte
-		copy(n[:], nonce)
-		out := aegisSealCMT(dst, key, &n, pt, aad)
-		pqc.ClearBytes(n[:])
-		return out, nil
+		return aegisNonceSize, aegisTagSize, math.MaxUint32 - aegisTagSize, nil
 	case pqc.AEADAES256GCMCTX:
-		if len(nonce) != gcmNonceSize {
-			return nil, pqc.ErrInvalidInput
-		}
-		const maxAESGCM uint64 = (1 << 36) - 32
-		if uint64(len(pt)) > maxAESGCM {
-			return nil, pqc.ErrMessageTooLarge
-		}
-		blk, err := aes.NewCipher(key[:])
-		if err != nil {
-			return nil, pqc.ErrInvalidKey
-		}
-		g, err := cipher.NewGCM(blk)
-		if err != nil {
-			return nil, pqc.ErrInvalidKey
-		}
-		out := g.Seal(dst, nonce, pt, aad)
-		origTag := out[len(out)-gcmOrigTagSize:]
-		ctxTag := computeCTXTag(key, nonce, aad, origTag)
-		out = append(out, ctxTag[:]...)
-		pqc.ClearBytes(ctxTag[:])
-		return out, nil
+		return gcmNonceSize, gcmTotalTag, math.MaxUint32 - gcmTotalTag, nil
+	default:
+		return 0, 0, 0, pqc.ErrUnsupportedSuite
+	}
+}
+
+type aeadCtx struct {
+	id    pqc.AEADID
+	key   *[32]byte
+	nonce []byte
+}
+
+func (c aeadCtx) seal(dst, pt, aad []byte) ([]byte, error) {
+	switch c.id {
+	case pqc.AEADAEGIS256CMT:
+		return c.sealAEGIS(dst, pt, aad)
+	case pqc.AEADAES256GCMCTX:
+		return c.sealAESGCMCTX(dst, pt, aad)
 	default:
 		return nil, pqc.ErrUnsupportedSuite
 	}
 }
 
-func aeadOpen(id pqc.AEADID, key *[32]byte, nonce, dst, ct, aad []byte) ([]byte, error) {
-	switch id {
+func (c aeadCtx) sealAEGIS(dst, pt, aad []byte) ([]byte, error) {
+	if len(c.nonce) != aegisNonceSize {
+		return nil, pqc.ErrInvalidInput
+	}
+	var n [aegisNonceSize]byte
+	copy(n[:], c.nonce)
+	defer pqc.ClearBytes(n[:])
+	var s aegisState
+	s.init(c.key, &n)
+	defer s.clear()
+	return s.sealCMT(dst, pt, aad), nil
+}
+
+func (c aeadCtx) sealAESGCMCTX(dst, pt, aad []byte) ([]byte, error) {
+	if len(c.nonce) != gcmNonceSize {
+		return nil, pqc.ErrInvalidInput
+	}
+	const maxAESGCM uint64 = (1 << 36) - 32
+	if uint64(len(pt)) > maxAESGCM {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	blk, err := aes.NewCipher(c.key[:])
+	if err != nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	g, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	out := g.Seal(dst, c.nonce, pt, aad)
+	origTag := out[len(out)-gcmOrigTagSize:]
+	ctxTag := computeCTXTag(c.key, c.nonce, aad, origTag)
+	out = append(out, ctxTag[:]...)
+	pqc.ClearBytes(ctxTag[:])
+	return out, nil
+}
+
+func (c aeadCtx) open(dst, ct, aad []byte) ([]byte, error) {
+	switch c.id {
 	case pqc.AEADAEGIS256CMT:
-		if len(nonce) != aegisNonceSize || len(ct) < aegisTagSize {
-			return nil, pqc.ErrOpenFailed
-		}
-		var n [aegisNonceSize]byte
-		copy(n[:], nonce)
-		pt, err := aegisOpenCMT(dst, key, &n, ct, aad)
-		pqc.ClearBytes(n[:])
-		return pt, err
+		return c.openAEGIS(dst, ct, aad)
 	case pqc.AEADAES256GCMCTX:
-		if len(nonce) != gcmNonceSize || len(ct) < gcmTotalTag {
-			return nil, pqc.ErrOpenFailed
-		}
-		ctAndOrig := ct[:len(ct)-gcmCTXTagSize]
-		origTag := ctAndOrig[len(ctAndOrig)-gcmOrigTagSize:]
-		wantCTX := ct[len(ct)-gcmCTXTagSize:]
-		gotCTX := computeCTXTag(key, nonce, aad, origTag)
-		ok := subtle.ConstantTimeCompare(gotCTX[:], wantCTX)
-		pqc.ClearBytes(gotCTX[:])
-		if ok != 1 {
-			return nil, pqc.ErrOpenFailed
-		}
-		blk, err := aes.NewCipher(key[:])
-		if err != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		g, err := cipher.NewGCM(blk)
-		if err != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		pt, err := g.Open(dst, nonce, ctAndOrig, aad)
-		if err != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		return pt, nil
+		return c.openAESGCMCTX(dst, ct, aad)
 	default:
 		return nil, pqc.ErrUnsupportedSuite
 	}
+}
+
+func (c aeadCtx) openAEGIS(dst, ct, aad []byte) ([]byte, error) {
+	if len(c.nonce) != aegisNonceSize || len(ct) < aegisTagSize {
+		return nil, pqc.ErrOpenFailed
+	}
+	var n [aegisNonceSize]byte
+	copy(n[:], c.nonce)
+	defer pqc.ClearBytes(n[:])
+	var s aegisState
+	s.init(c.key, &n)
+	defer s.clear()
+	return s.openCMT(dst, ct, aad)
+}
+
+func (c aeadCtx) openAESGCMCTX(dst, ct, aad []byte) ([]byte, error) {
+	if len(c.nonce) != gcmNonceSize || len(ct) < gcmTotalTag {
+		return nil, pqc.ErrOpenFailed
+	}
+	ctAndOrig := ct[:len(ct)-gcmCTXTagSize]
+	origTag := ctAndOrig[len(ctAndOrig)-gcmOrigTagSize:]
+	wantCTX := ct[len(ct)-gcmCTXTagSize:]
+	gotCTX := computeCTXTag(c.key, c.nonce, aad, origTag)
+	ok := subtle.ConstantTimeCompare(gotCTX[:], wantCTX)
+	pqc.ClearBytes(gotCTX[:])
+	if ok != 1 {
+		return nil, pqc.ErrOpenFailed
+	}
+	blk, err := aes.NewCipher(c.key[:])
+	if err != nil {
+		return nil, pqc.ErrOpenFailed
+	}
+	g, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, pqc.ErrOpenFailed
+	}
+	pt, err := g.Open(dst, c.nonce, ctAndOrig, aad)
+	if err != nil {
+		return nil, pqc.ErrOpenFailed
+	}
+	return pt, nil
 }
 
 func computeCTXTag(key *[32]byte, nonce, aad, origTag []byte) [gcmCTXTagSize]byte {
@@ -187,6 +224,14 @@ func xtime(b uint8) uint8 {
 }
 
 func aesSBoxBitsliced(in [16]byte) [16]byte {
+	p := aesBitslicePack(in)
+	x7, y := aesSBoxTopLinear(p)
+	z := aesSBoxMiddleNonLinear(x7, y)
+	sp := aesSBoxBottomLinear(z)
+	return aesBitsliceUnpack(sp)
+}
+
+func aesBitslicePack(in [16]byte) [8]uint16 {
 	var p [8]uint16
 	for i := range 16 {
 		v := uint16(in[i])
@@ -199,44 +244,52 @@ func aesSBoxBitsliced(in [16]byte) [16]byte {
 		p[1] |= ((v >> 6) & 1) << i
 		p[0] |= ((v >> 7) & 1) << i
 	}
-	x0, x1, x2, x3, x4, x5, x6, x7 := p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]
-	y14 := x3 ^ x5
-	y13 := x0 ^ x6
-	y9 := x0 ^ x3
-	y8 := x0 ^ x5
-	t0 := x1 ^ x2
-	y1 := t0 ^ x7
-	y4 := y1 ^ x3
-	y12 := y13 ^ y14
-	y2 := y1 ^ x0
-	y5 := y1 ^ x6
-	y3 := y5 ^ y8
-	t1 := x4 ^ y12
-	y15 := t1 ^ x5
-	y20 := t1 ^ x1
-	y6 := y15 ^ x7
-	y10 := y15 ^ t0
-	y11 := y20 ^ y9
-	y7 := x7 ^ y11
-	y17 := y10 ^ y11
-	y19 := y10 ^ y8
-	y16 := t0 ^ y11
-	y21 := y13 ^ y16
-	y18 := x0 ^ y16
+	return p
+}
 
-	t2 := y12 & y15
-	t4 := (y3 & y6) ^ t2
-	t6 := (y4 & x7) ^ t2
-	t7 := y13 & y16
-	t9 := (y5 & y1) ^ t7
-	t11 := (y2 & y7) ^ t7
-	t12 := y9 & y11
-	t14 := (y14 & y17) ^ t12
-	t16 := (y8 & y10) ^ t12
-	t21 := (t4 ^ t14) ^ y20
-	t22 := (t6 ^ t16) ^ y19
-	t23 := (t9 ^ t14) ^ y21
-	t24 := (t11 ^ t16) ^ y18
+func aesSBoxTopLinear(p [8]uint16) (uint16, [22]uint16) {
+	x0, x1, x2, x3, x4, x5, x6, x7 := p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]
+	var y [22]uint16
+	y[14] = x3 ^ x5
+	y[13] = x0 ^ x6
+	y[9] = x0 ^ x3
+	y[8] = x0 ^ x5
+	t0 := x1 ^ x2
+	y[1] = t0 ^ x7
+	y[4] = y[1] ^ x3
+	y[12] = y[13] ^ y[14]
+	y[2] = y[1] ^ x0
+	y[5] = y[1] ^ x6
+	y[3] = y[5] ^ y[8]
+	t1 := x4 ^ y[12]
+	y[15] = t1 ^ x5
+	y[20] = t1 ^ x1
+	y[6] = y[15] ^ x7
+	y[10] = y[15] ^ t0
+	y[11] = y[20] ^ y[9]
+	y[7] = x7 ^ y[11]
+	y[17] = y[10] ^ y[11]
+	y[19] = y[10] ^ y[8]
+	y[16] = t0 ^ y[11]
+	y[21] = y[13] ^ y[16]
+	y[18] = x0 ^ y[16]
+	return x7, y
+}
+
+func aesSBoxMiddleNonLinear(x7 uint16, y [22]uint16) [18]uint16 {
+	t2 := y[12] & y[15]
+	t4 := (y[3] & y[6]) ^ t2
+	t6 := (y[4] & x7) ^ t2
+	t7 := y[13] & y[16]
+	t9 := (y[5] & y[1]) ^ t7
+	t11 := (y[2] & y[7]) ^ t7
+	t12 := y[9] & y[11]
+	t14 := (y[14] & y[17]) ^ t12
+	t16 := (y[8] & y[10]) ^ t12
+	t21 := (t4 ^ t14) ^ y[20]
+	t22 := (t6 ^ t16) ^ y[19]
+	t23 := (t9 ^ t14) ^ y[21]
+	t24 := (t11 ^ t16) ^ y[18]
 	t25 := t21 ^ t22
 	t26 := t21 & t23
 	t27 := t24 ^ t26
@@ -250,47 +303,37 @@ func aesSBoxBitsliced(in [16]byte) [16]byte {
 	t43 := t29 ^ t40
 	t44 := t33 ^ t37
 	t45 := t42 ^ t41
+	return [18]uint16{
+		t44 & y[15], t37 & y[6], t33 & x7, t43 & y[16],
+		t40 & y[1], t29 & y[7], t42 & y[11], t45 & y[17],
+		t41 & y[10], t44 & y[12], t37 & y[3], t33 & y[4],
+		t43 & y[13], t40 & y[5], t29 & y[2], t42 & y[9],
+		t45 & y[14], t41 & y[8],
+	}
+}
 
-	z0 := t44 & y15
-	z1 := t37 & y6
-	z2 := t33 & x7
-	z3 := t43 & y16
-	z4 := t40 & y1
-	z5 := t29 & y7
-	z6 := t42 & y11
-	z7 := t45 & y17
-	z8 := t41 & y10
-	z9 := t44 & y12
-	z10 := t37 & y3
-	z11 := t33 & y4
-	z12 := t43 & y13
-	z13 := t40 & y5
-	z14 := t29 & y2
-	z15 := t42 & y9
-	z16 := t45 & y14
-	z17 := t41 & y8
-
-	t46 := z15 ^ z16
-	t47 := z10 ^ z11
-	t48 := z5 ^ z13
-	t49 := z9 ^ z10
-	t50 := z2 ^ z12
-	t51 := z2 ^ z5
-	t52 := z7 ^ z8
-	t53 := z0 ^ z3
-	t54 := z6 ^ z7
-	t55 := z16 ^ z17
-	t56 := z12 ^ t48
+func aesSBoxBottomLinear(z [18]uint16) [8]uint16 {
+	t46 := z[15] ^ z[16]
+	t47 := z[10] ^ z[11]
+	t48 := z[5] ^ z[13]
+	t49 := z[9] ^ z[10]
+	t50 := z[2] ^ z[12]
+	t51 := z[2] ^ z[5]
+	t52 := z[7] ^ z[8]
+	t53 := z[0] ^ z[3]
+	t54 := z[6] ^ z[7]
+	t55 := z[16] ^ z[17]
+	t56 := z[12] ^ t48
 	t57 := t50 ^ t53
-	t58 := z4 ^ t46
-	t59 := z3 ^ t54
+	t58 := z[4] ^ t46
+	t59 := z[3] ^ t54
 	t60 := t46 ^ t57
-	t61 := z14 ^ t57
+	t61 := z[14] ^ t57
 	t62 := t52 ^ t58
 	t63 := t49 ^ t58
-	t64 := z4 ^ t59
+	t64 := z[4] ^ t59
 	t65 := t61 ^ t62
-	t66 := z1 ^ t63
+	t66 := z[1] ^ t63
 
 	s0 := t59 ^ t63
 	s6 := ^(t56 ^ t62)
@@ -301,8 +344,10 @@ func aesSBoxBitsliced(in [16]byte) [16]byte {
 	s5 := t47 ^ t65
 	s1 := ^(t64 ^ s3)
 	s2 := ^(t55 ^ t67)
-	sp := [8]uint16{s0, s1, s2, s3, s4, s5, s6, s7}
+	return [8]uint16{s0, s1, s2, s3, s4, s5, s6, s7}
+}
 
+func aesBitsliceUnpack(sp [8]uint16) [16]byte {
 	var out [16]byte
 	for i := range 16 {
 		var v uint8
@@ -438,15 +483,13 @@ func sliceForAppend(in []byte, n int) (head, tail []byte) {
 	return head, head[base:]
 }
 
-func aegisSealCMT(dst []byte, key, nonce *[32]byte, pt, ad []byte) []byte {
+func (s *aegisState) sealCMT(dst, pt, ad []byte) []byte {
 	adDigest := hashADForAEGISCMT(ad)
 	defer pqc.ClearBytes(adDigest[:])
 	ret, out := sliceForAppend(dst, len(pt)+aegisTagSize)
 	ptOut := out[:len(pt)]
 	tagOut := out[len(pt):]
 
-	var s aegisState
-	s.init(key, nonce)
 	s.absorbAD(adDigest[:])
 
 	var xi [16]byte
@@ -472,24 +515,20 @@ func aegisSealCMT(dst []byte, key, nonce *[32]byte, pt, ad []byte) []byte {
 	tag := s.finalize256(uint64(len(adDigest))*8, uint64(len(pt))*8)
 	copy(tagOut, tag[:])
 	pqc.ClearBytes(tag[:])
-	s.clear()
 	return ret
 }
 
-func aegisOpenCMT(dst []byte, key, nonce *[32]byte, ctAndTag, ad []byte) ([]byte, error) {
+func (s *aegisState) openCMT(dst, ctAndTag, ad []byte) ([]byte, error) {
 	if len(ctAndTag) < aegisTagSize {
 		return nil, pqc.ErrOpenFailed
 	}
 	adDigest := hashADForAEGISCMT(ad)
 	defer pqc.ClearBytes(adDigest[:])
-	ctLen := len(ctAndTag) - aegisTagSize
-	ct := ctAndTag[:ctLen]
-	wantTag := ctAndTag[ctLen:]
+	ct := ctAndTag[:len(ctAndTag)-aegisTagSize]
+	wantTag := ctAndTag[len(ct):]
 
-	ret, ptOut := sliceForAppend(dst, ctLen)
+	ret, ptOut := sliceForAppend(dst, len(ct))
 
-	var s aegisState
-	s.init(key, nonce)
 	s.absorbAD(adDigest[:])
 
 	var ci, xi [16]byte
@@ -516,10 +555,9 @@ func aegisOpenCMT(dst []byte, key, nonce *[32]byte, ctAndTag, ad []byte) ([]byte
 	pqc.ClearBytes(ci[:])
 	pqc.ClearBytes(xi[:])
 
-	gotTag := s.finalize256(uint64(len(adDigest))*8, uint64(ctLen)*8)
+	gotTag := s.finalize256(uint64(len(adDigest))*8, uint64(len(ct))*8)
 	ok := subtle.ConstantTimeCompare(gotTag[:], wantTag)
 	pqc.ClearBytes(gotTag[:])
-	s.clear()
 	if ok != 1 {
 		pqc.ClearBytes(ptOut)
 		return nil, pqc.ErrOpenFailed

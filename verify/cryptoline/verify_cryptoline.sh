@@ -96,7 +96,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 for arch in amd64 arm64; do
   ELF="$TMP/harness_${arch}"
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags=cryptoline_harness -trimpath -buildvcs=false -ldflags="-buildid=" -o "$ELF" ./verify/cryptoline/harness)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags=cryptoline_harness -o "$ELF" ./verify/cryptoline/harness)
   go tool objdump -s 'gosuda\.org/pqc/internal/kernels\.' "$ELF" > "$TMP/dump_${arch}.txt"
   for sym in "${SCALAR_SYMS[@]}"; do
     CL_FILE="$TMP/${sym}_${arch}.cl"

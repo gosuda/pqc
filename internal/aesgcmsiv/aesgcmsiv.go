@@ -132,6 +132,7 @@ func (p *polyvalState) updatePadded(data []byte) {
 	subtleext.ClearBytes(blk[:])
 }
 
+//go:noinline
 func (p *polyvalState) clear() {
 	subtleext.ClearBytes(p.h[:])
 	subtleext.ClearBytes(p.s[:])
@@ -286,18 +287,17 @@ func (c *Cipher) Open(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag, aad 
 	if len(ciphertextAndTag) < TagSize {
 		return nil, pqc.ErrOpenFailed
 	}
-	ctLen := len(ciphertextAndTag) - TagSize
-	if uint64(len(aad)) > maxRFC8452Bytes || uint64(ctLen) > maxRFC8452Bytes {
+	ct := ciphertextAndTag[:len(ciphertextAndTag)-TagSize]
+	if uint64(len(aad)) > maxRFC8452Bytes || uint64(len(ct)) > maxRFC8452Bytes {
 		return nil, pqc.ErrMessageTooLarge
 	}
 
-	ct := ciphertextAndTag[:ctLen]
 	var wantTag [TagSize]byte
-	copy(wantTag[:], ciphertextAndTag[ctLen:])
+	copy(wantTag[:], ciphertextAndTag[len(ct):])
 
-	ret, pt := sliceForAppend(dst, ctLen)
-	if slicealias.InexactOverlap(pt, ciphertextAndTag) {
-		panic("aesgcmsiv: invalid buffer overlap")
+	ret, pt := sliceForAppend(dst, len(ct))
+	if slicealias.InexactOverlap(pt, ciphertextAndTag) || slicealias.AnyOverlap(pt, aad) {
+		return nil, pqc.ErrInvalidInput
 	}
 	var ok uint8
 	secretmem.Do(func() {

@@ -93,25 +93,33 @@ func tryFIPSSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) ([]byte, *std
 	return enc, sender, true, nil
 }
 
-func tryFIPSRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (*stdhpke.Recipient, bool, error) {
-	skdf, saead, ok := canDelegateFIPS(sk.kem.desc.ID, kdf, aead)
+type fipsRecipientArgs struct {
+	enc  []byte
+	sk   *PrivateKey
+	kdf  KDF
+	aead AEAD
+	info []byte
+}
+
+func tryFIPSRecipient(args fipsRecipientArgs) (*stdhpke.Recipient, bool, error) {
+	skdf, saead, ok := canDelegateFIPS(args.sk.kem.desc.ID, args.kdf, args.aead)
 	if !ok {
 		return nil, false, nil
 	}
-	if err := sk.checkAlive(); err != nil {
+	if err := args.sk.checkAlive(); err != nil {
 		return nil, true, err
 	}
-	if len(enc) != sk.kem.desc.EncSize {
+	if len(args.enc) != args.sk.kem.desc.EncSize {
 		return nil, true, pqc.ErrInvalidCiphertext
 	}
-	if kdf.OneStage() && len(info) > maxExportLen {
+	if args.kdf.OneStage() && len(args.info) > maxExportLen {
 		return nil, true, pqc.ErrInvalidInput
 	}
-	stdSK, err := sk.ToStdlibHPKEKey()
+	stdSK, err := args.sk.ToStdlibHPKEKey()
 	if err != nil {
 		return nil, true, err
 	}
-	r, err := stdhpke.NewRecipient(enc, stdSK, skdf, saead, info)
+	r, err := stdhpke.NewRecipient(args.enc, stdSK, skdf, saead, args.info)
 	if err != nil {
 		return nil, true, pqc.ErrInvalidCiphertext
 	}

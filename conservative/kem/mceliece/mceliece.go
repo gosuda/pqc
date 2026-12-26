@@ -232,8 +232,10 @@ func NewPrivateKeyWithWorkspace(ws *Workspace, seed []byte) (*PrivateKey, error)
 	if err != nil {
 		return nil, err
 	}
+	sk.mu.Lock()
 	copy(sk.seed[:], seed)
 	sk.hasSeed = true
+	sk.mu.Unlock()
 	return sk, nil
 }
 
@@ -429,7 +431,11 @@ func unpackGoppaPoly(g *[maxT + 1]uint16, rem []byte, p Parameters) ([]byte, boo
 		if len(rem) < 2 {
 			return nil, false
 		}
-		g[i] = binary.LittleEndian.Uint16(rem[:2]) & gfMask
+		w := binary.LittleEndian.Uint16(rem[:2])
+		if w&^gfMask != 0 {
+			return nil, false
+		}
+		g[i] = w
 		rem = rem[2:]
 	}
 	g[t] = 1
@@ -482,131 +488,11 @@ func NewPrivateKeyFromExpanded(params Parameters, skEncoding, pkEncoding []byte)
 	if err != nil {
 		return nil, err
 	}
-	if !verifyPKSKFreivalds(params, sk, pub) {
+	if !validCMask(params, skEncoding) || !sk.verifyExpandedConsistency(params, pub) {
 		sk.Destroy()
 		return nil, pqc.ErrInvalidKey
 	}
 	return sk, nil
-}
-
-// verifyPKSKFreivalds verifies R * H_goppa * [T ; I_k] == 0 over GF(2) for a random 128-row
-// binary matrix R using branch-free masked uint64 XORs (zero Gaussian elimination, zero DIV, zero BCE).
-func verifyPKSKFreivalds(p Parameters, sk *PrivateKey, pub *PublicKey) bool {
-	q, n, mt, k, t, rowB := p.q, p.n, p.mt, p.k, p.t, p.pkRowBytes
-	if q <= 0 || q > maxQ || n <= 0 || n > q || mt <= 0 || mt > maxMT || k <= 0 || k > maxQ || mt+k != n || t <= 0 || t > maxT || rowB <= 0 {
-		return false
-	}
-	var support [maxQ]uint16
-	recoverSupport(p, &support, sk.cbits)
-	defer subtleext.ClearU16(support[:q])
-
-	var invG [maxQ]uint16
-	defer subtleext.ClearU16(invG[:n])
-	if !computeInvGEvals(p, sk.g[:t+1], support[:n], invG[:n]) {
-		return false
-	}
-
-	var rSeed [32]byte
-	_, _ = rand.Read(rSeed[:])
-	xof := keccak.NewSHAKE256()
-	xof.Write([]byte("gosuda.pqc.mceliece.freivalds.v1"))
-	xof.Write(rSeed[:])
-	subtleext.Clear32(&rSeed)
-
-	var rWords [maxMT][2]uint64
-	defer clearFreivaldsPairs(rWords[:])
-	var raw16 [16]byte
-	for r := range mt {
-		xof.Read(raw16[:])
-		rWords[r][0] = binary.LittleEndian.Uint64(raw16[0:8])
-		rWords[r][1] = binary.LittleEndian.Uint64(raw16[8:16])
-	}
-	xof.Zeroize()
-	subtleext.ClearBytes(raw16[:])
-
-	var vL [maxMT][2]uint64
-	defer clearFreivaldsPairs(vL[:])
-	vR := new([maxQ][2]uint64)
-	defer clearFreivaldsPairs(vR[:])
-
-	computeFreivaldsProj(p, &rWords, support[:n], invG[:n], &vL, vR[:k])
-	accumulateFreivaldsT(&vL, vR[:k], pub.raw, freivaldsLayout{mt: uint32(mt), k: uint32(k), rowB: uint32(rowB)})
-
-	var diff uint64
-	for c := range k {
-		diff |= vR[c][0] | vR[c][1]
-	}
-	return diff == 0
-}
-
-func clearFreivaldsPairs(s [][2]uint64) {
-	for i := range s {
-		s[i][0] = 0
-		s[i][1] = 0
-	}
-}
-
-func computeFreivaldsProj(p Parameters, rWords *[maxMT][2]uint64, support, invG []uint16, vL *[maxMT][2]uint64, vR [][2]uint64) {
-	mt, t, m := p.mt, p.t, p.m
-	for c, alpha := range support {
-		if c >= len(invG) {
-			break
-		}
-		val := invG[c]
-		var v0, v1 uint64
-		for j := range t {
-			for b := range m {
-				row := j*m + b
-				if row >= 0 && row < maxMT {
-					mask := uint64(0) - uint64((val>>uint8(b&15))&1)
-					v0 ^= rWords[row][0] & mask
-					v1 ^= rWords[row][1] & mask
-				}
-			}
-			val = gfMul(p, val, alpha)
-		}
-		if c < mt && c < maxMT {
-			vL[c][0] = v0
-			vL[c][1] = v1
-		} else if rc := c - mt; rc >= 0 && rc < len(vR) {
-			vR[rc][0] = v0
-			vR[rc][1] = v1
-		}
-	}
-}
-
-type freivaldsLayout struct {
-	mt   uint32
-	k    uint32
-	rowB uint32
-}
-
-func accumulateFreivaldsT(vL *[maxMT][2]uint64, vR [][2]uint64, pkRaw []byte, lay freivaldsLayout) {
-	mt, k, rowB := int(lay.mt), int(lay.k), int(lay.rowB)
-	if mt <= 0 || mt > maxMT || k <= 0 || rowB <= 0 {
-		return
-	}
-	remPK := pkRaw
-	for r := range mt {
-		if len(remPK) < rowB {
-			break
-		}
-		rowBytes := remPK[:rowB]
-		remPK = remPK[rowB:]
-		vl0, vl1 := vL[r][0], vL[r][1]
-		for bi, tb := range rowBytes {
-			baseCol := bi << 3
-			for bit := range 8 {
-				col := baseCol + bit
-				if col < 0 || col >= k || col >= len(vR) {
-					break
-				}
-				mask := uint64(0) - uint64((tb>>uint8(bit&7))&1)
-				vR[col][0] ^= vl0 & mask
-				vR[col][1] ^= vl1 & mask
-			}
-		}
-	}
 }
 
 // Parameters returns the parameter set of sk.

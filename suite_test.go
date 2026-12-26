@@ -54,34 +54,22 @@ func verifySuiteKindAndSymKey(t *testing.T, s pqc.SuiteSpec) {
 		t.Fatalf("SuiteID %#04x expected SymKeySize 32, got %d", uint16(s.ID), s.SymKeySize)
 	}
 	if s.SingleKind != pqc.KindSecretBox {
-		if s.StageCount != 2 && s.StageCount != 3 {
-			t.Fatalf("SuiteID %#04x unexpected StageCount %d", uint16(s.ID), s.StageCount)
-		}
-		if s.ClassicalKEM.PublicKeySize() == 0 || s.ClassicalKEM.SeedSize() == 0 {
-			t.Fatalf("SuiteID %#04x invalid ClassicalKEM %v", uint16(s.ID), s.ClassicalKEM)
-		}
+		verifyCascadedSuiteMeta(t, s)
 	}
 }
 
-func TestInspectPacketAndKey(t *testing.T) {
-	var pkt [9]byte
-	copy(pkt[:4], "GPQC")
-	pkt[4] = pqc.WireVersion
-	pkt[5] = uint8(pqc.KindSealBox)
-	binary.BigEndian.PutUint16(pkt[6:8], uint16(pqc.SuiteSealBoxX448MLKEM1024AEGIS256))
-	pkt[8] = uint8(pqc.FlagNone)
+func verifyCascadedSuiteMeta(t *testing.T, s pqc.SuiteSpec) {
+	t.Helper()
+	if s.StageCount != 2 && s.StageCount != 3 {
+		t.Fatalf("SuiteID %#04x unexpected StageCount %d", uint16(s.ID), s.StageCount)
+	}
+	if s.ClassicalKEM.PublicKeySize() == 0 || s.ClassicalKEM.SeedSize() == 0 {
+		t.Fatalf("SuiteID %#04x invalid ClassicalKEM %v", uint16(s.ID), s.ClassicalKEM)
+	}
+}
 
-	pi, err := pqc.InspectPacket(pkt[:])
-	if err != nil {
-		t.Fatalf("InspectPacket valid failed: %v", err)
-	}
-	if pi.SuiteID != pqc.SuiteSealBoxX448MLKEM1024AEGIS256 || pi.Kind != pqc.KindSealBox || pi.Spec.TagSize != 32 {
-		t.Fatalf("InspectPacket unexpected info: %+v", pi)
-	}
-	if _, err := pqc.InspectPacket(pkt[:4]); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("InspectPacket short = %v, want ErrOpenFailed", err)
-	}
-
+func verifyInspectKey(t *testing.T) {
+	t.Helper()
 	var keyHdr [8]byte
 	copy(keyHdr[:4], "GPQK")
 	keyHdr[4] = pqc.WireVersion
@@ -103,6 +91,27 @@ func TestInspectPacketAndKey(t *testing.T) {
 	if _, err := pqc.InspectKey(keyHdr[:]); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("InspectKey unknown suite = %v, want ErrUnsupportedSuite", err)
 	}
+}
+
+func TestInspectPacketAndKey(t *testing.T) {
+	var pkt [9]byte
+	copy(pkt[:4], "GPQC")
+	pkt[4] = pqc.WireVersion
+	pkt[5] = uint8(pqc.KindSealBox)
+	binary.BigEndian.PutUint16(pkt[6:8], uint16(pqc.SuiteSealBoxX448MLKEM1024AEGIS256))
+	pkt[8] = uint8(pqc.FlagNone)
+
+	pi, err := pqc.InspectPacket(pkt[:])
+	if err != nil {
+		t.Fatalf("InspectPacket valid failed: %v", err)
+	}
+	if pi.SuiteID != pqc.SuiteSealBoxX448MLKEM1024AEGIS256 || pi.Kind != pqc.KindSealBox || pi.Spec.TagSize != 32 {
+		t.Fatalf("InspectPacket unexpected info: %+v", pi)
+	}
+	if _, err := pqc.InspectPacket(pkt[:4]); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("InspectPacket short = %v, want ErrOpenFailed", err)
+	}
+	verifyInspectKey(t)
 }
 
 func TestClassicalKEMIDZeroValue(t *testing.T) {

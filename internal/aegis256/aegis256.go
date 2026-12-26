@@ -340,18 +340,17 @@ func (c *Cipher) OpenRaw256(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag
 	if len(ciphertextAndTag) < TagSize256 {
 		return nil, pqc.ErrOpenFailed
 	}
-	ctLen := len(ciphertextAndTag) - TagSize256
-	if uint64(len(ad)) > maxRFC10032Bytes || uint64(ctLen) > maxRFC10032Bytes {
+	ct := ciphertextAndTag[:len(ciphertextAndTag)-TagSize256]
+	if uint64(len(ad)) > maxRFC10032Bytes || uint64(len(ct)) > maxRFC10032Bytes {
 		return nil, pqc.ErrMessageTooLarge
 	}
 	adBits := uint64(len(ad)) * 8
-	ptBits := uint64(ctLen) * 8
+	ptBits := uint64(len(ct)) * 8
 
-	ct := ciphertextAndTag[:ctLen]
 	var wantTag [TagSize256]byte
-	copy(wantTag[:], ciphertextAndTag[ctLen:])
+	copy(wantTag[:], ciphertextAndTag[len(ct):])
 
-	ret, pt := sliceForAppend(dst, ctLen)
+	ret, pt := sliceForAppend(dst, len(ct))
 	if inexactOverlap(pt, ciphertextAndTag) {
 		panic("aegis256: invalid buffer overlap")
 	}

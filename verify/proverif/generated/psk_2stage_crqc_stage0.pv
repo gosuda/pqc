@@ -14,6 +14,12 @@ type sig_pk.
 type key.
 type nonce.
 
+(* Lossless type converters for typed ProVerif bitstring inputs *)
+fun dpk2bs(dh_pk) : bitstring [typeConverter].
+fun kpk2bs(kem_pk) : bitstring [typeConverter].
+fun spk2bs(sig_pk) : bitstring [typeConverter].
+fun key2bs(key) : bitstring [typeConverter].
+
 (* Diffie-Hellman (X448 / P-384 / P-521) *)
 const G : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.
@@ -51,6 +57,7 @@ fun n_of(bitstring) : nonce.
 (* Domain separation tags *)
 const DOM_H0, DOM_CK0, DOM_HI, DOM_STEP, DOM_PSK, DOM_SIG, DOM_PQS, DOM_RATCHET : bitstring.
 
+free sync : channel [private].
 free payload : bitstring [private].
 free psk : bitstring [private].
 free pskID : bitstring.
@@ -61,10 +68,12 @@ event PSKRecipientStage0Passed(bitstring).
 event PSKRecipientAccepted(bitstring, bitstring).
 
 query attacker(payload).
+query event(PSKRecipientStage0Passed(pskID)) ==> event(PSKSenderSent(pskID, payload)).
 query m : bitstring; event(PSKRecipientAccepted(pskID, m)) ==> event(PSKSenderSent(pskID, m)).
 
 let Sender(pk0 : dh_pk, pk1 : kem_pk) =
   new e0 : dh_sk;
+  out(c, e0);
   let epk0 = pk_dh(e0) in
   let pkh = h2(DOM_H0, (pk0, pk1)) in
   let h0 = h4(DOM_H0, pkh, (epk0, pskID), aad) in
@@ -102,11 +111,12 @@ let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   let kf = kdf_k(ck2, h1, (psk, pskID)) in
   let nf = kdf_n(ck2, h1, (psk, pskID)) in
   let pt = aead_dec(dem, kf, nf, h1) in
-  event PSKRecipientAccepted(pskID, pt).
+  event PSKRecipientAccepted(pskID, pt);
+  out(sync, DOM_PSK).
 
 process
   new r_sk0 : dh_sk;
   new r_sk1 : kem_sk;
   out(c, (pk_dh(r_sk0), kem_pk_of(r_sk1)));
   out(c, r_sk0);
-  ((!Sender(pk_dh(r_sk0), kem_pk_of(r_sk1))) | (!Recipient(r_sk0, r_sk1)) | (phase 1; out(c, psk)))
+  ((!Sender(pk_dh(r_sk0), kem_pk_of(r_sk1))) | Recipient(r_sk0, r_sk1) | (in(sync, done : bitstring); phase 1; out(c, psk)))

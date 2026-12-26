@@ -51,6 +51,14 @@ func checkHQCSetRoundTrip(t *testing.T, p hqc.Parameters, pkLen, ctLen int) {
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip failed: %v", err)
 	}
+	sk2 := checkHQCSeedRoundTrip(t, p, sk)
+	defer sk2.Destroy()
+
+	checkHQCEncapDecap(t, pk2, sk2, ctLen)
+}
+
+func checkHQCSeedRoundTrip(t *testing.T, p hqc.Parameters, sk *hqc.PrivateKey) *hqc.PrivateKey {
+	t.Helper()
 	seed, err := sk.Seed()
 	if err != nil || len(seed) != hqc.SeedSize {
 		t.Fatalf("Seed failed: err=%v len=%d", err, len(seed))
@@ -63,9 +71,7 @@ func checkHQCSetRoundTrip(t *testing.T, p hqc.Parameters, pkLen, ctLen int) {
 	if err != nil || !sk2.Equal(sk) {
 		t.Fatalf("NewPrivateKey round-trip failed: %v", err)
 	}
-	defer sk2.Destroy()
-
-	checkHQCEncapDecap(t, pk2, sk2, ctLen)
+	return sk2
 }
 
 func checkHQCEncapDecap(t *testing.T, pk *hqc.PublicKey, sk *hqc.PrivateKey, ctLen int) {
@@ -106,6 +112,12 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	if zeroP.String() != "hqc-invalid" || zeroP.PublicKeySize() != 0 || zeroP.PrivateKeySize() != 0 || zeroP.CiphertextSize() != 0 || zeroP.SharedKeySize() != 0 {
 		t.Fatalf("zero Parameters returned unexpected metadata: %+v", zeroP)
 	}
+	checkHQCZeroPublicKeySafety(t)
+	checkHQCZeroPrivateKeySafety(t)
+}
+
+func checkHQCZeroPublicKeySafety(t *testing.T) {
+	t.Helper()
 	var zeroPK hqc.PublicKey
 	var nilPK *hqc.PublicKey
 	if err := zeroPK.EncapsulateTo(make([]byte, 32), make([]byte, 4433)); !errors.Is(err, pqc.ErrInvalidKey) {
@@ -114,6 +126,10 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	if err := nilPK.EncapsulateTo(make([]byte, 32), make([]byte, 4433)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("nilPK.EncapsulateTo err = %v, want ErrInvalidKey", err)
 	}
+}
+
+func checkHQCZeroPrivateKeySafety(t *testing.T) {
+	t.Helper()
 	var zeroSK hqc.PrivateKey
 	var nilSK *hqc.PrivateKey
 	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
@@ -146,18 +162,16 @@ func TestHQCNonCanonicalAndConcurrency(t *testing.T) {
 	}
 	_, ct := sk.PublicKey().Encapsulate()
 	var wg sync.WaitGroup
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, _ = sk.Decapsulate(ct)
-		}()
+	decap := func() {
+		_, _ = sk.Decapsulate(ct)
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(decap)
+	wg.Go(decap)
+	wg.Go(decap)
+	wg.Go(decap)
+	wg.Go(func() {
 		sk.Destroy()
-	}()
+	})
 	wg.Wait()
 	if _, err := sk.Decapsulate(ct); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("post-destroy Decapsulate err = %v, want ErrKeyDestroyed", err)
@@ -179,7 +193,7 @@ func TestHQCMetaDigest(t *testing.T) {
 		t.Fatalf("read META.yml: %v", err)
 	}
 	var want string
-	for _, line := range strings.Split(string(metaRaw), "\n") {
+	for line := range strings.SplitSeq(string(metaRaw), "\n") {
 		if after, ok := strings.CutPrefix(strings.TrimSpace(line), "testvectors-sha256:"); ok {
 			want = strings.TrimSpace(after)
 			break

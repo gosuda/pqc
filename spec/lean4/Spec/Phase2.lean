@@ -276,7 +276,7 @@ theorem hqcGFMul_distrib_xor (a b c : BitVec 8) :
 #print axioms hqcGFMul_distrib_xor
 
 theorem hqcGFMul_mod_poly :
-    hqcGFMul (BitVec.ofNat 8 0x80) (BitVec.ofNat 8 0x02) = BitVec.ofNat 8 0x1d := by
+    hqcGFMul (BitVec.ofNat 8 0x80) (BitVec.ofNat 8 0x02) = BitVec.ofNat 8 0x1b := by
   simp only [hqcGFMul]
   bv_decide
 

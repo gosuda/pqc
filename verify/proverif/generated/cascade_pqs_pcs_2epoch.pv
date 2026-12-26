@@ -14,6 +14,12 @@ type sig_pk.
 type key.
 type nonce.
 
+(* Lossless type converters for typed ProVerif bitstring inputs *)
+fun dpk2bs(dh_pk) : bitstring [typeConverter].
+fun kpk2bs(kem_pk) : bitstring [typeConverter].
+fun spk2bs(sig_pk) : bitstring [typeConverter].
+fun key2bs(key) : bitstring [typeConverter].
+
 (* Diffie-Hellman (X448 / P-384 / P-521) *)
 const G : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.
@@ -53,33 +59,70 @@ const DOM_H0, DOM_CK0, DOM_HI, DOM_STEP, DOM_PSK, DOM_SIG, DOM_PQS, DOM_RATCHET 
 
 set preciseActions = true.
 
-free m_epoch2 : bitstring [private].
+(* Authenticated passive-observation channel for post-compromise healing exchange *)
+free pcs_init_ch : channel [private].
+free pcs_resp_ch : channel [private].
+free m_epoch2_i2r : bitstring [private].
+free m_epoch2_r2i : bitstring [private].
 
-query attacker(m_epoch2).
+event RespRatchetDone(key, key).
+event InitRatchetDone(key, key).
 
-process
-  (* Epoch 1 transport keys are compromised in phase 0; bounded 2-epoch cascaded KEM ratchet heals secrecy *)
-  new k1_i2r : key;
-  new k1_r2i : key;
-  out(c, (k1_i2r, k1_r2i));
+query attacker(m_epoch2_i2r).
+query attacker(m_epoch2_r2i).
+query k1 : key, k2 : key;
+  event(InitRatchetDone(k1, k2)) ==> event(RespRatchetDone(k1, k2)).
 
-  (* Epoch 2 cascaded KEM ratchet: fresh DH + fresh PQ KEM *)
+let RatchetInitiator(k1_i2r : key, k1_r2i : key) =
   new ep0 : dh_sk;
+  (* Also leak Stage 0 ephemeral DH to verify PQ PCS healing even under CRQC *)
+  out(c, ep0);
   new ep1 : kem_sk;
-  out(c, (pk_dh(ep0), kem_pk_of(ep1)));
+  let init_body = (pk_dh(ep0), kem_pk_of(ep1)) in
+  out(c, init_body);
+  out(pcs_init_ch, init_body);
 
+  in(pcs_resp_ch, (repk0 : dh_pk, enc0 : bitstring));
+  let ss0 = dh(ep0, repk0) in
+  let h_r = h4(DOM_RATCHET, (k1_i2r, k1_r2i), init_body, dpk2bs(repk0)) in
+  let ck0 = kdf_ck(h2(DOM_RATCHET, (k1_i2r, k1_r2i)), h_r, ss0) in
+  let kr0 = kdf_k(h2(DOM_RATCHET, (k1_i2r, k1_r2i)), h_r, ss0) in
+  let nr0 = kdf_n(h2(DOM_RATCHET, (k1_i2r, k1_r2i)), h_r, ss0) in
+  let ct1 = aead_dec(enc0, kr0, nr0, h_r) in
+  let ss1 = kem_dec(ct1, ep1) in
+  let h_r1 = h2(h_r, ct1) in
+  let ck1 = kdf_ck(ck0, h_r1, ss1) in
+  let k2_i2r = kdf_split1(ck1, h_r1) in
+  let k2_r2i = kdf_split2(ck1, h_r1) in
+  event InitRatchetDone(k2_i2r, k2_r2i);
+  out(c, aead_enc(k2_i2r, n_of(h_r1), h_r1, m_epoch2_i2r)).
+
+let RatchetResponder(k1_i2r : key, k1_r2i : key) =
+  in(pcs_init_ch, init_body : bitstring);
+  let (epk0 : dh_pk, epk1 : kem_pk) = init_body in
   new re0 : dh_sk;
-  let ss0 = dh(re0, pk_dh(ep0)) in
-  let h_r = h3(DOM_RATCHET, pk_dh(ep0), pk_dh(re0)) in
+  out(c, re0);
+  let ss0 = dh(re0, epk0) in
+  let h_r = h4(DOM_RATCHET, (k1_i2r, k1_r2i), init_body, dpk2bs(pk_dh(re0))) in
   let ck0 = kdf_ck(h2(DOM_RATCHET, (k1_i2r, k1_r2i)), h_r, ss0) in
   let kr0 = kdf_k(h2(DOM_RATCHET, (k1_i2r, k1_r2i)), h_r, ss0) in
   let nr0 = kdf_n(h2(DOM_RATCHET, (k1_i2r, k1_r2i)), h_r, ss0) in
   new r1 : kem_rand;
-  let ct1 = kem_ct(kem_pk_of(ep1), r1) in
-  let ss1 = kem_ss(kem_pk_of(ep1), r1) in
+  let ct1 = kem_ct(epk1, r1) in
+  let ss1 = kem_ss(epk1, r1) in
   let enc0 = aead_enc(kr0, nr0, h_r, ct1) in
   let h_r1 = h2(h_r, ct1) in
   let ck1 = kdf_ck(ck0, h_r1, ss1) in
   let k2_i2r = kdf_split1(ck1, h_r1) in
+  let k2_r2i = kdf_split2(ck1, h_r1) in
+  event RespRatchetDone(k2_i2r, k2_r2i);
   out(c, (pk_dh(re0), enc0));
-  out(c, aead_enc(k2_i2r, n_of(h_r1), h_r1, m_epoch2))
+  out(pcs_resp_ch, (pk_dh(re0), enc0));
+  out(c, aead_enc(k2_r2i, n_of(h_r1), h_r1, m_epoch2_r2i)).
+
+process
+  (* Epoch 1 transport keys are fully compromised in phase 0; bounded 2-epoch cascaded KEM ratchet heals secrecy *)
+  new k1_i2r : key;
+  new k1_r2i : key;
+  out(c, (k1_i2r, k1_r2i));
+  (RatchetInitiator(k1_i2r, k1_r2i) | RatchetResponder(k1_i2r, k1_r2i))

@@ -8,6 +8,8 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 		t.Fatalf("GeneratePSK: %v", err)
 	}
 	k.Destroy()
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	for i, b := range k.raw {
 		if b != 0 {
 			t.Fatalf("k.raw[%d] = %#x after Destroy", i, b)

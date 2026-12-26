@@ -3,7 +3,9 @@ package mlkemecdh
 import (
 	"crypto"
 	"crypto/ecdh"
+	"crypto/fips140"
 	"crypto/rand"
+	"crypto/sha3"
 	"crypto/subtle"
 	"sync"
 
@@ -122,13 +124,23 @@ func (p Parameters) SharedKeySize() int {
 func (p Parameters) EncapsulationSeedSize() int { s, _ := p.spec(); return s.encSeedSize }
 
 func (s paramSpec) combineSharedSecret(ssPQ, ssT, ctT, pkT []byte) [SharedKeySize]byte {
+	var out [SharedKeySize]byte
+	if fips140.Enabled() {
+		h := sha3.New256()
+		_, _ = h.Write(ssPQ)
+		_, _ = h.Write(ssT)
+		_, _ = h.Write(ctT)
+		_, _ = h.Write(pkT)
+		_, _ = h.Write([]byte(s.label))
+		h.Sum(out[:0])
+		return out
+	}
 	k := keccak.NewSHA3256()
 	k.Write(ssPQ)
 	k.Write(ssT)
 	k.Write(ctT)
 	k.Write(pkT)
 	k.Write([]byte(s.label))
-	var out [SharedKeySize]byte
 	k.Read(out[:])
 	k.Zeroize()
 	return out
@@ -255,24 +267,32 @@ func writeHybridCT(dst, ctPQ, ctT []byte, spec paramSpec) {
 	copy(dst[pqCTSize:ctSize], ctT)
 }
 
-// EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
-func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) (paramSpec, []byte, error) {
 	if pk == nil || pk.rawLen == 0 {
-		return pqc.ErrInvalidKey
+		return paramSpec{}, nil, pqc.ErrInvalidKey
 	}
 	spec, err := pk.params.spec()
 	if err != nil {
-		return err
+		return paramSpec{}, nil, err
 	}
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != spec.ctSize {
-		return pqc.ErrShortBuffer
+		return paramSpec{}, nil, pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
-		return pqc.ErrInvalidInput
+		return paramSpec{}, nil, pqc.ErrInvalidInput
 	}
 	pkT, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
 	if !ok || !spec.validCTBounds() {
-		return pqc.ErrInvalidKey
+		return paramSpec{}, nil, pqc.ErrInvalidKey
+	}
+	return spec, pkT, nil
+}
+
+// EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
+func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+	spec, pkT, err := pk.validateEncapBuffers(sharedKey, ciphertext)
+	if err != nil {
+		return err
 	}
 	ephT, err := pk.t.Curve().GenerateKey(rand.Reader)
 	if err != nil {
@@ -346,22 +366,27 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	if len(seed) != SeedSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	xof := keccak.NewSHAKE256()
-	xof.Write(seed)
-	defer xof.Zeroize()
-
 	var pqSeed [mlkem.SeedSize]byte
-	xof.Read(pqSeed[:])
 	defer subtleext.ClearBytes(pqSeed[:])
-
+	var tPriv *ecdh.PrivateKey
+	if fips140.Enabled() {
+		sx := sha3.NewSHAKE256()
+		_, _ = sx.Write(seed)
+		_, _ = sx.Read(pqSeed[:])
+		tPriv, err = sampleECDHPrivateKeyReader(params.curve(), sx, spec.ecdhSize)
+	} else {
+		xof := keccak.NewSHAKE256()
+		xof.Write(seed)
+		defer xof.Zeroize()
+		xof.Read(pqSeed[:])
+		tPriv, err = sampleECDHPrivateKey(params.curve(), &xof, spec.ecdhSize)
+	}
+	if err != nil {
+		return nil, err
+	}
 	pq, err := newPQPrivateKey(params.id, pqSeed[:])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
-	}
-	tPriv, err := sampleECDHPrivateKey(params.curve(), &xof, spec.ecdhSize)
-	if err != nil {
-		pq.Destroy()
-		return nil, err
 	}
 
 	pqPKSize, pkSize := spec.pqPKSize, spec.pkSize
@@ -386,6 +411,20 @@ func newPQPrivateKey(id paramID, seed []byte) (*mlkem.PrivateKey, error) {
 		return mlkem.NewPrivateKey(mlkem.MLKEM1024(), seed)
 	}
 	return mlkem.NewPrivateKey(mlkem.MLKEM768(), seed)
+}
+
+func sampleECDHPrivateKeyReader(curve ecdh.Curve, xof *sha3.SHAKE, seedSize int) (*ecdh.PrivateKey, error) {
+	var buf [48]byte
+	defer subtleext.ClearBytes(buf[:])
+	if seedSize <= 0 || seedSize > len(buf) {
+		return nil, pqc.ErrInvalidInput
+	}
+	for {
+		_, _ = xof.Read(buf[:seedSize])
+		if k, err := curve.NewPrivateKey(buf[:seedSize]); err == nil {
+			return k, nil
+		}
+	}
 }
 
 func sampleECDHPrivateKey(curve ecdh.Curve, xof *keccak.Sponge, seedSize int) (*ecdh.PrivateKey, error) {

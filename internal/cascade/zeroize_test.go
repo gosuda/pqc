@@ -4,45 +4,24 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/kem/mlkem"
 )
+
+func assertZero32(t *testing.T, name string, buf [32]byte) {
+	t.Helper()
+	for i, b := range buf {
+		if b != 0 {
+			t.Fatalf("%s[%d] = %#x after Destroy", name, i, b)
+		}
+	}
+}
 
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	spec, ok := pqc.LookupSuiteSpec(pqc.SuiteSealBoxX448MLKEM1024AEGIS256)
 	if !ok {
 		t.Fatal("SuiteSealBoxX448MLKEM1024AEGIS256 missing")
 	}
-	params := mlkem.MLKEM1024()
 	prof := Profile{
-		Spec:      spec,
-		Classical: spec.ClassicalKEM,
-		AEAD:      spec.AEAD,
-		Stages: []pqc.StageKEM{{
-			Name:           params.String(),
-			SeedSize:       mlkem.SeedSize,
-			PublicKeySize:  params.PublicKeySize(),
-			CiphertextSize: params.CiphertextSize(),
-			SharedKeySize:  params.SharedKeySize(),
-			DerivePublicKey: func(seed []byte) ([]byte, error) {
-				sk, err := mlkem.NewPrivateKey(params, seed)
-				if err != nil {
-					return nil, err
-				}
-				defer sk.Destroy()
-				return sk.PublicKey().Bytes(), nil
-			},
-			ExpandPrivateKey:  func(seed []byte) (any, error) { return mlkem.NewPrivateKey(params, seed) },
-			DestroyPrivateKey: func(sk any) { sk.(*mlkem.PrivateKey).Destroy() },
-			Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-				pub, err := mlkem.NewPublicKey(params, pk)
-				if err != nil {
-					return nil, nil, err
-				}
-				ss, ct := pub.Encapsulate()
-				return ss, ct, nil
-			},
-			Decapsulate: func(sk any, ct []byte) ([]byte, error) { return sk.(*mlkem.PrivateKey).Decapsulate(ct) },
-		}},
+		Spec: spec, Classical: spec.ClassicalKEM, AEAD: spec.AEAD, Stages: []pqc.StageKEM{MLKEM1024Stage()},
 	}
 	sk, err := GeneratePrivateKey(prof)
 	if err != nil {
@@ -61,16 +40,13 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	or.Destroy()
 	sk.Destroy()
 
-	for i, b := range sk.masterSeed {
-		if b != 0 {
-			t.Fatalf("sk.masterSeed[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sr.DEMKey {
-		if b != 0 || sr.State.ck[i] != 0 || sr.State.h[i] != 0 || or.DEMKey[i] != 0 || or.State.ck[i] != 0 || or.State.h[i] != 0 {
-			t.Fatalf("cascade result secret byte %d not zeroed after Destroy", i)
-		}
-	}
+	assertZero32(t, "sk.masterSeed", sk.masterSeed)
+	assertZero32(t, "sr.DEMKey", sr.DEMKey)
+	assertZero32(t, "sr.State.ck", sr.State.ck)
+	assertZero32(t, "sr.State.h", sr.State.h)
+	assertZero32(t, "or.DEMKey", or.DEMKey)
+	assertZero32(t, "or.State.ck", or.State.ck)
+	assertZero32(t, "or.State.h", or.State.h)
 	if sk.x448SK != nil || sk.ecdhSK != nil || !sk.destroyed {
 		t.Fatal("sk component handles not cleared or destroyed unset")
 	}

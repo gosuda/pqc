@@ -125,7 +125,8 @@ type PrivateKey struct {
 	destroyed bool
 	// +checklocks:mu
 	seed [SeedSize]byte
-	pub  *PublicKey // zeroize:public
+	// +checklocks:mu
+	pub *PublicKey // zeroize:public
 }
 
 // GenerateKey generates a fresh random X448 private key.
@@ -144,13 +145,17 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	if len(seed) != SeedSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	sk := &PrivateKey{
-		pub: &PublicKey{ok: true},
-	}
-	copy(sk.seed[:], seed)
+	var seedArr [SeedSize]byte
+	copy(seedArr[:], seed)
+	var pubRaw [PublicKeySize]byte
 	secretmem.Do(func() {
-		scalarBaseMult(&sk.pub.raw, &sk.seed)
+		scalarBaseMult(&pubRaw, &seedArr)
 	})
+	sk := &PrivateKey{
+		seed: seedArr,
+		pub:  &PublicKey{raw: pubRaw, ok: true},
+	}
+	subtleext.Clear56(&seedArr)
 	return sk, nil
 }
 
@@ -159,6 +164,8 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	if sk == nil {
 		return nil
 	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
 	return sk.pub
 }
 

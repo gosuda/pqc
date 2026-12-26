@@ -14,9 +14,6 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-env:
-  GO_BUILD_FLAGS: -trimpath -buildvcs=false -ldflags="-buildid="
-
 jobs:
   lint-and-hygiene:
     name: Lint & Hygiene
@@ -49,7 +46,7 @@ jobs:
         if: steps.cache-linters.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/.local/pqc-linters
-          GOBIN="$HOME/.local/pqc-linters" go install -trimpath -buildvcs=false -ldflags="-buildid=" github.com/gosuda/gglint/cmd/gglint@v0.1.5
+          GOBIN="$HOME/.local/pqc-linters" go install github.com/gosuda/gglint/cmd/gglint@v0.1.5
           TMPD="$(mktemp -d)"
           trap 'rm -rf "$TMPD"' EXIT
           curl -fsSL -o "$TMPD/sloplint.tar.gz" \
@@ -75,7 +72,7 @@ jobs:
 
       - name: Enforce 100% Tier 1/2 GoDoc coverage (ctaudit docs)
         run: |
-          (cd tools/ctaudit && CGO_ENABLED=0 go run -trimpath -buildvcs=false -ldflags="-buildid=" . docs ../..)
+          (cd tools/ctaudit && CGO_ENABLED=0 go run . docs ../..)
 
       - name: Hygiene scan (zero em-dashes and zero embedded local paths)
         run: |
@@ -133,24 +130,24 @@ jobs:
           make build
           make test
           make test-purego
-          CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ -trimpath -buildvcs=false -ldflags="-buildid=" ./...
-          (cd conservative && CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+          CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ ./...
+          (cd conservative && CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ ./...)
 
       - name: C23/UBSan differential harness tests
         run: |
           cd test/diffuzz
-          CGO_ENABLED=1 CC=clang go test -tags=diffuzz,pqckat -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          CGO_ENABLED=1 CC=clang go test -tags=diffuzz,pqckat ./...
 
       - name: FIPS 140 mode tests
         run: |
-          GODEBUG=fips140=on CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          GODEBUG=fips140=on CGO_ENABLED=0 go test ./...
 
       - name: Linux amd64 runtimesecret and GOEXPERIMENT=simd (Go 1.27)
         if: matrix.go-version == '1.27.x'
         run: |
-          GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...
-          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
-          GOEXPERIMENT=simd CGO_ENABLED=0 go test -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...
+          GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short ./...
+          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short ./...)
+          GOEXPERIMENT=simd CGO_ENABLED=0 go test -short ./...
 
   test-linux-amd64-race:
     name: Race Detector & Session Fuzz (Linux amd64)
@@ -174,9 +171,9 @@ jobs:
         run: |
           for d in . conservative exp tools/pqcgen tools/pqctv; do
             echo "=== race -short $d ==="
-            (cd "$d" && go test -race -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+            (cd "$d" && go test -race -short ./...)
           done
-          (cd exp && PQC_CASCADE_FUZZ_ITERS=200000 go test -race -count=1 -trimpath -buildvcs=false -ldflags="-buildid=" -run TestConcurrentRaceFuzz ./cascade)
+          (cd exp && PQC_CASCADE_FUZZ_ITERS=8192 go test -race -count=1 -run TestConcurrentRaceFuzz ./cascade)
 
   test-linux-arm64:
     name: Test Linux arm64 (native)
@@ -203,8 +200,8 @@ jobs:
           make build
           make test
           make test-purego
-          GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...
-          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+          GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test ./...
+          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test ./...)
 
   test-windows-amd64:
     name: Test Windows amd64
@@ -226,15 +223,15 @@ jobs:
         shell: pwsh
         run: |
           $env:CGO_ENABLED = "0"
-          go test -trimpath -buildvcs=false '-ldflags=-buildid=' ./...
+          go test ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location conservative
-          go test -trimpath -buildvcs=false '-ldflags=-buildid=' ./...
+          go test ./...
           $rc = $LASTEXITCODE
           Pop-Location
           if ($rc -ne 0) { exit $rc }
           Push-Location exp
-          go test -trimpath -buildvcs=false '-ldflags=-buildid=' ./...
+          go test ./...
           $rc = $LASTEXITCODE
           Pop-Location
           if ($rc -ne 0) { exit $rc }
@@ -263,9 +260,9 @@ jobs:
             os="${target%/*}"
             arch="${target#*/}"
             echo "=== cross-build $target ==="
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-buildid=" ./...
-            (cd conservative && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
-            (cd exp && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build ./...
+            (cd conservative && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build ./...)
+            (cd exp && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build ./...)
           done
 
       - name: Verify README links and compile/run all Go snippets
@@ -295,7 +292,7 @@ jobs:
                   open(os.path.join(tmp, f"ex{idx}/main.go"), "w").write(code)
               subprocess.run(["go", "mod", "tidy"], cwd=tmp, check=True)
               for idx in range(len(blocks)):
-                  subprocess.run(["go", "run", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", f"./ex{idx}"], cwd=tmp, check=True)
+                  subprocess.run(["go", "run", f"./ex{idx}"], cwd=tmp, check=True)
               print("README check PASS: all links and 4 Go snippets verified")
           finally:
               shutil.rmtree(tmp)
@@ -425,6 +422,6 @@ jobs:
 
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
-          (cd tools/pqcgen && CGO_ENABLED=0 go run -trimpath -buildvcs=false -ldflags="-buildid=" . protocol --spec-dir ../../spec/protocol --repo-root ../..)
+          (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
           git diff --exit-code internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/
           make proverif-ci

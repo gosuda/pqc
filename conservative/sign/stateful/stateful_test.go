@@ -324,6 +324,12 @@ func TestFileStateStoreZeroValueAndLeaseRenewal(t *testing.T) {
 	ctx := context.Background()
 	var keyID [32]byte
 	keyID[0] = 0x91
+	checkFileStateStoreZeroValue(t, ctx, keyID)
+	checkFileStateStoreLeaseRenewal(t, ctx, keyID)
+}
+
+func checkFileStateStoreZeroValue(t *testing.T, ctx context.Context, keyID [32]byte) {
+	t.Helper()
 	var zeroFS stateful.FileStateStore
 	if err := zeroFS.Init(ctx, keyID, 0, 10); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("zero FileStateStore.Init = %v, want ErrInvalidInput", err)
@@ -332,7 +338,10 @@ func TestFileStateStoreZeroValueAndLeaseRenewal(t *testing.T) {
 	if _, _, err := nilFS.Current(ctx, keyID); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("nil FileStateStore.Current = %v, want ErrInvalidInput", err)
 	}
+}
 
+func checkFileStateStoreLeaseRenewal(t *testing.T, ctx context.Context, keyID [32]byte) {
+	t.Helper()
 	fs, err := stateful.NewFileStateStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

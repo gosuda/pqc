@@ -14,6 +14,12 @@ type sig_pk.
 type key.
 type nonce.
 
+(* Lossless type converters for typed ProVerif bitstring inputs *)
+fun dpk2bs(dh_pk) : bitstring [typeConverter].
+fun kpk2bs(kem_pk) : bitstring [typeConverter].
+fun spk2bs(sig_pk) : bitstring [typeConverter].
+fun key2bs(key) : bitstring [typeConverter].
+
 (* Diffie-Hellman (X448 / P-384 / P-521) *)
 const G : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.
@@ -51,25 +57,28 @@ fun n_of(bitstring) : nonce.
 (* Domain separation tags *)
 const DOM_H0, DOM_CK0, DOM_HI, DOM_STEP, DOM_PSK, DOM_SIG, DOM_PQS, DOM_RATCHET : bitstring.
 
+free sync : channel [private].
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
 
-event InitSent(dh_pk, kem_pk, bitstring).
-event RespRecv(dh_pk, kem_pk, bitstring).
-event RespFinished(dh_pk, kem_pk, key, key).
-event InitFinished(dh_pk, kem_pk, key, key).
+event RespFinished(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
+event InitFinished(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
+event RespConfirmedInit(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
 
 query attacker(m_i2r).
 query attacker(m_r2i).
-query rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;
-  event(InitFinished(rpk0, rpk1, k1, k2)) ==> event(RespFinished(rpk0, rpk1, k1, k2)).
+query ipk0 : dh_pk, ipk1 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;
+  event(InitFinished(ipk0, ipk1, rpk0, rpk1, k1, k2)) ==> event(RespFinished(ipk0, ipk1, rpk0, rpk1, k1, k2)).
+query ipk0 : dh_pk, ipk1 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;
+  event(RespConfirmedInit(ipk0, ipk1, rpk0, rpk1, k1, k2)) ==> event(InitFinished(ipk0, ipk1, rpk0, rpk1, k1, k2)).
 
 let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   new ie0 : dh_sk;
+  out(c, ie0);
   new ie1 : kem_sk;
-  let h0 = h3(DOM_PQS, rpk0, rpk1) in
+  let h0 = h3(DOM_PQS, dpk2bs(rpk0), kpk2bs(rpk1)) in
   let ck0 = h2(DOM_CK0, h0) in
-  let h1 = h2(h0, pk_dh(ie0)) in
+  let h1 = h2(h0, dpk2bs(pk_dh(ie0))) in
   let ss0 = dh(ie0, rpk0) in
   let ck1 = kdf_ck(ck0, h1, ss0) in
   let k0 = kdf_k(ck0, h1, ss0) in
@@ -90,11 +99,12 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let kp1 = kdf_k(ck2, h3v, ss_is) in
   let np1 = kdf_n(ck2, h3v, ss_is) in
   let enc_p1 = aead_enc(kp1, np1, h3v, DOM_SIG) in
+  let h3p = h2(h3v, enc_p1) in
   out(c, (pk_dh(ie0), enc0, enc_p1));
 
   (* Flight 2 *)
   in(c, (repk0 : dh_pk, f2_enc0 : bitstring));
-  let h4v = h2(h3v, repk0) in
+  let h4v = h2(h3p, dpk2bs(repk0)) in
   let f2_ss0 = (dh(ie0, repk0), dh(is0, repk0)) in
   let ck4 = kdf_ck(ck3, h4v, f2_ss0) in
   let f2_k0 = kdf_k(ck3, h4v, f2_ss0) in
@@ -107,17 +117,17 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let f2_k1 = kdf_k(ck4, h5v, (ss_ie1, ss_is1)) in
   let f2_n1 = kdf_n(ck4, h5v, (ss_ie1, ss_is1)) in
   let p2 = aead_dec(f2_enc1, f2_k1, f2_n1, h5v) in
-  let ki2r = kdf_split1(ck5, h5v) in
-  let kr2i = kdf_split2(ck5, h5v) in
-  event InitFinished(rpk0, rpk1, ki2r, kr2i);
-  event InitSent(rpk0, rpk1, m_i2r);
-  out(c, aead_enc(ki2r, n_of(h5v), h5v, m_i2r)).
+  let h5p = h2(h5v, f2_enc1) in
+  let ki2r = kdf_split1(ck5, h5p) in
+  let kr2i = kdf_split2(ck5, h5p) in
+  event InitFinished(pk_dh(is0), kem_pk_of(is1), rpk0, rpk1, ki2r, kr2i);
+  out(c, aead_enc(ki2r, n_of(h5p), h5p, m_i2r)).
 
-let Responder(rs0 : dh_sk, rs1 : kem_sk) =
+let Responder(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk) =
   in(c, (iepk0 : dh_pk, enc0 : bitstring, enc_p1 : bitstring));
-  let h0 = h3(DOM_PQS, pk_dh(rs0), kem_pk_of(rs1)) in
+  let h0 = h3(DOM_PQS, dpk2bs(pk_dh(rs0)), kpk2bs(kem_pk_of(rs1))) in
   let ck0 = h2(DOM_CK0, h0) in
-  let h1 = h2(h0, iepk0) in
+  let h1 = h2(h0, dpk2bs(iepk0)) in
   let ss0 = dh(rs0, iepk0) in
   let ck1 = kdf_ck(ck0, h1, ss0) in
   let k0 = kdf_k(ck0, h1, ss0) in
@@ -130,16 +140,19 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk) =
   let n1 = kdf_n(ck1, h2v, ss1) in
   let id_blk = aead_dec(enc_id, k1, n1, h2v) in
   let (iepk1 : kem_pk, ispk0 : dh_pk, ispk1 : kem_pk) = id_blk in
+  if ispk0 = ipk0_exp && ispk1 = ipk1_exp then
   let h3v = h2(h2v, id_blk) in
   let ss_is = dh(rs0, ispk0) in
   let ck3 = kdf_ck(ck2, h3v, ss_is) in
   let kp1 = kdf_k(ck2, h3v, ss_is) in
   let np1 = kdf_n(ck2, h3v, ss_is) in
   let p1 = aead_dec(enc_p1, kp1, np1, h3v) in
+  let h3p = h2(h3v, enc_p1) in
 
   (* Flight 2 *)
   new re0 : dh_sk;
-  let h4v = h2(h3v, pk_dh(re0)) in
+  out(c, re0);
+  let h4v = h2(h3p, dpk2bs(pk_dh(re0))) in
   let f2_ss0 = (dh(re0, iepk0), dh(re0, ispk0)) in
   let ck4 = kdf_ck(ck3, h4v, f2_ss0) in
   let f2_k0 = kdf_k(ck3, h4v, f2_ss0) in
@@ -156,10 +169,17 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk) =
   let f2_n1 = kdf_n(ck4, h5v, (ss_ie1, ss_is1)) in
   let f2_enc1 = aead_enc(f2_k1, f2_n1, h5v, m_r2i) in
   let f2_enc0 = aead_enc(f2_k0, f2_n0, h4v, (ct_ie1, ct_is1, f2_enc1)) in
-  let ki2r = kdf_split1(ck5, h5v) in
-  let kr2i = kdf_split2(ck5, h5v) in
-  event RespFinished(pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
-  out(c, (pk_dh(re0), f2_enc0)).
+  let h5p = h2(h5v, f2_enc1) in
+  let ki2r = kdf_split1(ck5, h5p) in
+  let kr2i = kdf_split2(ck5, h5p) in
+  event RespFinished(ispk0, ispk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
+  out(c, (pk_dh(re0), f2_enc0));
+
+  (* First transport confirmation authenticates Initiator possession of is1 *)
+  in(c, ct_i2r : bitstring);
+  let pt_i2r = aead_dec(ct_i2r, ki2r, n_of(h5p), h5p) in
+  event RespConfirmedInit(ispk0, ispk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
+  out(sync, DOM_PQS).
 
 process
   new is0 : dh_sk;
@@ -167,5 +187,5 @@ process
   new rs0 : dh_sk;
   new rs1 : kem_sk;
   out(c, (pk_dh(is0), kem_pk_of(is1), pk_dh(rs0), kem_pk_of(rs1)));
-  out(c, is0); out(c, rs0);
-  ((!Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1))) | (!Responder(rs0, rs1)) | (phase 1; out(c, (is0, is1, rs0, rs1))))
+  out(c, (is0, rs0));
+  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)) | (in(sync, done : bitstring); phase 1; out(c, (is0, is1, rs0, rs1))))

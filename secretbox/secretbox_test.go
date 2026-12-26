@@ -82,6 +82,18 @@ func verifySecretBoxSuite(t *testing.T, s secretbox.Suite) {
 	verifySecretBoxTampering(t, [2]*secretbox.Key{k1, k2}, ct, aad)
 }
 
+func verifySecretKeyRawBytes(t *testing.T, k *secretbox.Key) {
+	t.Helper()
+	var rawBuf [secretbox.KeySize]byte
+	if err := k.BytesTo(rawBuf[:]); err != nil {
+		t.Fatalf("BytesTo: %v", err)
+	}
+	rawCopy, err := k.Bytes()
+	if err != nil || !bytes.Equal(rawCopy, rawBuf[:]) {
+		t.Fatalf("Bytes mismatch: %v", err)
+	}
+}
+
 func roundTripSecretKey(t *testing.T, s secretbox.Suite, k1, k2 *secretbox.Key) *secretbox.Key {
 	t.Helper()
 	encoded, err := k1.MarshalBinary()
@@ -92,14 +104,7 @@ func roundTripSecretKey(t *testing.T, s secretbox.Suite, k1, k2 *secretbox.Key) 
 	if err != nil || !bytes.Equal(appended[3:], encoded) {
 		t.Fatalf("AppendBinary mismatch: %v", err)
 	}
-	var rawBuf [secretbox.KeySize]byte
-	if err := k1.BytesTo(rawBuf[:]); err != nil {
-		t.Fatalf("BytesTo: %v", err)
-	}
-	rawCopy, err := k1.Bytes()
-	if err != nil || !bytes.Equal(rawCopy, rawBuf[:]) {
-		t.Fatalf("Bytes mismatch: %v", err)
-	}
+	verifySecretKeyRawBytes(t, k1)
 	parsed, err := s.UnmarshalKey(encoded)
 	if err != nil {
 		t.Fatalf("UnmarshalKey: %v", err)
@@ -136,22 +141,8 @@ func verifySecretBoxTampering(t *testing.T, keys [2]*secretbox.Key, ct, aad []by
 	}
 }
 
-func TestDeterministicKeyRoundTripAndAlias(t *testing.T) {
-	dk, err := secretbox.GenerateDeterministicKey()
-	if err != nil {
-		t.Fatalf("GenerateDeterministicKey: %v", err)
-	}
-	defer dk.Destroy()
-	bin, err := dk.MarshalBinary()
-	if err != nil {
-		t.Fatalf("MarshalBinary: %v", err)
-	}
-	dk2, err := secretbox.ParseDeterministicKey(bin)
-	if err != nil || !dk.Equal(dk2) {
-		t.Fatalf("ParseDeterministicKey: %v", err)
-	}
-	defer dk2.Destroy()
-
+func verifyDeterministicSealOpenAndAlias(t *testing.T, dk, dk2 *secretbox.DeterministicKey) {
+	t.Helper()
 	msg := []byte("deterministic key wrap")
 	aad := []byte("wrap-aad")
 	ct1, err := dk.Seal(msg, aad)
@@ -170,12 +161,29 @@ func TestDeterministicKeyRoundTripAndAlias(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	// Alias rejection on framed AppendSeal.
 	buf := make([]byte, 256)
 	copy(buf[:len(msg)], msg)
 	if _, err := dk.AppendSeal(buf[:0], buf[:len(msg)], aad); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("overlapping AppendSeal err = %v, want ErrInvalidInput", err)
 	}
+}
+
+func TestDeterministicKeyRoundTripAndAlias(t *testing.T) {
+	dk, err := secretbox.GenerateDeterministicKey()
+	if err != nil {
+		t.Fatalf("GenerateDeterministicKey: %v", err)
+	}
+	defer dk.Destroy()
+	bin, err := dk.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	dk2, err := secretbox.ParseDeterministicKey(bin)
+	if err != nil || !dk.Equal(dk2) {
+		t.Fatalf("ParseDeterministicKey: %v", err)
+	}
+	defer dk2.Destroy()
+	verifyDeterministicSealOpenAndAlias(t, dk, dk2)
 }
 
 func TestAppendSealOpenZeroAllocAEGISAndAliasing(t *testing.T) {

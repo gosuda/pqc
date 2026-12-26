@@ -1,4 +1,4 @@
-GO_BUILD_FLAGS := -trimpath -buildvcs=false -ldflags="-buildid="
+GO_BUILD_FLAGS ?=
 
 .PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci lean4 lean4-ci gobra gobra-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci audit-reproduce
 

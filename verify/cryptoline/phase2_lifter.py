@@ -934,7 +934,7 @@ def verify_all_phase2_cryptoline(out_dir: Path | None = None) -> tuple[int, list
             build_env.update({"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": arch})
             subprocess.check_call(
                 [
-                    "go", "test", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=",
+                    "go", "test",
                     "-c", "-o", str(elf), "./internal/kernels",
                 ],
                 cwd=str(ROOT / "conservative"),
@@ -942,7 +942,7 @@ def verify_all_phase2_cryptoline(out_dir: Path | None = None) -> tuple[int, list
             )
             subprocess.check_call(
                 [
-                    "go", "test", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=",
+                    "go", "test",
                     "-c", "-o", str(root_elf), "./internal/kernels",
                 ],
                 cwd=str(ROOT),

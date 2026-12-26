@@ -90,11 +90,13 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 type PrivateKey struct {
 	mu sync.Mutex
 	// +checklocks:mu
-	destroyed  bool
-	params     Parameters
-	keyID      [32]byte // zeroize:public
+	destroyed bool
+	params    Parameters
+	keyID     [32]byte // zeroize:public
+	// +checklocks:mu
 	createdPID int64
-	store      stateful.StateStore
+	// +checklocks:mu
+	store stateful.StateStore
 	// +checklocks:mu
 	leaseID [16]byte
 	// +checklocks:mu
@@ -337,6 +339,25 @@ func (sk *PrivateKey) RenewLease(ctx context.Context, ttl time.Duration) (uint64
 	return renewer.RenewLease(ctx, sk.keyID, sk.leaseID, ttl)
 }
 
+type lmsEqualSnap struct {
+	paramID uint32
+	keyID   [32]byte
+	seed    [32]byte
+	ok      bool
+}
+
+func equalLMSSnaps(a, b *lmsEqualSnap) bool {
+	return a.ok && b.ok && a.paramID == b.paramID &&
+		subtleext.Equal32(&a.keyID, &b.keyID) == 1 &&
+		subtleext.Equal32(&a.seed, &b.seed) == 1
+}
+
+func (sk *PrivateKey) isAlive() bool {
+	sk.mu.Lock()
+	defer sk.mu.Unlock()
+	return !sk.destroyed && sk.pub != nil
+}
+
 // Equal reports whether x is an *lms.PrivateKey referencing the same live key material.
 func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	other, ok := x.(*PrivateKey)
@@ -344,21 +365,23 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return false
 	}
 	if sk == other {
-		sk.mu.Lock()
-		alive := !sk.destroyed && sk.pub != nil
-		sk.mu.Unlock()
-		return alive
+		return sk.isAlive()
 	}
+	a := sk.snapshotEqual()
+	b := other.snapshotEqual()
+	eq := equalLMSSnaps(&a, &b)
+	subtleext.Clear32(&a.seed)
+	subtleext.Clear32(&b.seed)
+	return eq
+}
+
+func (sk *PrivateKey) snapshotEqual() lmsEqualSnap {
 	sk.mu.Lock()
 	defer sk.mu.Unlock()
-	other.mu.Lock()
-	defer other.mu.Unlock()
-	if sk.destroyed || other.destroyed || sk.pub == nil || other.pub == nil {
-		return false
+	if sk.destroyed || sk.pub == nil {
+		return lmsEqualSnap{}
 	}
-	return sk.params.paramID() == other.params.paramID() &&
-		subtleext.Equal32(&sk.keyID, &other.keyID) == 1 &&
-		subtleext.Equal32(&sk.rootSeed, &other.rootSeed) == 1
+	return lmsEqualSnap{paramID: sk.params.paramID(), keyID: sk.keyID, seed: sk.rootSeed, ok: true}
 }
 
 func validateSignerOpts(opts crypto.SignerOpts) error {
@@ -420,26 +443,33 @@ func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
+	if res.Count != 1 || res.Start >= sk.params.MaxSignatures() {
+		return nil, pqc.ErrStateExhausted
+	}
+	params := sk.params
+	rootSeed := sk.rootSeed
+	rootI := sk.rootI
+	defer subtleext.Clear32(&rootSeed)
+	rootMat := treeMat{id: rootI[:], seed: rootSeed[:], tree: sk.rootTree}
+
 	var sig []byte
 	var signErr error
 	secretmem.Do(func() {
-		sig, signErr = sk.signAtIndexLocked(res.Start, msg)
+		sig, signErr = signAtIndex(params, rootMat, res.Start, msg)
 	})
 	return sig, signErr
 }
 
-// +checklocks:sk.mu
-func (sk *PrivateKey) signAtIndexLocked(globalIdx uint64, msg []byte) ([]byte, error) {
-	p := sk.params
+func signAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, msg []byte) ([]byte, error) {
 	m := p.m
-	if m <= 0 || m > 32 {
+	if m <= 0 || m > 32 || len(rootMat.seed) < m {
 		return nil, pqc.ErrInvalidKey
 	}
+	rootMat.seed = rootMat.seed[:m]
 	var cRand [32]byte
 	_, _ = rand.Read(cRand[:m])
 	defer subtleext.Clear32(&cRand)
 
-	rootMat := treeMat{id: sk.rootI[:], seed: sk.rootSeed[:m], tree: sk.rootTree}
 	if p.levels == 1 {
 		return signSingleTree(p, rootMat, uint32(globalIdx&0xFFFFFFFF), [2][]byte{cRand[:m], msg}), nil
 	}
@@ -455,7 +485,7 @@ func (sk *PrivateKey) signAtIndexLocked(globalIdx uint64, msg []byte) ([]byte, e
 		shift := uint8(((p.levels - 1 - lv) * p.h) & 63)
 		q := uint32(((globalIdx >> shift) & perTreeMask) & 0xFFFFFFFF)
 		childTreeIdx := globalIdx >> shift
-		childI, childSeed := deriveSubtreeMaterial(p, sk.rootSeed[:], sk.rootI[:], subtreeLoc{level: uint32((lv + 1) & 0xFF), treeIdx: childTreeIdx})
+		childI, childSeed := deriveSubtreeMaterial(p, rootMat.seed, rootMat.id, subtreeLoc{level: uint32((lv + 1) & 0xFF), treeIdx: childTreeIdx})
 		childTree := buildMerkleTree(p, childI[:], childSeed[:m])
 		childPK := packSinglePK(p, childI[:], nodeSlice(childTree, 1, m))
 

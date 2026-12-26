@@ -5,6 +5,7 @@ import (
 	"math/bits"
 
 	"gosuda.org/pqc/internal/kernels"
+	"gosuda.org/pqc/internal/subtleext"
 )
 
 const mask56 uint64 = (1 << 56) - 1
@@ -123,6 +124,9 @@ func feInv(dst, a *fieldElem) {
 	feSqr(&out, &out)
 	feSqr(&out, &out)
 	feMul(dst, &out, a)
+	for _, fe := range []*fieldElem{&t2, &t3, &t6, &t12, &t24, &t48, &t96, &t192, &t222, &t223, &out} {
+		subtleext.ClearU64(fe[:])
+	}
 }
 
 //ct:strict

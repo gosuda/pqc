@@ -12,7 +12,6 @@ import (
 	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
-	"gosuda.org/pqc/kem/mlkem"
 )
 
 // DefaultChunkSize is the default sealstream plaintext chunk size (64 KiB).
@@ -24,45 +23,7 @@ type Suite struct {
 }
 
 func mlkem1024Stage() pqc.StageKEM {
-	params := mlkem.MLKEM1024()
-	return pqc.StageKEM{
-		Name:           params.String(),
-		SeedSize:       mlkem.SeedSize,
-		PublicKeySize:  params.PublicKeySize(),
-		CiphertextSize: params.CiphertextSize(),
-		SharedKeySize:  params.SharedKeySize(),
-		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := mlkem.NewPrivateKey(params, seed)
-			if err != nil {
-				return nil, err
-			}
-			defer sk.Destroy()
-			return sk.PublicKey().Bytes(), nil
-		},
-		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return mlkem.NewPrivateKey(params, seed)
-		},
-		DestroyPrivateKey: func(sk any) {
-			if k, ok := sk.(*mlkem.PrivateKey); ok {
-				k.Destroy()
-			}
-		},
-		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-			pub, err := mlkem.NewPublicKey(params, pk)
-			if err != nil {
-				return nil, nil, err
-			}
-			ss, ct := pub.Encapsulate()
-			return ss, ct, nil
-		},
-		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
-			k, ok := sk.(*mlkem.PrivateKey)
-			if !ok {
-				return nil, pqc.ErrInvalidKey
-			}
-			return k.Decapsulate(ct)
-		},
-	}
+	return cascade.MLKEM1024Stage()
 }
 
 func builtInSuite(id pqc.SuiteID) Suite {
@@ -354,14 +315,22 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	if sk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
+	seedA, okA := sk.snapshotSeed()
+	seedB, okB := other.snapshotSeed()
+	eq := okA && okB && subtleext.Equal32(&seedA, &seedB) == 1
+	subtleext.Clear32(&seedA)
+	subtleext.Clear32(&seedB)
+	return eq
+}
+
+func (sk *PrivateKey) snapshotSeed() ([32]byte, bool) {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	other.mu.RLock()
-	defer other.mu.RUnlock()
-	if sk.destroyed || other.destroyed || sk.raw == nil || other.raw == nil {
-		return false
+	if sk.destroyed || sk.raw == nil {
+		return [32]byte{}, false
 	}
-	return sk.raw.Equal(other.raw)
+	seed, err := sk.raw.MasterSeed()
+	return seed, err == nil
 }
 
 func (sk *PrivateKey) checkAlive() error {

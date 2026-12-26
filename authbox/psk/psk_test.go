@@ -62,12 +62,21 @@ func TestAuthBoxPSKRoundTripIsolationAndFailures(t *testing.T) {
 
 			k1Parsed := verifyPSKKeyIsolation(t, s, k1, rsk)
 			defer k1Parsed.Destroy()
-			verifyPSKSealOpenCases(t, s, rsk, k1Parsed, k2)
+			verifyPSKSealOpenCases(t, pskSealOpenCase{
+				s: s, rsk: rsk, k1: k1Parsed, k2: k2,
+			})
 		})
 	}
 }
 
 func verifyPSKKeyIsolation(t *testing.T, s psk.Suite, k1 *psk.PSK, rsk *psk.RecipientPrivateKey) *psk.PSK {
+	t.Helper()
+	k1Parsed := verifyPSKSerialization(t, s, k1)
+	verifyPSKCrossSuiteRejection(t, s, rsk)
+	return k1Parsed
+}
+
+func verifyPSKSerialization(t *testing.T, s psk.Suite, k1 *psk.PSK) *psk.PSK {
 	t.Helper()
 	var rawBuf [psk.PSKSize]byte
 	if err := k1.BytesTo(rawBuf[:]); err != nil {
@@ -85,6 +94,11 @@ func verifyPSKKeyIsolation(t *testing.T, s psk.Suite, k1 *psk.PSK, rsk *psk.Reci
 	if err != nil || !k1Parsed.Equal(k1) {
 		t.Fatalf("UnmarshalPSK: %v", err)
 	}
+	return k1Parsed
+}
+
+func verifyPSKCrossSuiteRejection(t *testing.T, s psk.Suite, rsk *psk.RecipientPrivateKey) {
+	t.Helper()
 	rpkBin, err := rsk.PublicKey().MarshalBinary()
 	if err != nil {
 		t.Fatalf("rpk MarshalBinary: %v", err)
@@ -95,32 +109,37 @@ func verifyPSKKeyIsolation(t *testing.T, s psk.Suite, k1 *psk.PSK, rsk *psk.Reci
 	if _, err := s.UnmarshalPSK(rpkBin); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("recipPK accepted as PSK: %v", err)
 	}
-	return k1Parsed
 }
 
-func verifyPSKSealOpenCases(t *testing.T, s psk.Suite, rsk *psk.RecipientPrivateKey, k1, k2 *psk.PSK) {
+type pskSealOpenCase struct {
+	s      psk.Suite
+	rsk    *psk.RecipientPrivateKey
+	k1, k2 *psk.PSK
+}
+
+func verifyPSKSealOpenCases(t *testing.T, tc pskSealOpenCase) {
 	t.Helper()
 	msg := []byte("compact deniable pq payload")
 	aad := []byte("psk-aad")
 	pskID := []byte("session-psk-01")
-	ct, err := psk.Seal(k1, rsk.PublicKey(), pskID, msg, aad)
+	ct, err := psk.Seal(tc.k1, tc.rsk.PublicKey(), pskID, msg, aad)
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	if overhead := len(ct) - len(msg); overhead != s.SealOverhead() {
-		t.Fatalf("overhead = %d bytes, want %d", overhead, s.SealOverhead())
+	if overhead := len(ct) - len(msg); overhead != tc.s.SealOverhead() {
+		t.Fatalf("overhead = %d bytes, want %d", overhead, tc.s.SealOverhead())
 	}
-	pt, err := psk.Open(k1, rsk, pskID, ct, aad)
+	pt, err := psk.Open(tc.k1, tc.rsk, pskID, ct, aad)
 	if err != nil || !bytes.Equal(pt, msg) {
 		t.Fatalf("Open: %v", err)
 	}
-	if _, err := psk.Open(k2, rsk, pskID, ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+	if _, err := psk.Open(tc.k2, tc.rsk, pskID, ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("wrong PSK err = %v, want ErrOpenFailed", err)
 	}
-	if _, err := psk.Open(k1, rsk, []byte("other-id"), ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+	if _, err := psk.Open(tc.k1, tc.rsk, []byte("other-id"), ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("wrong pskID err = %v, want ErrOpenFailed", err)
 	}
-	if _, err := psk.Seal(k1, rsk.PublicKey(), nil, msg, aad); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := psk.Seal(tc.k1, tc.rsk.PublicKey(), nil, msg, aad); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("empty pskID err = %v, want ErrInvalidInput", err)
 	}
 }

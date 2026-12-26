@@ -253,25 +253,29 @@ type resolvedOpts struct {
 	ph  pqc.PreHash
 }
 
+func resolveSignOptions(o *pqc.SignOptions) (resolvedOpts, error) {
+	if o == nil {
+		return resolvedOpts{}, nil
+	}
+	if o.ExternalMu {
+		return resolvedOpts{}, pqc.ErrInvalidInput
+	}
+	ph, err := o.Validate()
+	if err != nil {
+		return resolvedOpts{}, err
+	}
+	if o.Hash != 0 && ph == pqc.PreHashNone {
+		return resolvedOpts{}, pqc.ErrInvalidInput
+	}
+	return resolvedOpts{ctx: o.Context, ph: ph}, nil
+}
+
 func resolveOpts(opts crypto.SignerOpts) (resolvedOpts, error) {
 	switch o := opts.(type) {
 	case nil:
 		return resolvedOpts{}, nil
 	case *pqc.SignOptions:
-		if o == nil {
-			return resolvedOpts{}, nil
-		}
-		if o.ExternalMu {
-			return resolvedOpts{}, pqc.ErrInvalidInput
-		}
-		ph, err := o.Validate()
-		if err != nil {
-			return resolvedOpts{}, err
-		}
-		if o.Hash != 0 && ph == pqc.PreHashNone {
-			return resolvedOpts{}, pqc.ErrInvalidInput
-		}
-		return resolvedOpts{ctx: o.Context, ph: ph}, nil
+		return resolveSignOptions(o)
 	case crypto.Hash:
 		ph, err := pqc.PreHashFromCryptoHash(o)
 		if err != nil {

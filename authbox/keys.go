@@ -10,7 +10,6 @@ import (
 	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
-	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 )
 
@@ -39,45 +38,7 @@ type Suite struct {
 }
 
 func mlkem1024Stage() pqc.StageKEM {
-	params := mlkem.MLKEM1024()
-	return pqc.StageKEM{
-		Name:           params.String(),
-		SeedSize:       mlkem.SeedSize,
-		PublicKeySize:  params.PublicKeySize(),
-		CiphertextSize: params.CiphertextSize(),
-		SharedKeySize:  params.SharedKeySize(),
-		DerivePublicKey: func(seed []byte) ([]byte, error) {
-			sk, err := mlkem.NewPrivateKey(params, seed)
-			if err != nil {
-				return nil, err
-			}
-			defer sk.Destroy()
-			return sk.PublicKey().Bytes(), nil
-		},
-		ExpandPrivateKey: func(seed []byte) (any, error) {
-			return mlkem.NewPrivateKey(params, seed)
-		},
-		DestroyPrivateKey: func(sk any) {
-			if k, ok := sk.(*mlkem.PrivateKey); ok {
-				k.Destroy()
-			}
-		},
-		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
-			pub, err := mlkem.NewPublicKey(params, pk)
-			if err != nil {
-				return nil, nil, err
-			}
-			ss, ct := pub.Encapsulate()
-			return ss, ct, nil
-		},
-		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
-			k, ok := sk.(*mlkem.PrivateKey)
-			if !ok {
-				return nil, pqc.ErrInvalidKey
-			}
-			return k.Decapsulate(ct)
-		},
-	}
+	return cascade.MLKEM1024Stage()
 }
 
 type pubKeyBytes interface {
@@ -86,10 +47,6 @@ type pubKeyBytes interface {
 
 type seedKeyGetter interface {
 	Seed() ([]byte, error)
-}
-
-type legacyBytesGetter interface {
-	Bytes() []byte
 }
 
 type destroyer interface {
@@ -107,13 +64,6 @@ func extractSigPKBytes(pk crypto.PublicKey) ([]byte, error) {
 func extractSigSKBytes(sk crypto.Signer) ([]byte, error) {
 	if s, ok := sk.(seedKeyGetter); ok {
 		return s.Seed()
-	}
-	if b, ok := sk.(legacyBytesGetter); ok {
-		raw := b.Bytes()
-		if raw == nil {
-			return nil, pqc.ErrKeyDestroyed
-		}
-		return raw, nil
 	}
 	return nil, pqc.ErrInvalidKey
 }
@@ -205,40 +155,67 @@ func SuiteByID(id pqc.SuiteID) (Suite, error) {
 
 // NewCascadedSuite constructs a validated 2-stage or 3-stage serial cascaded authbox Suite
 // against the immutable root SuiteSpec table without any global registration.
+//
+//nolint:complexity // exported API signature requires 5 parameters
 func NewCascadedSuite(spec pqc.SuiteSpec, sig pqc.SigAlgID, classical pqc.ClassicalKEMID, aead pqc.AEADID, stages ...pqc.StageKEM) (Suite, error) {
 	sd, err := signerForAlgID(sig)
 	if err != nil {
 		return Suite{}, err
 	}
-	return newCascadedSuiteWithSigner(spec, sd, classical, aead, stages...)
+	return newCascadedSuiteWithSigner(cascadedSuiteArgs{
+		spec:      spec,
+		sd:        sd,
+		classical: classical,
+		aead:      aead,
+		stages:    stages,
+	})
 }
 
-func newCascadedSuiteWithSigner(spec pqc.SuiteSpec, sd signerDesc, classical pqc.ClassicalKEMID, aead pqc.AEADID, stages ...pqc.StageKEM) (Suite, error) {
-	regSpec, ok := pqc.LookupSuiteSpec(spec.ID)
+type cascadedSuiteArgs struct {
+	spec      pqc.SuiteSpec
+	sd        signerDesc
+	classical pqc.ClassicalKEMID
+	aead      pqc.AEADID
+	stages    []pqc.StageKEM
+}
+
+func validateSignerDesc(sd signerDesc, regSpec pqc.SuiteSpec) error {
+	if sd.id != regSpec.SigAlgID || sd.publicKeySize != regSpec.SigPKSize ||
+		sd.privateKeySize != regSpec.SigSKSize || sd.signatureSize != regSpec.SigSize {
+		return pqc.ErrSuiteMismatch
+	}
+	if !sd.hasCallbacks() {
+		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
+func (sd signerDesc) hasCallbacks() bool {
+	return sd.generateKey != nil && sd.newPublicKey != nil && sd.newPrivateKey != nil &&
+		sd.publicKeyBytes != nil && sd.privateKeyBytes != nil && sd.sign != nil && sd.verify != nil
+}
+
+func newCascadedSuiteWithSigner(args cascadedSuiteArgs) (Suite, error) {
+	regSpec, ok := pqc.LookupSuiteSpec(args.spec.ID)
 	if !ok || regSpec.SingleKind != pqc.KindAuthBox {
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
-	if regSpec != spec {
+	if regSpec != args.spec {
 		return Suite{}, pqc.ErrSuiteMismatch
 	}
-	if sd.id != regSpec.SigAlgID || sd.publicKeySize != regSpec.SigPKSize ||
-		sd.privateKeySize != regSpec.SigSKSize || sd.signatureSize != regSpec.SigSize {
-		return Suite{}, pqc.ErrSuiteMismatch
-	}
-	if sd.generateKey == nil || sd.newPublicKey == nil || sd.newPrivateKey == nil ||
-		sd.publicKeyBytes == nil || sd.privateKeyBytes == nil || sd.sign == nil || sd.verify == nil {
-		return Suite{}, pqc.ErrInvalidInput
+	if err := validateSignerDesc(args.sd, regSpec); err != nil {
+		return Suite{}, err
 	}
 	prof := cascade.Profile{
 		Spec:      regSpec,
-		Classical: classical,
-		AEAD:      aead,
-		Stages:    append([]pqc.StageKEM(nil), stages...),
+		Classical: args.classical,
+		AEAD:      args.aead,
+		Stages:    append([]pqc.StageKEM(nil), args.stages...),
 	}
 	if err := cascade.ValidateProfile(prof); err != nil {
 		return Suite{}, err
 	}
-	return Suite{prof: prof, sig: sd}, nil
+	return Suite{prof: prof, sig: args.sd}, nil
 }
 
 func (s Suite) valid() bool {
@@ -724,14 +701,22 @@ func (sk *RecipientPrivateKey) Equal(x crypto.PrivateKey) bool {
 	if sk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
+	seedA, okA := sk.snapshotSeed()
+	seedB, okB := other.snapshotSeed()
+	eq := okA && okB && subtleext.Equal32(&seedA, &seedB) == 1
+	subtleext.Clear32(&seedA)
+	subtleext.Clear32(&seedB)
+	return eq
+}
+
+func (sk *RecipientPrivateKey) snapshotSeed() ([32]byte, bool) {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	other.mu.RLock()
-	defer other.mu.RUnlock()
-	if sk.destroyed || other.destroyed || sk.raw == nil || other.raw == nil {
-		return false
+	if sk.destroyed || sk.raw == nil {
+		return [32]byte{}, false
 	}
-	return sk.raw.Equal(other.raw)
+	seed, err := sk.raw.MasterSeed()
+	return seed, err == nil
 }
 
 func (sk *RecipientPrivateKey) checkAlive() error {

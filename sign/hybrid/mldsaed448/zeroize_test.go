@@ -2,27 +2,26 @@ package mldsaed448
 
 import "testing"
 
+func assertZeroSlice(t *testing.T, name string, b []byte) {
+	t.Helper()
+	for i, v := range b {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after Destroy", name, i, v)
+		}
+	}
+}
+
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	sk, err := GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	sk.Destroy()
-	for i, b := range sk.seed {
-		if b != 0 {
-			t.Fatalf("sk.seed[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.pqSeed {
-		if b != 0 {
-			t.Fatalf("sk.pqSeed[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.ed {
-		if b != 0 {
-			t.Fatalf("sk.ed[%d] = %#x after Destroy", i, b)
-		}
-	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	assertZeroSlice(t, "sk.seed", sk.seed[:])
+	assertZeroSlice(t, "sk.pqSeed", sk.pqSeed[:])
+	assertZeroSlice(t, "sk.ed", sk.ed[:])
 	if sk.pq != nil || !sk.destroyed {
 		t.Fatal("sk.pq not cleared or destroyed unset")
 	}

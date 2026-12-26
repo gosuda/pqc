@@ -30,6 +30,12 @@ func TestOpenSSHSNTRUP761X25519RoundTripAndLowOrderReject(t *testing.T) {
 	if err != nil || !pk.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey failed: %v", err)
 	}
+	checkOpenSSHEncapDecap(t, pk, sk)
+	checkOpenSSHLowOrderX25519PKs(t, sk)
+}
+
+func checkOpenSSHEncapDecap(t *testing.T, pk *openssh.PublicKey, sk *openssh.PrivateKey) {
+	t.Helper()
 	overlap := make([]byte, openssh.CiphertextSize)
 	if err := pk.EncapsulateTo(overlap[:openssh.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
@@ -50,7 +56,6 @@ func TestOpenSSHSNTRUP761X25519RoundTripAndLowOrderReject(t *testing.T) {
 	if _, err := sk.Decapsulate(badCT); !errors.Is(err, pqc.ErrInvalidCiphertext) {
 		t.Fatalf("all-zero X25519 ct err = %v, want ErrInvalidCiphertext", err)
 	}
-	checkOpenSSHLowOrderX25519PKs(t, sk)
 }
 
 func checkOpenSSHLowOrderX25519PKs(t *testing.T, sk *openssh.PrivateKey) {

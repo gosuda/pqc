@@ -69,33 +69,50 @@ func TestIRPreconditionsValidAndInvalid(t *testing.T) {
 	}
 }
 
+func mustEmit(t *testing.T, label string, fn func() ([]byte, error)) []byte {
+	t.Helper()
+	src, err := fn()
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	return src
+}
+
+func assertFileMatches(t *testing.T, path string, want []byte) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("%s is stale compared to pqcgen output", path)
+	}
+}
+
+func mustLoadProtocolSpec(t *testing.T, repoRoot, filename string) ProtocolSpec {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "spec", "protocol", filename))
+	if err != nil {
+		t.Fatalf("read %s: %v", filename, err)
+	}
+	spec, err := parseProtocolYAML(raw)
+	if err != nil {
+		t.Fatalf("parse %s: %v", filename, err)
+	}
+	return spec
+}
+
 func TestEmitterDeterminismAndFreshness(t *testing.T) {
 	kernels := buildMVPPhase0Kernels()
-	pure1, err := emit.PureGo("kernels", kernels)
-	if err != nil {
-		t.Fatalf("PureGo: %v", err)
-	}
-	pure2, err := emit.PureGo("kernels", kernels)
-	if err != nil {
-		t.Fatalf("PureGo repeat: %v", err)
-	}
+	pure1 := mustEmit(t, "PureGo", func() ([]byte, error) { return emit.PureGo("kernels", kernels) })
+	pure2 := mustEmit(t, "PureGo repeat", func() ([]byte, error) { return emit.PureGo("kernels", kernels) })
 	if !bytes.Equal(pure1, pure2) {
 		t.Fatal("PureGo emission is non-deterministic")
 	}
 
-	unsafeSrc, err := emit.UnsafeLE("kernels", kernels)
-	if err != nil {
-		t.Fatalf("UnsafeLE: %v", err)
-	}
-	fallbackSrc, err := emit.DispatchFallback("kernels", kernels)
-	if err != nil {
-		t.Fatalf("DispatchFallback: %v", err)
-	}
-
-	x448Pure, err := emit.PureGo("kernels", buildRootX448Kernels())
-	if err != nil {
-		t.Fatalf("PureGo x448: %v", err)
-	}
+	unsafeSrc := mustEmit(t, "UnsafeLE", func() ([]byte, error) { return emit.UnsafeLE("kernels", kernels) })
+	fallbackSrc := mustEmit(t, "DispatchFallback", func() ([]byte, error) { return emit.DispatchFallback("kernels", kernels) })
+	x448Pure := mustEmit(t, "PureGo x448", func() ([]byte, error) { return emit.PureGo("kernels", buildRootX448Kernels()) })
 
 	repoRoot := filepath.Join("..", "..")
 	checks := []struct {
@@ -116,13 +133,7 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 		{filepath.Join(repoRoot, "conservative", "internal", "kernels", "phase2_amd64_gen.s"), emit.Phase2AMD64Asm()},
 	}
 	for _, c := range checks {
-		got, err := os.ReadFile(c.path)
-		if err != nil {
-			t.Fatalf("read %s: %v", c.path, err)
-		}
-		if !bytes.Equal(got, c.want) {
-			t.Fatalf("%s is stale compared to pqcgen output", c.path)
-		}
+		assertFileMatches(t, c.path, c.want)
 	}
 	verifyIRFreshness(t, repoRoot, kernels)
 	verifyProtocolFreshness(t, repoRoot)
@@ -130,47 +141,20 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 
 func verifyProtocolFreshness(t *testing.T, repoRoot string) {
 	t.Helper()
-	iesRaw, err := os.ReadFile(filepath.Join(repoRoot, "spec", "protocol", "cascade_ies.yml"))
-	if err != nil {
-		t.Fatalf("read cascade_ies.yml: %v", err)
-	}
-	iesSpec, err := parseProtocolYAML(iesRaw)
-	if err != nil {
-		t.Fatalf("parse cascade_ies.yml: %v", err)
-	}
-	pqsRaw, err := os.ReadFile(filepath.Join(repoRoot, "spec", "protocol", "cascade_pqs.yml"))
-	if err != nil {
-		t.Fatalf("read cascade_pqs.yml: %v", err)
-	}
-	pqsSpec, err := parseProtocolYAML(pqsRaw)
-	if err != nil {
-		t.Fatalf("parse cascade_pqs.yml: %v", err)
-	}
-	wantIES, err := emit.CascadeIESGo(iesSpec.Domains)
-	if err != nil {
-		t.Fatalf("CascadeIESGo: %v", err)
-	}
-	wantPQS, err := emit.CascadePQSGo(pqsSpec.Domains)
-	if err != nil {
-		t.Fatalf("CascadePQSGo: %v", err)
-	}
-	gotIES, err := os.ReadFile(filepath.Join(repoRoot, "internal", "cascade", "cascade_gen.go"))
-	if err != nil || !bytes.Equal(gotIES, wantIES) {
-		t.Fatalf("internal/cascade/cascade_gen.go is stale: err=%v", err)
-	}
-	gotPQS, err := os.ReadFile(filepath.Join(repoRoot, "exp", "cascade", "protocol_gen.go"))
-	if err != nil || !bytes.Equal(gotPQS, wantPQS) {
-		t.Fatalf("exp/cascade/protocol_gen.go is stale: err=%v", err)
-	}
+	iesSpec := mustLoadProtocolSpec(t, repoRoot, "cascade_ies.yml")
+	pqsSpec := mustLoadProtocolSpec(t, repoRoot, "cascade_pqs.yml")
+
+	wantIES := mustEmit(t, "CascadeIESGo", func() ([]byte, error) { return emit.CascadeIESGo(iesSpec.Domains) })
+	wantPQS := mustEmit(t, "CascadePQSGo", func() ([]byte, error) { return emit.CascadePQSGo(pqsSpec.Domains) })
+	assertFileMatches(t, filepath.Join(repoRoot, "internal", "cascade", "cascade_gen.go"), wantIES)
+	assertFileMatches(t, filepath.Join(repoRoot, "exp", "cascade", "protocol_gen.go"), wantPQS)
+
 	allScenarios := append(append([]string(nil), iesSpec.SecurityScenarios...), pqsSpec.SecurityScenarios...)
 	arts, err := emit.ProVerifModels(allScenarios)
 	if err != nil {
 		t.Fatalf("ProVerifModels: %v", err)
 	}
-	gotManifest, err := os.ReadFile(filepath.Join(repoRoot, "verify", "proverif", "generated", "manifest.txt"))
-	if err != nil || !bytes.Equal(gotManifest, emit.ProVerifManifest(arts)) {
-		t.Fatalf("verify/proverif/generated/manifest.txt is stale: err=%v", err)
-	}
+	assertFileMatches(t, filepath.Join(repoRoot, "verify", "proverif", "generated", "manifest.txt"), emit.ProVerifManifest(arts))
 }
 
 func verifyIRFreshness(t *testing.T, repoRoot string, kernels []ir.Kernel) {
@@ -180,13 +164,6 @@ func verifyIRFreshness(t *testing.T, repoRoot string, kernels []ir.Kernel) {
 		if err != nil {
 			t.Fatalf("marshal %s: %v", k.Name, err)
 		}
-		p := filepath.Join(repoRoot, "verify", "ir", k.Name+".ir.json")
-		got, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatalf("read %s: %v", p, err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("%s is stale compared to pqcgen IR", p)
-		}
+		assertFileMatches(t, filepath.Join(repoRoot, "verify", "ir", k.Name+".ir.json"), want)
 	}
 }

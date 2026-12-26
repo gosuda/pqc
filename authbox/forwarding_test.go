@@ -29,21 +29,33 @@ func countingSuite(t *testing.T, calls *atomic.Int64, forceFail *atomic.Bool) Su
 		return baseSig.verify(pk, msg, s, opts)
 	}
 	spec, _ := pqc.LookupSuiteSpec(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024)
-	s, err := newCascadedSuiteWithSigner(spec, sig, spec.ClassicalKEM, spec.AEAD, mlkem1024Stage())
+	s, err := newCascadedSuiteWithSigner(cascadedSuiteArgs{
+		spec:      spec,
+		sd:        sig,
+		classical: spec.ClassicalKEM,
+		aead:      spec.AEAD,
+		stages:    []pqc.StageKEM{mlkem1024Stage()},
+	})
 	if err != nil {
 		t.Fatalf("newCascadedSuiteWithSigner: %v", err)
 	}
 	return s
 }
 
-func encryptInnerForTest(t *testing.T, recipPK *RecipientPublicKey, senderVK []byte, aad, inner []byte) []byte {
+type innerTestReq struct {
+	senderVK []byte
+	aad      []byte
+	payload  []byte
+}
+
+func encryptInnerForTest(t *testing.T, recipPK *RecipientPublicKey, req innerTestReq) []byte {
 	t.Helper()
 	spec := recipPK.suite.prof.Spec
 	fh := wire.EncodeFixedHeader(wire.FixedHeader{
 		Version: pqc.WireVersion, Kind: pqc.KindAuthBox, SuiteID: spec.ID, Flags: spec.RequiredFlags,
 	})
 	sr, err := cascade.SealHeader(recipPK.raw, cascade.HeaderParams{
-		Header9: fh[:], UserAAD: aad, SenderVK: senderVK,
+		Header9: fh[:], UserAAD: req.aad, SenderVK: req.senderVK,
 	})
 	if err != nil {
 		t.Fatalf("SealHeader: %v", err)
@@ -54,27 +66,29 @@ func encryptInnerForTest(t *testing.T, recipPK *RecipientPublicKey, senderVK []b
 	copy(out[wire.FixedHeaderSize:], sr.Enc)
 	sealed, err := boxaead.SealSingle(boxaead.Op{
 		AEADID: spec.AEAD, Key: &sr.DEMKey, Nonce: sr.DEMNonce, AAD: sr.TranscriptHash[:],
-	}, out, inner)
+	}, out, req.payload)
 	if err != nil {
 		t.Fatalf("SealSingle: %v", err)
 	}
 	return sealed
 }
 
-func decryptInnerForTest(t *testing.T, recipSK *RecipientPrivateKey, senderVK, ct, aad []byte) []byte {
+func decryptInnerForTest(t *testing.T, recipSK *RecipientPrivateKey, req innerTestReq) []byte {
 	t.Helper()
 	spec := recipSK.suite.prof.Spec
 	headerLen := wire.FixedHeaderSize + spec.EncOrSaltSize
-	or, err := cascade.OpenHeader(recipSK.raw, ct[wire.FixedHeaderSize:headerLen], cascade.HeaderParams{
-		Header9: ct[:wire.FixedHeaderSize], UserAAD: aad, SenderVK: senderVK,
+	recipSK.mu.RLock()
+	or, err := cascade.OpenHeader(recipSK.raw, req.payload[wire.FixedHeaderSize:headerLen], cascade.HeaderParams{
+		Header9: req.payload[:wire.FixedHeaderSize], UserAAD: req.aad, SenderVK: req.senderVK,
 	})
+	recipSK.mu.RUnlock()
 	if err != nil {
 		t.Fatalf("OpenHeader: %v", err)
 	}
 	defer or.Destroy()
 	inner, err := boxaead.OpenSingle(boxaead.Op{
 		AEADID: spec.AEAD, Key: &or.DEMKey, Nonce: or.DEMNonce, AAD: or.TranscriptHash[:],
-	}, nil, ct[headerLen:])
+	}, nil, req.payload[headerLen:])
 	if err != nil {
 		t.Fatalf("OpenSingle: %v", err)
 	}
@@ -133,8 +147,12 @@ func TestSurreptitiousForwardingReEncryption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	innerFromAlice := decryptInnerForTest(t, bobSK, aliceSK.VerifyKey().rawBytes, ctForBob, aad)
-	forwardedToCharlie := encryptInnerForTest(t, charlieSK.PublicKey(), aliceSK.VerifyKey().rawBytes, aad, innerFromAlice)
+	innerFromAlice := decryptInnerForTest(t, bobSK, innerTestReq{
+		senderVK: aliceSK.VerifyKey().rawBytes, aad: aad, payload: ctForBob,
+	})
+	forwardedToCharlie := encryptInnerForTest(t, charlieSK.PublicKey(), innerTestReq{
+		senderVK: aliceSK.VerifyKey().rawBytes, aad: aad, payload: innerFromAlice,
+	})
 
 	verifyCalls.Store(0)
 	if _, err := Open(aliceSK.VerifyKey(), charlieSK, forwardedToCharlie, aad); !errors.Is(err, pqc.ErrOpenFailed) {
@@ -160,7 +178,9 @@ func TestWhiteBoxKCISingleShot(t *testing.T) {
 	inner[0] = 0xDE
 	copy(inner[spec.SigSize:], "forged by KCI attacker")
 	aad := []byte("kci-aad")
-	forgedCT := encryptInnerForTest(t, bobSK.PublicKey(), aliceSK.VerifyKey().rawBytes, aad, inner)
+	forgedCT := encryptInnerForTest(t, bobSK.PublicKey(), innerTestReq{
+		senderVK: aliceSK.VerifyKey().rawBytes, aad: aad, payload: inner,
+	})
 
 	verifyCalls.Store(0)
 	if _, err := Open(aliceSK.VerifyKey(), bobSK, forgedCT, aad); !errors.Is(err, pqc.ErrOpenFailed) {

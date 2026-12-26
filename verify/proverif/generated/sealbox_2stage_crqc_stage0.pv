@@ -14,6 +14,12 @@ type sig_pk.
 type key.
 type nonce.
 
+(* Lossless type converters for typed ProVerif bitstring inputs *)
+fun dpk2bs(dh_pk) : bitstring [typeConverter].
+fun kpk2bs(kem_pk) : bitstring [typeConverter].
+fun spk2bs(sig_pk) : bitstring [typeConverter].
+fun key2bs(key) : bitstring [typeConverter].
+
 (* Diffie-Hellman (X448 / P-384 / P-521) *)
 const G : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.
@@ -58,9 +64,10 @@ query attacker(payload).
 
 let Sender(pk0 : dh_pk, pk1 : kem_pk) =
   new e0 : dh_sk;
+  out(c, e0);
   let epk0 = pk_dh(e0) in
   let pkh = h2(DOM_H0, (pk0, pk1)) in
-  let h0 = h4(DOM_H0, pkh, epk0, aad) in
+  let h0 = h4(DOM_H0, pkh, dpk2bs(epk0), aad) in
   let ck0 = h2(DOM_CK0, h0) in
   let ss0 = dh(e0, pk0) in
   let ck1 = kdf_ck(ck0, h0, ss0) in
@@ -79,7 +86,7 @@ let Sender(pk0 : dh_pk, pk1 : kem_pk) =
 let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   in(c, (epk0 : dh_pk, enc0 : bitstring, dem : bitstring));
   let pkh = h2(DOM_H0, (pk_dh(sk0), kem_pk_of(sk1))) in
-  let h0 = h4(DOM_H0, pkh, epk0, aad) in
+  let h0 = h4(DOM_H0, pkh, dpk2bs(epk0), aad) in
   let ck0 = h2(DOM_CK0, h0) in
   let ss0 = dh(sk0, epk0) in
   let ck1 = kdf_ck(ck0, h0, ss0) in

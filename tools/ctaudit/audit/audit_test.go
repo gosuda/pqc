@@ -51,11 +51,13 @@ func TestRepoPassesAllGates(t *testing.T) {
 		"./suite",
 	}
 	consAllPkgs := []string{
+		".",
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
 		"./internal/cpu", "./internal/secretmem", "./internal/slicealias",
 		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
 		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./suite",
+		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./sign/stateful/statefultest",
+		"./suite",
 	}
 	expRoot := filepath.Join(root, "exp")
 	expAllPkgs := []string{
@@ -64,41 +66,27 @@ func TestRepoPassesAllGates(t *testing.T) {
 	}
 
 	assertAuditGates(t, ctx, repoGateCfg{root: root, bcePkgs: bcePkgs, allCorePkgs: allCorePkgs})
-	if err := audit.CheckBCE(ctx, consRoot, consBcePkgs); err != nil {
-		t.Fatalf("CheckBCE(conservative) failed: %v", err)
+	gates := []struct {
+		name string
+		run  func() error
+	}{
+		{"CheckBCE(conservative)", func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) }},
+		{"CheckObjdump(conservative)", func() error { return audit.CheckObjdump(ctx, consRoot, consBcePkgs) }},
+		{"CheckFixedWidth(conservative)", func() error { return audit.CheckFixedWidth(ctx, consRoot, consBcePkgs) }},
+		{"CheckZeroizeObjdump(root)", func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) }},
+		{"CheckZeroizeObjdump(conservative)", func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) }},
+		{"CheckGlobals(conservative)", func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) }},
+		{"CheckGlobals(exp)", func() error { return audit.CheckGlobals(ctx, expRoot, expAllPkgs) }},
+		{"CheckNoPanic(root)", func() error { return audit.CheckNoPanic(ctx, root, allCorePkgs) }},
+		{"CheckNoPanic(conservative)", func() error { return audit.CheckNoPanic(ctx, consRoot, consAllPkgs) }},
+		{"CheckNoPanic(exp)", func() error { return audit.CheckNoPanic(ctx, expRoot, expAllPkgs) }},
+		{"CheckModuleIsolation", func() error { return audit.CheckModuleIsolation(ctx, root) }},
+		{"CheckDocs", func() error { return audit.CheckDocs(ctx, root) }},
 	}
-	if err := audit.CheckObjdump(ctx, consRoot, consBcePkgs); err != nil {
-		t.Fatalf("CheckObjdump(conservative) failed: %v", err)
-	}
-	if err := audit.CheckFixedWidth(ctx, consRoot, consBcePkgs); err != nil {
-		t.Fatalf("CheckFixedWidth(conservative) failed: %v", err)
-	}
-	if err := audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs); err != nil {
-		t.Fatalf("CheckZeroizeObjdump(root) failed: %v", err)
-	}
-	if err := audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs); err != nil {
-		t.Fatalf("CheckZeroizeObjdump(conservative) failed: %v", err)
-	}
-	if err := audit.CheckGlobals(ctx, consRoot, consAllPkgs); err != nil {
-		t.Fatalf("CheckGlobals(conservative) failed: %v", err)
-	}
-	if err := audit.CheckGlobals(ctx, expRoot, expAllPkgs); err != nil {
-		t.Fatalf("CheckGlobals(exp) failed: %v", err)
-	}
-	if err := audit.CheckNoPanic(ctx, root, allCorePkgs); err != nil {
-		t.Fatalf("CheckNoPanic(root) failed: %v", err)
-	}
-	if err := audit.CheckNoPanic(ctx, consRoot, consAllPkgs); err != nil {
-		t.Fatalf("CheckNoPanic(conservative) failed: %v", err)
-	}
-	if err := audit.CheckNoPanic(ctx, expRoot, expAllPkgs); err != nil {
-		t.Fatalf("CheckNoPanic(exp) failed: %v", err)
-	}
-	if err := audit.CheckModuleIsolation(ctx, root); err != nil {
-		t.Fatalf("CheckModuleIsolation failed: %v", err)
-	}
-	if err := audit.CheckDocs(ctx, root); err != nil {
-		t.Fatalf("CheckDocs failed: %v", err)
+	for _, g := range gates {
+		if err := g.run(); err != nil {
+			t.Fatalf("%s failed: %v", g.name, err)
+		}
 	}
 }
 
@@ -232,6 +220,19 @@ func TestNegativeNoPanic(t *testing.T) {
 	if err := audit.CheckNoPanic(ctx, dirGoodEncap, []string{"."}); err != nil {
 		t.Fatalf("annotated Encapsulate failed CheckNoPanic: %v", err)
 	}
+	dirVarInit := makeTempModule(t, map[string]string{
+		"bad.go": "package ctneg\nvar _ = func() int { panic(\"boom\") }()\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirVarInit, []string{"."}); err == nil {
+		t.Fatal("package-level var init panic() unexpectedly passed CheckNoPanic")
+	}
+	dirWinPanic := makeTempModule(t, map[string]string{
+		"ok.go":          "package ctneg\nfunc OK() int { return 1 }\n",
+		"bad_windows.go": "//go:build windows\n\npackage ctneg\nfunc WindowsBoom() { panic(\"win-only\") }\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirWinPanic, []string{"."}); err == nil {
+		t.Fatal("windows-only panic() unexpectedly passed CheckNoPanic")
+	}
 }
 
 func TestNegativeBCEAndStaleAnnotation(t *testing.T) {
@@ -299,6 +300,7 @@ func TestNegativeObjdumpCalleeLoopAndDSE(t *testing.T) {
 		{name: "dse-destroy-no-leaf", src: "package ctneg\ntype Key struct { ptr *int; destroyed bool }\n//go:noinline\nfunc (k *Key) Destroy() { k.ptr = nil; k.destroyed = true }\n"},
 		{name: "tail-call-bypass", src: "package ctneg\n//go:noinline\nfunc badHelper(x uint32) uint32 { if x > 0 { return 1 }; return 0 }\n//ct:strict\nfunc BadTail(x uint32) uint32\n", asm: "TEXT ·BadTail(SB), 4, $0-16\n\tJMP ·badHelper(SB)\n"},
 		{name: "oob-pc-jump-bypass", src: "package ctneg\n//ct:strict\nfunc BadOOBJump(x uint32) uint32\n", asm: "TEXT ·BadOOBJump(SB), 4, $0-16\n\tJMP -16(PC)\n"},
+		{name: "bits-div64-callee", src: "package ctneg\nimport \"math/bits\"\n//ct:strict\n//go:noinline\nfunc BadBitsDiv(hi, lo, y uint64) uint64 { q, _ := bits.Div64(hi, lo, y); return q }\n"},
 	}
 	for _, tc := range cases {
 		files := map[string]string{"neg.go": tc.src}
@@ -396,6 +398,11 @@ func TestNegativeFixedWidthAndMetaAndEdgegen(t *testing.T) {
 		{"uintptr-mask", "package ctneg\nfunc Mask() uintptr { return ^uintptr(0) }\n"},
 		{"non-strict-uintptr", "package ctneg\nimport \"unsafe\"\nfunc Ptr(b []byte) uintptr { return uintptr(unsafe.Pointer(&b[0])) }\n"},
 		{"strict-short-int", "package ctneg\n//ct:strict\n//go:noinline\nfunc Bad(a uint32) uint32 { x := 1; return a + uint32(x) }\n"},
+		{"strict-inferred-var", "package ctneg\n//ct:strict\n//go:noinline\nfunc Bad(a uint32) uint32 { var x = 0; return a + uint32(x) }\n"},
+		{"paren-zero-mask", "package ctneg\nfunc Mask() int { return ^(0) }\n"},
+		{"hex-zero-mask", "package ctneg\nfunc Mask() int { return ^0x00 }\n"},
+		{"strict-int-recv", "package ctneg\ntype badInt int\n//ct:strict\n//go:noinline\nfunc (b badInt) Op(x uint32) uint32 { return x + uint32(b) }\n"},
+		{"strict-ptr-int-recv", "package ctneg\ntype badInt int\n//ct:strict\n//go:noinline\nfunc (b *badInt) Op(x uint32) uint32 { return x + uint32(*b) }\n"},
 	}
 	for _, tc := range cases {
 		dir := makeTempModule(t, map[string]string{"neg.go": tc.src})
@@ -457,9 +464,41 @@ func TestNegativeZeroizeObjdump(t *testing.T) {
 			src:  "package ctneg\ntype K struct { id uint64 }\n//go:noinline\nfunc (k *K) Destroy() { k.id = 0 }\n",
 		},
 		{
+			name: "readonly-selector-bypass",
+			src:  "package ctneg\nimport \"runtime\"\n//go:noinline\nfunc ClearBytes(b []byte) { clear(b); runtime.KeepAlive(b) }\ntype K struct { s [32]byte; extra [32]byte }\n//go:noinline\nfunc (k *K) Destroy() { ClearBytes(k.extra[:]); _ = k.s; if k.s[0] == 0 {} }\n",
+		},
+		{
+			name: "nil-assign-slice-bypass",
+			src:  "package ctneg\nimport \"runtime\"\n//go:noinline\nfunc ClearBytes(b []byte) { clear(b); runtime.KeepAlive(b) }\ntype K struct { s []byte; extra [32]byte }\n//go:noinline\nfunc (k *K) Destroy() { ClearBytes(k.extra[:]); k.s = nil }\n",
+		},
+		{
+			name: "embedded-secret-field-unwiped",
+			src:  "package ctneg\nimport \"runtime\"\n//go:noinline\nfunc ClearBytes(b []byte) { clear(b); runtime.KeepAlive(b) }\ntype State struct { s [32]byte }\ntype K struct { State; extra [32]byte }\n//go:noinline\nfunc (k *K) Destroy() { ClearBytes(k.extra[:]) }\n",
+		},
+		{
 			name: "cfg-merge-clobbers-zero-reg",
 			src:  "package ctneg\nfunc ClearBytes(b []byte)\n",
 			asm:  "TEXT ·ClearBytes(SB), 4, $0-24\n\tTESTQ BX, BX\n\tJE target\n\tXORL AX, AX\ntarget:\n\tMOVQ AX, (DI)\n\tRET\n",
+		},
+		{
+			name: "callback-destroy-unwiped-direct-secret",
+			src:  "package ctneg\ntype K struct { cb func(any); opaque any; secret [32]byte }\n//go:noinline\nfunc (k *K) Destroy() { if k.cb != nil { k.cb(k.opaque) } // zeroize:callback-destroy\n}\n",
+		},
+		{
+			name: "callback-destroy-dsed-direct-secret",
+			src:  "package ctneg\n//go:noinline\nfunc clearNoop(b []byte) { _ = b }\ntype K struct { cb func(any); opaque any; secret [32]byte }\n//go:noinline\nfunc (k *K) Destroy() {\n\tif k.cb != nil {\n\t\tk.cb(k.opaque) // zeroize:callback-destroy\n\t}\n\tclearNoop(k.secret[:])\n}\n",
+		},
+		{
+			name: "generic-reset-rejected",
+			src:  "package ctneg\ntype buf struct { n int }\n//go:noinline\nfunc (b *buf) Reset() { b.n = 0 }\ntype K struct { b *buf }\n//go:noinline\nfunc (k *K) Destroy() { if k.b != nil { k.b.Reset() } }\n",
+		},
+		{
+			name: "range-value-copy-array-bypass",
+			src:  "package ctneg\nimport \"runtime\"\n//go:noinline\nfunc Clear32(b *[32]byte) { clear(b[:]); runtime.KeepAlive(b) }\ntype K struct { arr [4][32]byte }\n//go:noinline\nfunc (k *K) Destroy() { for _, v := range k.arr { Clear32(&v) } }\n",
+		},
+		{
+			name: "range-value-copy-slice-array-bypass",
+			src:  "package ctneg\nimport \"runtime\"\n//go:noinline\nfunc Clear32(b *[32]byte) { clear(b[:]); runtime.KeepAlive(b) }\ntype K struct { arr [][32]byte }\n//go:noinline\nfunc (k *K) Destroy() { for _, v := range k.arr { Clear32(&v) } }\n",
 		},
 	}
 	for _, tc := range cases {
@@ -476,6 +515,54 @@ func TestNegativeZeroizeObjdump(t *testing.T) {
 		}
 		if err == nil {
 			t.Fatalf("zeroize negative fixture %s unexpectedly passed", tc.name)
+		}
+	}
+}
+
+func TestNegativeMorestackAndArm64Zeroize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	dirMutex := makeTempModule(t, map[string]string{
+		"neg.go": "package ctneg\nimport \"sync\"\ntype K struct { mu sync.Mutex; destroyed bool }\n//go:noinline\nfunc (k *K) Destroy() { k.mu.Lock(); defer k.mu.Unlock(); k.destroyed = true }\n",
+	})
+	for _, arch := range []string{"amd64", "arm64"} {
+		if err := audit.CheckZeroizeObjdumpArch(ctx, dirMutex, []string{"."}, arch); err == nil || !strings.Contains(err.Error(), "no verified clearing leaf or destructor delegation") {
+			t.Fatalf("non-NOSPLIT mutex-locking empty Destroy on %s err = %v, want clearing leaf/delegation error", arch, err)
+		}
+		if err := audit.CheckObjdumpArch(ctx, dirMutex, []string{"."}, arch); err == nil || !strings.Contains(err.Error(), "does not invoke a verified clearing leaf") {
+			t.Fatalf("non-NOSPLIT mutex-locking empty Destroy CheckObjdumpArch on %s err = %v, want clearing leaf error", arch, err)
+		}
+	}
+
+	arm64Cases := []struct {
+		name string
+		asm  string
+	}{
+		{
+			name: "arm64-cfg-merge-clobber",
+			asm:  "TEXT ·ClearBytes(SB), 4, $0-24\n\tCBNZ R1, target\n\tMOVD ZR, R2\ntarget:\n\tMOVD R2, (R0)\n\tRET\n",
+		},
+		{
+			name: "arm64-r29-frame-store-excluded",
+			asm:  "TEXT ·ClearBytes(SB), 4, $16-24\n\tMOVD ZR, 0(R29)\n\tRET\n",
+		},
+		{
+			name: "arm64-ldp-multi-clobber",
+			asm:  "TEXT ·ClearBytes(SB), 4, $0-24\n\tMOVD ZR, R2\n\tMOVD ZR, R3\n\tLDP (R0), (R2, R3)\n\tMOVD R2, (R1)\n\tMOVD R3, 8(R1)\n\tRET\n",
+		},
+		{
+			name: "arm64-vld1p-multi-clobber",
+			asm:  "TEXT ·ClearBytes(SB), 4, $0-24\n\tVEOR V0.B16, V0.B16, V0.B16\n\tVEOR V1.B16, V1.B16, V1.B16\n\tVEOR V2.B16, V2.B16, V2.B16\n\tVLD1.P 48(R0), [V0.B16, V1.B16, V2.B16]\n\tVST1 [V2.B16], (R1)\n\tRET\n",
+		},
+	}
+	for _, tc := range arm64Cases {
+		dir := makeTempModule(t, map[string]string{
+			"neg.go":      "package ctneg\nfunc ClearBytes(b []byte)\n",
+			"neg_arm64.s": tc.asm,
+		})
+		if err := audit.CheckObjdumpArch(ctx, dir, []string{"."}, "arm64"); err == nil || !strings.Contains(err.Error(), "zeroing stores eliminated by DSE") {
+			t.Fatalf("arm64 negative fixture %s err = %v, want DSE error", tc.name, err)
 		}
 	}
 }

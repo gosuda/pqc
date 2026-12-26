@@ -40,6 +40,19 @@ func TestMLDSAStdlibAndCleanroomParityAllParams(t *testing.T) {
 	}
 }
 
+func mustLoadExpandedMLDSAKey(t *testing.T, p mldsa.Parameters, sk *mldsa.PrivateKey) *mldsa.PrivateKey {
+	t.Helper()
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("ExpandedBytes: %v", err)
+	}
+	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(p, exp)
+	if err != nil {
+		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
+	}
+	return cleanSK
+}
+
 func verifyMLDSAParityRound(t *testing.T, tc mldsaParityCase, seed []byte, round int) {
 	t.Helper()
 	msg := []byte("fips204-parity-message")
@@ -56,14 +69,7 @@ func verifyMLDSAParityRound(t *testing.T, tc mldsaParityCase, seed []byte, round
 	if !bytes.Equal(stdSK.PublicKey().Bytes(), ourSK.PublicKey().Bytes()) {
 		t.Fatalf("PK mismatch vs Go 1.27 stdlib at round %d", round)
 	}
-	exp, err := ourSK.ExpandedBytes()
-	if err != nil {
-		t.Fatalf("ExpandedBytes: %v", err)
-	}
-	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(tc.p, exp)
-	if err != nil {
-		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
-	}
+	cleanSK := mustLoadExpandedMLDSAKey(t, tc.p, ourSK)
 	defer cleanSK.Destroy()
 
 	stdSig, err := stdSK.SignDeterministic(msg, &stdmldsa.Options{Context: ctxStr})

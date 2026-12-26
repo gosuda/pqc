@@ -10,7 +10,7 @@ Thank you for contributing to `gosuda.org/pqc`. Every contribution must preserve
 
 ## Build and Test Standards
 
-Always build and test with privacy flags and the default Go build cache:
+Run the standard build, test, and verification targets before opening a pull request:
 
 ```sh
 make build
@@ -21,8 +21,6 @@ make ctaudit
 make gobra
 make proverif
 ```
-
-All Go build commands must include `-trimpath -buildvcs=false -ldflags="-buildid="`.
 
 ## Module Boundaries
 

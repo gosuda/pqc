@@ -6,7 +6,6 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/binary"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -97,15 +96,12 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 
 // EncapsulateTo writes the shared secret and salted ciphertext into exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	if pk == nil || !pk.ok {
-		return pqc.ErrInvalidKey
+	if err := pk.validateEncapBuffers(sharedKey, ciphertext); err != nil {
+		return err
 	}
 	lenMu, lenSalt := pk.params.lenMu, pk.params.lenSalt
-	if len(sharedKey) != pk.params.lenSS || len(ciphertext) != pk.params.ctBytes || lenMu <= 0 || lenMu > maxMu || lenSalt <= 0 || lenSalt > maxSalt {
+	if lenMu <= 0 || lenMu > maxMu || lenSalt <= 0 || lenSalt > maxSalt {
 		return pqc.ErrShortBuffer
-	}
-	if slicealias.AnyOverlap(sharedKey, ciphertext) {
-		return pqc.ErrInvalidInput
 	}
 	var mu [maxMu]byte
 	var salt [maxSalt]byte
@@ -114,6 +110,19 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt])
 	subtleext.ClearBytes(mu[:])
 	subtleext.ClearBytes(salt[:])
+	return nil
+}
+
+func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) error {
+	if pk == nil || !pk.ok {
+		return pqc.ErrInvalidKey
+	}
+	if len(sharedKey) != pk.params.lenSS || len(ciphertext) != pk.params.ctBytes {
+		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
+	}
 	return nil
 }
 
@@ -187,50 +196,6 @@ func (pk *PublicKey) encapsPackAndDerive(in encapSlices) {
 	clear(bp[:])
 	clear(bpFlat[:])
 	clear(cMat[:])
-}
-
-func flattenNBarRows(dst *[nBar * maxN]uint16, src *[nBar][maxN]uint16, n int) {
-	if n <= 0 || n > maxN {
-		return
-	}
-	flatRem := dst[:nBar*n]
-	for m := range nBar {
-		if len(flatRem) < n {
-			break
-		}
-		copy(flatRem[:n], src[m][:n])
-		flatRem = flatRem[n:]
-	}
-}
-
-func unflattenNBarRows(dst *[nBar][maxN]uint16, src *[nBar * maxN]uint16, n int) {
-	if n <= 0 || n > maxN {
-		return
-	}
-	flatRem := src[:nBar*n]
-	for m := range nBar {
-		if len(flatRem) < n {
-			break
-		}
-		copy(dst[m][:n], flatRem[:n])
-		flatRem = flatRem[n:]
-	}
-}
-
-func sampleNBarRows(p Parameters, dst *[nBar][maxN]uint16, rem []byte) []byte {
-	n := p.n
-	if n <= 0 || n > maxN {
-		return rem
-	}
-	rowBytes := 2 * n
-	for m := range nBar {
-		if len(rem) < rowBytes {
-			break
-		}
-		sampleNoise(p, dst[m][:n], rem[:rowBytes])
-		rem = rem[rowBytes:]
-	}
-	return rem
 }
 
 func (pk *PublicKey) pkeEncrypt(bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint16, mu, seedSE []byte) {
@@ -409,39 +374,6 @@ func packSecretKey(p Parameters, dst []byte, parts secretKeyParts) {
 	if len(dst) >= lenPKH {
 		copy(dst[:lenPKH], parts.pkh)
 	}
-}
-
-func packSTMatrix(dst []byte, sT *[nBar][maxN]uint16, n int) []byte {
-	if n <= 0 || n > maxN {
-		return dst
-	}
-	for m := range nBar {
-		for j := range n {
-			if len(dst) < 2 {
-				return dst
-			}
-			binary.LittleEndian.PutUint16(dst[:2], sT[m][j])
-			dst = dst[2:]
-		}
-	}
-	return dst
-}
-
-func unpackSTMatrix(dst *[nBar][maxN]uint16, src []byte, n int) ([]byte, bool) {
-	if n <= 0 || n > maxN {
-		return nil, false
-	}
-	rem := src
-	for m := range nBar {
-		for j := range n {
-			if len(rem) < 2 {
-				return nil, false
-			}
-			dst[m][j] = binary.LittleEndian.Uint16(rem[:2])
-			rem = rem[2:]
-		}
-	}
-	return rem, true
 }
 
 func splitSKHeader(params Parameters, encoding []byte) (sPart, pkEnc, rest []byte, ok bool) {
@@ -724,24 +656,6 @@ func (sk *PrivateKey) decapsCore(ssOut, ct []byte, sT *[nBar][maxN]uint16, sKey 
 	clear(wMat[:])
 	clear(mMat[:])
 	subtleext.ClearBytes(muPrime[:])
-}
-
-type ctMatPair struct {
-	bp      *[nBar][maxN]uint16
-	bpCheck *[nBar][maxN]uint16
-	cMat    *[nBar * nBar]uint16
-	cCheck  *[nBar * nBar]uint16
-}
-
-func ctEqualMatrices(m ctMatPair, n int) uint8 {
-	if n <= 0 || n > maxN {
-		return 0
-	}
-	eq := ctEqualU16(m.cMat[:], m.cCheck[:])
-	for r := range nBar {
-		eq &= ctEqualU16(m.bp[r][:n], m.bpCheck[r][:n])
-	}
-	return eq
 }
 
 // Destroy wipes private key material and marks sk unusable.

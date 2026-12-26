@@ -78,8 +78,8 @@ func TestAllOIDConstants(t *testing.T) {
 	}
 }
 
-func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
-	// 1. RFC 8410 X448 SPKI, PKCS#8, and PEM round-trip.
+func verifyX448RFC8410RoundTrip(t *testing.T) {
+	t.Helper()
 	xsk, err := x448.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +99,10 @@ func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
 			return k.Equal(xsk)
 		},
 	})
+}
 
-	// 2. Expanded-only ML-KEM and ML-DSA marshal as OCTET STRING (0x04) and round-trip.
+func verifyExpandedOnlyChoices(t *testing.T, dsaExpBytes []byte) {
+	t.Helper()
 	kemSK, _ := mlkem.GenerateKey(mlkem.MLKEM768())
 	defer kemSK.Destroy()
 	kemExpBytes, _ := kemSK.ExpandedBytes()
@@ -115,9 +117,6 @@ func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
 		return k.Equal(kemExp)
 	})
 
-	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
-	defer dsaSK.Destroy()
-	dsaExpBytes, _ := dsaSK.ExpandedBytes()
 	dsaExp, err := mldsa.NewPrivateKeyFromExpanded(mldsa.MLDSA65(), dsaExpBytes)
 	if err != nil {
 		t.Fatal(err)
@@ -128,9 +127,10 @@ func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
 		defer k.Destroy()
 		return k.Equal(dsaExp)
 	})
+}
 
-	// 3. RFC 9881/9935 CHOICE "both" SEQUENCE { seed, expandedKey } + mismatch rejection.
-	dsaSeed, _ := dsaSK.Seed()
+func verifyRFC9881ChoiceBoth(t *testing.T, dsaSK *mldsa.PrivateKey, dsaSeed, dsaExpBytes []byte) {
+	t.Helper()
 	bothInner, _ := asn1.Marshal(struct{ S, E []byte }{dsaSeed, dsaExpBytes})
 	bothPK8, _ := asn1.Marshal(struct {
 		Ver  int
@@ -154,8 +154,10 @@ func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
 	if _, err := x509key.ParsePKCS8PrivateKey(badBothPK8); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("mismatched CHOICE both err = %v, want ErrInvalidKey", err)
 	}
+}
 
-	// 4. RFC 5958 v1 with [1] publicKey accepted on match, rejected on mismatch or v0.
+func verifyRFC5958V1PublicKey(t *testing.T, dsaSK *mldsa.PrivateKey, dsaSeed []byte) {
+	t.Helper()
 	pubBitStr := append([]byte{0x00}, dsaSK.PublicKey().Bytes()...)
 	v1OK, _ := asn1.Marshal(struct {
 		Ver  int
@@ -189,6 +191,17 @@ func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
 	if _, err := x509key.ParsePKCS8PrivateKey(v0WithPub); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("v0 with [1] publicKey err = %v, want ErrInvalidKey", err)
 	}
+}
+
+func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
+	verifyX448RFC8410RoundTrip(t)
+	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	defer dsaSK.Destroy()
+	dsaExpBytes, _ := dsaSK.ExpandedBytes()
+	dsaSeed, _ := dsaSK.Seed()
+	verifyExpandedOnlyChoices(t, dsaExpBytes)
+	verifyRFC9881ChoiceBoth(t, dsaSK, dsaSeed, dsaExpBytes)
+	verifyRFC5958V1PublicKey(t, dsaSK, dsaSeed)
 }
 
 func TestMLKEMRoundTripAndStrictDER(t *testing.T) {
@@ -425,7 +438,7 @@ func TestNilZeroDestroyedAndExpandedOnlyKeys(t *testing.T) {
 	verifyDestroyedAndExpandedOnlyPKCS8(t)
 }
 
-func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
+func verifyDestroyedAndExpandedMLKEM(t *testing.T) {
 	t.Helper()
 	kemSK, _ := mlkem.GenerateKey(mlkem.MLKEM768())
 	kemExpBytes, err := kemSK.ExpandedBytes()
@@ -444,7 +457,10 @@ func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 	if _, err := x509key.MarshalPKCS8PrivateKey(kemSK); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed ML-KEM err = %v, want ErrKeyDestroyed", err)
 	}
+}
 
+func verifyDestroyedAndExpandedMLDSA(t *testing.T) {
+	t.Helper()
 	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	dsaExpBytes, err := dsaSK.ExpandedBytes()
 	if err != nil {
@@ -462,6 +478,12 @@ func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 	if _, err := x509key.MarshalPKCS8PrivateKey(dsaSK); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed ML-DSA err = %v, want ErrKeyDestroyed", err)
 	}
+}
+
+func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
+	t.Helper()
+	verifyDestroyedAndExpandedMLKEM(t)
+	verifyDestroyedAndExpandedMLDSA(t)
 
 	c1, _ := mldsaed25519.GenerateKey()
 	c1.Destroy()

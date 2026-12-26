@@ -105,6 +105,12 @@ func (b *stdPublicBackend) verifyPure(msg, sig []byte, ctxStr string) (bool, err
 	return true, nil
 }
 
+func (b *stdPublicBackend) verifyExternalMu(_, _ []byte) (bool, error) {
+	// Go 1.27 crypto/mldsa.Verify only accepts *Options (pure ML-DSA with optional Context),
+	// not ExternalMu; fall back to the verified cleanroom verifier.
+	return false, nil
+}
+
 func isStdExternalMuHash(h crypto.Hash) bool {
 	return h == crypto.MLDSAMu
 }

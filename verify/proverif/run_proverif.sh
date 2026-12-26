@@ -73,5 +73,5 @@ verify_one() {
 export -f verify_one
 export GEN_DIR
 
-grep -vE '^\s*(#|$)' "$MANIFEST" | xargs -P 4 -I{} bash -c 'verify_one "$1"' _ {}
+grep -vE '^[[:space:]]*(#|$)' "$MANIFEST" | xargs -P 4 -I{} bash -c 'verify_one "$1"' _ {}
 echo "proverif PASS: verified all $COUNT generated models"

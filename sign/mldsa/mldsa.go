@@ -2,7 +2,9 @@ package mldsa
 
 import (
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
+	"crypto/sha3"
 	"crypto/subtle"
 	"io"
 	"sync"
@@ -39,8 +41,36 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
 	}
 	pk := &PublicKey{params: params, rawLen: pkSize, std: stdPub}
 	copy(pk.raw[:], encoding)
-	keccak.SumSHAKE256(pk.tr[:], pk.raw[:pkSize])
+	sumSHAKE256FIPSOrCleanroom(pk.tr[:], pk.raw[:pkSize])
 	return pk, nil
+}
+
+func sumSHAKE256FIPSOrCleanroom(dst, src []byte) {
+	if fips140.Enabled() {
+		xof := sha3.NewSHAKE256()
+		_, _ = xof.Write(src)
+		_, _ = xof.Read(dst)
+		return
+	}
+	keccak.SumSHAKE256(dst, src)
+}
+
+func computeHashMuFIPSOrCleanroom(tr *[64]byte, ctx string, oid *[prehash.OIDSize]byte, digest []byte) [MuSize]byte {
+	if !fips140.Enabled() {
+		return computeHashMu(tr, ctx, oid, digest)
+	}
+	var out [MuSize]byte
+	xof := sha3.NewSHAKE256()
+	_, _ = xof.Write(tr[:])
+	hdr := [2]byte{1, byte(len(ctx) & 0xFF)}
+	_, _ = xof.Write(hdr[:])
+	if len(ctx) > 0 {
+		_, _ = xof.Write([]byte(ctx))
+	}
+	_, _ = xof.Write(oid[:])
+	_, _ = xof.Write(digest)
+	_, _ = xof.Read(out[:])
+	return out
 }
 
 // Parameters returns the ML-DSA parameter set of pk.
@@ -457,7 +487,7 @@ func (sk *PrivateKey) signPreHashLocked(spec paramSpec, req signCall) ([]byte, e
 	} else if len(digest) != req.ro.ph.DigestSize() {
 		return nil, pqc.ErrInvalidInput
 	}
-	mu := computeHashMu(&sk.expanded.tr, req.ro.ctx, &oid, digest)
+	mu := computeHashMuFIPSOrCleanroom(&sk.expanded.tr, req.ro.ctx, &oid, digest)
 	defer subtleext.ClearBytes(mu[:])
 	if req.r == nil || req.r == rand.Reader || req.deterministic {
 		if sig, handled, err := sk.std.signExternalMu(mu[:], req.deterministic); handled {
@@ -557,6 +587,9 @@ func verifyValidated(req verifyReq) error {
 }
 
 func checkMuVerify(spec paramSpec, pk *PublicKey, mu *[MuSize]byte, sig []byte) error {
+	if handled, err := pk.std.verifyExternalMu(mu[:], sig); handled {
+		return err
+	}
 	raw := pk.rawBytes()
 	if raw == nil || !verifyMuInternal(spec, raw, mu, sig) {
 		return pqc.ErrInvalidSignature
@@ -579,7 +612,7 @@ func verifyPreHash(req verifyReq) error {
 	} else if len(digest) != req.ro.ph.DigestSize() {
 		return pqc.ErrInvalidInput
 	}
-	mu := computeHashMu(&req.pk.tr, req.ro.ctx, &oid, digest)
+	mu := computeHashMuFIPSOrCleanroom(&req.pk.tr, req.ro.ctx, &oid, digest)
 	return checkMuVerify(req.spec, req.pk, &mu, req.sig)
 }
 

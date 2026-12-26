@@ -2,17 +2,13 @@ package cascade
 
 import (
 	"crypto/ecdh"
-	"crypto/hkdf"
 	"crypto/rand"
-	"crypto/sha512"
 	"crypto/subtle"
-	"encoding/binary"
-	"hash"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
-	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/x448"
 )
 
@@ -24,8 +20,17 @@ type Profile struct {
 	Stages    []pqc.StageKEM
 }
 
-// ValidateProfile checks that prof has consistent classical, PQ stage, AEAD, and wire-size metadata.
-func ValidateProfile(prof Profile) error {
+func validateProfileStagesCount(prof Profile) error {
+	if len(prof.Stages) != 1 && len(prof.Stages) != 2 {
+		return pqc.ErrUnsupportedSuite
+	}
+	if prof.Spec.StageCount != 0 && int(prof.Spec.StageCount) != 1+len(prof.Stages) {
+		return pqc.ErrSuiteMismatch
+	}
+	return nil
+}
+
+func validateProfileMetadata(prof Profile) error {
 	if prof.Spec.ID == 0 || prof.Spec.KEMSKSize != 32 {
 		return pqc.ErrUnsupportedSuite
 	}
@@ -35,31 +40,52 @@ func ValidateProfile(prof Profile) error {
 	if prof.Spec.ClassicalKEM != 0 && prof.Spec.ClassicalKEM != prof.Classical {
 		return pqc.ErrSuiteMismatch
 	}
-	if len(prof.Stages) != 1 && len(prof.Stages) != 2 {
-		return pqc.ErrUnsupportedSuite
-	}
-	if prof.Spec.StageCount != 0 && int(prof.Spec.StageCount) != 1+len(prof.Stages) {
-		return pqc.ErrSuiteMismatch
-	}
+	return validateProfileStagesCount(prof)
+}
+
+func validateProfileAEAD(prof Profile) (int, error) {
 	if prof.Spec.AEAD != prof.AEAD {
-		return pqc.ErrSuiteMismatch
+		return 0, pqc.ErrSuiteMismatch
 	}
 	tagSize, err := boxaead.TagSize(prof.AEAD)
 	if err != nil || tagSize != prof.Spec.TagSize {
-		return pqc.ErrSuiteMismatch
+		return 0, pqc.ErrSuiteMismatch
 	}
 	if _, err := boxaead.NonceSize(prof.AEAD); err != nil {
-		return pqc.ErrSuiteMismatch
+		return 0, pqc.ErrSuiteMismatch
+	}
+	return tagSize, nil
+}
+
+func hasStageCallbacks(st pqc.StageKEM) bool {
+	return st.ValidatePublicKey != nil && st.DerivePublicKey != nil && st.ExpandPrivateKey != nil &&
+		st.DestroyPrivateKey != nil && st.Encapsulate != nil && st.Decapsulate != nil
+}
+
+func validateStageKEM(st pqc.StageKEM) error {
+	if st.Name == "" || st.SeedSize < 32 || st.PublicKeySize <= 0 || st.CiphertextSize <= 0 || st.SharedKeySize < 24 {
+		return pqc.ErrInvalidInput
+	}
+	if !hasStageCallbacks(st) {
+		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
+// ValidateProfile checks that prof has consistent classical, PQ stage, AEAD, and wire-size metadata.
+func ValidateProfile(prof Profile) error {
+	if err := validateProfileMetadata(prof); err != nil {
+		return err
+	}
+	tagSize, err := validateProfileAEAD(prof)
+	if err != nil {
+		return err
 	}
 	pkTotal := prof.Classical.PublicKeySize()
 	encTotal := prof.Classical.PublicKeySize()
 	for _, st := range prof.Stages {
-		if st.Name == "" || st.SeedSize < 32 || st.PublicKeySize <= 0 || st.CiphertextSize <= 0 || st.SharedKeySize < 24 {
-			return pqc.ErrInvalidInput
-		}
-		if st.DerivePublicKey == nil || st.ExpandPrivateKey == nil || st.DestroyPrivateKey == nil ||
-			st.Encapsulate == nil || st.Decapsulate == nil {
-			return pqc.ErrInvalidInput
+		if err := validateStageKEM(st); err != nil {
+			return err
 		}
 		pkTotal += st.PublicKeySize
 		encTotal += st.CiphertextSize + tagSize
@@ -77,6 +103,53 @@ func CloneProfile(prof Profile) Profile {
 	return cp
 }
 
+// MLKEM1024Stage returns the canonical StageKEM adapter for FIPS 203 ML-KEM-1024.
+func MLKEM1024Stage() pqc.StageKEM {
+	params := mlkem.MLKEM1024()
+	return pqc.StageKEM{
+		Name:           params.String(),
+		SeedSize:       mlkem.SeedSize,
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		ValidatePublicKey: func(pk []byte) error {
+			_, err := mlkem.NewPublicKey(params, pk)
+			return err
+		},
+		DerivePublicKey: func(seed []byte) ([]byte, error) {
+			sk, err := mlkem.NewPrivateKey(params, seed)
+			if err != nil {
+				return nil, err
+			}
+			defer sk.Destroy()
+			return sk.PublicKey().Bytes(), nil
+		},
+		ExpandPrivateKey: func(seed []byte) (any, error) {
+			return mlkem.NewPrivateKey(params, seed)
+		},
+		DestroyPrivateKey: func(sk any) {
+			if k, ok := sk.(*mlkem.PrivateKey); ok {
+				k.Destroy()
+			}
+		},
+		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
+			pub, err := mlkem.NewPublicKey(params, pk)
+			if err != nil {
+				return nil, nil, err
+			}
+			ss, ct := pub.Encapsulate()
+			return ss, ct, nil
+		},
+		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
+			k, ok := sk.(*mlkem.PrivateKey)
+			if !ok {
+				return nil, pqc.ErrInvalidKey
+			}
+			return k.Decapsulate(ct)
+		},
+	}
+}
+
 // PublicKey holds parsed recipient stage public keys and the precomputed 32-byte pkHash.
 type PublicKey struct {
 	Profile  Profile
@@ -85,6 +158,34 @@ type PublicKey struct {
 	x448PK   *x448.PublicKey
 	ecdhPK   *ecdh.PublicKey
 	StagePKs [][]byte
+}
+
+func parseClassicalPublicKey(pk *PublicKey, classical pqc.ClassicalKEMID, pk0Bytes []byte) error {
+	switch classical {
+	case pqc.ClassicalKEMX448:
+		xpk, err := x448.NewPublicKey(pk0Bytes)
+		if err != nil {
+			return pqc.ErrInvalidKey
+		}
+		pk.x448PK = xpk
+		return nil
+	case pqc.ClassicalKEMP384:
+		epk, err := ecdh.P384().NewPublicKey(pk0Bytes)
+		if err != nil {
+			return pqc.ErrInvalidKey
+		}
+		pk.ecdhPK = epk
+		return nil
+	case pqc.ClassicalKEMP521:
+		epk, err := ecdh.P521().NewPublicKey(pk0Bytes)
+		if err != nil {
+			return pqc.ErrInvalidKey
+		}
+		pk.ecdhPK = epk
+		return nil
+	default:
+		return pqc.ErrUnsupportedSuite
+	}
 }
 
 // ParsePublicKey validates raw recipient public key bytes and precomputes pkHash.
@@ -105,27 +206,8 @@ func ParsePublicKey(prof Profile, raw []byte) (*PublicKey, error) {
 		Raw:      buf,
 		StagePKs: make([][]byte, len(prof.Stages)),
 	}
-	switch prof.Classical {
-	case pqc.ClassicalKEMX448:
-		xpk, err := x448.NewPublicKey(pk0Bytes)
-		if err != nil {
-			return nil, pqc.ErrInvalidKey
-		}
-		pk.x448PK = xpk
-	case pqc.ClassicalKEMP384:
-		epk, err := ecdh.P384().NewPublicKey(pk0Bytes)
-		if err != nil {
-			return nil, pqc.ErrInvalidKey
-		}
-		pk.ecdhPK = epk
-	case pqc.ClassicalKEMP521:
-		epk, err := ecdh.P521().NewPublicKey(pk0Bytes)
-		if err != nil {
-			return nil, pqc.ErrInvalidKey
-		}
-		pk.ecdhPK = epk
-	default:
-		return nil, pqc.ErrUnsupportedSuite
+	if err := parseClassicalPublicKey(pk, prof.Classical, pk0Bytes); err != nil {
+		return nil, err
 	}
 
 	parts := make([][]byte, 0, 1+len(prof.Stages))
@@ -133,8 +215,12 @@ func ParsePublicKey(prof Profile, raw []byte) (*PublicKey, error) {
 	off := pk0Len
 	for i, st := range prof.Stages {
 		end := off + st.PublicKeySize
-		pk.StagePKs[i] = buf[off:end]
-		parts = append(parts, pk.StagePKs[i])
+		stagePK := buf[off:end]
+		if err := st.ValidatePublicKey(stagePK); err != nil {
+			return nil, pqc.ErrInvalidKey
+		}
+		pk.StagePKs[i] = stagePK
+		parts = append(parts, stagePK)
 		off = end
 	}
 	pk.PKHash = ComputePKHash(uint16(prof.Spec.ID), parts...)
@@ -175,6 +261,49 @@ func GeneratePrivateKey(prof Profile) (*PrivateKey, error) {
 	return sk, err
 }
 
+func expandClassicalStage(sk *PrivateKey, prof Profile) ([]byte, error) {
+	stageSeed0 := DeriveStageSeed(uint16(prof.Spec.ID), 0, prof.Classical.String(), sk.masterSeed[:], prof.Classical.SeedSize())
+	defer subtleext.ClearBytes(stageSeed0)
+
+	switch prof.Classical {
+	case pqc.ClassicalKEMX448:
+		xsk, err := x448.NewPrivateKey(stageSeed0)
+		if err != nil {
+			return nil, pqc.ErrInvalidKey
+		}
+		sk.x448SK = xsk
+		return xsk.PublicKey().Bytes(), nil
+	case pqc.ClassicalKEMP384, pqc.ClassicalKEMP521:
+		esk, err := deriveECDHKeyPair(prof.Classical, stageSeed0)
+		if err != nil {
+			return nil, pqc.ErrInvalidKey
+		}
+		sk.ecdhSK = esk
+		return esk.PublicKey().Bytes(), nil
+	default:
+		return nil, pqc.ErrUnsupportedSuite
+	}
+}
+
+func expandPQStages(sk *PrivateKey, prof Profile, rawPK []byte) ([]byte, error) {
+	for i, st := range prof.Stages {
+		stageSeed := DeriveStageSeed(uint16(prof.Spec.ID), uint8(i+1), st.Name, sk.masterSeed[:], st.SeedSize)
+		stagePK, err := st.DerivePublicKey(stageSeed)
+		if err != nil || len(stagePK) != st.PublicKeySize {
+			subtleext.ClearBytes(stageSeed)
+			return nil, pqc.ErrInvalidKey
+		}
+		stageSK, err := st.ExpandPrivateKey(stageSeed)
+		subtleext.ClearBytes(stageSeed)
+		if err != nil {
+			return nil, pqc.ErrInvalidKey
+		}
+		sk.stageSKs[i] = stageSK
+		rawPK = append(rawPK, stagePK...)
+	}
+	return rawPK, nil
+}
+
 // ExpandPrivateKey deterministically derives all stage keypairs from a 32-byte master seed.
 func ExpandPrivateKey(prof Profile, masterSeed []byte) (*PrivateKey, error) {
 	if err := ValidateProfile(prof); err != nil {
@@ -190,54 +319,18 @@ func ExpandPrivateKey(prof Profile, masterSeed []byte) (*PrivateKey, error) {
 	}
 	copy(sk.masterSeed[:], masterSeed)
 
-	// Stage 0 classical key derivation.
-	stageSeed0 := DeriveStageSeed(uint16(prof.Spec.ID), 0, prof.Classical.String(), sk.masterSeed[:], prof.Classical.SeedSize())
-	defer subtleext.ClearBytes(stageSeed0)
-
-	var pk0Bytes []byte
-	switch prof.Classical {
-	case pqc.ClassicalKEMX448:
-		xsk, err := x448.NewPrivateKey(stageSeed0)
-		if err != nil {
-			sk.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		sk.x448SK = xsk
-		pk0Bytes = xsk.PublicKey().Bytes()
-	case pqc.ClassicalKEMP384, pqc.ClassicalKEMP521:
-		esk, err := deriveECDHKeyPair(prof.Classical, stageSeed0)
-		if err != nil {
-			sk.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		sk.ecdhSK = esk
-		pk0Bytes = esk.PublicKey().Bytes()
-	default:
+	pk0Bytes, err := expandClassicalStage(sk, prof)
+	if err != nil {
 		sk.Destroy()
-		return nil, pqc.ErrUnsupportedSuite
+		return nil, err
 	}
-
 	rawPK := make([]byte, 0, prof.Spec.KEMPKSize)
 	rawPK = append(rawPK, pk0Bytes...)
-
-	for i, st := range prof.Stages {
-		stageSeed := DeriveStageSeed(uint16(prof.Spec.ID), uint8(i+1), st.Name, sk.masterSeed[:], st.SeedSize)
-		stagePK, err := st.DerivePublicKey(stageSeed)
-		if err != nil || len(stagePK) != st.PublicKeySize {
-			subtleext.ClearBytes(stageSeed)
-			sk.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		stageSK, err := st.ExpandPrivateKey(stageSeed)
-		subtleext.ClearBytes(stageSeed)
-		if err != nil {
-			sk.Destroy()
-			return nil, pqc.ErrInvalidKey
-		}
-		sk.stageSKs[i] = stageSK
-		rawPK = append(rawPK, stagePK...)
+	rawPK, err = expandPQStages(sk, prof, rawPK)
+	if err != nil {
+		sk.Destroy()
+		return nil, err
 	}
-
 	pub, err := ParsePublicKey(prof, rawPK)
 	if err != nil {
 		sk.Destroy()
@@ -348,407 +441,4 @@ func (r *OpenResult) Destroy() {
 	r.DEMNonce = nil
 	subtleext.Clear32(&r.TranscriptHash)
 	r.State.Destroy()
-}
-
-// SealHeader executes the 2-stage or 3-stage serial cascaded header envelope.
-func SealHeader(pub *PublicKey, params HeaderParams) (SealResult, error) {
-	if pub == nil {
-		return SealResult{}, pqc.ErrInvalidKey
-	}
-	prof := pub.Profile
-	nonceLen, err := boxaead.NonceSize(prof.AEAD)
-	if err != nil {
-		return SealResult{}, err
-	}
-
-	epk0, ss0, err := stage0Encap(pub)
-	if err != nil {
-		return SealResult{}, err
-	}
-	defer subtleext.ClearBytes(ss0)
-
-	var st State
-	if len(params.PSK) > 0 {
-		st = InitPSK(uint16(prof.Spec.ID), params.Header9, pub.PKHash, epk0, params.UserAAD, params.PSK, params.PSKID)
-	} else {
-		st = Init(uint16(prof.Spec.ID), params.Header9, pub.PKHash, epk0, params.UserAAD, params.ChunkSize, params.SenderVK)
-	}
-
-	h0 := st.TranscriptHash()
-	k0, n0 := st.AdvanceStage(nil, ss0, nonceLen)
-	defer subtleext.Clear32(&k0)
-	defer subtleext.ClearBytes(n0)
-
-	ss1, ct1, err := prof.Stages[0].Encapsulate(pub.StagePKs[0])
-	if err != nil {
-		st.Destroy()
-		return SealResult{}, err
-	}
-	defer subtleext.ClearBytes(ss1)
-
-	k1, n1 := st.AdvanceStage(ct1, ss1, nonceLen)
-
-	var env0 []byte
-	var finalKey [32]byte
-	var finalNonce []byte
-
-	if len(prof.Stages) == 1 {
-		env0, err = boxaead.SealSingle(boxaead.Op{
-			AEADID: prof.AEAD,
-			Key:    &k0,
-			Nonce:  n0,
-			AAD:    h0[:],
-		}, nil, ct1)
-		if err != nil {
-			subtleext.Clear32(&k1)
-			subtleext.ClearBytes(n1)
-			st.Destroy()
-			return SealResult{}, err
-		}
-		finalKey = k1
-		finalNonce = n1
-	} else {
-		defer subtleext.Clear32(&k1)
-		defer subtleext.ClearBytes(n1)
-		h1 := st.TranscriptHash()
-
-		ss2, ct2, err := prof.Stages[1].Encapsulate(pub.StagePKs[1])
-		if err != nil {
-			st.Destroy()
-			return SealResult{}, err
-		}
-		defer subtleext.ClearBytes(ss2)
-
-		k2, n2 := st.AdvanceStage(ct2, ss2, nonceLen)
-
-		env1, err := boxaead.SealSingle(boxaead.Op{
-			AEADID: prof.AEAD,
-			Key:    &k1,
-			Nonce:  n1,
-			AAD:    h1[:],
-		}, nil, ct2)
-		if err != nil {
-			subtleext.Clear32(&k2)
-			subtleext.ClearBytes(n2)
-			st.Destroy()
-			return SealResult{}, err
-		}
-		inner0 := make([]byte, 0, len(ct1)+len(env1))
-		inner0 = append(inner0, ct1...)
-		inner0 = append(inner0, env1...)
-		env0, err = boxaead.SealSingle(boxaead.Op{
-			AEADID: prof.AEAD,
-			Key:    &k0,
-			Nonce:  n0,
-			AAD:    h0[:],
-		}, nil, inner0)
-		subtleext.ClearBytes(inner0)
-		subtleext.ClearBytes(env1)
-		if err != nil {
-			subtleext.Clear32(&k2)
-			subtleext.ClearBytes(n2)
-			st.Destroy()
-			return SealResult{}, err
-		}
-		finalKey = k2
-		finalNonce = n2
-	}
-
-	if len(params.PSK) > 0 {
-		subtleext.Clear32(&finalKey)
-		subtleext.ClearBytes(finalNonce)
-		finalKey, finalNonce = st.MixPSKFinal(params.PSK, params.PSKID, nonceLen)
-	}
-
-	enc := make([]byte, 0, prof.Spec.EncOrSaltSize)
-	enc = append(enc, epk0...)
-	enc = append(enc, env0...)
-	if len(enc) != prof.Spec.EncOrSaltSize {
-		subtleext.Clear32(&finalKey)
-		subtleext.ClearBytes(finalNonce)
-		st.Destroy()
-		return SealResult{}, pqc.ErrInvalidInput
-	}
-	return SealResult{
-		Enc:            enc,
-		State:          st,
-		DEMKey:         finalKey,
-		DEMNonce:       finalNonce,
-		TranscriptHash: st.TranscriptHash(),
-	}, nil
-}
-
-// OpenHeader decrypts and validates a 2-stage or 3-stage CascadedEnc header envelope.
-// Every stage failure wipes intermediates and returns uniform pqc.ErrOpenFailed.
-func OpenHeader(sk *PrivateKey, enc []byte, params HeaderParams) (OpenResult, error) {
-	if sk == nil || sk.destroyed {
-		return OpenResult{}, pqc.ErrKeyDestroyed
-	}
-	prof := sk.Profile
-	if len(enc) != prof.Spec.EncOrSaltSize {
-		return OpenResult{}, pqc.ErrOpenFailed
-	}
-	nonceLen, err := boxaead.NonceSize(prof.AEAD)
-	if err != nil {
-		return OpenResult{}, pqc.ErrOpenFailed
-	}
-	tagSize := prof.Spec.TagSize
-	pk0Len := prof.Classical.PublicKeySize()
-	epk0 := enc[:pk0Len]
-	env0 := enc[pk0Len:]
-
-	ss0, err := stage0Decap(sk, epk0)
-	if err != nil {
-		return OpenResult{}, pqc.ErrOpenFailed
-	}
-	defer subtleext.ClearBytes(ss0)
-
-	var st State
-	if len(params.PSK) > 0 {
-		st = InitPSK(uint16(prof.Spec.ID), params.Header9, sk.pub.PKHash, epk0, params.UserAAD, params.PSK, params.PSKID)
-	} else {
-		st = Init(uint16(prof.Spec.ID), params.Header9, sk.pub.PKHash, epk0, params.UserAAD, params.ChunkSize, params.SenderVK)
-	}
-
-	h0 := st.TranscriptHash()
-	k0, n0 := st.AdvanceStage(nil, ss0, nonceLen)
-	defer subtleext.Clear32(&k0)
-	defer subtleext.ClearBytes(n0)
-
-	inner0, err := boxaead.OpenSingle(boxaead.Op{
-		AEADID: prof.AEAD,
-		Key:    &k0,
-		Nonce:  n0,
-		AAD:    h0[:],
-	}, nil, env0)
-	if err != nil {
-		st.Destroy()
-		return OpenResult{}, pqc.ErrOpenFailed
-	}
-	defer subtleext.ClearBytes(inner0)
-
-	ct1Len := prof.Stages[0].CiphertextSize
-	var finalKey [32]byte
-	var finalNonce []byte
-
-	if len(prof.Stages) == 1 {
-		if len(inner0) != ct1Len {
-			st.Destroy()
-			return OpenResult{}, pqc.ErrOpenFailed
-		}
-		ss1, err := prof.Stages[0].Decapsulate(sk.stageSKs[0], inner0)
-		if err != nil {
-			st.Destroy()
-			return OpenResult{}, pqc.ErrOpenFailed
-		}
-		defer subtleext.ClearBytes(ss1)
-		finalKey, finalNonce = st.AdvanceStage(inner0, ss1, nonceLen)
-	} else {
-		ct2Len := prof.Stages[1].CiphertextSize
-		if len(inner0) != ct1Len+ct2Len+tagSize {
-			st.Destroy()
-			return OpenResult{}, pqc.ErrOpenFailed
-		}
-		ct1 := inner0[:ct1Len]
-		env1 := inner0[ct1Len:]
-
-		ss1, err := prof.Stages[0].Decapsulate(sk.stageSKs[0], ct1)
-		if err != nil {
-			st.Destroy()
-			return OpenResult{}, pqc.ErrOpenFailed
-		}
-		defer subtleext.ClearBytes(ss1)
-
-		k1, n1 := st.AdvanceStage(ct1, ss1, nonceLen)
-		defer subtleext.Clear32(&k1)
-		defer subtleext.ClearBytes(n1)
-		h1 := st.TranscriptHash()
-
-		ct2, err := boxaead.OpenSingle(boxaead.Op{
-			AEADID: prof.AEAD,
-			Key:    &k1,
-			Nonce:  n1,
-			AAD:    h1[:],
-		}, nil, env1)
-		if err != nil {
-			st.Destroy()
-			return OpenResult{}, pqc.ErrOpenFailed
-		}
-		defer subtleext.ClearBytes(ct2)
-		if len(ct2) != ct2Len {
-			st.Destroy()
-			return OpenResult{}, pqc.ErrOpenFailed
-		}
-
-		ss2, err := prof.Stages[1].Decapsulate(sk.stageSKs[1], ct2)
-		if err != nil {
-			st.Destroy()
-			return OpenResult{}, pqc.ErrOpenFailed
-		}
-		defer subtleext.ClearBytes(ss2)
-		finalKey, finalNonce = st.AdvanceStage(ct2, ss2, nonceLen)
-	}
-
-	if len(params.PSK) > 0 {
-		subtleext.Clear32(&finalKey)
-		subtleext.ClearBytes(finalNonce)
-		finalKey, finalNonce = st.MixPSKFinal(params.PSK, params.PSKID, nonceLen)
-	}
-
-	return OpenResult{
-		State:          st,
-		DEMKey:         finalKey,
-		DEMNonce:       finalNonce,
-		TranscriptHash: st.TranscriptHash(),
-	}, nil
-}
-
-func stage0Encap(pub *PublicKey) (epk0, ss0 []byte, err error) {
-	switch pub.Profile.Classical {
-	case pqc.ClassicalKEMX448:
-		eph, err := x448.GenerateKey()
-		if err != nil {
-			return nil, nil, err
-		}
-		defer eph.Destroy()
-		var ss [x448.SharedKeySize]byte
-		var ecdhErr error
-		secretmem.Do(func() {
-			ecdhErr = eph.ECDHTo(ss[:], pub.x448PK)
-		})
-		if ecdhErr != nil {
-			subtleext.Clear56(&ss)
-			return nil, nil, ecdhErr
-		}
-		outSS := make([]byte, x448.SharedKeySize)
-		copy(outSS, ss[:])
-		subtleext.Clear56(&ss)
-		return eph.PublicKey().Bytes(), outSS, nil
-	case pqc.ClassicalKEMP384:
-		return ecdhStage0Encap(ecdh.P384(), pub.ecdhPK)
-	case pqc.ClassicalKEMP521:
-		return ecdhStage0Encap(ecdh.P521(), pub.ecdhPK)
-	default:
-		return nil, nil, pqc.ErrUnsupportedSuite
-	}
-}
-
-func ecdhStage0Encap(curve ecdh.Curve, remote *ecdh.PublicKey) ([]byte, []byte, error) {
-	eph, err := curve.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, nil, err
-	}
-	ss, err := eph.ECDH(remote)
-	if err != nil {
-		return nil, nil, err
-	}
-	return eph.PublicKey().Bytes(), ss, nil
-}
-
-func stage0Decap(sk *PrivateKey, epk0 []byte) ([]byte, error) {
-	switch sk.Profile.Classical {
-	case pqc.ClassicalKEMX448:
-		peer, err := x448.NewPublicKey(epk0)
-		if err != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		var ss [x448.SharedKeySize]byte
-		var ecdhErr error
-		secretmem.Do(func() {
-			ecdhErr = sk.x448SK.ECDHTo(ss[:], peer)
-		})
-		if ecdhErr != nil {
-			subtleext.Clear56(&ss)
-			return nil, pqc.ErrOpenFailed
-		}
-		outSS := make([]byte, x448.SharedKeySize)
-		copy(outSS, ss[:])
-		subtleext.Clear56(&ss)
-		return outSS, nil
-	case pqc.ClassicalKEMP384:
-		peer, err := ecdh.P384().NewPublicKey(epk0)
-		if err != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		return sk.ecdhSK.ECDH(peer)
-	case pqc.ClassicalKEMP521:
-		peer, err := ecdh.P521().NewPublicKey(epk0)
-		if err != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		return sk.ecdhSK.ECDH(peer)
-	default:
-		return nil, pqc.ErrUnsupportedSuite
-	}
-}
-
-// deriveECDHKeyPair implements RFC 9180 Section 7.1.3 DeriveKeyPair for P-384 and P-521.
-func deriveECDHKeyPair(c pqc.ClassicalKEMID, ikm []byte) (*ecdh.PrivateKey, error) {
-	var (
-		curve   ecdh.Curve
-		hFunc   func() hash.Hash
-		kemID   uint16
-		nsk     int
-		bitmask byte
-	)
-	switch c {
-	case pqc.ClassicalKEMP384:
-		curve = ecdh.P384()
-		hFunc = sha512.New384
-		kemID = 0x0011
-		nsk = 48
-		bitmask = 0xFF
-	case pqc.ClassicalKEMP521:
-		curve = ecdh.P521()
-		hFunc = sha512.New
-		kemID = 0x0012
-		nsk = 66
-		bitmask = 0x01
-	default:
-		return nil, pqc.ErrUnsupportedSuite
-	}
-
-	var suiteID [5]byte
-	suiteID[0], suiteID[1], suiteID[2] = 'K', 'E', 'M'
-	binary.BigEndian.PutUint16(suiteID[3:5], kemID)
-
-	// LabeledExtract(salt="", label="dkp_prk", ikm)
-	const versionLabel = "HPKE-v1"
-	const prkLabel = "dkp_prk"
-	labeledIKM := make([]byte, 0, len(versionLabel)+len(suiteID)+len(prkLabel)+len(ikm))
-	labeledIKM = append(labeledIKM, versionLabel...)
-	labeledIKM = append(labeledIKM, suiteID[:]...)
-	labeledIKM = append(labeledIKM, prkLabel...)
-	labeledIKM = append(labeledIKM, ikm...)
-
-	dkpPRK, err := hkdf.Extract(hFunc, labeledIKM, nil)
-	subtleext.ClearBytes(labeledIKM)
-	if err != nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	defer subtleext.ClearBytes(dkpPRK)
-
-	// LabeledExpand(dkp_prk, "candidate", I2OSP(counter, 1), Nsk)
-	const candLabel = "candidate"
-	var infoBuf [2 + len(versionLabel) + 5 + len(candLabel) + 1]byte
-	binary.BigEndian.PutUint16(infoBuf[0:2], uint16(nsk))
-	off := 2
-	off += copy(infoBuf[off:], versionLabel)
-	off += copy(infoBuf[off:], suiteID[:])
-	off += copy(infoBuf[off:], candLabel)
-
-	for counter := range 256 {
-		infoBuf[off] = byte(counter)
-		cand, err := hkdf.Expand(hFunc, dkpPRK, string(infoBuf[:]), nsk)
-		if err != nil {
-			return nil, pqc.ErrInvalidKey
-		}
-		cand[0] &= bitmask
-		sk, err := curve.NewPrivateKey(cand)
-		subtleext.ClearBytes(cand)
-		if err == nil {
-			return sk, nil
-		}
-	}
-	return nil, pqc.ErrInvalidKey
 }

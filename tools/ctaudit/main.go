@@ -72,11 +72,12 @@ var (
 		"./suite",
 	}
 	consAllPkgs = []string{
+		".",
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
 		"./internal/cpu", "./internal/secretmem", "./internal/slicealias",
 		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
 		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss",
+		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./sign/stateful/statefultest",
 		"./suite",
 	}
 	expAllPkgs = []string{
@@ -116,61 +117,64 @@ func runEdgegenCmd(root string) error {
 
 func runAuditCmd(ctx context.Context, sub, root string) error {
 	consRoot := filepath.Join(root, "conservative")
-	switch sub {
-	case "check-bce":
-		return runPair(
-			func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
-			func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
-		)
-	case "objdump":
-		return runPair(
-			func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
-			func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
-		)
-	case "zeroize":
-		return runPair(
-			func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) },
-			func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) },
-		)
-	case "globals":
-		expRoot := filepath.Join(root, "exp")
-		if err := audit.CheckGlobals(ctx, root, allCorePkgs); err != nil {
-			return err
-		}
-		if err := audit.CheckGlobals(ctx, consRoot, consAllPkgs); err != nil {
-			return err
-		}
-		return audit.CheckGlobals(ctx, expRoot, expAllPkgs)
-	case "fixedwidth":
-		return runPair(
-			func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
-			func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
-		)
-	case "isolation":
-		return audit.CheckModuleIsolation(ctx, root)
-	case "nopanic":
-		expRoot := filepath.Join(root, "exp")
-		if err := audit.CheckNoPanic(ctx, root, allCorePkgs); err != nil {
-			return err
-		}
-		if err := audit.CheckNoPanic(ctx, consRoot, consAllPkgs); err != nil {
-			return err
-		}
-		return audit.CheckNoPanic(ctx, expRoot, expAllPkgs)
-	case "docs":
-		return audit.CheckDocs(ctx, root)
-	case "all":
-		return runAllAudits(ctx, root)
-	default:
+	expRoot := filepath.Join(root, "exp")
+	handlers := map[string]func() error{
+		"check-bce": func() error {
+			return runChecks(
+				func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
+				func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
+			)
+		},
+		"objdump": func() error {
+			return runChecks(
+				func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
+				func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
+			)
+		},
+		"zeroize": func() error {
+			return runChecks(
+				func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) },
+				func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) },
+			)
+		},
+		"globals": func() error {
+			return runChecks(
+				func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
+				func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
+				func() error { return audit.CheckGlobals(ctx, expRoot, expAllPkgs) },
+			)
+		},
+		"fixedwidth": func() error {
+			return runChecks(
+				func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
+				func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
+			)
+		},
+		"isolation": func() error { return audit.CheckModuleIsolation(ctx, root) },
+		"nopanic": func() error {
+			return runChecks(
+				func() error { return audit.CheckNoPanic(ctx, root, allCorePkgs) },
+				func() error { return audit.CheckNoPanic(ctx, consRoot, consAllPkgs) },
+				func() error { return audit.CheckNoPanic(ctx, expRoot, expAllPkgs) },
+			)
+		},
+		"docs": func() error { return audit.CheckDocs(ctx, root) },
+		"all":  func() error { return runAllAudits(ctx, root) },
+	}
+	fn, ok := handlers[sub]
+	if !ok {
 		return fmt.Errorf("unknown command %q", sub)
 	}
+	return fn()
 }
 
-func runPair(a, b func() error) error {
-	if err := a(); err != nil {
-		return err
+func runChecks(fns ...func() error) error {
+	for _, fn := range fns {
+		if err := fn(); err != nil {
+			return err
+		}
 	}
-	return b()
+	return nil
 }
 
 func runAllAudits(ctx context.Context, root string) error {
@@ -224,7 +228,7 @@ func validateAllMetaFiles(root string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|globals|fixedwidth|isolation|nopanic|meta|edgegen|all> <repo-root>\n")
+		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|zeroize|globals|fixedwidth|isolation|nopanic|docs|meta|edgegen|all> <repo-root>\n")
 		os.Exit(2)
 	}
 	if err := runCommand(context.Background(), os.Args[1:]); err != nil {

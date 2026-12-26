@@ -119,31 +119,36 @@ func TestTier2AuthBoxAndRegistryIntegration(t *testing.T) {
 		pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5,
 		pqc.SuiteAuthBoxMLDSA87Ed448X448SNTRUP1013HQC5,
 	} {
-		s, ok := reg.LookupAuthBox(id)
-		if !ok {
-			t.Fatalf("suite %#04x missing from registry", uint16(id))
-		}
-		aliceSK, err := authbox.GenerateSigningKey(s)
-		if err != nil {
-			t.Fatalf("GenerateSigningKey: %v", err)
-		}
-		defer aliceSK.Destroy()
-		bobSK, err := authbox.GenerateRecipientKey(s)
-		if err != nil {
-			t.Fatalf("GenerateRecipientKey: %v", err)
-		}
-		defer bobSK.Destroy()
+		verifyTier2AuthBoxSuite(t, reg, id)
+	}
+}
 
-		ct, err := authbox.Seal(aliceSK, bobSK.PublicKey(), []byte("flagship 3-way cat5 authbox"), []byte("aad"))
-		if err != nil {
-			t.Fatalf("authbox.Seal: %v", err)
-		}
-		if ct[8]&byte(pqc.FlagProvisionalSpec) == 0 {
-			t.Fatalf("expected FlagProvisionalSpec set on suite %#04x", uint16(id))
-		}
-		pt, err := authbox.Open(aliceSK.VerifyKey(), bobSK, ct, []byte("aad"))
-		if err != nil || string(pt) != "flagship 3-way cat5 authbox" {
-			t.Fatalf("authbox.Open: %q, %v", pt, err)
-		}
+func verifyTier2AuthBoxSuite(t *testing.T, reg *registry.Registry, id pqc.SuiteID) {
+	t.Helper()
+	s, ok := reg.LookupAuthBox(id)
+	if !ok {
+		t.Fatalf("suite %#04x missing from registry", uint16(id))
+	}
+	aliceSK, err := authbox.GenerateSigningKey(s)
+	if err != nil {
+		t.Fatalf("GenerateSigningKey: %v", err)
+	}
+	defer aliceSK.Destroy()
+	bobSK, err := authbox.GenerateRecipientKey(s)
+	if err != nil {
+		t.Fatalf("GenerateRecipientKey: %v", err)
+	}
+	defer bobSK.Destroy()
+
+	ct, err := authbox.Seal(aliceSK, bobSK.PublicKey(), []byte("flagship 3-way cat5 authbox"), []byte("aad"))
+	if err != nil {
+		t.Fatalf("authbox.Seal: %v", err)
+	}
+	if ct[8]&byte(pqc.FlagProvisionalSpec) == 0 {
+		t.Fatalf("expected FlagProvisionalSpec set on suite %#04x", uint16(id))
+	}
+	pt, err := authbox.Open(aliceSK.VerifyKey(), bobSK, ct, []byte("aad"))
+	if err != nil || string(pt) != "flagship 3-way cat5 authbox" {
+		t.Fatalf("authbox.Open: %q, %v", pt, err)
 	}
 }

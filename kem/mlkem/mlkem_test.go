@@ -181,11 +181,8 @@ func TestMLKEMNonCanonicalChecksAndEdgeCases(t *testing.T) {
 	}
 }
 
-func TestZeroValueAndNilSafety(t *testing.T) {
-	var zeroP mlkem.Parameters
-	if zeroP.String() != "ML-KEM-invalid" || zeroP.PublicKeySize() != 0 || zeroP.PrivateKeySize() != 0 || zeroP.CiphertextSize() != 0 || zeroP.SharedKeySize() != 0 {
-		t.Fatalf("zero Parameters returned unexpected metadata: %+v", zeroP)
-	}
+func verifyZeroMLKEMPrivateKey(t *testing.T) {
+	t.Helper()
 	var nilSK *mlkem.PrivateKey
 	var zeroSK mlkem.PrivateKey
 	if nilSK.Encapsulator() != nil || zeroSK.Encapsulator() != nil {
@@ -206,6 +203,15 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	if _, err := zeroSK.Decapsulate(make([]byte, mlkem.MLKEM512CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.Decapsulate err = %v, want ErrInvalidKey", err)
 	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var zeroP mlkem.Parameters
+	if zeroP.String() != "ML-KEM-invalid" || zeroP.PublicKeySize() != 0 || zeroP.PrivateKeySize() != 0 || zeroP.CiphertextSize() != 0 || zeroP.SharedKeySize() != 0 {
+		t.Fatalf("zero Parameters returned unexpected metadata: %+v", zeroP)
+	}
+	verifyZeroMLKEMPrivateKey(t)
+
 	var zeroPK mlkem.PublicKey
 	if err := zeroPK.EncapsulateTo(make([]byte, mlkem.SharedKeySize), make([]byte, mlkem.MLKEM512CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PublicKey.EncapsulateTo err = %v, want ErrInvalidKey", err)
@@ -218,20 +224,8 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	_, _ = zeroPK.Encapsulate()
 }
 
-func TestMLKEMConcurrentDestroyEqualAndZeroAlloc(t *testing.T) {
-	sk1, err := mlkem.GenerateKey(mlkem.MLKEM512())
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed1, err := sk1.Seed()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sk2, err := mlkem.NewPrivateKey(mlkem.MLKEM512(), seed1)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+func verifyMLKEMZeroAllocAndAlias(t *testing.T, sk1 *mlkem.PrivateKey) [mlkem.MLKEM512CiphertextSize]byte {
+	t.Helper()
 	var seedBuf [mlkem.SeedSize]byte
 	if allocs := testing.AllocsPerRun(50, func() {
 		_ = sk1.SeedTo(seedBuf[:])
@@ -254,6 +248,23 @@ func TestMLKEMConcurrentDestroyEqualAndZeroAlloc(t *testing.T) {
 	if !bytes.Equal(aliasBuf[:mlkem.SharedKeySize], ssBuf[:]) {
 		t.Fatal("aliased DecapsulateTo produced wrong shared key")
 	}
+	return ctBuf
+}
+
+func TestMLKEMConcurrentDestroyEqualAndZeroAlloc(t *testing.T) {
+	sk1, err := mlkem.GenerateKey(mlkem.MLKEM512())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed1, err := sk1.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := mlkem.NewPrivateKey(mlkem.MLKEM512(), seed1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctBuf := verifyMLKEMZeroAllocAndAlias(t, sk1)
 
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = sk1.Equal(sk2) })

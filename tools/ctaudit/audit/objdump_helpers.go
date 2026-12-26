@@ -2,17 +2,18 @@ package audit
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
 
 var (
 	directZeroMemRe    = regexp.MustCompile(`runtime\.memclr|\bSTOS[BWLQ]?\b|\bMOV[BWLQ]\s+\$0x0,\s*[^,\n]*\(|\bSTP(?:\.[PW])?\s+\(ZR,\s*ZR\)|\bSTR[BHW]?\s+ZR,|\bMOV[BHWDU](?:\.[PW])?\s+ZR,`)
-	stackFrameStoreRe  = regexp.MustCompile(`,\s*[^,\n]*\((?:R?SP)\)\s*$`)
+	stackFrameStoreRe  = regexp.MustCompile(`,\s*[^,\n]*\((?:R?SP|R?BP|R29)\)\s*$`)
+	arm64MultiLoadRe   = regexp.MustCompile(`\b(?:LDP(?:\.[PW])?|VLD[1-4](?:\.P)?)\s+[^,\n]+,\s*[\(\[]([^\)\]]+)[\)\]]\s*$`)
 	selfZero2OpRe      = regexp.MustCompile(`\b(?:XOR[BWLQ]?|XORPS|XORPD|PXOR)\s+([A-Z0-9]+),\s*([A-Z0-9]+)\b`)
 	selfZero3OpRe      = regexp.MustCompile(`\b(?:VPXOR|VXORPS|VEOR)\s+([A-Z0-9.]+),\s*([A-Z0-9.]+),\s*([A-Z0-9.]+)\b`)
 	immZeroRegRe       = regexp.MustCompile(`\b(?:MOV[BWLQD]|V?MOVI|FMOV[DQ])\s+\$0x0?,\s*([A-Z0-9.]+)\b`)
@@ -77,26 +78,43 @@ func parseArHeader(hdr []byte, remaining int) (string, int, error) {
 	return name, int(size64), nil
 }
 
-func verifyClearNotEliminated(normSym string, lines []string) error {
+func verifyClearNotEliminated(normSym string, lines []string, goarch string) error {
 	if strings.HasSuffix(normSym, ".Destroy") {
-		if slices.ContainsFunc(lines, lineCallsClearLeaf) {
+		if blockCallsClearLeaf(normSym, lines) {
 			return nil
 		}
 		return fmt.Errorf("ctaudit objdump: Destroy method %s does not invoke a verified clearing leaf", normSym)
 	}
-	if slices.ContainsFunc(lines, lineCallsClearLeaf) || hasZeroMemoryStore(lines) {
+	if blockCallsClearLeaf(normSym, lines) || hasZeroMemoryStore(lines, goarch) {
 		return nil
 	}
 	return fmt.Errorf("ctaudit objdump: zeroing stores eliminated by DSE in %s", normSym)
 }
 
 var amd64GPRAliases = map[string]string{
-	"EAX": "AX", "AX": "AX", "AL": "AX",
-	"EBX": "BX", "BX": "BX", "BL": "BX",
-	"ECX": "CX", "CX": "CX", "CL": "CX",
-	"EDX": "DX", "DX": "DX", "DL": "DX",
-	"ESI": "SI", "SI": "SI",
-	"EDI": "DI", "DI": "DI",
+	"EAX": "AX", "AX": "AX", "AL": "AX", "AH": "AX",
+	"EBX": "BX", "BX": "BX", "BL": "BX", "BH": "BX",
+	"ECX": "CX", "CX": "CX", "CL": "CX", "CH": "CX",
+	"EDX": "DX", "DX": "DX", "DL": "DX", "DH": "DX",
+	"ESI": "SI", "SI": "SI", "SIL": "SI",
+	"EDI": "DI", "DI": "DI", "DIL": "DI",
+	"EBP": "BP", "BP": "BP", "BPL": "BP",
+	"R8D": "R8", "R8W": "R8", "R8B": "R8",
+	"R9D": "R9", "R9W": "R9", "R9B": "R9",
+	"R10D": "R10", "R10W": "R10", "R10B": "R10",
+	"R11D": "R11", "R11W": "R11", "R11B": "R11",
+	"R12D": "R12", "R12W": "R12", "R12B": "R12",
+	"R13D": "R13", "R13W": "R13", "R13B": "R13",
+	"R14D": "R14", "R14W": "R14", "R14B": "R14",
+	"R15D": "R15", "R15W": "R15", "R15B": "R15",
+	"WZR": "ZR", "XZR": "ZR",
+}
+
+var regPrefixAlias = map[byte]string{
+	'Y': "X",
+	'Z': "X",
+	'F': "V",
+	'W': "R",
 }
 
 func normRegName(r string) string {
@@ -105,11 +123,8 @@ func normRegName(r string) string {
 		r = base
 	}
 	if len(r) >= 2 && r[1] >= '0' && r[1] <= '9' {
-		if r[0] == 'Y' {
-			return "X" + r[1:]
-		}
-		if r[0] == 'F' {
-			return "V" + r[1:]
+		if pfx, ok := regPrefixAlias[r[0]]; ok {
+			return pfx + r[1:]
 		}
 	}
 	if canon, ok := amd64GPRAliases[r]; ok {
@@ -119,11 +134,11 @@ func normRegName(r string) string {
 }
 
 // hasZeroMemoryStore verifies that a zeroization leaf actually writes zero to caller memory
-// (excluding register-only zeroing and compiler prologue stack-slot zeroing via SP/RSP).
+// (excluding register-only zeroing and compiler prologue stack-slot zeroing via SP/RSP/BP/R29).
 // Uses fixed-point must-zero dataflow intersection across basic blocks so loop-invariant
 // zero registers survive loop back-edges while registers zeroed on only one branch are
 // invalidated at CFG merge points.
-func hasZeroMemoryStore(lines []string) bool {
+func hasZeroMemoryStore(lines []string, goarch string) bool {
 	if len(lines) == 0 {
 		return false
 	}
@@ -134,7 +149,7 @@ func hasZeroMemoryStore(lines []string) bool {
 		}
 	}
 	morestack := findMorestackLandingPCs(lines)
-	preds := buildLinePredecessors(lines, pcToIdx, morestack)
+	preds := buildLinePredecessors(lines, pcToIdx, morestack, goarch)
 	inSets := solveMustZeroRegs(lines, preds)
 	for i, line := range lines {
 		if isDirectZeroMemStore(line) {
@@ -147,28 +162,53 @@ func hasZeroMemoryStore(lines []string) bool {
 	return false
 }
 
-func buildLinePredecessors(lines []string, pcToIdx map[string]int, morestack map[string]bool) [][]int {
-	n := len(lines)
-	preds := make([][]int, n)
+func buildLinePredecessors(lines []string, pcToIdx map[string]int, morestack map[string]bool, goarch string) [][]int {
+	b := predGraphBuilder{
+		preds:     make([][]int, len(lines)),
+		pcToIdx:   pcToIdx,
+		morestack: morestack,
+		goarch:    goarch,
+		condRe:    condJmpAmd64,
+		n:         len(lines),
+	}
+	if goarch == "arm64" {
+		b.condRe = condJmpArm64
+	}
 	for i, line := range lines {
-		isCond := condJmpAmd64.MatchString(line) || condJmpArm64.MatchString(line)
-		isUncond := !isCond && uncondJmpRe.MatchString(line)
-		isRet := retInstRe.MatchString(line)
-		if isCond || isUncond {
-			for _, arch := range []string{"amd64", "arm64"} {
-				if target := resolveJumpTargetPC(line, arch); target != "" && !morestack[target] {
-					if tIdx, ok := pcToIdx[target]; ok {
-						preds[tIdx] = append(preds[tIdx], i)
-						break
-					}
-				}
-			}
-		}
-		if !isUncond && !isRet && i+1 < n {
-			preds[i+1] = append(preds[i+1], i)
+		b.addLineEdges(i, line)
+	}
+	return b.preds
+}
+
+type predGraphBuilder struct {
+	preds     [][]int
+	pcToIdx   map[string]int
+	morestack map[string]bool
+	goarch    string
+	condRe    *regexp.Regexp
+	n         int
+}
+
+func (b *predGraphBuilder) addLineEdges(i int, line string) {
+	isCond := b.condRe.MatchString(line)
+	isUncond := !isCond && uncondJmpRe.MatchString(line)
+	if isCond || isUncond {
+		if tIdx, ok := jumpTargetIdx(line, b.goarch, b.pcToIdx, b.morestack); ok {
+			b.preds[tIdx] = append(b.preds[tIdx], i)
 		}
 	}
-	return preds
+	if !isUncond && !retInstRe.MatchString(line) && i+1 < b.n {
+		b.preds[i+1] = append(b.preds[i+1], i)
+	}
+}
+
+func jumpTargetIdx(line, goarch string, pcToIdx map[string]int, morestack map[string]bool) (int, bool) {
+	target := resolveJumpTargetPC(line, goarch)
+	if target == "" || morestack[target] {
+		return 0, false
+	}
+	tIdx, ok := pcToIdx[target]
+	return tIdx, ok
 }
 
 func baseZeroRegs() map[string]bool {
@@ -176,40 +216,64 @@ func baseZeroRegs() map[string]bool {
 	return map[string]bool{"X15": true, "ZR": true}
 }
 
+type mustZeroSolver struct {
+	lines   []string
+	preds   [][]int
+	inSets  []map[string]bool
+	outSets []map[string]bool
+	visited []bool
+}
+
+func (s *mustZeroSolver) runPass() bool {
+	changed := false
+	for i, line := range s.lines {
+		if s.stepLine(i, line) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (s *mustZeroSolver) stepLine(i int, line string) bool {
+	nextIn, ready := computeLineInSet(i, s.preds[i], s.outSets, s.visited)
+	if !ready {
+		return false
+	}
+	wasVisited := s.visited[i]
+	s.visited[i] = true
+	changed := false
+	if !wasVisited || !sameRegSet(s.inSets[i], nextIn) {
+		s.inSets[i] = nextIn
+		changed = true
+	}
+	nextOut := cloneRegSet(s.inSets[i])
+	updateZeroRegs(line, nextOut)
+	if !wasVisited || !sameRegSet(s.outSets[i], nextOut) {
+		s.outSets[i] = nextOut
+		changed = true
+	}
+	return changed
+}
+
 func solveMustZeroRegs(lines []string, preds [][]int) []map[string]bool {
 	n := len(lines)
-	inSets := make([]map[string]bool, n)
-	outSets := make([]map[string]bool, n)
-	visited := make([]bool, n)
+	s := mustZeroSolver{
+		lines:   lines,
+		preds:   preds,
+		inSets:  make([]map[string]bool, n),
+		outSets: make([]map[string]bool, n),
+		visited: make([]bool, n),
+	}
 	for i := range n {
-		inSets[i] = baseZeroRegs()
-		outSets[i] = baseZeroRegs()
+		s.inSets[i] = baseZeroRegs()
+		s.outSets[i] = baseZeroRegs()
 	}
 	for iter := 0; iter < n+8; iter++ {
-		changed := false
-		for i, line := range lines {
-			nextIn, ready := computeLineInSet(i, preds[i], outSets, visited)
-			if !ready {
-				continue
-			}
-			wasVisited := visited[i]
-			visited[i] = true
-			if !wasVisited || !sameRegSet(inSets[i], nextIn) {
-				inSets[i] = nextIn
-				changed = true
-			}
-			nextOut := cloneRegSet(inSets[i])
-			updateZeroRegs(line, nextOut)
-			if !wasVisited || !sameRegSet(outSets[i], nextOut) {
-				outSets[i] = nextOut
-				changed = true
-			}
-		}
-		if !changed {
+		if !s.runPass() {
 			break
 		}
 	}
-	return inSets
+	return s.inSets
 }
 
 func computeLineInSet(idx int, predList []int, outSets []map[string]bool, visited []bool) (map[string]bool, bool) {
@@ -244,9 +308,7 @@ func computeLineInSet(idx int, predList []int, outSets []map[string]bool, visite
 
 func cloneRegSet(src map[string]bool) map[string]bool {
 	dst := make(map[string]bool, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
+	maps.Copy(dst, src)
 	return dst
 }
 
@@ -284,21 +346,38 @@ func updateZeroRegs(line string, zeroRegs map[string]bool) bool {
 		return true
 	}
 	if m := copyZero2OpRe.FindStringSubmatch(line); m != nil {
-		src, dst := normRegName(m[1]), normRegName(m[2])
-		if zeroRegs[src] {
-			zeroRegs[dst] = true
-			return true
+		return applyCopyZeroReg(m[1], m[2], zeroRegs)
+	}
+	clobberNonZeroWrite(line, zeroRegs)
+	return false
+}
+
+func applyCopyZeroReg(rawSrc, rawDst string, zeroRegs map[string]bool) bool {
+	src, dst := normRegName(rawSrc), normRegName(rawDst)
+	if zeroRegs[src] {
+		zeroRegs[dst] = true
+		return true
+	}
+	clobberZeroReg(zeroRegs, dst)
+	return false
+}
+
+func clobberNonZeroWrite(line string, zeroRegs map[string]bool) {
+	// ARM64 multi-register loads (LDP, VLD1..VLD4) clobber all destination registers.
+	if m := arm64MultiLoadRe.FindStringSubmatch(line); m != nil {
+		for tok := range strings.SplitSeq(m[1], ",") {
+			clobberZeroReg(zeroRegs, normRegName(tok))
 		}
-		clobberZeroReg(zeroRegs, dst)
-		return false
+		return
 	}
 	// Default-clobber: any other instruction whose destination is a register invalidates its zero status.
 	if m := trailingRegWriteRe.FindStringSubmatch(line); m != nil {
 		clobberZeroReg(zeroRegs, normRegName(m[1]))
-	} else if m := unaryRegWriteRe.FindStringSubmatch(line); m != nil {
+		return
+	}
+	if m := unaryRegWriteRe.FindStringSubmatch(line); m != nil {
 		clobberZeroReg(zeroRegs, normRegName(m[1]))
 	}
-	return false
 }
 
 func clobberZeroReg(zeroRegs map[string]bool, dst string) {
@@ -341,22 +420,87 @@ func lineCallsClearLeaf(line string) bool {
 	return (callInstRe.MatchString(line) || tailJmpInstRe.MatchString(line)) && clearLeafRefRe.MatchString(line)
 }
 
+func blockCallsClearLeaf(bSym string, lines []string) bool {
+	morestackPCs := findMorestackLandingPCs(lines)
+	for _, line := range lines {
+		if lineCallsClearLeaf(line) && !isSelfTargetOrMorestack(bSym, line, morestackPCs) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSelfTargetOrMorestack(bSym, line string, morestackPCs map[string]bool) bool {
+	if pc := extractLinePC(line); pc != "" && morestackPCs[pc] {
+		return true
+	}
+	operand := extractCallOrJumpOperand(line)
+	if operand == "" {
+		return false
+	}
+	callee := stripCalleeDecorators(extractCallCallee(line, operand))
+	if callee == "" {
+		return false
+	}
+	return normalizeArchiveSym(symbolPkgPath(bSym), callee) == bSym
+}
+
+func extractCallOrJumpOperand(line string) string {
+	if m := callInstRe.FindStringSubmatch(line); m != nil {
+		return m[1]
+	}
+	if m := tailJmpInstRe.FindStringSubmatch(line); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func stripCalleeDecorators(callee string) string {
+	if base, _, ok := strings.Cut(callee, "<"); ok {
+		callee = base
+	}
+	if base, _, ok := strings.Cut(callee, "+"); ok {
+		callee = base
+	}
+	return callee
+}
+
 func findMorestackLandingPCs(lines []string) map[string]bool {
 	pcs := make(map[string]bool)
 	for i, line := range lines {
 		if !strings.Contains(line, "runtime.morestack") {
 			continue
 		}
-		for j := i; j >= 0 && j >= i-12; j-- {
-			if j < i && (retInstRe.MatchString(lines[j]) || uncondJmpRe.MatchString(lines[j])) {
-				break
-			}
-			if pc := extractLinePC(lines[j]); pc != "" {
-				pcs[pc] = true
-			}
-		}
+		collectMorestackWindow(lines, i, pcs)
 	}
 	return pcs
+}
+
+func collectMorestackWindow(lines []string, idx int, pcs map[string]bool) {
+	collectMorestackBackward(lines, idx, pcs)
+	collectMorestackForward(lines, idx, pcs)
+}
+
+func collectMorestackBackward(lines []string, idx int, pcs map[string]bool) {
+	for j := idx; j >= 0 && j >= idx-12; j-- {
+		if j < idx && (retInstRe.MatchString(lines[j]) || uncondJmpRe.MatchString(lines[j])) {
+			break
+		}
+		if pc := extractLinePC(lines[j]); pc != "" {
+			pcs[pc] = true
+		}
+	}
+}
+
+func collectMorestackForward(lines []string, idx int, pcs map[string]bool) {
+	for j := idx + 1; j < len(lines) && j <= idx+12; j++ {
+		if pc := extractLinePC(lines[j]); pc != "" {
+			pcs[pc] = true
+		}
+		if retInstRe.MatchString(lines[j]) || uncondJmpRe.MatchString(lines[j]) {
+			break
+		}
+	}
 }
 
 func extractLinePC(line string) string {

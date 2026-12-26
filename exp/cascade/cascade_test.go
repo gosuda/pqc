@@ -3,6 +3,8 @@ package cascade_test
 import (
 	"bytes"
 	"errors"
+	"os"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -33,6 +35,10 @@ func customThreeStageSuite(t *testing.T) cascade.Suite {
 				return nil, nil, err
 			}
 			return sk.PublicKey().Bytes(), sk, nil
+		},
+		ValidatePublicKey: func(pk []byte) error {
+			_, err := mlkem.NewPublicKey(params, pk)
+			return err
 		},
 		DestroyKey: func(sk any) {
 			if k, ok := sk.(*mlkem.PrivateKey); ok {
@@ -78,20 +84,45 @@ func TestCascadePQSAllSuitesCIKAndCXX(t *testing.T) {
 	}
 }
 
-func runCIKRoundTrip(t *testing.T, s cascade.Suite) {
+func mustGenKeyPair(t *testing.T, s cascade.Suite, name string) *cascade.StaticKeyPair {
 	t.Helper()
-	alice, err := cascade.GenerateStaticKeyPair(s)
+	kp, err := cascade.GenerateStaticKeyPair(s)
 	if err != nil {
-		t.Fatalf("GenerateStaticKeyPair alice: %v", err)
+		t.Fatalf("GenerateStaticKeyPair %s: %v", name, err)
 	}
-	defer alice.Destroy()
-	bob, err := cascade.GenerateStaticKeyPair(s)
-	if err != nil {
-		t.Fatalf("GenerateStaticKeyPair bob: %v", err)
-	}
-	defer bob.Destroy()
+	t.Cleanup(kp.Destroy)
+	return kp
+}
 
-	// Verify 40-byte GPCS persistence round-trip.
+func mustWriteFlight(t *testing.T, hs *cascade.Handshake, payload []byte, label string) []byte {
+	t.Helper()
+	f, err := hs.WriteMessage(payload)
+	if err != nil {
+		t.Fatalf("WriteMessage %s: %v", label, err)
+	}
+	return f
+}
+
+func mustReadFlight(t *testing.T, hs *cascade.Handshake, flight []byte, want string) {
+	t.Helper()
+	pt, err := hs.ReadMessage(flight)
+	if err != nil || string(pt) != want {
+		t.Fatalf("ReadMessage = (%q, %v), want %q", pt, err, want)
+	}
+}
+
+func mustSplitSession(t *testing.T, hs *cascade.Handshake, label string) *cascade.Session {
+	t.Helper()
+	sess, err := hs.Split()
+	if err != nil {
+		t.Fatalf("%s.Split: %v", label, err)
+	}
+	t.Cleanup(sess.Destroy)
+	return sess
+}
+
+func verifyGPCSRoundTrip(t *testing.T, s cascade.Suite, bob *cascade.StaticKeyPair) (*cascade.StaticKeyPair, *cascade.StaticPublicKey) {
+	t.Helper()
 	bobBin, err := bob.MarshalBinary()
 	if err != nil || len(bobBin) != cascade.StaticPrivateKeySize {
 		t.Fatalf("MarshalBinary len=%d err=%v", len(bobBin), err)
@@ -100,7 +131,7 @@ func runCIKRoundTrip(t *testing.T, s cascade.Suite) {
 	if err != nil || !bob.Equal(bobParsed) || !bob.PublicKey().Equal(bobParsed.PublicKey()) {
 		t.Fatalf("ParseStaticKeyPair mismatch: %v", err)
 	}
-	defer bobParsed.Destroy()
+	t.Cleanup(bobParsed.Destroy)
 
 	bobPKBin, err := bob.PublicKey().MarshalBinary()
 	if err != nil {
@@ -110,6 +141,14 @@ func runCIKRoundTrip(t *testing.T, s cascade.Suite) {
 	if err != nil || !bobPKParsed.Equal(bob.PublicKey()) {
 		t.Fatalf("ParseStaticPublicKey mismatch: %v", err)
 	}
+	return bobParsed, bobPKParsed
+}
+
+func runCIKRoundTrip(t *testing.T, s cascade.Suite) {
+	t.Helper()
+	alice := mustGenKeyPair(t, s, "alice")
+	bob := mustGenKeyPair(t, s, "bob")
+	bobParsed, bobPKParsed := verifyGPCSRoundTrip(t, s, bob)
 
 	initHS, err := cascade.NewInitiatorCIK(s, alice, bobPKParsed)
 	if err != nil {
@@ -122,50 +161,27 @@ func runCIKRoundTrip(t *testing.T, s cascade.Suite) {
 	}
 	defer respHS.Destroy()
 
-	f1, err := initHS.WriteMessage([]byte("early-0rtt-hello"))
-	if err != nil {
-		t.Fatalf("WriteMessage F1: %v", err)
-	}
-	pt1, err := respHS.ReadMessage(f1)
-	if err != nil || string(pt1) != "early-0rtt-hello" {
-		t.Fatalf("ReadMessage F1 = (%q, %v)", pt1, err)
-	}
+	f1 := mustWriteFlight(t, initHS, []byte("early-0rtt-hello"), "C-IK F1")
+	mustReadFlight(t, respHS, f1, "early-0rtt-hello")
 	if !respHS.RemoteStaticPublicKey().Equal(alice.PublicKey()) {
 		t.Fatalf("Responder did not learn Alice's static public key")
 	}
 
-	f2, err := respHS.WriteMessage([]byte("server-confirm"))
-	if err != nil {
-		t.Fatalf("WriteMessage F2: %v", err)
-	}
-	pt2, err := initHS.ReadMessage(f2)
-	if err != nil || string(pt2) != "server-confirm" {
-		t.Fatalf("ReadMessage F2 = (%q, %v)", pt2, err)
-	}
+	f2 := mustWriteFlight(t, respHS, []byte("server-confirm"), "C-IK F2")
+	mustReadFlight(t, initHS, f2, "server-confirm")
 	if !initHS.Finished() || !respHS.Finished() {
 		t.Fatalf("expected both handshakes finished")
 	}
 
-	sessI, err := initHS.Split()
-	if err != nil {
-		t.Fatalf("initHS.Split: %v", err)
-	}
-	defer sessI.Destroy()
-	sessR, err := respHS.Split()
-	if err != nil {
-		t.Fatalf("respHS.Split: %v", err)
-	}
-	defer sessR.Destroy()
-
+	sessI := mustSplitSession(t, initHS, "initHS")
+	sessR := mustSplitSession(t, respHS, "respHS")
 	verifySessionTransportRekeyAndRatchet(t, s, sessI, sessR)
 }
 
 func runCXXRoundTrip(t *testing.T, s cascade.Suite) {
 	t.Helper()
-	alice, _ := cascade.GenerateStaticKeyPair(s)
-	defer alice.Destroy()
-	bob, _ := cascade.GenerateStaticKeyPair(s)
-	defer bob.Destroy()
+	alice := mustGenKeyPair(t, s, "alice")
+	bob := mustGenKeyPair(t, s, "bob")
 
 	initHS, err := cascade.NewInitiatorCXX(s, alice)
 	if err != nil {
@@ -178,63 +194,57 @@ func runCXXRoundTrip(t *testing.T, s cascade.Suite) {
 	}
 	defer respHS.Destroy()
 
-	f1, err := initHS.WriteMessage(nil)
-	if err != nil {
-		t.Fatalf("C-XX F1 write: %v", err)
-	}
-	if _, err := respHS.ReadMessage(f1); err != nil {
-		t.Fatalf("C-XX F1 read: %v", err)
-	}
-	f2, err := respHS.WriteMessage([]byte("resp-hello"))
-	if err != nil {
-		t.Fatalf("C-XX F2 write: %v", err)
-	}
-	pt2, err := initHS.ReadMessage(f2)
-	if err != nil || string(pt2) != "resp-hello" {
-		t.Fatalf("C-XX F2 read = (%q, %v)", pt2, err)
-	}
+	f1 := mustWriteFlight(t, initHS, nil, "C-XX F1")
+	mustReadFlight(t, respHS, f1, "")
+
+	f2 := mustWriteFlight(t, respHS, []byte("resp-hello"), "C-XX F2")
+	mustReadFlight(t, initHS, f2, "resp-hello")
 	if !initHS.RemoteStaticPublicKey().Equal(bob.PublicKey()) {
 		t.Fatalf("Initiator did not learn Bob's static key")
 	}
-	f3, err := initHS.WriteMessage([]byte("init-auth"))
-	if err != nil {
-		t.Fatalf("C-XX F3 write: %v", err)
-	}
-	pt3, err := respHS.ReadMessage(f3)
-	if err != nil || string(pt3) != "init-auth" {
-		t.Fatalf("C-XX F3 read = (%q, %v)", pt3, err)
-	}
+
+	f3 := mustWriteFlight(t, initHS, []byte("init-auth"), "C-XX F3")
+	mustReadFlight(t, respHS, f3, "init-auth")
 	if !respHS.RemoteStaticPublicKey().Equal(alice.PublicKey()) {
 		t.Fatalf("Responder did not learn Alice's static key")
 	}
-	f4, err := respHS.WriteMessage([]byte("resp-final"))
-	if err != nil {
-		t.Fatalf("C-XX F4 write: %v", err)
-	}
-	pt4, err := initHS.ReadMessage(f4)
-	if err != nil || string(pt4) != "resp-final" {
-		t.Fatalf("C-XX F4 read = (%q, %v)", pt4, err)
-	}
 
-	sessI, err := initHS.Split()
-	if err != nil {
-		t.Fatalf("initHS.Split: %v", err)
-	}
-	defer sessI.Destroy()
-	sessR, err := respHS.Split()
-	if err != nil {
-		t.Fatalf("respHS.Split: %v", err)
-	}
-	defer sessR.Destroy()
+	f4 := mustWriteFlight(t, respHS, []byte("resp-final"), "C-XX F4")
+	mustReadFlight(t, initHS, f4, "resp-final")
 
+	sessI := mustSplitSession(t, initHS, "initHS")
+	sessR := mustSplitSession(t, respHS, "respHS")
 	verifySessionTransportRekeyAndRatchet(t, s, sessI, sessR)
 }
 
-func verifySessionTransportRekeyAndRatchet(t *testing.T, s cascade.Suite, sessI, sessR *cascade.Session) {
+const testAAD = "aad"
+
+func mustSealOpen(t *testing.T, sender, receiver *cascade.Session, msg []byte) {
 	t.Helper()
-	// Bidirectional transport & overhead check.
+	aad := []byte(testAAD)
+	frame, err := sender.Seal(msg, aad)
+	if err != nil {
+		t.Fatalf("Seal %q: %v", msg, err)
+	}
+	got, err := receiver.Open(frame, aad)
+	if err != nil || !bytes.Equal(got, msg) {
+		t.Fatalf("Open %q = (%q, %v)", msg, got, err)
+	}
+}
+
+func verifySessionAppendSealAlias(t *testing.T, sessI *cascade.Session, msg, aad []byte) {
+	t.Helper()
+	shared := make([]byte, 256)
+	copy(shared[:len(msg)], msg)
+	if _, err := sessI.AppendSeal(shared[:0], shared[:len(msg)], aad); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("overlapping AppendSeal err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func verifySessionTransport(t *testing.T, s cascade.Suite, sessI, sessR *cascade.Session) {
+	t.Helper()
+	aad := []byte(testAAD)
 	msg := []byte("transport-message")
-	aad := []byte("aad")
 	f0, err := sessI.Seal(msg, aad)
 	if err != nil {
 		t.Fatalf("Seal f0: %v", err)
@@ -259,15 +269,13 @@ func verifySessionTransportRekeyAndRatchet(t *testing.T, s cascade.Suite, sessI,
 	if _, err := sessR.Open(f0, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("replay f0 err = %v, want ErrOpenFailed", err)
 	}
+	verifySessionAppendSealAlias(t, sessI, msg, aad)
+}
 
-	// Alias rejection on AppendSeal.
-	shared := make([]byte, 256)
-	copy(shared[:len(msg)], msg)
-	if _, err := sessI.AppendSeal(shared[:0], shared[:len(msg)], aad); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("overlapping AppendSeal err = %v, want ErrInvalidInput", err)
-	}
-
-	// Unilateral SymRekey I -> R.
+func verifySessionSymRekey(t *testing.T, sessI, sessR *cascade.Session) {
+	t.Helper()
+	aad := []byte(testAAD)
+	// Unilateral SymRekey I -> R ONLY (sendEpoch != recvEpoch).
 	rekeyFrame, err := sessI.SymRekey(aad)
 	if err != nil {
 		t.Fatalf("SymRekey: %v", err)
@@ -275,77 +283,111 @@ func verifySessionTransportRekeyAndRatchet(t *testing.T, s cascade.Suite, sessI,
 	if _, err := sessR.Open(rekeyFrame, aad); err != nil {
 		t.Fatalf("Open SymRekey: %v", err)
 	}
-	if sessI.SendEpoch() != 1 || sessR.RecvEpoch() != 1 {
-		t.Fatalf("SymRekey epoch mismatch: send=%d recv=%d", sessI.SendEpoch(), sessR.RecvEpoch())
+	if sessI.SendEpoch() != 1 || sessR.RecvEpoch() != 1 || sessI.RecvEpoch() != 0 || sessR.SendEpoch() != 0 {
+		t.Fatalf("SymRekey asymmetric epoch mismatch: I=(%d,%d) R=(%d,%d)", sessI.SendEpoch(), sessI.RecvEpoch(), sessR.SendEpoch(), sessR.RecvEpoch())
 	}
-	afterRekey, err := sessI.Seal([]byte("epoch-1-data"), aad)
-	if err != nil {
-		t.Fatalf("Seal epoch 1: %v", err)
-	}
-	gotAfter, err := sessR.Open(afterRekey, aad)
-	if err != nil || string(gotAfter) != "epoch-1-data" {
-		t.Fatalf("Open epoch 1 = (%q, %v)", gotAfter, err)
-	}
+	mustSealOpen(t, sessI, sessR, []byte("epoch-1-data"))
+}
 
-	// Cascaded KEMRatchet R -> I (after matching epochs via SymRekey R -> I).
-	rekeyR, err := sessR.SymRekey(aad)
-	if err != nil {
-		t.Fatalf("SymRekey R: %v", err)
-	}
-	if _, err := sessI.Open(rekeyR, aad); err != nil {
-		t.Fatalf("Open SymRekey R: %v", err)
-	}
+func verifySessionKEMRatchet(t *testing.T, sessI, sessR *cascade.Session) {
+	t.Helper()
+	aad := []byte(testAAD)
+	// Cascaded KEMRatchet while sendEpoch != recvEpoch (verifies bilateral ratchetEpoch).
 	rInit, err := sessI.InitiateKEMRatchet(aad)
 	if err != nil {
 		t.Fatalf("InitiateKEMRatchet: %v", err)
+	}
+	// Passing FrameKEMRatchetInit to Open must fail WITHOUT poisoning the replay window.
+	if _, err := sessR.Open(rInit, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("Open(rInit) = %v, want ErrOpenFailed", err)
 	}
 	rResp, err := sessR.RespondKEMRatchet(rInit, aad)
 	if err != nil {
 		t.Fatalf("RespondKEMRatchet: %v", err)
 	}
+	// Passing FrameKEMRatchetResp to Open must fail WITHOUT poisoning the replay window.
+	if _, err := sessI.Open(rResp, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("Open(rResp) = %v, want ErrOpenFailed", err)
+	}
 	if err := sessI.FinalizeKEMRatchet(rResp, aad); err != nil {
 		t.Fatalf("FinalizeKEMRatchet: %v", err)
 	}
-	if sessI.SendEpoch() != 2 || sessR.SendEpoch() != 2 {
-		t.Fatalf("KEMRatchet epoch mismatch: I=%d R=%d", sessI.SendEpoch(), sessR.SendEpoch())
+	if sessI.RatchetEpoch() != 1 || sessR.RatchetEpoch() != 1 {
+		t.Fatalf("KEMRatchet ratchetEpoch mismatch: I=%d R=%d", sessI.RatchetEpoch(), sessR.RatchetEpoch())
 	}
-	postRatchet, err := sessR.Seal([]byte("post-pcs-secret"), aad)
-	if err != nil {
-		t.Fatalf("Seal post-ratchet: %v", err)
-	}
-	gotPost, err := sessI.Open(postRatchet, aad)
-	if err != nil || string(gotPost) != "post-pcs-secret" {
-		t.Fatalf("Open post-ratchet = (%q, %v)", gotPost, err)
-	}
+	mustSealOpen(t, sessR, sessI, []byte("post-pcs-secret"))
+	mustSealOpen(t, sessI, sessR, []byte("post-pcs-i2r"))
 }
 
-func TestConcurrentRaceFuzz(t *testing.T) {
+func verifySessionTransportRekeyAndRatchet(t *testing.T, s cascade.Suite, sessI, sessR *cascade.Session) {
+	t.Helper()
+	verifySessionTransport(t, s, sessI, sessR)
+	verifySessionSymRekey(t, sessI, sessR)
+	verifySessionKEMRatchet(t, sessI, sessR)
+}
+
+func verifyTamperedReadRecovery(t *testing.T, sender, receiver *cascade.Handshake, payload string) {
+	t.Helper()
+	flight := mustWriteFlight(t, sender, []byte(payload), payload)
+	bad := append([]byte(nil), flight...)
+	bad[len(bad)-1] ^= 0xFF
+	if _, err := receiver.ReadMessage(bad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("tampered %s err = %v, want ErrOpenFailed", payload, err)
+	}
+	mustReadFlight(t, receiver, flight, payload)
+}
+
+func TestHandshakeAtomicReadRecovery(t *testing.T) {
 	s := cascade.SuiteX448MLKEM1024AEGIS256()
-	alice, _ := cascade.GenerateStaticKeyPair(s)
-	defer alice.Destroy()
-	bob, _ := cascade.GenerateStaticKeyPair(s)
-	defer bob.Destroy()
+	alice := mustGenKeyPair(t, s, "alice")
+	bob := mustGenKeyPair(t, s, "bob")
 
+	// C-IK tampered F1 & F2 do not corrupt handshake state; valid retries succeed.
 	initHS, _ := cascade.NewInitiatorCIK(s, alice, bob.PublicKey())
+	defer initHS.Destroy()
 	respHS, _ := cascade.NewResponderCIK(s, bob)
-	f1, _ := initHS.WriteMessage(nil)
-	_, _ = respHS.ReadMessage(f1)
-	f2, _ := respHS.WriteMessage(nil)
-	_, _ = initHS.ReadMessage(f2)
-	sessI, _ := initHS.Split()
-	defer sessI.Destroy()
-	sessR, _ := respHS.Split()
-	defer sessR.Destroy()
+	defer respHS.Destroy()
+	verifyTamperedReadRecovery(t, initHS, respHS, "cik-f1")
+	verifyTamperedReadRecovery(t, respHS, initHS, "cik-f2")
 
-	const workers = 4
-	const msgsPerWorker = 16
-	frames := make(chan []byte, workers*msgsPerWorker)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range msgsPerWorker {
+	// C-XX tampered F2/F3/F4 do not corrupt handshake state.
+	iXX, _ := cascade.NewInitiatorCXX(s, alice)
+	defer iXX.Destroy()
+	rXX, _ := cascade.NewResponderCXX(s, bob)
+	defer rXX.Destroy()
+	xx1 := mustWriteFlight(t, iXX, nil, "xx1")
+	mustReadFlight(t, rXX, xx1, "")
+	verifyTamperedReadRecovery(t, rXX, iXX, "xx2")
+	verifyTamperedReadRecovery(t, iXX, rXX, "xx3")
+	verifyTamperedReadRecovery(t, rXX, iXX, "xx4")
+}
+
+func runConcurrentFuzzReader(t *testing.T, sessR *cascade.Session, frames <-chan []byte, opened *int) {
+	t.Helper()
+	n := 0
+	for f := range frames {
+		pt, err := sessR.Open(f, []byte("aad"))
+		if err != nil || string(pt) != "concurrent-msg" {
+			t.Errorf("concurrent Open = (%q, %v)", pt, err)
+			break
+		}
+		n++
+	}
+	for range frames {
+	}
+	*opened = n
+}
+
+func sendConcurrentFuzzBatch(t *testing.T, sessI *cascade.Session, frames chan<- []byte, batch int) {
+	t.Helper()
+	base, rem := batch/4, batch%4
+	counts := [4]int{base, base, base, base}
+	for i := range rem {
+		counts[i]++
+	}
+	runWorker := func(count int) func() {
+		return func() {
+			for range count {
 				f, err := sessI.Seal([]byte("concurrent-msg"), []byte("aad"))
 				if err != nil {
 					t.Errorf("concurrent Seal: %v", err)
@@ -353,20 +395,147 @@ func TestConcurrentRaceFuzz(t *testing.T) {
 				}
 				frames <- f
 			}
-		}()
-	}
-	wg.Wait()
-	close(frames)
-
-	for f := range frames {
-		pt, err := sessR.Open(f, []byte("aad"))
-		if err != nil || string(pt) != "concurrent-msg" {
-			t.Fatalf("concurrent Open = (%q, %v)", pt, err)
 		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(runWorker(counts[0]))
+	wg.Go(runWorker(counts[1]))
+	wg.Go(runWorker(counts[2]))
+	wg.Go(runWorker(counts[3]))
+	wg.Wait()
+}
+
+func TestConcurrentRaceFuzz(t *testing.T) {
+	s := cascade.SuiteX448MLKEM1024AEGIS256()
+	alice := mustGenKeyPair(t, s, "alice")
+	bob := mustGenKeyPair(t, s, "bob")
+
+	initHS, _ := cascade.NewInitiatorCIK(s, alice, bob.PublicKey())
+	respHS, _ := cascade.NewResponderCIK(s, bob)
+	f1, _ := initHS.WriteMessage(nil)
+	_, _ = respHS.ReadMessage(f1)
+	f2, _ := respHS.WriteMessage(nil)
+	_, _ = initHS.ReadMessage(f2)
+	sessI := mustSplitSession(t, initHS, "initHS")
+	sessR := mustSplitSession(t, respHS, "respHS")
+
+	total := 64
+	if raw := os.Getenv("PQC_CASCADE_FUZZ_ITERS"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			total = n
+		}
+	}
+	const batchSize = 64
+	frames := make(chan []byte, batchSize)
+	var opened int
+	var readerWG sync.WaitGroup
+	readerWG.Go(func() {
+		runConcurrentFuzzReader(t, sessR, frames, &opened)
+	})
+
+	for rem := total; rem > 0; {
+		batch := min(rem, batchSize)
+		rem -= batch
+		sendConcurrentFuzzBatch(t, sessI, frames, batch)
+	}
+	close(frames)
+	readerWG.Wait()
+	if opened != total {
+		t.Fatalf("opened %d frames, want %d", opened, total)
 	}
 }
 
-func TestZeroValueAndNilSafety(t *testing.T) {
+func corruptMLKEM1024Key(buf []byte, off int) {
+	// 0xFF, 0xFF encodes a 12-bit coefficient 4095 >= q (3329), failing FIPS 203 canonical validation.
+	buf[off] = 0xFF
+	buf[off+1] = 0xFF
+}
+
+func verifyMalformedCXXF1(t *testing.T, s cascade.Suite, classicalPKSize int, corruptClassical bool) {
+	t.Helper()
+	alice := mustGenKeyPair(t, s, "alice")
+	bob := mustGenKeyPair(t, s, "bob")
+
+	initHS, err := cascade.NewInitiatorCXX(s, alice)
+	if err != nil {
+		t.Fatalf("NewInitiatorCXX: %v", err)
+	}
+	defer initHS.Destroy()
+	respHS, err := cascade.NewResponderCXX(s, bob)
+	if err != nil {
+		t.Fatalf("NewResponderCXX: %v", err)
+	}
+	defer respHS.Destroy()
+
+	validF1 := mustWriteFlight(t, initHS, nil, "C-XX F1")
+
+	badPQ := append([]byte(nil), validF1...)
+	corruptMLKEM1024Key(badPQ, cascade.HandshakeHeaderSize+classicalPKSize)
+	if _, err := respHS.ReadMessage(badPQ); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("%s malformed PQ ephemeral F1 err = %v, want ErrOpenFailed", s.Name(), err)
+	}
+
+	if corruptClassical {
+		badClass := append([]byte(nil), validF1...)
+		badClass[cascade.HandshakeHeaderSize] = 0x00
+		if _, err := respHS.ReadMessage(badClass); !errors.Is(err, pqc.ErrOpenFailed) {
+			t.Fatalf("%s malformed classical ephemeral F1 err = %v, want ErrOpenFailed", s.Name(), err)
+		}
+	}
+
+	// Failed F1 validation must leave responder state clean for a valid retry.
+	mustReadFlight(t, respHS, validF1, "")
+}
+
+func TestMalformedPublicKeyRejection(t *testing.T) {
+	cases := []struct {
+		suite            cascade.Suite
+		classicalPKSize  int
+		corruptClassical bool
+	}{
+		{cascade.SuiteX448MLKEM1024AEGIS256(), 56, false},
+		{cascade.SuiteP384MLKEM1024AES256GCM(), 97, true},
+		{customThreeStageSuite(t), 56, false},
+	}
+	for _, tc := range cases {
+		kp := mustGenKeyPair(t, tc.suite, "malformed-pk")
+		pkBin, err := kp.PublicKey().MarshalBinary()
+		if err != nil {
+			t.Fatalf("MarshalBinary: %v", err)
+		}
+		badStatic := append([]byte(nil), pkBin...)
+		corruptMLKEM1024Key(badStatic, cascade.StaticKeyHeaderSize+tc.classicalPKSize)
+		if _, err := cascade.ParseStaticPublicKey(tc.suite, badStatic); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatalf("%s ParseStaticPublicKey malformed PQ err = %v, want ErrInvalidKey", tc.suite.Name(), err)
+		}
+		verifyMalformedCXXF1(t, tc.suite, tc.classicalPKSize, tc.corruptClassical)
+	}
+
+	// StageKEM without ValidatePublicKey must be rejected by NewThreeStageSuite.
+	params := mlkem.MLKEM1024()
+	badStage := cascade.StageKEM{
+		Name:           "MissingValidator",
+		SeedSize:       mlkem.SeedSize,
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		GenerateKey:    func() ([]byte, any, error) { return nil, nil, nil },
+		DeriveKeyPair:  func([]byte) ([]byte, any, error) { return nil, nil, nil },
+		DestroyKey:     func(any) {},
+		Encapsulate:    func([]byte) ([]byte, []byte, error) { return nil, nil, nil },
+		Decapsulate:    func(any, []byte) ([]byte, error) { return nil, nil },
+	}
+	if _, err := cascade.NewThreeStageSuite(0xE802, cascade.SuiteX448MLKEM1024AEGIS256(), badStage); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("NewThreeStageSuite nil ValidatePublicKey err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func verifyZeroStaticKeysAndSuite(t *testing.T) {
+	t.Helper()
+	var zeroKP1, zeroKP2 cascade.StaticKeyPair
+	if zeroKP1.Equal(&zeroKP1) || zeroKP1.Equal(&zeroKP2) {
+		t.Fatalf("zero-value StaticKeyPair.Equal must return false")
+	}
 	var zeroSuite cascade.Suite
 	if zeroSuite.Name() != "cascade-invalid" || zeroSuite.FrameOverhead() != 0 || zeroSuite.StageCount() != 0 {
 		t.Fatalf("zero Suite unexpected: %q %d %d", zeroSuite.Name(), zeroSuite.FrameOverhead(), zeroSuite.StageCount())
@@ -378,12 +547,15 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	if _, err := cascade.ParseStaticKeyPair(s, []byte("bad")); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("ParseStaticKeyPair short = %v, want ErrInvalidKey", err)
 	}
-	kpOther, _ := cascade.GenerateStaticKeyPair(cascade.SuiteP384MLKEM1024AES256GCM())
-	defer kpOther.Destroy()
+	kpOther := mustGenKeyPair(t, cascade.SuiteP384MLKEM1024AES256GCM(), "other")
 	otherBin, _ := kpOther.MarshalBinary()
 	if _, err := cascade.ParseStaticKeyPair(s, otherBin); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("ParseStaticKeyPair cross-suite = %v, want ErrSuiteMismatch", err)
 	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	verifyZeroStaticKeysAndSuite(t)
 
 	var zeroHS cascade.Handshake
 	if _, err := zeroHS.WriteMessage(nil); !errors.Is(err, pqc.ErrInvalidKey) {

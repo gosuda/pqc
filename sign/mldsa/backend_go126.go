@@ -36,6 +36,10 @@ func (b *stdPublicBackend) verifyPure(_, _ []byte, _ string) (bool, error) {
 	return false, nil
 }
 
+func (b *stdPublicBackend) verifyExternalMu(_, _ []byte) (bool, error) {
+	return false, nil
+}
+
 func isStdExternalMuHash(_ crypto.Hash) bool {
 	return false
 }

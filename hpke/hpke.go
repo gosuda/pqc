@@ -33,7 +33,7 @@ const (
 // PSK holds a pre-shared key (>= 32 bytes) and its non-empty identifier for ModePSK.
 type PSK struct {
 	Key []byte
-	ID  []byte
+	ID  []byte // zeroize:public
 }
 
 // Destroy wipes the PSK secret key bytes and clears both fields.
@@ -128,18 +128,23 @@ func toUint16Len(n int) (uint16, error) {
 	return uint16(n), nil
 }
 
-func checkHPKEAEADLimits(aead AEAD, ptLen, aadLen uint64) error {
+func checkHPKEAEADLimits(aead AEAD, ptLen, aadLen int) error {
+	if ptLen < 0 || aadLen < 0 {
+		return pqc.ErrInvalidInput
+	}
+	ptU := uint64(ptLen)
+	aadU := uint64(aadLen)
 	switch aead.id {
 	case aeadIDAES128GCM, aeadIDAES256GCM:
 		const maxAESGCMPlaintext uint64 = (1 << 36) - 32
 		const maxAESGCMAAD uint64 = (1 << 61) - 1
-		if ptLen > maxAESGCMPlaintext || aadLen > maxAESGCMAAD {
+		if ptU > maxAESGCMPlaintext || aadU > maxAESGCMAAD {
 			return pqc.ErrMessageTooLarge
 		}
 		return nil
 	case aeadIDChaCha20Poly1305:
 		const maxChaChaPlaintext uint64 = (1 << 38) - 64
-		if ptLen > maxChaChaPlaintext {
+		if ptU > maxChaChaPlaintext {
 			return pqc.ErrMessageTooLarge
 		}
 		return nil
@@ -327,6 +332,8 @@ func NewSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) (enc []byte, send
 }
 
 // NewRecipient creates a ModeBase HPKE receiving context for recipient sk using (kdf, aead).
+//
+//nolint:complexity // exported API signature requires 5 parameters
 func NewRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (*Recipient, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
@@ -334,7 +341,7 @@ func NewRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (
 	if !kdf.valid() || !aead.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if stdR, ok, err := tryFIPSRecipient(enc, sk, kdf, aead, info); ok {
+	if stdR, ok, err := tryFIPSRecipient(fipsRecipientArgs{enc: enc, sk: sk, kdf: kdf, aead: aead, info: info}); ok {
 		if err != nil {
 			return nil, err
 		}
@@ -353,6 +360,8 @@ func NewRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (
 }
 
 // NewSenderPSK creates a ModePSK HPKE sending context binding a >=32-byte PSK and non-empty ID.
+//
+//nolint:complexity // exported API signature requires 5 parameters
 func NewSenderPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info []byte) (enc []byte, sender *Sender, err error) {
 	if pk == nil || !pk.valid() {
 		return nil, nil, pqc.ErrInvalidKey
@@ -376,6 +385,8 @@ func NewSenderPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info []byte) (enc 
 }
 
 // NewRecipientPSK creates a ModePSK HPKE receiving context binding a >=32-byte PSK and non-empty ID.
+//
+//nolint:complexity // exported API signature requires 6 parameters
 func NewRecipientPSK(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, info []byte) (*Recipient, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
@@ -399,6 +410,8 @@ func NewRecipientPSK(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, in
 }
 
 // Seal performs single-shot ModeBase HPKE encryption returning enc || ciphertext.
+//
+//nolint:complexity // exported API signature requires 5 parameters
 func Seal(pk *PublicKey, kdf KDF, aead AEAD, info, plaintext []byte) ([]byte, error) {
 	enc, sender, err := NewSender(pk, kdf, aead, info)
 	if err != nil {
@@ -415,6 +428,8 @@ func Seal(pk *PublicKey, kdf KDF, aead AEAD, info, plaintext []byte) ([]byte, er
 }
 
 // Open performs single-shot ModeBase HPKE decryption on enc || ciphertext.
+//
+//nolint:complexity // exported API signature requires 5 parameters
 func Open(sk *PrivateKey, kdf KDF, aead AEAD, info, ciphertext []byte) ([]byte, error) {
 	if err := sk.checkAlive(); err != nil {
 		return nil, err
@@ -432,6 +447,8 @@ func Open(sk *PrivateKey, kdf KDF, aead AEAD, info, ciphertext []byte) ([]byte, 
 }
 
 // SealPSK performs single-shot ModePSK HPKE encryption returning enc || ciphertext.
+//
+//nolint:complexity // exported API signature requires 6 parameters
 func SealPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info, plaintext []byte) ([]byte, error) {
 	enc, sender, err := NewSenderPSK(pk, kdf, aead, psk, info)
 	if err != nil {
@@ -448,6 +465,8 @@ func SealPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info, plaintext []byte)
 }
 
 // OpenPSK performs single-shot ModePSK HPKE decryption on enc || ciphertext.
+//
+//nolint:complexity // exported API signature requires 6 parameters
 func OpenPSK(sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, info, ciphertext []byte) ([]byte, error) {
 	if err := sk.checkAlive(); err != nil {
 		return nil, err
@@ -482,6 +501,15 @@ func (s *Sender) Seal(aad, plaintext []byte) ([]byte, error) {
 	return s.AppendSeal(nil, aad, plaintext)
 }
 
+func checkAppendOverlap(dst []byte, needed int, in, aad []byte) error {
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
+		if slicealias.InexactOverlap(outRegion, in) || slicealias.AnyOverlap(outRegion, aad) {
+			return pqc.ErrInvalidInput
+		}
+	}
+	return nil
+}
+
 // AppendSeal encrypts plaintext with optional aad and appends the ciphertext to dst.
 // Steady-state non-FIPS calls allocate 0 bytes when dst has sufficient spare capacity.
 func (s *Sender) AppendSeal(dst, aad, plaintext []byte) ([]byte, error) {
@@ -491,24 +519,8 @@ func (s *Sender) AppendSeal(dst, aad, plaintext []byte) ([]byte, error) {
 	c := s.ctx
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.destroyed {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if c.aead.isExportOnly() {
-		return nil, pqc.ErrUnsupportedSuite
-	}
-	overhead := c.aead.Overhead()
-	if len(plaintext) > math.MaxInt-overhead {
-		return nil, pqc.ErrMessageTooLarge
-	}
-	if err := checkHPKEAEADLimits(c.aead, uint64(len(plaintext)), uint64(len(aad))); err != nil {
+	if err := c.validateSealInputsLocked(dst, aad, plaintext); err != nil {
 		return nil, err
-	}
-	needed := len(plaintext) + overhead
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
-		if slicealias.InexactOverlap(outRegion, plaintext) || slicealias.AnyOverlap(outRegion, aad) {
-			return nil, pqc.ErrInvalidInput
-		}
 	}
 	if c.stdSender != nil {
 		ct, err := c.stdSender.Seal(aad, plaintext)
@@ -517,6 +529,30 @@ func (s *Sender) AppendSeal(dst, aad, plaintext []byte) ([]byte, error) {
 		}
 		return append(dst, ct...), nil
 	}
+	return c.sealLocalLocked(dst, aad, plaintext)
+}
+
+// +checklocks:c.mu
+func (c *hpkeCtx) validateSealInputsLocked(dst, aad, plaintext []byte) error {
+	if err := c.checkAEADReadyLocked(); err != nil {
+		return err
+	}
+	overhead := c.aead.Overhead()
+	if len(plaintext) > math.MaxInt-overhead {
+		return pqc.ErrMessageTooLarge
+	}
+	needed := len(plaintext) + overhead
+	if len(dst) > math.MaxInt-needed {
+		return pqc.ErrMessageTooLarge
+	}
+	if err := checkHPKEAEADLimits(c.aead, len(plaintext), len(aad)); err != nil {
+		return err
+	}
+	return checkAppendOverlap(dst, needed, plaintext, aad)
+}
+
+// +checklocks:c.mu
+func (c *hpkeCtx) sealLocalLocked(dst, aad, plaintext []byte) ([]byte, error) {
 	if c.cipherAEAD == nil {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -581,30 +617,37 @@ func (r *Recipient) AppendOpen(dst, aad, ciphertext []byte) ([]byte, error) {
 	c := r.ctx
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := c.checkAEADReadyLocked(); err != nil {
+	if err := c.validateOpenInputsLocked(dst, aad, ciphertext); err != nil {
 		return nil, err
-	}
-	overhead := c.aead.Overhead()
-	if len(ciphertext) < overhead {
-		return nil, pqc.ErrOpenFailed
-	}
-	ptLen := len(ciphertext) - overhead
-	if err := checkHPKEAEADLimits(c.aead, uint64(ptLen), uint64(len(aad))); err != nil {
-		return nil, err
-	}
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, ptLen); willReuse {
-		if slicealias.InexactOverlap(outRegion, ciphertext) || slicealias.AnyOverlap(outRegion, aad) {
-			return nil, pqc.ErrInvalidInput
-		}
 	}
 	if c.stdRecipient != nil {
 		pt, err := c.stdRecipient.Open(aad, ciphertext)
 		if err != nil {
 			return nil, pqc.ErrOpenFailed
 		}
+		defer subtleext.ClearBytes(pt)
 		return append(dst, pt...), nil
 	}
 	return c.openLocalLocked(dst, aad, ciphertext)
+}
+
+// +checklocks:c.mu
+func (c *hpkeCtx) validateOpenInputsLocked(dst, aad, ciphertext []byte) error {
+	if err := c.checkAEADReadyLocked(); err != nil {
+		return err
+	}
+	overhead := c.aead.Overhead()
+	if len(ciphertext) < overhead {
+		return pqc.ErrOpenFailed
+	}
+	ptLen := len(ciphertext) - overhead
+	if err := checkHPKEAEADLimits(c.aead, ptLen, len(aad)); err != nil {
+		return err
+	}
+	if len(dst) > math.MaxInt-ptLen {
+		return pqc.ErrMessageTooLarge
+	}
+	return checkAppendOverlap(dst, ptLen, ciphertext, aad)
 }
 
 // +checklocks:c.mu
@@ -632,7 +675,7 @@ func (c *hpkeCtx) openLocalLocked(dst, aad, ciphertext []byte) ([]byte, error) {
 	pt, err := c.cipherAEAD.Open(dst, c.nonceBuf[:c.nonceLen], ciphertext, aad)
 	subtleext.ClearBytes(c.nonceBuf[:])
 	if err != nil {
-		if cap(dst) >= origLen+ptLen {
+		if cap(dst)-origLen >= ptLen {
 			subtleext.ClearBytes(dst[origLen : origLen+ptLen])
 		}
 		return nil, pqc.ErrOpenFailed

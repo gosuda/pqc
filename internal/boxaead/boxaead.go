@@ -78,37 +78,39 @@ func TagSize(aeadID pqc.AEADID) (int, error) {
 	}
 }
 
-// CheckAEADLimits enforces per-AEAD message and AAD byte-length ceilings.
-func CheckAEADLimits(aeadID pqc.AEADID, ptLen, aadLen uint64) error {
+func aeadByteLimits(aeadID pqc.AEADID) (maxPT, maxAAD uint64, ok bool) {
+	const (
+		maxAEGISPlaintext  uint64 = (1 << 61) - 1
+		maxChaChaPlaintext uint64 = (1 << 38) - 64
+		maxAESGCMPlaintext uint64 = (1 << 36) - 32
+		maxAESGCMAAD       uint64 = (1 << 61) - 1
+		maxRFC8452Bytes    uint64 = 1 << 36
+		noAADLimit         uint64 = ^uint64(0)
+	)
 	switch aeadID {
 	case pqc.AEADAEGIS256CMT:
-		const maxAEGISPlaintext uint64 = (1 << 61) - 1
-		if ptLen > maxAEGISPlaintext {
-			return pqc.ErrMessageTooLarge
-		}
-		return nil
+		return maxAEGISPlaintext, noAADLimit, true
 	case pqc.AEADXChaCha20Poly1305CTX:
-		const maxChaChaPlaintext uint64 = (1 << 38) - 64
-		if ptLen > maxChaChaPlaintext {
-			return pqc.ErrMessageTooLarge
-		}
-		return nil
+		return maxChaChaPlaintext, noAADLimit, true
 	case pqc.AEADAES256GCMCTX:
-		const maxAESGCMPlaintext uint64 = (1 << 36) - 32
-		const maxAESGCMAAD uint64 = (1 << 61) - 1
-		if ptLen > maxAESGCMPlaintext || aadLen > maxAESGCMAAD {
-			return pqc.ErrMessageTooLarge
-		}
-		return nil
+		return maxAESGCMPlaintext, maxAESGCMAAD, true
 	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
-		const maxRFC8452Bytes uint64 = 1 << 36
-		if ptLen > maxRFC8452Bytes || aadLen > maxRFC8452Bytes {
-			return pqc.ErrMessageTooLarge
-		}
-		return nil
+		return maxRFC8452Bytes, maxRFC8452Bytes, true
 	default:
+		return 0, 0, false
+	}
+}
+
+// CheckAEADLimits enforces per-AEAD message and AAD byte-length ceilings.
+func CheckAEADLimits(aeadID pqc.AEADID, ptLen, aadLen uint64) error {
+	maxPT, maxAAD, ok := aeadByteLimits(aeadID)
+	if !ok {
 		return pqc.ErrUnsupportedSuite
 	}
+	if ptLen > maxPT || aadLen > maxAAD {
+		return pqc.ErrMessageTooLarge
+	}
+	return nil
 }
 
 // AppendSingleAAD appends header || LP64(userAAD) to dst without allocating when dst has capacity.
@@ -209,29 +211,37 @@ func (op Op) computeCTXTag(origTag []byte) [CTXTagSize]byte {
 	return out
 }
 
+// AEGIS256CMTOp carries key, nonce, and AAD for zero-allocation AEGIS-256-CMT operations.
+type AEGIS256CMTOp struct {
+	Key   *[SymKeySize]byte
+	Nonce *[aegis256.NonceSize]byte
+	AAD   []byte
+}
+
 // SealAEGIS256CMT encrypts plaintext directly via AEGIS-256-CMT with zero heap allocations
 // when dst has sufficient spare capacity.
-func SealAEGIS256CMT(key *[SymKeySize]byte, nonce *[aegis256.NonceSize]byte, dst, plaintext, aad []byte) ([]byte, error) {
-	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, uint64(len(plaintext)), uint64(len(aad))); err != nil {
+func SealAEGIS256CMT(op AEGIS256CMTOp, dst, plaintext []byte) ([]byte, error) {
+	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, uint64(len(plaintext)), uint64(len(op.AAD))); err != nil {
 		return nil, err
 	}
-	c := aegis256.New(key)
-	out := c.SealCMT(dst, nonce, plaintext, aad)
+	c := aegis256.New(op.Key)
+	out := c.SealCMT(dst, op.Nonce, plaintext, op.AAD)
 	c.Clear()
 	return out, nil
 }
 
 // OpenAEGIS256CMT verifies and decrypts ciphertext directly via AEGIS-256-CMT with zero heap allocations
 // when dst has sufficient spare capacity.
-func OpenAEGIS256CMT(key *[SymKeySize]byte, nonce *[aegis256.NonceSize]byte, dst, ciphertext, aad []byte) ([]byte, error) {
+func OpenAEGIS256CMT(op AEGIS256CMTOp, dst, ciphertext []byte) ([]byte, error) {
 	if len(ciphertext) < aegis256.TagSize256 {
 		return nil, pqc.ErrOpenFailed
 	}
-	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, uint64(len(ciphertext)-aegis256.TagSize256), uint64(len(aad))); err != nil {
+	ptLen := uint64(len(ciphertext)) - aegis256.TagSize256
+	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, ptLen, uint64(len(op.AAD))); err != nil {
 		return nil, err
 	}
-	c := aegis256.New(key)
-	pt, err := c.OpenCMT(dst, nonce, ciphertext, aad)
+	c := aegis256.New(op.Key)
+	pt, err := c.OpenCMT(dst, op.Nonce, ciphertext, op.AAD)
 	c.Clear()
 	return pt, err
 }
@@ -296,13 +306,14 @@ func sealCTX(op Op, dst, plaintext []byte) ([]byte, error) {
 
 func openCore(op Op, dst, ciphertext []byte) ([]byte, error) {
 	tagSz, err := TagSize(op.AEADID)
-	if err != nil {
+	if err != nil || tagSz < 0 {
 		return nil, pqc.ErrOpenFailed
 	}
 	if len(ciphertext) < tagSz {
 		return nil, pqc.ErrOpenFailed
 	}
-	if err := CheckAEADLimits(op.AEADID, uint64(len(ciphertext)-tagSz), uint64(len(op.AAD))); err != nil {
+	ptLen := uint64(len(ciphertext)) - uint64(tagSz)
+	if err := CheckAEADLimits(op.AEADID, ptLen, uint64(len(op.AAD))); err != nil {
 		return nil, err
 	}
 	if op.AEADID == pqc.AEADAEGIS256CMT {

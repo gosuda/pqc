@@ -95,7 +95,7 @@ func TestHQCOfficialV511RSVectors(t *testing.T) {
 				checked++
 				msg, wantCW, corrupted, wantDec = nil, nil, nil, nil
 			}
-			for _, line := range strings.Split(string(raw), "\n") {
+			for line := range strings.SplitSeq(string(raw), "\n") {
 				line = strings.TrimSpace(line)
 				switch {
 				case strings.HasPrefix(line, "message = "):

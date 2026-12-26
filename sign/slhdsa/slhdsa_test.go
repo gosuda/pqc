@@ -284,19 +284,6 @@ func verifySLHDSAZeroKey(t *testing.T) {
 	if _, err := zeroSK.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.SignDeterministic err = %v, want ErrInvalidKey", err)
 	}
-	sk, err := slhdsa.GenerateKey(slhdsa.SLHDSASHAKE_128f())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sk.Destroy()
-	var typedNilOpts *pqc.SignOptions
-	sig, err := sk.Sign(rand.Reader, []byte("typed-nil"), typedNilOpts)
-	if err != nil {
-		t.Fatalf("Sign with typed-nil *pqc.SignOptions failed: %v", err)
-	}
-	if err := slhdsa.Verify(sk.PublicKey(), []byte("typed-nil"), sig, typedNilOpts); err != nil {
-		t.Fatalf("Verify with typed-nil *pqc.SignOptions failed: %v", err)
-	}
 }
 
 type badSignerOpts struct{}
@@ -310,6 +297,14 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
+	var typedNilOpts *pqc.SignOptions
+	sig, err := sk.Sign(rand.Reader, []byte("typed-nil"), typedNilOpts)
+	if err != nil {
+		t.Fatalf("Sign with typed-nil *pqc.SignOptions failed: %v", err)
+	}
+	if err := slhdsa.Verify(sk.PublicKey(), []byte("typed-nil"), sig, typedNilOpts); err != nil {
+		t.Fatalf("Verify with typed-nil *pqc.SignOptions failed: %v", err)
+	}
 	if _, err := sk.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("unknown SignerOpts err = %v, want ErrInvalidInput", err)
 	}

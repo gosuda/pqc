@@ -45,16 +45,14 @@ func TestXMSSForkDetectionAndMetaDigest(t *testing.T) {
 	binary.BigEndian.PutUint32(pub.raw[0:4], p.oid)
 	copy(pub.raw[4:36], pub.root[:])
 	copy(pub.raw[36:68], pub.pubSeed[:])
-	signer := &PrivateKey{params: p, skSeed: skSeed, skPRF: skPRF, topTree: topTree, pub: pub}
+	key := xmssSignKey{p: p, skSeed: &skSeed, skPRF: &skPRF, pub: pub, topTree: topTree}
 
 	h := sha256.New()
 	var msg [32]byte
 	var lp64 [8]byte
 	for round := range kemtest.TestVectorIterations {
 		stream.Read(msg[:])
-		signer.mu.Lock()
-		sig := signer.signAtIndexLocked(uint64(round), msg[:])
-		signer.mu.Unlock()
+		sig := signAtIndex(key, uint64(round), msg[:])
 		if err := Verify(pub, msg[:], sig); err != nil {
 			t.Fatalf("round %d Verify failed: %v", round, err)
 		}

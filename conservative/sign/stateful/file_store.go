@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -159,7 +160,7 @@ func (s *FileStateStore) writeNextSlot(f *os.File, nextSlot int, rec slotRecord)
 }
 
 func (s *FileStateStore) withCreateLock(fn func() error) error {
-	lf, err := os.OpenFile(s.createLockPath(), os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // persistent directory-level creation lock
+	lf, err := os.OpenFile(s.createLockPath(), os.O_RDWR|os.O_CREATE, 0o600) // persistent directory-level creation lock
 	if err != nil {
 		return err
 	}
@@ -269,6 +270,9 @@ func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl t
 		if !ok {
 			return pqc.ErrStateExhausted
 		}
+		if rec.seq == ^uint64(0) {
+			return pqc.ErrStateExhausted
+		}
 		if wErr := s.writeNextSlot(f, 1-active, slotRecord{seq: rec.seq + 1, keyID: keyID, st: nextSt}); wErr != nil {
 			return wErr
 		}
@@ -326,6 +330,9 @@ func (s *FileStateStore) Reserve(ctx context.Context, keyID [32]byte, leaseID [1
 		if !ok {
 			return pqc.ErrStateExhausted
 		}
+		if rec.seq == ^uint64(0) {
+			return pqc.ErrStateExhausted
+		}
 		if wErr := s.writeNextSlot(f, 1-active, slotRecord{seq: rec.seq + 1, keyID: keyID, st: nextSt}); wErr != nil {
 			return wErr
 		}
@@ -353,6 +360,8 @@ func (s *FileStateStore) SplitRange(ctx context.Context, parentKeyID [32]byte, l
 	err = s.withCreateLock(func() error {
 		if _, statErr := os.Stat(s.statePath(childKeyID)); statErr == nil {
 			return pqc.ErrStateExists
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
 		}
 		childSt, sErr := s.shrinkParentSlot(parentKeyID, lo, hi, splitCount)
 		if sErr != nil {
@@ -380,6 +389,9 @@ func (s *FileStateStore) shrinkParentSlot(parentKeyID [32]byte, lo, hi, splitCou
 		}
 		newParent, ch, ok := statecore.SplitRangeState(rec.st, lo, hi, splitCount)
 		if !ok {
+			return pqc.ErrStateExhausted
+		}
+		if rec.seq == ^uint64(0) {
 			return pqc.ErrStateExhausted
 		}
 		if wErr := s.writeNextSlot(f, 1-active, slotRecord{seq: rec.seq + 1, keyID: parentKeyID, st: newParent}); wErr != nil {

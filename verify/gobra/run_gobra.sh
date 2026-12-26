@@ -28,7 +28,7 @@ for f in \
 done
 
 # 2. Verify native .gobra syntax, synchronized bounds, struct layouts, and complete Gobra contracts
-#    and loop invariants across all 4 core_verified*.go files.
+#    and loop invariants across all 6 Gobra-verified core files.
 python3 - "$ROOT" <<'PY'
 import re, sys
 from pathlib import Path

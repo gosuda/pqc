@@ -7,6 +7,15 @@ import (
 	"gosuda.org/pqc/conservative/sign/stateful/statefultest"
 )
 
+func assertLMSZeroBytes(t *testing.T, name string, b []byte) {
+	t.Helper()
+	for i, v := range b {
+		if v != 0 {
+			t.Fatalf("%s[%d] = %#x after Destroy", name, i, v)
+		}
+	}
+}
+
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	store := statefultest.NewMemStateStore()
 	wrapKey := make([]byte, 32)
@@ -15,26 +24,13 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	sk.Destroy()
-	for i, b := range sk.rootSeed {
-		if b != 0 {
-			t.Fatalf("sk.rootSeed[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.rootI {
-		if b != 0 {
-			t.Fatalf("sk.rootI[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.leaseID {
-		if b != 0 {
-			t.Fatalf("sk.leaseID[%d] = %#x after Destroy", i, b)
-		}
-	}
-	for i, b := range sk.rootTree {
-		if b != 0 {
-			t.Fatalf("sk.rootTree[%d] = %#x after Destroy", i, b)
-		}
-	}
+
+	sk.mu.Lock()
+	defer sk.mu.Unlock()
+	assertLMSZeroBytes(t, "sk.rootSeed", sk.rootSeed[:])
+	assertLMSZeroBytes(t, "sk.rootI", sk.rootI[:])
+	assertLMSZeroBytes(t, "sk.leaseID", sk.leaseID[:])
+	assertLMSZeroBytes(t, "sk.rootTree", sk.rootTree)
 	if !sk.destroyed {
 		t.Fatal("sk.destroyed = false after Destroy")
 	}

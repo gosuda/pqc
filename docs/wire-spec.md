@@ -50,18 +50,32 @@ Raw payload after the 8-byte header by `KeyKind`:
 
 All box AEADs use a 32-byte key and enforce 256-bit key and context commitment:
 
-- `AEGIS-256-CMT` (`0x0001`): 32-byte nonce, 32-byte tag. Raw RFC 10032 AEGIS-256 already commits to `(K, N, AAD, CT)` in its 256-bit tag.
-- `XChaCha20-Poly1305-CTX` (`0x0002`): 24-byte nonce, 32-byte tag. Replaces the 16-byte Poly1305 tag `T_raw` with `T_cmt = SHA3-256(dom || K || N || lp(AAD) || T_raw)`, where `dom = "gosuda.pqc.sb.xchacha.ctx.v1"` for single-shot and `"gosuda.pqc.stream.ctx.v1"` for STREAM.
-- `AES-256-GCM-CTX` (`0x0003`): 12-byte nonce, 48-byte tag encoded as `T_raw(16B) || T_cmt(32B)` (`dom = "gosuda.pqc.sb.aesgcm.ctx.v1"` or `"gosuda.pqc.stream.ctx.v1"`). Keeping `T_raw` intact lets FIPS 140 builds verify `T_raw` through stdlib AES-GCM before comparing `T_cmt` in constant time.
-- `AES-256-GCM-SIV-CTX` (`0x0004`) and deterministic `AES-256-GCM-SIV-Det-CTX` (`0x0005`): 12-byte nonce, 48-byte tag `T_raw(16B) || T_cmt(32B)` (`dom = "gosuda.pqc.sb.gcmsiv.ctx.v1"` or `"gosuda.pqc.stream.ctx.v1"`).
+- `AEGIS-256-CMT` (`0x0001`): 32-byte nonce, 32-byte tag. Pre-hashes associated data to 64 bytes via `adDigest = SHA3-512("gosuda.pqc.aegis256cmt.ad.v1" || ad)` and runs RFC 10032 AEGIS-256 with `adDigest` as associated data (`adBitLen = 512`), yielding a 256-bit CMT-4 tag.
+- `XChaCha20-Poly1305-CTX` (`0x0002`): 24-byte nonce, 48-byte tag encoded as `T_raw(16B) || T_cmt(32B)`, where `T_cmt = SHA3-256(dom || K || N || lp(AAD) || T_raw)` (`dom = "gosuda.pqc.sb.xchacha.ctx.v1"` for single-shot and `"gosuda.pqc.stream.ctx.v1"` for STREAM).
+- `AES-256-GCM-CTX` (`0x0003`): 12-byte nonce, 48-byte tag encoded as `T_raw(16B) || T_cmt(32B)` (`dom = "gosuda.pqc.sb.aesgcm.ctx.v1"` or `"gosuda.pqc.stream.ctx.v1"`).
+- `AES-256-GCM-SIV-CTX` (`0x0004`) and deterministic `AES-256-GCM-SIV-Det-CTX` (`0x0005`): 12-byte nonce, 48-byte tag encoded as `T_raw(16B) || T_cmt(32B)` (`dom = "gosuda.pqc.sb.gcmsiv.ctx.v1"` or `"gosuda.pqc.stream.ctx.v1"`).
+
+On decryption, every `*-CTX` AEAD verifies `T_cmt` in constant time first and rejects immediately if it does not match; only after `T_cmt` passes does it call the underlying AEAD open on `Ciphertext || T_raw`.
 
 ## SecretBox packets (`Kind = 0x01`)
 
+Randomized `secretbox` suites (`0x0001..0x0004`) carry a 32-byte random `Salt`:
+
 ```text
-Header9(9B) || Nonce(N_len) || Ciphertext(len(pt)) || Tag(T_len)
+Header9(9B) || Salt(32B) || Ciphertext(len(pt)) || Tag(T_len)
 ```
 
-For `SuiteSecretBoxAES256GCMSIVDetCTX` (`0x0005`), the 12-byte `Nonce` on the wire is all zeros (`0^12`). AEAD AAD is `Header9 || userAAD`.
+- `0x0001` (`AEGIS-256-CMT`): uses `Key` directly with `Nonce = Salt(32B)`, `T_len = 32`.
+- `0x0002` (`XChaCha20-Poly1305-CTX`), `0x0003` (`AES-256-GCM-CTX`), `0x0004` (`AES-256-GCM-SIV-CTX`): derive per-packet `subkey(32B) || nonce(N_len) = SHAKE256(kdfDom || Header9 || Key || Salt)[0 : 32 + N_len]` where `kdfDom` is `"gosuda.pqc.sb.xchacha.v1"`, `"gosuda.pqc.sb.aesgcm.v1"`, or `"gosuda.pqc.sb.gcmsiv.v1"`, with `T_len = 48`.
+- AEAD AAD for `0x0001..0x0004` is `Header9 || Salt || lp(userAAD)`.
+
+Deterministic `SuiteSecretBoxAES256GCMSIVDetCTX` (`0x0005`) carries zero salt/nonce bytes on the wire and fixes the internal AEAD nonce to `0^12`:
+
+```text
+Header9(9B) || Ciphertext(len(pt)) || Tag(48B)
+```
+
+AEAD AAD for `0x0005` is `Header9 || lp(userAAD)`.
 
 ## Serial cascaded header envelope (`sealbox`, `authbox`, `authbox/psk`)
 
@@ -78,17 +92,19 @@ Let `S` be the number of PQ stages (`S = 1` for 2-stage suites, `S = 2` for 3-st
    `ck_1(32B) || k_0(32B) || n_0(N_len) = SHAKE256("gosuda.org/pqc/cascade/step/v1" || 0x00 || ck_0 || h_0 || ss_0)[0 : 64 + N_len]`
 5. For each PQ stage `i = 1 .. S`:
    - Encapsulate `(ss_i, ct_i) = Encap(pk_i)`.
-   - Seal `ct_i` under the previous stage key: `env_{i-1} = AEAD.Seal(k_{i-1}, n_{i-1}, ct_i, aad = h_{i-1})`.
    - Update transcript: `h_i = SHAKE256("gosuda.org/pqc/cascade/hi/v1" || byte(i) || h_{i-1} || ct_i)[0:32]`.
    - Advance key schedule: `ck_{i+1}(32B) || k_i(32B) || n_i(N_len) = SHAKE256("gosuda.org/pqc/cascade/step/v1" || byte(i) || ck_i || h_i || ss_i)[0 : 64 + N_len]`.
-6. Final DEM key `(k_dem, n_dem)` and final transcript hash `h_final = h_S`:
+6. Nested envelope sealing:
+   - 2-stage (`S = 1`): `env_0 = AEAD.Seal(k_0, n_0, ct_1, aad = h_0)`.
+   - 3-stage (`S = 2`): `env_1 = AEAD.Seal(k_1, n_1, ct_2, aad = h_1)`, then `env_0 = AEAD.Seal(k_0, n_0, ct_1 || env_1, aad = h_0)`.
+7. Final DEM key `(k_dem, n_dem)` and final transcript hash `h_final = h_S`:
    - For `sealbox` and `authbox`: `(k_dem, n_dem) = (k_S, n_S)` and `ck_final = ck_{S+1}`.
    - For `authbox/psk`: `ck_final(32B) || k_dem(32B) || n_dem(N_len) = SHAKE256("gosuda.org/pqc/cascade/psk-final/v1" || ck_{S+1} || h_S || lp(psk) || lp(pskID))[0 : 64 + N_len]`.
 
-Wire layout of `CascadedEnc`:
+Wire layout of `CascadedEnc` is `epk_0 || env_0` in both 2-stage and 3-stage suites:
 
-- 2-stage (`S = 1`): `epk_0 || env_0` (`len(env_0) = len(ct_1) + T_len`)
-- 3-stage (`S = 2`): `epk_0 || env_0 || env_1` (`len(env_1) = len(ct_2) + T_len`)
+- 2-stage (`S = 1`): `len(env_0) = len(ct_1) + T_len`
+- 3-stage (`S = 2`): `len(env_0) = len(ct_1) + len(ct_2) + 2*T_len` (`env_1` is nested inside `env_0`)
 
 Single-shot `sealbox` (`Kind = 0x03`) and `authbox/psk` (`Kind = 0x07`) packet:
 
@@ -101,9 +117,9 @@ Header9(9B) || CascadedEnc || AEAD.Seal(k_dem, n_dem, plaintext, aad = h_final)
 `authbox` encrypts the sender's signature inside the DEM payload:
 
 ```text
-sigInput = "gosuda.org/pqc/authbox/sig/v1" || h_final || pkHash || lp(senderVK) || lp(plaintext)
-sig      = Sign(senderSK, sigInput, Context = "gosuda.org/pqc/authbox/v1")
-packet   = Header9(9B) || CascadedEnc || AEAD.Seal(k_dem, n_dem, sig || plaintext, aad = h_final)
+bind   = SHA3-512("gosuda.org/pqc/authbox/sig/v1" || h_final || pkHash || lp(senderVK) || uint64_be(len(plaintext)) || SHA3-512(plaintext))
+sig    = Sign(senderSK, bind, Context = "gosuda.org/pqc/authbox/v1")
+packet = Header9(9B) || CascadedEnc || AEAD.Seal(k_dem, n_dem, sig || plaintext, aad = h_final)
 ```
 
 On open, the recipient decrypts `CascadedEnc` and the DEM AEAD first, checks `len(inner) >= SigSize`, and verifies `sig` against `senderVK` before returning `plaintext`.
@@ -144,34 +160,40 @@ An `authstream` maintains a 64-byte SHA3-512 hash chain initialized as:
 chain_0 = SHA3-512("gosuda.pqc.authstream.v1.init" || h_final || pkHash || lp(senderVK) || SHA3-512(userAAD))
 ```
 
-When `FlagEphemeralDelegate` (`0x02`) is set, frame 0 is a `FrameDelegate` (`0x03`) whose plaintext payload is `ephAlgID(2B BE) || uint32_be(len(ephPK)) || ephPK || uint32_be(len(sigDeleg)) || sigDeleg`, where `sigDeleg` signs `delegDigest = SHA3-512("gosuda.pqc.authstream.v1.delegate" || chain_0 || h_final || pkHash || lp(senderVK) || ephAlgID(2B) || lp(ephPK))` under `senderSK` with context `"gosuda.pqc.authstream.v1.delegate.sig"`, and updates `chain` via `"gosuda.pqc.authstream.v1.chain"`.
+When `FlagEphemeralDelegate` (`0x02`) is set, frame 0 is a `FrameDelegate` (`0x03`) whose plaintext payload is `ephAlgID(2B BE) || uint32_be(len(ephPK)) || ephPK || uint32_be(len(sigDeleg)) || sigDeleg`, where `sigDeleg` signs `delegDigest = SHA3-512("gosuda.pqc.authstream.v1.delegate" || chain_0 || h_final || pkHash || lp(senderVK) || ephAlgID(2B) || lp(ephPK))` under `senderSK` with context `"gosuda.pqc.authstream.v1.delegate.sig"`, and updates the chain to `chain_1 = SHA3-512("gosuda.pqc.authstream.v1.chain" || chain_0 || delegDigest || sigDeleg)`.
 
-Each `FrameData` (`0x00`) and `FrameFinal` (`0x01`) payload encodes `uint32_be(len(chunk)) || chunk || sigChunk`, where `sigChunk` signs `SHA3-512("gosuda.pqc.authstream.v1.chunk.msg" || chain || chunkSeq_be8 || FrameType(1B) || SHA3-512(chunk))` with context `"gosuda.pqc.authstream.v1.chunk.sig"` under `ephSK` (delegate mode) or `senderSK` (direct mode), then advances `chain` via `"gosuda.pqc.authstream.v1.chain"`.
+Each `FrameData` (`0x00`) and `FrameFinal` (`0x01`) inner payload encodes `uint32_be(len(sigChunk)) || sigChunk || chunk`, where `sigChunk` signs `SHA3-512("gosuda.pqc.authstream.v1.chunk.msg" || chain || chunkSeq_be8 || FrameType(1B) || SHA3-512(chunk))` with context `"gosuda.pqc.authstream.v1.chunk.sig"` under `ephSK` (delegate mode) or `senderSK` (direct mode), then updates `chain = SHA3-512("gosuda.pqc.authstream.v1.chain" || chain || sigChunk)`.
 
 ## Stateful signature persistence (`conservative/sign/stateful`)
 
-### GPST state record (72 bytes)
+### GPST dual-slot state file (264 bytes = 2 x 132-byte slots)
 
-`FileStateStore` writes a fixed 72-byte record atomically with `fsync` / `F_FULLFSYNC` and parent directory sync on every index reservation:
+`FileStateStore` writes alternating 132-byte slots (little-endian integer fields) atomically with `fsync` / `F_FULLFSYNC` and parent directory sync on every state update. Recovery selects the valid slot with the higher monotonic `Seq`:
 
 | Offset | Length | Field |
 | --- | --- | --- |
 | 0 | 4 | Magic `"GPST"` |
 | 4 | 1 | Version (`0x01`) |
 | 5 | 3 | Reserved (`0x00 0x00 0x00`) |
-| 8 | 32 | `KeyID` |
-| 40 | 8 | `NextIndex` (`uint64` BE) |
-| 48 | 8 | `MaxIndex` (`uint64` BE) |
-| 56 | 8 | `LeaseEpoch` (`uint64` BE) |
-| 64 | 8 | `LeaseExpiryUnixNano` (`int64` BE) |
+| 8 | 8 | `Seq` (`uint64` LE, monotonic slot sequence) |
+| 16 | 32 | `KeyID` |
+| 48 | 8 | `NextIndex` (`uint64` LE) |
+| 56 | 8 | `MaxIndex` (`uint64` LE) |
+| 64 | 8 | `LeaseEpoch` (`uint64` LE) |
+| 72 | 8 | `LeaseLo` (`uint64` LE) |
+| 80 | 8 | `LeaseHi` (`uint64` LE) |
+| 88 | 1 | `Flags` (bit 0: `HasLease`, bit 1: `Initialized`) |
+| 89 | 7 | Reserved (`0`) |
+| 96 | 4 | `CRC32C` (`uint32` LE over bytes `0..95`, Castagnoli) |
+| 100 | 32 | `SHA-256` over bytes `0..99` |
 
 ### GPQS sealed key blob
 
-Stateful private keys are sealed under a caller-provided 32-byte `wrapKey` using `AEGIS-256-CMT`:
+Stateful private keys are sealed under a caller-provided 32-byte `wrapKey` using AES-256-GCM with a per-key SHAKE256 subkey `subkey = SHAKE256("gosuda.pqc.stateful.wrap.v1" || SchemeID(2B BE) || KeyID(32B) || wrapKey(32B))[0:32]`:
 
 ```text
-"GPQS"(4B) || Version(0x01) || SchemeID(1B: 0x01=LMS, 0x02=XMSS) || Reserved(2B=0) ||
-ParamID(4B BE) || KeyID(32B) || Nonce(32B) || AEAD_CT || Tag(32B)
+"GPQS"(4B) || Version(0x01) || SchemeID(2B BE: 0x0031=LMS, 0x0032=XMSS) ||
+ParamID(4B BE) || KeyID(32B) || Nonce(12B) || AEAD_CT || Tag(16B)
 ```
 
-The 44-byte header (`"GPQS" .. KeyID`) is authenticated as AEAD AAD. `OpenPrivateKey` rejects any blob whose `KeyID` does not already exist in `StateStore`, preventing an empty state directory from resetting a one-time signature counter back to 0.
+The 43-byte header prefix (`"GPQS" .. KeyID`) is authenticated as AES-256-GCM AAD. `OpenPrivateKey` rejects any blob whose `KeyID` does not already exist in `StateStore`, preventing an empty state directory from resetting a one-time signature counter back to 0.

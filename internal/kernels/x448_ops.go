@@ -75,6 +75,10 @@ func X448FeMulPureGo(dst, a, b *[8]uint64) {
 	dst[0] += carry
 	dst[4] += carry
 	X448CarryWeak(dst)
+	for i := range 15 { // ct:public-loop
+		pLo[i] = 0
+		pHi[i] = 0
+	}
 }
 
 // X448FeSqrPureGo computes dst = a^2 mod (2^448 - 2^224 - 1) in radix-2^56 limbs.

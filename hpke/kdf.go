@@ -1,8 +1,10 @@
 package hpke
 
 import (
+	"crypto/fips140"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"encoding/binary"
 	"hash"
@@ -132,6 +134,31 @@ func (k KDF) labeledExpand(op kdfOp) ([]byte, error) {
 	return hkdf.Expand(hf, op.ikm, string(labeledInfo), int(op.length))
 }
 
+func labeledDeriveStdSHAKE(s *sha3.SHAKE, op kdfOp, labelLenBuf, outLenBuf [2]byte) []byte {
+	defer s.Reset()
+	_, _ = s.Write(op.ikm)
+	_, _ = s.Write([]byte(op.ver))
+	_, _ = s.Write(op.sid)
+	_, _ = s.Write(labelLenBuf[:])
+	_, _ = s.Write([]byte(op.label))
+	_, _ = s.Write(outLenBuf[:])
+	_, _ = s.Write(op.ctx)
+	out := make([]byte, op.length)
+	_, _ = s.Read(out)
+	return out
+}
+
+func (k KDF) labeledDeriveFIPS(op kdfOp, labelLenBuf, outLenBuf [2]byte) ([]byte, bool) {
+	switch k.id {
+	case pqc.KDFIDSHAKE128:
+		return labeledDeriveStdSHAKE(sha3.NewSHAKE128(), op, labelLenBuf, outLenBuf), true
+	case pqc.KDFIDSHAKE256:
+		return labeledDeriveStdSHAKE(sha3.NewSHAKE256(), op, labelLenBuf, outLenBuf), true
+	default:
+		return nil, false
+	}
+}
+
 func (k KDF) labeledDerive(op kdfOp) ([]byte, error) {
 	labelLen, err := toUint16Len(len(op.label))
 	if err != nil {
@@ -140,6 +167,12 @@ func (k KDF) labeledDerive(op kdfOp) ([]byte, error) {
 	var labelLenBuf, outLenBuf [2]byte
 	binary.BigEndian.PutUint16(labelLenBuf[:], labelLen)
 	binary.BigEndian.PutUint16(outLenBuf[:], op.length)
+
+	if fips140.Enabled() {
+		if out, ok := k.labeledDeriveFIPS(op, labelLenBuf, outLenBuf); ok {
+			return out, nil
+		}
+	}
 
 	var s keccak.Sponge
 	switch k.id {

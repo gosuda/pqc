@@ -600,7 +600,7 @@ func (s *objdumpSession) auditBlock(blk objFuncBlock, normSym string, meta stric
 		}
 	}
 	if isZeroizeSymbol(normSym) {
-		return verifyClearNotEliminated(normSym, blk.lines)
+		return verifyClearNotEliminated(normSym, blk.lines, s.tgt.goarch)
 	}
 	return nil
 }
@@ -727,9 +727,14 @@ func (s *objdumpSession) validateStrictCallee(callerSym, line, operand, kind str
 	if callee == "" {
 		return fmt.Errorf("indirect or unresolved %s inside //ct:strict %s: %s", kind, callerSym, strings.TrimSpace(line))
 	}
-	if strings.HasPrefix(callee, "runtime.morestack") || strings.HasPrefix(callee, "math/bits.") ||
+	if strings.HasPrefix(callee, "runtime.morestack") ||
 		strings.Contains(callee, "/internal/cpu.Has") {
 		return nil
+	}
+	if fnName, ok := strings.CutPrefix(callee, "math/bits."); ok {
+		if !strings.HasPrefix(fnName, "Div") && !strings.HasPrefix(fnName, "Rem") {
+			return nil
+		}
 	}
 	norm := normalizeArchiveSym(symbolPkgPath(callerSym), callee)
 	if _, ok := s.strictFuncs[norm]; ok {
@@ -749,16 +754,14 @@ func extractCallCallee(line, operand string) string {
 }
 
 func symbolPkgPath(fullSym string) string {
-	idx := strings.LastIndexByte(fullSym, '.')
-	if idx <= 0 {
+	lastSlash := strings.LastIndexByte(fullSym, '/')
+	searchFrom := 0
+	if lastSlash >= 0 {
+		searchFrom = lastSlash + 1
+	}
+	dot := strings.IndexByte(fullSym[searchFrom:], '.')
+	if dot <= 0 {
 		return ""
 	}
-	prefix := fullSym[:idx]
-	// Handle method symbols like pkg.(*Type).Method
-	if strings.HasSuffix(prefix, ")") {
-		if dot := strings.LastIndexByte(prefix, '.'); dot > 0 {
-			return prefix[:dot]
-		}
-	}
-	return prefix
+	return fullSym[:searchFrom+dot]
 }

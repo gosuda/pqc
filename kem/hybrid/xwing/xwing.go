@@ -3,7 +3,9 @@ package xwing
 import (
 	"crypto"
 	"crypto/ecdh"
+	"crypto/fips140"
 	"crypto/rand"
+	"crypto/sha3"
 	"crypto/subtle"
 	"sync"
 
@@ -31,13 +33,23 @@ const (
 var xwingLabel = [6]byte{0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c} // \./ + /^\
 
 func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) [SharedKeySize]byte {
+	var out [SharedKeySize]byte
+	if fips140.Enabled() {
+		h := sha3.New256()
+		_, _ = h.Write(ssPQ)
+		_, _ = h.Write(ssX)
+		_, _ = h.Write(ctX)
+		_, _ = h.Write(pkX)
+		_, _ = h.Write(xwingLabel[:])
+		h.Sum(out[:0])
+		return out
+	}
 	s := keccak.NewSHA3256()
 	s.Write(ssPQ)
 	s.Write(ssX)
 	s.Write(ctX)
 	s.Write(pkX)
 	s.Write(xwingLabel[:])
-	var out [SharedKeySize]byte
 	s.Read(out[:])
 	s.Zeroize()
 	return out
@@ -193,10 +205,16 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	var expanded [96]byte
-	xof := keccak.NewSHAKE256()
-	xof.Write(seed)
-	xof.Read(expanded[:])
-	xof.Zeroize()
+	if fips140.Enabled() {
+		sx := sha3.NewSHAKE256()
+		_, _ = sx.Write(seed)
+		_, _ = sx.Read(expanded[:])
+	} else {
+		xof := keccak.NewSHAKE256()
+		xof.Write(seed)
+		xof.Read(expanded[:])
+		xof.Zeroize()
+	}
 	defer subtleext.ClearBytes(expanded[:])
 
 	pq, err := mlkem.NewPrivateKey(mlkem.MLKEM768(), expanded[:64])

@@ -50,6 +50,14 @@ func checkSNTRUPSetRoundTrip(t *testing.T, tc sntrupTestCase) {
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
 		t.Fatalf("NewPublicKey round-trip failed: %v", err)
 	}
+	sk2 := checkSNTRUPSeedAndExpanded(t, p, sk)
+	defer sk2.Destroy()
+
+	checkSNTRUPEncapDecap(t, pk2, sk2, tc.ctLen)
+}
+
+func checkSNTRUPSeedAndExpanded(t *testing.T, p sntrup.Parameters, sk *sntrup.PrivateKey) *sntrup.PrivateKey {
+	t.Helper()
 	seed, err := sk.Seed()
 	if err != nil || len(seed) != sntrup.SeedSize {
 		t.Fatalf("Seed failed: err=%v", err)
@@ -68,12 +76,10 @@ func checkSNTRUPSetRoundTrip(t *testing.T, tc sntrupTestCase) {
 	if err != nil || !sk2.Equal(sk) {
 		t.Fatalf("NewPrivateKeyFromExpanded round-trip failed: %v", err)
 	}
-	defer sk2.Destroy()
 	if _, err := sk2.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
 		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
 	}
-
-	checkSNTRUPEncapDecap(t, pk2, sk2, tc.ctLen)
+	return sk2
 }
 
 func checkSNTRUPEncapDecap(t *testing.T, pk *sntrup.PublicKey, sk *sntrup.PrivateKey, ctLen int) {

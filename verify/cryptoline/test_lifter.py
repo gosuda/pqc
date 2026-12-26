@@ -887,8 +887,7 @@ def main() -> int:
             env["GOARCH"] = arch
             subprocess.run(
                 [
-                    "go", "build",
-                    "-trimpath", "-buildvcs=false", "-ldflags=-buildid=",
+                    "go", "build", "-tags=cryptoline_harness",
                     "-o", str(elf), "./verify/cryptoline/harness",
                 ],
                 cwd=str(ROOT), env=env, check=True,

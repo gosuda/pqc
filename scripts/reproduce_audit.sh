@@ -316,7 +316,7 @@ if [ -n "$OUT_DIR" ]; then
 	cp "$SUMMARY_FILE" "$OUT_DIR/audit-summary.txt"
 	(
 		cd "$REPO_ROOT"
-		find spec/lean4/Spec spec/lean4/lakefile.lean spec/generated verify -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' \) | LC_ALL=C sort | while IFS= read -r f; do
+		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name 'manifest.txt' -o -name '*.ir.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort | while IFS= read -r f; do
 			printf "%s  %s\n" "$(sha256_file "$f")" "$f"
 		done
 	) > "$OUT_DIR/artifacts.sha256"

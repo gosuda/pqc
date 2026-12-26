@@ -83,6 +83,11 @@ func checkXMSSReopenAndFence(t *testing.T, sk *xmss.PrivateKey, store stateful.S
 	}
 	sk.Destroy()
 
+	checkXMSSPostReopenSign(t, ctx, sk2, msg)
+}
+
+func checkXMSSPostReopenSign(t *testing.T, ctx context.Context, sk2 *xmss.PrivateKey, msg []byte) {
+	t.Helper()
 	sig2, err := sk2.SignMessage(nil, msg, nil)
 	if err != nil || xmss.Verify(sk2.PublicKey(), msg, sig2) != nil {
 		t.Fatalf("SignMessage/Verify 2 failed: %v", err)

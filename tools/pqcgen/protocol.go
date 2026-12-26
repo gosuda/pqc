@@ -8,52 +8,52 @@ import (
 	"gosuda.org/pqc/tools/pqcgen/emit"
 )
 
-func generateProtocols(cleanRoot, specDir string) (int, error) {
-	iesRaw, err := os.ReadFile(filepath.Join(specDir, "cascade_ies.yml"))
+func loadProtocolSpec(specRoot *os.Root, filename string) (ProtocolSpec, error) {
+	raw, err := specRoot.ReadFile(filename)
 	if err != nil {
-		return 0, fmt.Errorf("read cascade_ies.yml: %w", err)
+		return ProtocolSpec{}, fmt.Errorf("read %s: %w", filename, err)
 	}
-	iesSpec, err := parseProtocolYAML(iesRaw)
+	spec, err := parseProtocolYAML(raw)
 	if err != nil {
-		return 0, fmt.Errorf("parse cascade_ies.yml: %w", err)
+		return ProtocolSpec{}, fmt.Errorf("parse %s: %w", filename, err)
 	}
-	pqsRaw, err := os.ReadFile(filepath.Join(specDir, "cascade_pqs.yml"))
-	if err != nil {
-		return 0, fmt.Errorf("read cascade_pqs.yml: %w", err)
-	}
-	pqsSpec, err := parseProtocolYAML(pqsRaw)
-	if err != nil {
-		return 0, fmt.Errorf("parse cascade_pqs.yml: %w", err)
-	}
+	return spec, nil
+}
 
+func writeProtocolGoFiles(cleanRoot string, iesSpec, pqsSpec ProtocolSpec) error {
 	iesGo, err := emit.CascadeIESGo(iesSpec.Domains)
 	if err != nil {
-		return 0, fmt.Errorf("emit cascade_gen.go: %w", err)
+		return fmt.Errorf("emit cascade_gen.go: %w", err)
 	}
 	pqsGo, err := emit.CascadePQSGo(pqsSpec.Domains)
 	if err != nil {
-		return 0, fmt.Errorf("emit protocol_gen.go: %w", err)
+		return fmt.Errorf("emit protocol_gen.go: %w", err)
 	}
-
-	iesDir := filepath.Join(cleanRoot, "internal", "cascade")
-	pqsDir := filepath.Join(cleanRoot, "exp", "cascade")
-	pvDir := filepath.Join(cleanRoot, "verify", "proverif", "generated")
-	for _, d := range []string{iesDir, pqsDir, pvDir} {
-		if err := os.MkdirAll(d, 0o750); err != nil { //nolint:gosec // CLI generator target directory
-			return 0, fmt.Errorf("mkdir %s: %w", d, err)
+	targets := [2]struct {
+		dir  string
+		name string
+		data []byte
+	}{
+		{filepath.Join(cleanRoot, "internal", "cascade"), "cascade_gen.go", iesGo},
+		{filepath.Join(cleanRoot, "exp", "cascade"), "protocol_gen.go", pqsGo},
+	}
+	for _, t := range targets {
+		if err := os.MkdirAll(t.dir, 0o750); err != nil {
+			return fmt.Errorf("mkdir %s: %w", t.dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(t.dir, t.name), t.data, 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", t.name, err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(iesDir, "cascade_gen.go"), iesGo, 0o600); err != nil { //nolint:gosec // CLI generator output
-		return 0, fmt.Errorf("write cascade_gen.go: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(pqsDir, "protocol_gen.go"), pqsGo, 0o600); err != nil { //nolint:gosec // CLI generator output
-		return 0, fmt.Errorf("write protocol_gen.go: %w", err)
-	}
+	return nil
+}
 
-	allScenarios := make([]string, 0, len(iesSpec.SecurityScenarios)+len(pqsSpec.SecurityScenarios))
-	allScenarios = append(allScenarios, iesSpec.SecurityScenarios...)
-	allScenarios = append(allScenarios, pqsSpec.SecurityScenarios...)
-	arts, err := emit.ProVerifModels(allScenarios)
+func writeProVerifModels(cleanRoot string, scenarios []string) (int, error) {
+	pvDir := filepath.Join(cleanRoot, "verify", "proverif", "generated")
+	if err := os.MkdirAll(pvDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return 0, fmt.Errorf("mkdir %s: %w", pvDir, err)
+	}
+	arts, err := emit.ProVerifModels(scenarios)
 	if err != nil {
 		return 0, fmt.Errorf("emit proverif models: %w", err)
 	}
@@ -67,4 +67,30 @@ func generateProtocols(cleanRoot, specDir string) (int, error) {
 		return 0, fmt.Errorf("write manifest.txt: %w", err)
 	}
 	return len(arts), nil
+}
+
+func generateProtocols(cleanRoot, specDir string) (int, error) {
+	specRoot, err := os.OpenRoot(specDir)
+	if err != nil {
+		return 0, fmt.Errorf("open spec dir %s: %w", specDir, err)
+	}
+	defer func() {
+		_ = specRoot.Close()
+	}()
+
+	iesSpec, err := loadProtocolSpec(specRoot, "cascade_ies.yml")
+	if err != nil {
+		return 0, err
+	}
+	pqsSpec, err := loadProtocolSpec(specRoot, "cascade_pqs.yml")
+	if err != nil {
+		return 0, err
+	}
+	if err := writeProtocolGoFiles(cleanRoot, iesSpec, pqsSpec); err != nil {
+		return 0, err
+	}
+	allScenarios := make([]string, 0, len(iesSpec.SecurityScenarios)+len(pqsSpec.SecurityScenarios))
+	allScenarios = append(allScenarios, iesSpec.SecurityScenarios...)
+	allScenarios = append(allScenarios, pqsSpec.SecurityScenarios...)
+	return writeProVerifModels(cleanRoot, allScenarios)
 }

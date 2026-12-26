@@ -1,6 +1,7 @@
 package prehash
 
 import (
+	"crypto/fips140"
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
@@ -105,12 +106,24 @@ func sumSHA3(dst *[64]byte, ph pqc.PreHash, msg []byte) ([]byte, error) {
 		copy(dst[:64], s[:])
 		return dst[:64], nil
 	case pqc.PreHashSHAKE128:
+		if fips140.Enabled() {
+			s := sha3.NewSHAKE128()
+			_, _ = s.Write(msg)
+			_, _ = s.Read(dst[:32])
+			return dst[:32], nil
+		}
 		s := keccak.NewSHAKE128()
 		s.Write(msg)
 		s.Read(dst[:32])
 		s.Zeroize()
 		return dst[:32], nil
 	case pqc.PreHashSHAKE256:
+		if fips140.Enabled() {
+			s := sha3.NewSHAKE256()
+			_, _ = s.Write(msg)
+			_, _ = s.Read(dst[:64])
+			return dst[:64], nil
+		}
 		keccak.SumSHAKE256(dst[:64], msg)
 		return dst[:64], nil
 	default:
