@@ -1,0 +1,20 @@
+scheme: UOV
+tier: 3
+assurance: experimental-v0
+sizes:
+  ov-ip-pk: 43576
+  ov-ip-sk: 32
+  ov-ip-sig: 128
+  ov-is-pk: 66576
+  ov-is-sk: 32
+  ov-is-sig: 96
+  ov-iii-pk: 189232
+  ov-iii-sk: 32
+  ov-iii-sig: 200
+  ov-v-pk: 446992
+  ov-v-sk: 32
+  ov-v-sig: 260
+kat-source: cleanroom-deterministic-v0
+testvectors-sha256: 6af1adf4df8803b7099c3441885b4e16d4b565132b41b3c105d2e765c50bbb95
+pqclean-compat: experimental-cleanroom
+final-spec-delta: experimental compact pkc+skc SHAKE256 domain-separated v0 track; subject to NIST Round 3 standardization changes

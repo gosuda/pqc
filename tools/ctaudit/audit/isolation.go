@@ -17,31 +17,59 @@ import (
 //     zero conservative symbols (no sntrup/hqc/frodo/mceliece/lms/xmss bloat).
 func CheckModuleIsolation(ctx context.Context, repoRoot string) error {
 	consDir := filepath.Join(repoRoot, "conservative")
-	checks := [][2]string{
-		{repoRoot, "gosuda.org/pqc/conservative"},
-		{repoRoot, "gosuda.org/pqc/exp"},
-		{repoRoot, "gosuda.org/pqc/kem/kemtest"},
-		{consDir, "gosuda.org/pqc/internal/"},
-		{consDir, "gosuda.org/pqc/exp"},
-		{consDir, "gosuda.org/pqc/kem/kemtest"},
-		{consDir, "gosuda.org/pqc/conservative/kem/kemtest"},
-		{consDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
-	}
-	for _, c := range checks {
-		if c[1] == "gosuda.org/pqc/internal/" {
-			if err := checkImportsPrefix(ctx, c[0], c[1]); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := checkDepsPrefix(ctx, c[0], c[1]); err != nil {
-			return err
-		}
+	expDir := filepath.Join(repoRoot, "exp")
+	if err := checkCrossModuleRules(ctx, repoRoot, consDir, expDir); err != nil {
+		return err
 	}
 	if err := checkRootRuntimeModules(ctx, repoRoot); err != nil {
 		return err
 	}
 	return checkXWingBinaryIsolation(ctx, repoRoot)
+}
+
+func checkCrossModuleRules(ctx context.Context, repoRoot, consDir, expDir string) error {
+	// Include both transitive runtime deps and test imports for cross-module boundaries.
+	strictModChecks := [][2]string{
+		{repoRoot, "gosuda.org/pqc/conservative"},
+		{repoRoot, "gosuda.org/pqc/exp"},
+		{consDir, "gosuda.org/pqc/exp"},
+		{expDir, "gosuda.org/pqc/conservative"},
+		{filepath.Join(repoRoot, "test", "diffuzz"), "gosuda.org/pqc/exp"},
+		{filepath.Join(repoRoot, "tools", "pqcgen"), "gosuda.org/pqc/exp"},
+		{filepath.Join(repoRoot, "tools", "pqctv"), "gosuda.org/pqc/exp"},
+		{filepath.Join(repoRoot, "tools", "ctaudit"), "gosuda.org/pqc/exp"},
+	}
+	for _, c := range strictModChecks {
+		if err := checkListFieldPrefix(ctx, c[0], `{{.ImportPath}}|{{join .Deps ","}},{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`, c[1]); err != nil {
+			return err
+		}
+	}
+	// Direct imports (runtime + test) must never cross into another module's internal/ tree.
+	directInternalChecks := [][2]string{
+		{consDir, "gosuda.org/pqc/internal/"},
+		{expDir, "gosuda.org/pqc/internal/"},
+	}
+	for _, c := range directInternalChecks {
+		if err := checkListFieldPrefix(ctx, c[0], `{{.ImportPath}}|{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`, c[1]); err != nil {
+			return err
+		}
+	}
+	// Production packages must never depend on test-helper packages (tests may import them).
+	prodHelperChecks := [][2]string{
+		{repoRoot, "gosuda.org/pqc/kem/kemtest"},
+		{consDir, "gosuda.org/pqc/kem/kemtest"},
+		{consDir, "gosuda.org/pqc/conservative/kem/kemtest"},
+		{consDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
+		{expDir, "gosuda.org/pqc/kem/kemtest"},
+		{expDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
+		{expDir, "gosuda.org/pqc/exp/internal/sigtest"},
+	}
+	for _, c := range prodHelperChecks {
+		if err := checkListFieldPrefix(ctx, c[0], `{{.ImportPath}}|{{join .Deps ","}}`, c[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func checkRootRuntimeModules(ctx context.Context, repoRoot string) error {
@@ -116,22 +144,10 @@ func checkRootXCryptoImports(ctx context.Context, repoRoot string) error {
 	return nil
 }
 
-func checkImportsPrefix(ctx context.Context, modDir, forbiddenPrefix string) error {
-	return checkListFieldPrefix(ctx, modDir, true, forbiddenPrefix)
-}
-
-func checkDepsPrefix(ctx context.Context, modDir, forbiddenPrefix string) error {
-	return checkListFieldPrefix(ctx, modDir, false, forbiddenPrefix)
-}
-
-func checkListFieldPrefix(ctx context.Context, modDir string, directOnly bool, forbiddenPrefix string) error {
-	var cmd *exec.Cmd
-	if directOnly {
-		cmd = exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`, "./...")
-	} else {
-		cmd = exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Deps ","}}`, "./...")
-	}
+func checkListFieldPrefix(ctx context.Context, modDir, tmpl, forbiddenPrefix string) error {
+	cmd := exec.CommandContext(ctx, "go", "list", "-f", tmpl, "./...") //nolint:gosec // fixed internal go list template
 	cmd.Dir = modDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("isolation go list in %s: %w\n%s", modDir, err, string(out))
@@ -201,7 +217,7 @@ func checkXWingBinaryIsolation(ctx context.Context, repoRoot string) error {
 	if err != nil {
 		return fmt.Errorf("isolation nm xwing binary: %w\n%s", err, string(nmOut))
 	}
-	for _, forbidden := range []string{"gosuda.org/pqc/conservative", "/slhdsa.", "/sntrup.", "/hqc.", "/frodo.", "/mceliece.", "/lms.", "/xmss."} {
+	for _, forbidden := range []string{"gosuda.org/pqc/conservative", "gosuda.org/pqc/exp", "/mldsa.", "/slhdsa.", "/sntrup.", "/hqc.", "/frodo.", "/mceliece.", "/lms.", "/xmss."} {
 		if strings.Contains(string(nmOut), forbidden) {
 			return fmt.Errorf("isolation violation: xwing-only binary links forbidden symbol %q", forbidden)
 		}

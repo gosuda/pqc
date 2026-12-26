@@ -61,6 +61,12 @@ var (
 		"./sign/stateful", "./sign/stateful/lms", "./sign/stateful/xmss",
 		"./suite",
 	}
+	expAllPkgs = []string{
+		".",
+		"./internal/voleith", "./internal/sigtest",
+		"./session",
+		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
+	}
 )
 
 func runCommand(ctx context.Context, args []string) error {
@@ -104,10 +110,14 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 			func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
 		)
 	case "globals":
-		return runPair(
-			func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
-			func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
-		)
+		expRoot := filepath.Join(root, "exp")
+		if err := audit.CheckGlobals(ctx, root, allCorePkgs); err != nil {
+			return err
+		}
+		if err := audit.CheckGlobals(ctx, consRoot, consAllPkgs); err != nil {
+			return err
+		}
+		return audit.CheckGlobals(ctx, expRoot, expAllPkgs)
 	case "fixedwidth":
 		return runPair(
 			func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
@@ -131,6 +141,7 @@ func runPair(a, b func() error) error {
 
 func runAllAudits(ctx context.Context, root string) error {
 	consRoot := filepath.Join(root, "conservative")
+	expRoot := filepath.Join(root, "exp")
 	checks := []func() error{
 		func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
 		func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
@@ -138,6 +149,7 @@ func runAllAudits(ctx context.Context, root string) error {
 		func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
 		func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
 		func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
+		func() error { return audit.CheckGlobals(ctx, expRoot, expAllPkgs) },
 		func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
 		func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
 		func() error { return audit.CheckModuleIsolation(ctx, root) },

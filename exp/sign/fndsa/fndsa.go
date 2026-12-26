@@ -1,0 +1,517 @@
+// Package fndsa implements an experimental clean-room v0 track of FIPS 206 / FN-DSA
+// (Falcon) NTRU lattice signatures over Z_12289[x]/(x^N + 1) for N = 512 and N = 1024.
+//
+// This package lives in the permanently v0 experimental module. It is NOT constant-time
+// and sits outside L0-L3 formal verification and Binsec/Rel audits.
+package fndsa
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/sha3"
+	"crypto/subtle"
+	"encoding/binary"
+	"io"
+	"math"
+	"runtime"
+	"sync"
+
+	"gosuda.org/pqc"
+)
+
+const (
+	seedSize  = 48
+	nonceSize = 40
+
+	domKeygen    = "gosuda.pqc.exp.fndsa.v1.keygen"
+	domHashPoint = "gosuda.pqc.exp.fndsa.v1.hash"
+	domSignSeed  = "gosuda.pqc.exp.fndsa.v1.sign"
+	domNonce     = "gosuda.pqc.exp.fndsa.v1.nonce"
+	maxSignTries = 64
+)
+
+// Parameters identifies an FN-DSA parameter set (FN-DSA-512 or FN-DSA-1024).
+type Parameters struct {
+	id      uint8
+	name    string
+	logn    uint8
+	sigSize int
+	beta2   uint64
+	sigma   float64
+}
+
+func FNDSA512() Parameters {
+	return Parameters{
+		id: 1, name: "FN-DSA-512", logn: 9, sigSize: 666,
+		beta2: 34034726, sigma: 165.7366171829776,
+	}
+}
+
+func FNDSA1024() Parameters {
+	return Parameters{
+		id: 2, name: "FN-DSA-1024", logn: 10, sigSize: 1280,
+		beta2: 70265242, sigma: 168.38857144654395,
+	}
+}
+
+func (p Parameters) valid() bool    { return p.id == 1 || p.id == 2 }
+func (p Parameters) String() string { return p.name }
+func (p Parameters) degree() int    { return 1 << p.logn }
+
+// PublicKeySize returns 897 bytes (FN-DSA-512) or 1793 bytes (FN-DSA-1024).
+func (p Parameters) PublicKeySize() int {
+	if !p.valid() {
+		return 0
+	}
+	return 1 + (p.degree()*14)/8
+}
+
+// PrivateKeySize returns the 48-byte seed size.
+func (p Parameters) PrivateKeySize() int {
+	if !p.valid() {
+		return 0
+	}
+	return seedSize
+}
+
+// SignatureSize returns 666 bytes (FN-DSA-512) or 1280 bytes (FN-DSA-1024).
+func (p Parameters) SignatureSize() int {
+	if !p.valid() {
+		return 0
+	}
+	return p.sigSize
+}
+
+func resolveContext(opts crypto.SignerOpts) (string, error) {
+	if opts == nil {
+		return "", nil
+	}
+	if so, ok := opts.(*pqc.SignOptions); ok {
+		if so == nil {
+			return "", nil
+		}
+		ph, err := so.Validate()
+		if err != nil {
+			return "", err
+		}
+		if so.ExternalMu || ph != pqc.PreHashNone || so.Hash != 0 {
+			return "", pqc.ErrInvalidInput
+		}
+		return so.Context, nil
+	}
+	if opts.HashFunc() != 0 {
+		return "", pqc.ErrInvalidInput
+	}
+	return "", nil
+}
+
+// PublicKey is an immutable FN-DSA verification key.
+type PublicKey struct {
+	params   Parameters
+	raw      []byte
+	pkDigest [32]byte
+	h        []uint16
+}
+
+func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
+	if !p.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	h, ok := unpackPublicKey(encoded, p.logn)
+	if !ok {
+		return nil, pqc.ErrInvalidKey
+	}
+	cp := append([]byte(nil), encoded...)
+	return &PublicKey{
+		params:   p,
+		raw:      cp,
+		pkDigest: sha3.Sum256(cp),
+		h:        h,
+	}, nil
+}
+
+func (pk *PublicKey) Parameters() Parameters {
+	if pk == nil {
+		return Parameters{}
+	}
+	return pk.params
+}
+
+func (pk *PublicKey) Bytes() []byte {
+	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
+		return nil
+	}
+	return append([]byte(nil), pk.raw...)
+}
+
+func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
+	other, ok := x.(*PublicKey)
+	if !ok || pk == nil || other == nil || !pk.params.valid() || pk.params != other.params || len(pk.raw) == 0 || len(other.raw) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare(pk.raw, other.raw) == 1
+}
+
+// PrivateKey is an FN-DSA signing key implementing crypto.Signer and crypto.MessageSigner.
+type PrivateKey struct {
+	mu sync.RWMutex
+	// +checklocks:mu
+	destroyed bool
+	params    Parameters
+	pub       *PublicKey
+	// +checklocks:mu
+	seed [seedSize]byte
+	// +checklocks:mu
+	basis basisFFT
+	// +checklocks:mu
+	tree *ldlTree
+}
+
+func GenerateKey(p Parameters) (*PrivateKey, error) {
+	if !p.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	var seed [seedSize]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		return nil, err
+	}
+	defer clearBytes(seed[:])
+	return NewPrivateKey(p, seed[:])
+}
+
+func NewPrivateKey(p Parameters, seed []byte) (*PrivateKey, error) {
+	if !p.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	if len(seed) != seedSize {
+		return nil, pqc.ErrInvalidKey
+	}
+	f, g, bigF, bigG, h, ok := solveNTRUBasis(p.logn, seed)
+	if !ok {
+		return nil, pqc.ErrInvalidKey
+	}
+	basis := buildBasisFFT(f, g, bigF, bigG)
+	clearInt8(f)
+	clearInt8(g)
+	clearInt8(bigF)
+	clearInt8(bigG)
+	tree := buildLDLTree(basis, p.sigma)
+
+	pkRaw := packPublicKey(h, p.logn)
+	pub := &PublicKey{
+		params:   p,
+		raw:      pkRaw,
+		pkDigest: sha3.Sum256(pkRaw),
+		h:        h,
+	}
+	sk := &PrivateKey{
+		params: p, pub: pub,
+		basis: basis, tree: tree,
+	}
+	copy(sk.seed[:], seed)
+	return sk, nil
+}
+
+func (sk *PrivateKey) Parameters() Parameters {
+	if sk == nil {
+		return Parameters{}
+	}
+	return sk.params
+}
+
+func (sk *PrivateKey) PublicKey() *PublicKey {
+	if sk == nil {
+		return nil
+	}
+	return sk.pub
+}
+
+func (sk *PrivateKey) Public() crypto.PublicKey {
+	if sk == nil || sk.pub == nil {
+		return nil
+	}
+	return sk.pub
+}
+
+func (sk *PrivateKey) Bytes() []byte {
+	if sk == nil || !sk.params.valid() {
+		return nil
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed || sk.pub == nil {
+		return nil
+	}
+	out := make([]byte, seedSize)
+	copy(out, sk.seed[:])
+	return out
+}
+
+func (sk *PrivateKey) Destroy() {
+	if sk == nil {
+		return
+	}
+	sk.mu.Lock()
+	defer sk.mu.Unlock()
+	if sk.destroyed || sk.pub == nil {
+		return
+	}
+	clearBytes(sk.seed[:])
+	clearComplex128(sk.basis.b00)
+	clearComplex128(sk.basis.b01)
+	clearComplex128(sk.basis.b10)
+	clearComplex128(sk.basis.b11)
+	sk.basis = basisFFT{}
+	wipeLDLTree(sk.tree)
+	sk.tree = nil
+	sk.destroyed = true
+}
+
+func (sk *PrivateKey) sameParams(other *PrivateKey) bool {
+	return sk != nil && other != nil && sk.params.valid() && sk.params == other.params
+}
+
+func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
+	other, ok := x.(*PrivateKey)
+	if !ok || !sk.sameParams(other) {
+		return false
+	}
+	if sk == other {
+		sk.mu.RLock()
+		alive := !sk.destroyed && sk.pub != nil
+		sk.mu.RUnlock()
+		return alive
+	}
+	var a, b [seedSize]byte
+	okA := sk.copySeed(&a)
+	okB := other.copySeed(&b)
+	eq := okA && okB && subtle.ConstantTimeCompare(a[:], b[:]) == 1
+	clearBytes(a[:])
+	clearBytes(b[:])
+	return eq
+}
+
+func (sk *PrivateKey) copySeed(dst *[seedSize]byte) bool {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed || sk.pub == nil {
+		return false
+	}
+	*dst = sk.seed
+	return true
+}
+
+func (sk *PrivateKey) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return sk.signCore(r, msg, opts, false)
+}
+
+func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return sk.signCore(r, msg, opts, false)
+}
+
+func (sk *PrivateKey) SignDeterministic(msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+	return sk.signCore(nil, msg, opts, true)
+}
+
+func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, deterministic bool) ([]byte, error) {
+	if sk == nil || !sk.params.valid() {
+		return nil, pqc.ErrInvalidKey
+	}
+	ctxStr, err := resolveContext(opts)
+	if err != nil {
+		return nil, err
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	nonce, err := sk.deriveNonceLocked(r, ctxStr, msg, deterministic)
+	if err != nil {
+		return nil, err
+	}
+	c := sk.pub.hashToPoint(nonce[:], ctxStr, msg)
+	return sk.sampleAndEncodeLocked(c, nonce)
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) deriveNonceLocked(r io.Reader, ctxStr string, msg []byte, deterministic bool) ([nonceSize]byte, error) {
+	var nonce [nonceSize]byte
+	if !deterministic {
+		if r == nil {
+			r = rand.Reader
+		}
+		if _, err := io.ReadFull(r, nonce[:]); err != nil {
+			return nonce, err
+		}
+		return nonce, nil
+	}
+	xof := sha3.NewSHAKE256()
+	_, _ = xof.Write([]byte(domNonce))
+	_, _ = xof.Write([]byte{sk.params.id, byte(len(ctxStr))}) //nolint:gosec // bounded <= 255
+	_, _ = xof.Write([]byte(ctxStr))
+	_, _ = xof.Write(sk.seed[:])
+	_, _ = xof.Write(msg)
+	_, _ = xof.Read(nonce[:])
+	return nonce, nil
+}
+
+func encodePointBytes(c []uint16) []byte {
+	out := make([]byte, 2*len(c))
+	for i, ci := range c {
+		binary.BigEndian.PutUint16(out[2*i:2*i+2], ci)
+	}
+	return out
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) targetBasisFFT(c []uint16) (t0, t1 []complex128) {
+	n := len(c)
+	cFloat := make([]float64, n)
+	for i := range n {
+		cFloat[i] = float64(c[i])
+	}
+	cHat := fftReal(cFloat)
+	invQ := complex(1.0/float64(qMod), 0)
+	t0 = make([]complex128, n/2)
+	t1 = make([]complex128, n/2)
+	for i := range n / 2 {
+		t0[i] = sk.basis.b11[i] * cHat[i] * invQ
+		t1[i] = -sk.basis.b01[i] * cHat[i] * invQ
+	}
+	return t0, t1
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) ([]byte, error) {
+	p := sk.params
+	n := p.degree()
+	t0, t1 := sk.targetBasisFFT(c)
+	cBytes := encodePointBytes(c)
+	compLen := p.sigSize - 1 - nonceSize
+
+	for ctr := range uint32(maxSignTries) {
+		var cBuf [4]byte
+		binary.BigEndian.PutUint32(cBuf[:], ctr)
+		xof := sha3.NewSHAKE256()
+		_, _ = xof.Write([]byte(domSignSeed))
+		_, _ = xof.Write(sk.seed[:])
+		_, _ = xof.Write(nonce[:])
+		_, _ = xof.Write(cBytes)
+		_, _ = xof.Write(cBuf[:])
+
+		z0, z1 := ffSampling(t0, t1, sk.tree, &samplerRNG{xof: xof})
+		d0, d1 := fftSub(t0, z0), fftSub(t1, z1)
+		s1F := ifftReal(fftAdd(fftMul(d0, sk.basis.b00), fftMul(d1, sk.basis.b10)))
+		s2F := ifftReal(fftAdd(fftMul(d0, sk.basis.b01), fftMul(d1, sk.basis.b11)))
+
+		s2 := make([]int16, n)
+		var normSq uint64
+		for i := range n {
+			v1, v2 := int64(math.Round(s1F[i])), int64(math.Round(s2F[i]))
+			normSq += uint64(v1*v1 + v2*v2) //nolint:gosec // sum of squares >= 0
+			s2[i] = int16(v2)               //nolint:gosec // checked by beta2 and compEncode
+		}
+		if normSq > p.beta2 {
+			continue
+		}
+		comp, ok := compEncode(s2, compLen)
+		if !ok {
+			continue
+		}
+		sig := make([]byte, p.sigSize)
+		sig[0] = 0x30 | p.logn
+		copy(sig[1:1+nonceSize], nonce[:])
+		copy(sig[1+nonceSize:], comp)
+		return sig, nil
+	}
+	return nil, pqc.ErrInvalidSignature
+}
+
+func validateVerifyInputs(pk *PublicKey, sig []byte, opts *pqc.SignOptions) (string, error) {
+	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
+		return "", pqc.ErrInvalidKey
+	}
+	ctxStr, err := resolveContext(opts)
+	if err != nil {
+		return "", err
+	}
+	if len(sig) != pk.params.sigSize || sig[0] != (0x30|pk.params.logn) {
+		return "", pqc.ErrInvalidSignature
+	}
+	return ctxStr, nil
+}
+
+// Verify checks a padded FN-DSA signature against pk, msg, and optional context.
+func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
+	ctxStr, err := validateVerifyInputs(pk, sig, opts)
+	if err != nil {
+		return err
+	}
+	p := pk.params
+	nonce := sig[1 : 1+nonceSize]
+	s2, ok := compDecode(sig[1+nonceSize:], p.degree())
+	if !ok {
+		return pqc.ErrInvalidSignature
+	}
+	c := pk.hashToPoint(nonce, ctxStr, msg)
+	s2Mod := make([]uint16, p.degree())
+	for i, v := range s2 {
+		s2Mod[i] = modQ(int32(v))
+	}
+	prod := polyMulModQ(s2Mod, pk.h, p.logn)
+	if !verifyNormBound(c, prod, s2, p.beta2) {
+		return pqc.ErrInvalidSignature
+	}
+	return nil
+}
+
+func verifyNormBound(c, prod []uint16, s2 []int16, beta2 uint64) bool {
+	var normSq uint64
+	for i, v2 := range s2 {
+		diff := int32(modSub(c[i], prod[i]))
+		if diff > qMod/2 {
+			diff -= qMod
+		}
+		v1 := int64(diff)
+		v2i := int64(v2)
+		normSq += uint64(v1*v1 + v2i*v2i) //nolint:gosec // sum of squares >= 0
+	}
+	return normSq <= beta2
+}
+
+//go:noinline
+func clearBytes(b []byte) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+//go:noinline
+func clearInt8(b []int8) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+//go:noinline
+func clearComplex128(s []complex128) {
+	clear(s)
+	runtime.KeepAlive(s)
+}
+
+//go:noinline
+func wipeLDLTree(t *ldlTree) {
+	if t == nil {
+		return
+	}
+	clearComplex128(t.l10)
+	t.l10 = nil
+	t.sigma = 0
+	wipeLDLTree(t.left)
+	wipeLDLTree(t.right)
+	t.left = nil
+	t.right = nil
+	runtime.KeepAlive(t)
+}

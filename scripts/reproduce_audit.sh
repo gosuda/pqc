@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Single-command external audit reproduction script for gosuda.org/pqc.
+# Reproduces Lean 4 proofs/artifacts, tools/pqctv, Gobra, CryptoLine, Binsec/Rel,
+# tools/ctaudit, and two-path reproducible privacy-flagged builds across tools and
+# all three cryptographic library modules (root, conservative, exp).
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+REQUIRE_EXTERNAL=0
+OUT_DIR=""
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--require-external-tools)
+			REQUIRE_EXTERNAL=1
+			shift
+			;;
+		--out)
+			if [ "$#" -lt 2 ]; then
+				echo "reproduce_audit: --out requires a directory argument" >&2
+				exit 2
+			fi
+			OUT_DIR="$2"
+			shift 2
+			;;
+		*)
+			echo "usage: $0 [--require-external-tools] [--out <dir>]" >&2
+			exit 2
+			;;
+	esac
+done
+
+GO_BUILD_FLAGS=(-trimpath -buildvcs=false -ldflags="-buildid=")
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+WORK_TMP="$(mktemp -d "$TMP_BASE/pqc-audit-XXXXXX")"
+trap 'rm -rf "$WORK_TMP"' EXIT
+
+SUMMARY_FILE="$WORK_TMP/audit-summary.txt"
+: > "$SUMMARY_FILE"
+
+log_step() {
+	printf "[audit] %s\n" "$1"
+	printf "%s\n" "$1" >> "$SUMMARY_FILE"
+}
+
+run_or_fail() {
+	local label="$1"
+	shift
+	log_step "START: $label"
+	if "$@"; then
+		log_step "PASS:  $label"
+	else
+		log_step "FAIL:  $label"
+		exit 1
+	fi
+}
+
+sha256_file() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	else
+		shasum -a 256 "$1" | awk '{print $1}'
+	fi
+}
+
+check_lean4() {
+	# Always confirm committed Lean 4 specs contain zero sorry or unauthorized axiom declarations,
+	# and that committed exported artifacts exist and are non-empty.
+	if grep -rnw 'sorry' "$REPO_ROOT/spec/lean4/Spec" >/dev/null 2>&1; then
+		echo "reproduce_audit: found forbidden sorry in spec/lean4/Spec" >&2
+		return 1
+	fi
+	if grep -rnE '^[[:space:]]*axiom[[:space:]]' "$REPO_ROOT/spec/lean4/Spec" >/dev/null 2>&1; then
+		echo "reproduce_audit: found forbidden axiom declaration in spec/lean4/Spec" >&2
+		return 1
+	fi
+	for req in \
+		"$REPO_ROOT/spec/generated/scalar_mvp.smt2" \
+		"$REPO_ROOT/spec/generated/scalar_mvp.cl" \
+		"$REPO_ROOT/spec/generated/phase2_scalar.smt2" \
+		"$REPO_ROOT/spec/generated/phase2_scalar.cl"; do
+		if [ ! -s "$req" ]; then
+			echo "reproduce_audit: missing or empty committed artifact: $req" >&2
+			return 1
+		fi
+	done
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		if ! command -v lake >/dev/null 2>&1; then
+			echo "reproduce_audit: lake not found in PATH (--require-external-tools)" >&2
+			return 1
+		fi
+		(cd "$REPO_ROOT" && make lean4-ci)
+	else
+		(cd "$REPO_ROOT" && make lean4)
+	fi
+}
+
+check_pqctv() {
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		(cd "$REPO_ROOT" && make pqctv-ci)
+	else
+		(cd "$REPO_ROOT" && make pqctv)
+	fi
+}
+
+check_gobra() {
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		(cd "$REPO_ROOT" && make gobra-ci)
+	else
+		(cd "$REPO_ROOT" && make gobra)
+	fi
+}
+
+check_cryptoline() {
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		(cd "$REPO_ROOT" && make cryptoline-ci)
+	else
+		(cd "$REPO_ROOT" && make cryptoline)
+	fi
+}
+
+check_binsec() {
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		(cd "$REPO_ROOT" && make binsec-ci)
+	else
+		(cd "$REPO_ROOT" && make binsec)
+	fi
+}
+
+check_ctaudit() {
+	(cd "$REPO_ROOT" && make ctaudit)
+}
+
+verify_binary_privacy_and_repro() {
+	local label="$1"
+	local bin_a="$2"
+	local bin_b="$3"
+
+	if [ ! -s "$bin_a" ] || [ ! -s "$bin_b" ]; then
+		echo "reproduce_audit: missing or empty built binary for $label" >&2
+		return 1
+	fi
+
+	local sha_a sha_b
+	sha_a="$(sha256_file "$bin_a")" || return 1
+	sha_b="$(sha256_file "$bin_b")" || return 1
+	if [ -z "$sha_a" ] || [ -z "$sha_b" ]; then
+		echo "reproduce_audit: empty sha256 digest for $label" >&2
+		return 1
+	fi
+	printf "repro-build[%s] sha256(alpha)=%s sha256(beta)=%s\n" "$label" "$sha_a" "$sha_b" >> "$SUMMARY_FILE"
+
+	if [ "$sha_a" != "$sha_b" ]; then
+		echo "reproduce_audit: reproducible build mismatch for $label: $sha_a != $sha_b" >&2
+		return 1
+	fi
+
+	# Build pattern list carefully so root containers (HOME=/root -> dirname=/) never match "//".
+	local patterns=(-e "$REPO_ROOT" -e "path-alpha" -e "path-beta" -e "Go build ID:")
+	if [ -n "${HOME:-}" ] && [ "$HOME" != "/" ]; then
+		patterns+=(-e "$HOME")
+		local home_root
+		home_root="$(dirname "$HOME")"
+		if [ -n "$home_root" ] && [ "$home_root" != "/" ]; then
+			patterns+=(-e "$home_root/")
+		fi
+	fi
+
+	if strings "$bin_a" | grep -F "${patterns[@]}" >/dev/null 2>&1; then
+		echo "reproduce_audit: privacy violation: embedded local path or build ID found in $label" >&2
+		return 1
+	fi
+	local bid
+	bid="$(go tool buildid "$bin_a" 2>/dev/null || true)"
+	if [ -n "$bid" ]; then
+		echo "reproduce_audit: privacy violation: non-empty Go buildid in $label: $bid" >&2
+		return 1
+	fi
+	printf "reproducible privacy build verified [%s]: sha256=%s (0 local paths, 0 build IDs)\n" "$label" "$sha_a"
+}
+
+write_pqc_repro_harness() {
+	local harness_dir="$1"
+	local src_dir="$2"
+	mkdir -p "$harness_dir"
+	cat > "$harness_dir/go.mod" <<EOF
+module reproharness
+
+go 1.26.0
+
+require (
+	gosuda.org/pqc v0.0.0
+	gosuda.org/pqc/conservative v0.0.0
+	gosuda.org/pqc/exp v0.0.0
+)
+
+require (
+	golang.org/x/crypto v0.62.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+)
+
+replace (
+	gosuda.org/pqc => ../src
+	gosuda.org/pqc/conservative => ../src/conservative
+	gosuda.org/pqc/exp => ../src/exp
+)
+EOF
+	cat "$src_dir/go.sum" "$src_dir/conservative/go.sum" "$src_dir/exp/go.sum" 2>/dev/null | LC_ALL=C sort -u > "$harness_dir/go.sum" || true
+	cat > "$harness_dir/main.go" <<'EOF'
+package main
+
+import (
+	"fmt"
+
+	"gosuda.org/pqc/authbox"
+	"gosuda.org/pqc/conservative/kem/sntruphqc"
+	"gosuda.org/pqc/exp/session"
+	"gosuda.org/pqc/exp/sign/fndsa"
+	"gosuda.org/pqc/kem/hybrid/xwing"
+)
+
+func main() {
+	fmt.Println(
+		xwing.PublicKeySize,
+		authbox.SuiteMLDSA65Ed25519XWing().Spec().ID,
+		sntruphqc.SNTRUP761HQC192Draft2025X448().PublicKeySize(),
+		session.SuiteXWingAES256GCMCTX().ID(),
+		fndsa.FNDSA512().PublicKeySize(),
+	)
+}
+EOF
+}
+
+check_reproducible_privacy_build() {
+	local dir_a="$WORK_TMP/path-alpha/src"
+	local dir_b="$WORK_TMP/path-beta-longer-dir/src"
+	mkdir -p "$dir_a" "$dir_b" || return 1
+
+	# Copy repository source (excluding .git) into two distinct filesystem paths.
+	(cd "$REPO_ROOT" && tar --exclude='.git' -cf - .) | (cd "$dir_a" && tar -xf -) || return 1
+	(cd "$REPO_ROOT" && tar --exclude='.git' -cf - .) | (cd "$dir_b" && tar -xf -) || return 1
+
+	# 1. tools/ctaudit binary
+	(cd "$dir_a/tools/ctaudit" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/ctaudit-a" .) || return 1
+	(cd "$dir_b/tools/ctaudit" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/ctaudit-b" .) || return 1
+	verify_binary_privacy_and_repro "tools/ctaudit" "$WORK_TMP/ctaudit-a" "$WORK_TMP/ctaudit-b" || return 1
+
+	# 2. tools/pqctv binary
+	(cd "$dir_a/tools/pqctv" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqctv-a" .) || return 1
+	(cd "$dir_b/tools/pqctv" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqctv-b" .) || return 1
+	verify_binary_privacy_and_repro "tools/pqctv" "$WORK_TMP/pqctv-a" "$WORK_TMP/pqctv-b" || return 1
+
+	# 3. Multi-module PQC library binary linking root + conservative + exp packages
+	local h_a="$WORK_TMP/path-alpha/harness"
+	local h_b="$WORK_TMP/path-beta-longer-dir/harness"
+	write_pqc_repro_harness "$h_a" "$dir_a" || return 1
+	write_pqc_repro_harness "$h_b" "$dir_b" || return 1
+	(cd "$h_a" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqc-app-a" .) || return 1
+	(cd "$h_b" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqc-app-b" .) || return 1
+	verify_binary_privacy_and_repro "pqc-all-modules" "$WORK_TMP/pqc-app-a" "$WORK_TMP/pqc-app-b" || return 1
+}
+
+run_or_fail "Layer 0 Lean 4" check_lean4
+run_or_fail "Layer 2 tools/pqctv" check_pqctv
+run_or_fail "Layer 1 Gobra" check_gobra
+run_or_fail "Layer 3 CryptoLine" check_cryptoline
+run_or_fail "Binsec/Rel ABIInternal" check_binsec
+run_or_fail "tools/ctaudit all" check_ctaudit
+run_or_fail "Two-path reproducible privacy builds" check_reproducible_privacy_build
+
+if [ -n "$OUT_DIR" ]; then
+	mkdir -p "$OUT_DIR"
+	cp "$SUMMARY_FILE" "$OUT_DIR/audit-summary.txt"
+	(
+		cd "$REPO_ROOT"
+		find spec/lean4/Spec spec/lean4/lakefile.lean spec/generated verify -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' \) | LC_ALL=C sort | while IFS= read -r f; do
+			printf "%s  %s\n" "$(sha256_file "$f")" "$f"
+		done
+	) > "$OUT_DIR/artifacts.sha256"
+	printf "wrote audit bundle manifest to %s\n" "$OUT_DIR"
+fi
+
+echo "AUDIT REPRODUCTION PASS: all checks succeeded"

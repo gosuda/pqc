@@ -1,0 +1,17 @@
+scheme: SDitH
+tier: 3
+assurance: experimental-v0
+sizes:
+  sdith-l1-gf256-pk: 120
+  sdith-l1-gf256-sk: 32
+  sdith-l1-gf256-sig: 7808
+  sdith-l3-gf256-pk: 176
+  sdith-l3-gf256-sk: 32
+  sdith-l3-gf256-sig: 17712
+  sdith-l5-gf256-pk: 240
+  sdith-l5-gf256-sk: 32
+  sdith-l5-gf256-sig: 31808
+kat-source: cleanroom-deterministic-v0
+testvectors-sha256: 3f8ee3c6b97a05806591d524d8ed3ba020fd692fd02ac5c1934a8f5393c8c886
+pqclean-compat: experimental-cleanroom
+final-spec-delta: experimental GF(256) VOLEitH locator-polynomial QuickSilver v0 track; subject to NIST Round 3 standardization changes

@@ -1,0 +1,14 @@
+scheme: FN-DSA
+tier: 3
+assurance: experimental-v0
+sizes:
+  fndsa-512-pk: 897
+  fndsa-512-sk: 48
+  fndsa-512-sig: 666
+  fndsa-1024-pk: 1793
+  fndsa-1024-sk: 48
+  fndsa-1024-sig: 1280
+kat-source: cleanroom-deterministic-v0
+testvectors-sha256: c4f27fb4a4354a00ba200929fa9ca524db356861b9f58ced9a25a6235ab5da4e
+pqclean-compat: experimental-cleanroom
+final-spec-delta: experimental NTRU tower keygen + IEEE-754 ffSampling v0 track; FIPS 206 final fixed-point KAT serialization pending NIST publication

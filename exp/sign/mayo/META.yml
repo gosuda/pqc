@@ -1,0 +1,20 @@
+scheme: MAYO
+tier: 3
+assurance: experimental-v0
+sizes:
+  mayo-1-pk: 1456
+  mayo-1-sk: 32
+  mayo-1-sig: 464
+  mayo-2-pk: 2928
+  mayo-2-sk: 32
+  mayo-2-sig: 239
+  mayo-3-pk: 2986
+  mayo-3-sk: 32
+  mayo-3-sig: 673
+  mayo-5-pk: 5554
+  mayo-5-sk: 32
+  mayo-5-sig: 948
+kat-source: cleanroom-deterministic-v0
+testvectors-sha256: 8c8acee48f85ab79de0302197afaf3ae5b79bfec73f7bbc241b630fd4c3f0aad
+pqclean-compat: experimental-cleanroom
+final-spec-delta: experimental whipped UOV over GF(16) SHAKE256 domain-separated v0 track; subject to NIST Round 3 standardization changes

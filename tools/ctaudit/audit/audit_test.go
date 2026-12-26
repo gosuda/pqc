@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gosuda.org/pqc/tools/ctaudit/audit"
@@ -33,10 +34,18 @@ func TestRepoPassesAllGates(t *testing.T) {
 		"./kem/frodo", "./kem/frodohybrid", "./kem/mceliece",
 		"./sign/stateful", "./sign/stateful/lms", "./sign/stateful/xmss", "./suite",
 	}
+	expRoot := filepath.Join(root, "exp")
+	expAllPkgs := []string{
+		".", "./internal/voleith", "./internal/sigtest", "./session",
+		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
+	}
 
 	assertAuditGates(t, ctx, repoGateCfg{root: root, bcePkgs: bcePkgs, allCorePkgs: allCorePkgs})
 	if err := audit.CheckGlobals(ctx, consRoot, consAllPkgs); err != nil {
 		t.Fatalf("CheckGlobals(conservative) failed: %v", err)
+	}
+	if err := audit.CheckGlobals(ctx, expRoot, expAllPkgs); err != nil {
+		t.Fatalf("CheckGlobals(exp) failed: %v", err)
 	}
 	if err := audit.CheckModuleIsolation(ctx, root); err != nil {
 		t.Fatalf("CheckModuleIsolation failed: %v", err)
@@ -71,10 +80,71 @@ func assertAuditGates(t *testing.T, ctx context.Context, cfg repoGateCfg) {
 		"sign/slhdsa/META.yml",
 		"sign/hybrid/mldsaed25519/META.yml",
 		"sign/hybrid/mldsaed448/META.yml",
+		"conservative/kem/sntrup/META.yml",
+		"conservative/kem/openssh/META.yml",
+		"conservative/kem/hqc/META.yml",
+		"conservative/kem/sntruphqc/META.yml",
+		"conservative/kem/frodo/META.yml",
+		"conservative/kem/frodohybrid/META.yml",
+		"conservative/kem/mceliece/META.yml",
+		"conservative/sign/stateful/lms/META.yml",
+		"conservative/sign/stateful/xmss/META.yml",
+		"exp/sign/faest/META.yml",
+		"exp/sign/fndsa/META.yml",
+		"exp/sign/mayo/META.yml",
+		"exp/sign/sdith/META.yml",
+		"exp/sign/uov/META.yml",
 	} {
 		if err := audit.ValidateMetaFile(filepath.Join(cfg.root, rel)); err != nil {
 			t.Fatalf("ValidateMetaFile(%s) failed: %v", rel, err)
 		}
+	}
+}
+
+func TestNegativeModuleIsolation(t *testing.T) {
+	ctx := context.Background()
+
+	// Case 1: root external test file (_test.go XTestImports) importing gosuda.org/pqc/exp.
+	root1 := t.TempDir()
+	writeIsoFixture(t, root1, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n\nrequire gosuda.org/pqc/exp v0.0.0\n\nreplace gosuda.org/pqc/exp => ./exp\n")
+	writeIsoFixture(t, root1, "pqc.go", "package pqc\n")
+	writeIsoFixture(t, root1, "bad_test.go", "package pqc_test\nimport _ \"gosuda.org/pqc/exp\"\n")
+	writeIsoFixture(t, root1, "exp/go.mod", "module gosuda.org/pqc/exp\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root1, "exp/exp.go", "package exp\n")
+	writeIsoFixture(t, root1, "conservative/go.mod", "module gosuda.org/pqc/conservative\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root1, "conservative/c.go", "package conservative\n")
+	err := audit.CheckModuleIsolation(ctx, root1)
+	if err == nil || !strings.Contains(err.Error(), "isolation violation:") || !strings.Contains(err.Error(), "gosuda.org/pqc/exp") {
+		t.Fatalf("root XTestImports exp err = %v, want isolation violation mentioning gosuda.org/pqc/exp", err)
+	}
+
+	// Case 2: conservative directly importing gosuda.org/pqc/internal/secret.
+	root2 := t.TempDir()
+	writeIsoFixture(t, root2, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root2, "pqc.go", "package pqc\n")
+	writeIsoFixture(t, root2, "internal/sec/sec.go", "package sec\n")
+	writeIsoFixture(t, root2, "conservative/go.mod", "module gosuda.org/pqc/conservative\n\ngo 1.26.0\n\nrequire gosuda.org/pqc v0.0.0\n\nreplace gosuda.org/pqc => ..\n")
+	writeIsoFixture(t, root2, "conservative/c.go", "package conservative\nimport _ \"gosuda.org/pqc/internal/sec\"\n")
+	writeIsoFixture(t, root2, "exp/go.mod", "module gosuda.org/pqc/exp\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root2, "exp/exp.go", "package exp\n")
+	for _, sub := range []string{"test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit"} {
+		writeIsoFixture(t, root2, sub+"/go.mod", "module example.com/"+sub+"\n\ngo 1.26.0\n")
+		writeIsoFixture(t, root2, sub+"/stub.go", "package stub\n")
+	}
+	err2 := audit.CheckModuleIsolation(ctx, root2)
+	if err2 == nil || !strings.Contains(err2.Error(), "isolation violation:") || !strings.Contains(err2.Error(), "gosuda.org/pqc/internal/") {
+		t.Fatalf("conservative direct internal import err = %v, want isolation violation mentioning gosuda.org/pqc/internal/", err2)
+	}
+}
+
+func writeIsoFixture(t *testing.T, root, rel, content string) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
