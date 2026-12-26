@@ -565,8 +565,15 @@ func normalizeArchiveSym(impPath, sym string) string {
 }
 
 func (s *objdumpSession) skipGo126VexDesync(normSym string) bool {
-	return go126ObjdumpVexBug && s.tgt.goarch == "amd64" && s.tgt.tags == "" &&
-		strings.HasPrefix(normSym, "gosuda.org/pqc/internal/kernels.") && strings.HasSuffix(normSym, "Asm")
+	if !go126ObjdumpVexBug || s.tgt.goarch != "amd64" || s.tgt.tags != "" {
+		return false
+	}
+	const prefix = "gosuda.org/pqc/internal/kernels."
+	if !strings.HasPrefix(normSym, prefix) || !strings.HasSuffix(normSym, "Asm") {
+		return false
+	}
+	name := strings.TrimPrefix(normSym, prefix)
+	return strings.HasPrefix(name, "mlkem") || strings.HasPrefix(name, "mldsa")
 }
 
 func (s *objdumpSession) auditBlock(blk objFuncBlock, normSym string, meta strictFuncMeta, isStrict bool) error {

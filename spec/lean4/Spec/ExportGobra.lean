@@ -106,6 +106,8 @@ def scalarGobraStubs : String :=
   "ensures  acc(dst) && acc(a, 1/2) && acc(b, 1/2)\n" ++
   "ensures  forall i int :: 0 <= i && i < 256 ==> old(dst[i]) - 8380417 < dst[i] && dst[i] < old(dst[i]) + 8380417\n" ++
   "func MLDSAPointwiseMontAccum(dst, a, b *[256]int32)\n\n" ++
+  "requires hi < 36028797018963968 && carryIn < 4611686018427387904\n" ++
+  "pure func X448CarryStep(lo, hi, carryIn uint64) (r uint64)\n\n" ++
   "requires acc(dst) && acc(src) && dst != src\n" ++
   "ensures  acc(dst) && acc(src)\n" ++
   "func GF2XorBlock8(dst, src *[8]uint64)\n"

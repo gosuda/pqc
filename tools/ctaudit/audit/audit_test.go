@@ -17,6 +17,7 @@ func TestRepoPassesAllGates(t *testing.T) {
 	consRoot := filepath.Join(root, "conservative")
 	bcePkgs := append([]string{
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
+		"./x448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 	}, optionalGo127Pkgs()...)
@@ -24,6 +25,7 @@ func TestRepoPassesAllGates(t *testing.T) {
 		".",
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/ed448",
 		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash", "./internal/kemdet",
+		"./x448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",

@@ -38,6 +38,7 @@ SCALAR_KERNELS=(
   "gosuda.org/pqc/internal/kernels.MLDSADecompose261888Packed"
   "gosuda.org/pqc/internal/kernels.MLDSAUseHint95232"
   "gosuda.org/pqc/internal/kernels.MLDSAUseHint261888"
+  "gosuda.org/pqc/internal/kernels.X448CarryStep|S,S,S"
 )
 
 # Buffer targets use "symbol|arg_spec" where arg_spec is comma-separated:
@@ -51,6 +52,8 @@ PTR_KERNELS=(
   "gosuda.org/pqc/internal/kernels.MLKEMPolyEncode12|P:384,S:512"
   "gosuda.org/pqc/internal/kernels.MLKEMPolyDecode12|P:512,S:384"
   "gosuda.org/pqc/internal/kernels.GF2XorBlock8|S:64,S:64"
+  "gosuda.org/pqc/internal/kernels.X448FeMulPureGo|P:64,S:64,S:64"
+  "gosuda.org/pqc/internal/kernels.X448FeSqrPureGo|P:64,S:64"
 )
 
 # ML-KEM-512 decaps keeps all 800B of secret (dkPKE || z) fully symbolic AND all 1568B of
@@ -81,13 +84,10 @@ PHASE2_SCALAR_KERNELS=(
   "gosuda.org/pqc/conservative/internal/kernels.HQCRMHadamardStep|S,S"
   "gosuda.org/pqc/conservative/internal/kernels.HQCCTDupCheckStep|S,S,S"
   "gosuda.org/pqc/conservative/internal/kernels.FrodoMAC4x8Lane|S,P,S,P,S,P,S,P,S"
-  "gosuda.org/pqc/conservative/internal/kernels.X448CarryStep|S,S,S"
 )
 
 PHASE2_PTR_KERNELS=(
   "gosuda.org/pqc/conservative/internal/kernels.GF2XorBlock8|S:64,S:64"
-  "gosuda.org/pqc/conservative/internal/kernels.X448FeMulPureGo|P:64,S:64,S:64"
-  "gosuda.org/pqc/conservative/internal/kernels.X448FeSqrPureGo|P:64,S:64"
 )
 
 SNTRUP_TARGETS=(

@@ -92,6 +92,11 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 		t.Fatalf("DispatchFallback: %v", err)
 	}
 
+	x448Pure, err := emit.PureGo("kernels", buildRootX448Kernels())
+	if err != nil {
+		t.Fatalf("PureGo x448: %v", err)
+	}
+
 	repoRoot := filepath.Join("..", "..")
 	checks := []struct {
 		path string
@@ -100,10 +105,15 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_purego_gen.go"), pure1},
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_unsafe_le_gen.go"), unsafeSrc},
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_fallback_gen.go"), fallbackSrc},
+		{filepath.Join(repoRoot, "internal", "kernels", "x448_purego_gen.go"), x448Pure},
 		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_arm64_gen.s"), emit.KeccakARM64SHA3Asm()},
 		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_amd64_gen.s"), emit.KeccakAMD64AVX2Asm()},
 		{filepath.Join(repoRoot, "internal", "kernels", "ntt_arm64_gen.s"), emit.NTTARM64NEONAsm()},
 		{filepath.Join(repoRoot, "internal", "kernels", "ntt_amd64_gen.s"), emit.NTTAMD64AVX2Asm()},
+		{filepath.Join(repoRoot, "internal", "kernels", "x448_arm64_gen.s"), emit.X448ARM64Asm()},
+		{filepath.Join(repoRoot, "internal", "kernels", "x448_amd64_gen.s"), emit.X448AMD64Asm()},
+		{filepath.Join(repoRoot, "conservative", "internal", "kernels", "phase2_arm64_gen.s"), emit.Phase2ARM64Asm()},
+		{filepath.Join(repoRoot, "conservative", "internal", "kernels", "phase2_amd64_gen.s"), emit.Phase2AMD64Asm()},
 	}
 	for _, c := range checks {
 		got, err := os.ReadFile(c.path)

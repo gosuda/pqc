@@ -240,7 +240,7 @@ def checkExportConsistency (clText gobraText : String) : Bool :=
     "MLDSAUseHint95232", "MLDSAUseHint261888",
     "MLKEMNTT", "MLKEMINTT", "MLKEMBaseMulAccum", "MLKEMToMont",
     "MLKEMPolyEncode12", "MLKEMPolyDecode12",
-    "MLDSANTT", "MLDSAINTT", "MLDSAPointwiseMontAccum", "GF2XorBlock8"
+    "MLDSANTT", "MLDSAINTT", "MLDSAPointwiseMontAccum", "X448CarryStep", "GF2XorBlock8"
   ]
   smtDefs.all (containsSubstr scalarSMTLib) &&
   clProcs.all (containsSubstr clText) &&

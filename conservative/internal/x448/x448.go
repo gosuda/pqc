@@ -1,5 +1,5 @@
-// Package x448 implements RFC 7748 X448 Diffie-Hellman over Curve448 in constant time
-// along with the constant-time implicit-rejection combiner helper for conservative hybrids.
+// Package x448 delegates temporarily to root gosuda.org/pqc/x448 for legacy hybrid
+// packages until those packages are retired.
 package x448
 
 import (
@@ -7,6 +7,7 @@ import (
 
 	"gosuda.org/pqc/conservative/internal/keccak"
 	"gosuda.org/pqc/conservative/internal/subtleext"
+	rootx448 "gosuda.org/pqc/x448"
 )
 
 const (
@@ -16,70 +17,33 @@ const (
 	x448RejectDomain = "gosuda.pqc.x448.reject.v1"
 )
 
-var basePoint = [Size]byte{5}
-
 // ScalarMult computes dst = X448(scalar, point) per RFC 7748 Section 5 in constant time.
-// Low-order points yield the all-zero 56-byte output; callers requiring explicit rejection
-// or constant-time implicit rejection must inspect subtleext.IsZero56(dst).
 func ScalarMult(dst, scalar, point *[Size]byte) {
-	var k [Size]byte
-	copy(k[:], scalar[:])
-	k[0] &= 252
-	k[55] |= 128
-
-	var x1, x2, z2, x3, z3 fieldElem
-	feFromBytes(&x1, point)
-	feOne(&x2)
-	feZero(&z2)
-	x3 = x1
-	feOne(&z3)
-
-	var a, aa, b, bb, e, c, d, da, cb, sum, diff, a24e, t fieldElem
-	var swap uint8
-	for bit := 447; bit >= 0; bit-- { // ct:public-loop
-		kt := (k[bit/8] >> uint8(bit%8)) & 1
-		swap ^= kt
-		feCSwap(swap, &x2, &x3)
-		feCSwap(swap, &z2, &z3)
-		swap = kt
-
-		feAdd(&a, &x2, &z2)
-		feSqr(&aa, &a)
-		feSub(&b, &x2, &z2)
-		feSqr(&bb, &b)
-		feSub(&e, &aa, &bb)
-		feAdd(&c, &x3, &z3)
-		feSub(&d, &x3, &z3)
-		feMul(&da, &d, &a)
-		feMul(&cb, &c, &b)
-		feAdd(&sum, &da, &cb)
-		feSqr(&x3, &sum)
-		feSub(&diff, &da, &cb)
-		feSqr(&diff, &diff)
-		feMul(&z3, &x1, &diff)
-		feMul(&x2, &aa, &bb)
-		feMulA24(&a24e, &e)
-		feAdd(&t, &aa, &a24e)
-		feMul(&z2, &e, &t)
+	priv, err := rootx448.NewPrivateKey(scalar[:])
+	if err != nil {
+		subtleext.Clear56(dst)
+		return
 	}
-	feCSwap(swap, &x2, &x3)
-	feCSwap(swap, &z2, &z3)
-
-	var z2Inv, res fieldElem
-	feInv(&z2Inv, &z2)
-	feMul(&res, &x2, &z2Inv)
-	feToBytes(dst, &res)
-
-	subtleext.Clear56(&k)
-	for _, fe := range []*fieldElem{&x1, &x2, &z2, &x3, &z3, &a, &aa, &b, &bb, &e, &c, &d, &da, &cb, &sum, &diff, &a24e, &t, &z2Inv, &res} {
-		subtleext.ClearU64(fe[:])
+	defer priv.Destroy()
+	pub, err := rootx448.NewPublicKey(point[:])
+	if err != nil {
+		subtleext.Clear56(dst)
+		return
+	}
+	if err := priv.ECDHTo(dst[:], pub); err != nil {
+		subtleext.Clear56(dst)
 	}
 }
 
 // ScalarBaseMult computes dst = X448(scalar, basePoint(u=5)).
 func ScalarBaseMult(dst, scalar *[Size]byte) {
-	bp := basePoint
-	ScalarMult(dst, scalar, &bp)
+	priv, err := rootx448.NewPrivateKey(scalar[:])
+	if err != nil {
+		subtleext.Clear56(dst)
+		return
+	}
+	defer priv.Destroy()
+	copy(dst[:], priv.PublicKey().Bytes())
 }
 
 // RejectContext carries domain label and implicit-rejection secret z for X448 decapsulation.
@@ -88,9 +52,7 @@ type RejectContext struct {
 	Z     *[32]byte
 }
 
-// ScalarMultImplicitReject unconditionally computes BOTH the normal 56-byte X448 shared secret
-// and the 56-byte rejection secret SHAKE256("gosuda.pqc.x448.reject.v1" || LP16(label) || z || peerPK, 56),
-// then selects between them in constant time if the X448 output is all-zero.
+// ScalarMultImplicitReject computes normal X448 shared secret and implicit rejection fallback.
 func ScalarMultImplicitReject(dst, sk, peerPK *[Size]byte, rej RejectContext) {
 	var ssOK, ssRej [Size]byte
 	ScalarMult(&ssOK, sk, peerPK)

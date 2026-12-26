@@ -20,8 +20,13 @@ func buildPhase2ConservativeKernels() []ir.Kernel {
 		buildHQCRMHadamardStep(),
 		buildHQCCTDupCheckStep(),
 		buildFrodoMAC4x8Lane(),
-		buildX448CarryStep(),
 		buildGF2XorBlock8(),
+	}
+}
+
+func buildRootX448Kernels() []ir.Kernel {
+	return []ir.Kernel{
+		buildX448CarryStep(),
 	}
 }
 

@@ -319,25 +319,6 @@ func FrodoMAC4x8Lane(acc uint16, a0 uint16, b0 uint16, a1 uint16, b1 uint16, a2 
 	return s3
 }
 
-// X448CarryStep is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
-//
-//ct:strict
-//go:noinline
-func X448CarryStep(lo uint64, hi uint64, carryIn uint64) uint64 {
-	sumLo := lo + carryIn
-	ab := lo & carryIn
-	aob := lo | carryIn
-	ns := ^sumLo
-	cMid := aob & ns
-	cOr := ab | cMid
-	c64 := cOr >> 63
-	sumHi := hi + c64
-	loSh := sumLo >> 56
-	hiSh := sumHi << 8
-	carryOut := loSh | hiSh
-	return carryOut
-}
-
 // GF2XorBlock8PureGo is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
 //
 //ct:strict

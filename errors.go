@@ -21,4 +21,5 @@ var (
 	ErrUnsupportedHash   = errors.New("pqc: unsupported hash algorithm")
 	ErrMessageTooLarge   = errors.New("pqc: message exceeds maximum size")
 	ErrTrailingData      = errors.New("pqc: unexpected trailing data")
+	ErrNoSeed            = errors.New("pqc: private key was imported without compact seed")
 )

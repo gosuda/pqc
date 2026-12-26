@@ -356,13 +356,35 @@ func generateAll(root string) error {
 		return err
 	}
 	p2Kernels := buildPhase2ConservativeKernels()
+	x448Kernels := buildRootX448Kernels()
+	if err := writeGeneratedRootX448Go(cleanRoot, x448Kernels); err != nil {
+		return err
+	}
 	if err := writeGeneratedPhase2Go(cleanRoot, p2Kernels); err != nil {
 		return err
 	}
 	if err := writeGeneratedPhase2Asm(cleanRoot); err != nil {
 		return err
 	}
-	return writeGeneratedPhase2IR(cleanRoot, p2Kernels)
+	irKernels := make([]ir.Kernel, 0, len(p2Kernels)+len(x448Kernels))
+	irKernels = append(irKernels, p2Kernels...)
+	irKernels = append(irKernels, x448Kernels...)
+	return writeGeneratedPhase2IR(cleanRoot, irKernels)
+}
+
+func writeGeneratedRootX448Go(cleanRoot string, kernels []ir.Kernel) error {
+	outDir := filepath.Join(cleanRoot, "internal", "kernels")
+	if err := os.MkdirAll(outDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return fmt.Errorf("mkdir %s: %w", outDir, err)
+	}
+	pureSrc, err := emit.PureGo("kernels", kernels)
+	if err != nil {
+		return fmt.Errorf("emit root x448 purego: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "x448_purego_gen.go"), pureSrc, 0o600); err != nil { //nolint:gosec // CLI generator output
+		return fmt.Errorf("write x448_purego_gen.go: %w", err)
+	}
+	return nil
 }
 
 func writeGeneratedPhase2Go(cleanRoot string, kernels []ir.Kernel) error {
@@ -444,7 +466,7 @@ func writeGeneratedAsm(cleanRoot string) error {
 			return fmt.Errorf("mkdir %s: %w", d, err)
 		}
 	}
-	files := [6]struct {
+	files := [8]struct {
 		dir  string
 		name string
 		data []byte
@@ -453,6 +475,8 @@ func writeGeneratedAsm(cleanRoot string) error {
 		{keccakDir, "perm4x_amd64_gen.s", emit.KeccakAMD64AVX2Asm()},
 		{kernelsDir, "ntt_arm64_gen.s", emit.NTTARM64NEONAsm()},
 		{kernelsDir, "ntt_amd64_gen.s", emit.NTTAMD64AVX2Asm()},
+		{kernelsDir, "x448_arm64_gen.s", emit.X448ARM64Asm()},
+		{kernelsDir, "x448_amd64_gen.s", emit.X448AMD64Asm()},
 		{aegisDir, "aes_arm64_gen.s", emit.AEGISARM64CryptoAsm()},
 		{aegisDir, "aes_amd64_gen.s", emit.AEGISAMD64AESNIAsm()},
 	}

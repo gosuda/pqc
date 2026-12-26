@@ -1,5 +1,5 @@
 {
-  "package": "conservative_x448",
+  "package": "x448",
   "predicate": "fe_carry_weak_extremes",
   "values": [
     0,

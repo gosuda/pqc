@@ -5,7 +5,7 @@ import "testing"
 func TestPhase2ScalarKernels(t *testing.T) {
 	checkSNTRUPScalarKernels(t)
 	checkHQCScalarKernels(t)
-	checkFrodoAndX448ScalarKernels(t)
+	checkFrodoScalarKernels(t)
 }
 
 func checkSNTRUPScalarKernels(t *testing.T) {
@@ -88,7 +88,7 @@ func checkHQCScalarKernels(t *testing.T) {
 	checkBarrett("HQCBarrettReduce57637", HQCBarrettReduce57637, 57637)
 }
 
-func checkFrodoAndX448ScalarKernels(t *testing.T) {
+func checkFrodoScalarKernels(t *testing.T) {
 	t.Helper()
 	h := HQCRMHadamardStep(1234, -567)
 	if int16(h>>16) != 1234-567 || int16(h&0xFFFF) != 1234+567 {
@@ -99,48 +99,6 @@ func checkFrodoAndX448ScalarKernels(t *testing.T) {
 	}
 	if FrodoMAC4x8Lane(10, 2, 3, 4, 5, 6, 7, 8, 9) != 10+6+20+42+72 {
 		t.Fatal("FrodoMAC4x8Lane mismatch")
-	}
-	lo := uint64(0x7fffffffffffffff)
-	hi := uint64(0x123456)
-	cin := uint64(0x3fffffffffffffff)
-	gotC := X448CarryStep(lo, hi, cin)
-	sumLo := lo + cin
-	var c64 uint64
-	if sumLo < lo {
-		c64 = 1
-	}
-	wantC := (sumLo >> 56) | ((hi + c64) << 8)
-	if gotC != wantC {
-		t.Fatalf("X448CarryStep = %x, want %x", gotC, wantC)
-	}
-}
-
-func checkX448RoundParity(t *testing.T, round int, a, b *[8]uint64) {
-	t.Helper()
-	var mAsm, mGo, sAsm, sGo, mSelf [8]uint64
-	X448FeMul(&mAsm, a, b)
-	X448FeMulPureGo(&mGo, a, b)
-	if mAsm != mGo {
-		t.Fatalf("round %d X448FeMul mismatch:\nasm: %x\ngo:  %x", round, mAsm, mGo)
-	}
-	X448FeSqr(&sAsm, a)
-	X448FeSqrPureGo(&sGo, a)
-	if sAsm != sGo {
-		t.Fatalf("round %d X448FeSqr mismatch:\nasm: %x\ngo:  %x", round, sAsm, sGo)
-	}
-	X448FeMul(&mSelf, a, a)
-	if sAsm != mSelf {
-		t.Fatalf("round %d X448FeSqr != X448FeMul(a,a)", round)
-	}
-	mAlias := *a
-	X448FeMul(&mAlias, &mAlias, b)
-	if mAlias != mGo {
-		t.Fatalf("round %d X448FeMul aliasing dst==a mismatch", round)
-	}
-	sAlias := *a
-	X448FeSqr(&sAlias, &sAlias)
-	if sAlias != sGo {
-		t.Fatalf("round %d X448FeSqr aliasing dst==a mismatch", round)
 	}
 }
 
@@ -156,21 +114,6 @@ func TestPhase2AsmParity(t *testing.T) {
 	SNTRUPPolyMulAcc16PureGo(&dstB, &poly, -1937)
 	if dstA != dstB {
 		t.Fatalf("SNTRUPPolyMulAcc16 asm/purego mismatch:\ngot:  %v\nwant: %v", dstA, dstB)
-	}
-
-	var a, b [8]uint64
-	for round := range 64 {
-		for i := range 8 {
-			a[i] = (uint64(round*131+i*17+1) * 0x9e3779b97f4a7c15) & x448Mask56
-			b[i] = (uint64(round*257+i*31+3) * 0xbf58476d1ce4e5b9) & x448Mask56
-		}
-		if round == 0 {
-			for i := range 8 {
-				a[i] = x448Mask56
-				b[i] = x448Mask56
-			}
-		}
-		checkX448RoundParity(t, round, &a, &b)
 	}
 }
 

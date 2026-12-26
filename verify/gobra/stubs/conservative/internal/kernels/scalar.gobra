@@ -43,9 +43,6 @@ pure func HQCCTDupCheckStep(cand, existing, found uint32) (r uint32)
 
 pure func FrodoMAC4x8Lane(sum, a0, b0, a1, b1, a2, b2, a3, b3 uint16) (r uint16)
 
-requires hi < 36028797018963968 && carryIn < 4611686018427387904
-pure func X448CarryStep(lo, hi, carryIn uint64) (r uint64)
-
 requires acc(dst) && acc(src) && dst != src
 ensures  acc(dst) && acc(src)
 func GF2XorBlock8(dst, src *[8]uint64)

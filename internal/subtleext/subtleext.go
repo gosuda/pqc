@@ -133,6 +133,22 @@ func Clear32(a *[32]byte) {
 	runtime.KeepAlive(a)
 }
 
+// Clear56 overwrites a 56-byte array with zeros.
+//
+//go:noinline
+func Clear56(a *[56]byte) {
+	clear(a[:])
+	runtime.KeepAlive(a)
+}
+
+// ClearU64 overwrites a slice of uint64 words with zeros.
+//
+//go:noinline
+func ClearU64(b []uint64) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
 // DeclassifyBool marks an explicitly justified public rejection-sampling branch
 // (such as FIPS 204 signing aborts or sntrup invertibility checks).
 // It must never be invoked inside //ct:strict kernels.

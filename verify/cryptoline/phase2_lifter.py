@@ -929,6 +929,7 @@ def verify_all_phase2_cryptoline(out_dir: Path | None = None) -> tuple[int, list
         target_dir = out_dir if out_dir is not None else tmp
         for arch in ("amd64", "arm64"):
             elf = tmp / f"phase2_kernels_{arch}.test"
+            root_elf = tmp / f"root_x448_kernels_{arch}.test"
             build_env = env.copy()
             build_env.update({"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": arch})
             subprocess.check_call(
@@ -939,15 +940,29 @@ def verify_all_phase2_cryptoline(out_dir: Path | None = None) -> tuple[int, list
                 cwd=str(ROOT / "conservative"),
                 env=build_env,
             )
+            subprocess.check_call(
+                [
+                    "go", "test", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=",
+                    "-c", "-o", str(root_elf), "./internal/kernels",
+                ],
+                cwd=str(ROOT),
+                env=build_env,
+            )
             dump = subprocess.check_output(
                 ["go", "tool", "objdump", "-s", r"gosuda\.org/pqc/conservative/internal/kernels\.", str(elf)],
                 cwd=str(ROOT / "conservative"),
                 env=env,
                 text=True,
             )
+            root_dump = subprocess.check_output(
+                ["go", "tool", "objdump", "-s", r"gosuda\.org/pqc/internal/kernels\.x448", str(root_elf)],
+                cwd=str(ROOT),
+                env=env,
+                text=True,
+            )
             snt_insns = extract_symbol_insns(dump, "gosuda.org/pqc/conservative/internal/kernels.sntrupPolyMulAcc16Asm")
-            mul_insns = extract_symbol_insns(dump, "gosuda.org/pqc/conservative/internal/kernels.x448FeMulAsm")
-            sqr_insns = extract_symbol_insns(dump, "gosuda.org/pqc/conservative/internal/kernels.x448FeSqrAsm")
+            mul_insns = extract_symbol_insns(root_dump, "gosuda.org/pqc/internal/kernels.x448FeMulAsm")
+            sqr_insns = extract_symbol_insns(root_dump, "gosuda.org/pqc/internal/kernels.x448FeSqrAsm")
 
             for fname, cl_src in (
                 (f"sntrupPolyMulAcc16Asm_{arch}.cl", lift_sntrup_poly_mul_acc16(snt_insns, arch)),

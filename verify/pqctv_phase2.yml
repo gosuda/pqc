@@ -111,7 +111,7 @@ kernels:
     preconds: ["0 <= acc <= 65535", "0 <= a0 <= 65535", "0 <= b0 <= 65535", "0 <= a1 <= 65535", "0 <= b1 <= 65535", "0 <= a2 <= 65535", "0 <= b2 <= 65535", "0 <= a3 <= 65535", "0 <= b3 <= 65535"]
     wrap_allowed_ops: ["mul:uint16", "add:uint16"]
   - name: X448CarryStep
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: X448CarryStep
     c_symbol: p2_c_x448_carry_step
     smt_spec: spec_x448_carry_step

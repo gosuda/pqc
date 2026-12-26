@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"math/bits"
 
-	"gosuda.org/pqc/conservative/internal/kernels"
+	"gosuda.org/pqc/internal/kernels"
 )
 
 const mask56 uint64 = (1 << 56) - 1

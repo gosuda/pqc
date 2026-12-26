@@ -451,8 +451,6 @@ def phase2GobraStubs : String :=
   "ensures  r <= 1\n" ++
   "pure func HQCCTDupCheckStep(cand, existing, found uint32) (r uint32)\n\n" ++
   "pure func FrodoMAC4x8Lane(sum, a0, b0, a1, b1, a2, b2, a3, b3 uint16) (r uint16)\n\n" ++
-  "requires hi < 36028797018963968 && carryIn < 4611686018427387904\n" ++
-  "pure func X448CarryStep(lo, hi, carryIn uint64) (r uint64)\n\n" ++
   "requires acc(dst) && acc(src) && dst != src\n" ++
   "ensures  acc(dst) && acc(src)\n" ++
   "func GF2XorBlock8(dst, src *[8]uint64)\n"
@@ -482,7 +480,7 @@ def checkPhase2ExportConsistency (clText gobraText : String) : Bool :=
     "F3Freeze", "FqFreeze4591", "FqFreeze7177", "FqFreeze7879",
     "DivStepInner", "HQCGFMul", "HQCBarrettReduce17669", "HQCBarrettReduce35851",
     "HQCBarrettReduce57637", "HQCRMHadamardStep", "HQCCTDupCheckStep",
-    "FrodoMAC4x8Lane", "X448CarryStep", "GF2XorBlock8"
+    "FrodoMAC4x8Lane", "GF2XorBlock8"
   ]
   smtDefs.all (containsSubstr phase2ScalarSMTLib) &&
   smtMultHex.all (containsSubstr phase2ScalarSMTLib) &&

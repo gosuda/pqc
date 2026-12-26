@@ -52,7 +52,7 @@ func edgeCorporaSpecs() []EdgeCorpus {
 			Values:    []int64{0, 1, 15, 16, 29, 30, 63, 64, 127, 128, 17668, 17669, 35850, 35851, 57636, 57637, 16714729, 16777215},
 		},
 		{
-			Package:   "conservative_x448",
+			Package:   "x448",
 			Predicate: "fe_carry_weak_extremes",
 			Values:    []int64{0, 1, 2, 72057594037927935, 72057594037927936, 144115188075855870},
 		},
