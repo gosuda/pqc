@@ -51,21 +51,29 @@ verify_one() {
   local fname="${line%% *}"
   local expected="${line#* }"
   local out
-  out="$(proverif "$GEN_DIR/$fname" 2>&1)" || {
-    echo "proverif FAIL ($fname): non-zero exit" >&2
-    printf '%s\n' "$out" >&2
-    return 1
-  }
+  if command -v timeout >/dev/null 2>&1; then
+    out="$(timeout 120 proverif "$GEN_DIR/$fname" 2>&1)" || {
+      echo "proverif FAIL ($fname): non-zero exit or timeout" >&2
+      printf '%s\n' "$out" | tail -n 80 >&2
+      return 1
+    }
+  else
+    out="$(proverif "$GEN_DIR/$fname" 2>&1)" || {
+      echo "proverif FAIL ($fname): non-zero exit" >&2
+      printf '%s\n' "$out" | tail -n 80 >&2
+      return 1
+    }
+  fi
   if printf '%s\n' "$out" | grep -qE "is false\.|cannot be proved\.|^Error:|Syntax error"; then
     echo "proverif FAIL ($fname): failed or unproved query" >&2
-    printf '%s\n' "$out" >&2
+    printf '%s\n' "$out" | tail -n 80 >&2
     return 1
   fi
   local trues
   trues="$(printf '%s\n' "$out" | grep -cE '^RESULT .* is true\.$' || true)"
   if [ "$trues" -lt "$expected" ]; then
     echo "proverif FAIL ($fname): got $trues true results, expected >= $expected" >&2
-    printf '%s\n' "$out" >&2
+    printf '%s\n' "$out" | tail -n 80 >&2
     return 1
   fi
   echo "proverif PASS: $fname ($trues/$expected true)"

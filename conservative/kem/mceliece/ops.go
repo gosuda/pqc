@@ -29,13 +29,12 @@ func sampleDistinctPositions(p Parameters, xof *keccak.Sponge, pos *[maxT]uint16
 }
 
 func hasDuplicatePos(pos *[maxT]uint16, t int) bool {
+	n := min(max(t, 0), len(pos))
+	s := pos[:n]
 	var dup uint8
-	for i := range t {
-		if i >= len(pos) {
-			break
-		}
-		for j := i + 1; j < t && j < len(pos); j++ {
-			dup |= 1 ^ subtleext.IsNonZeroU32(uint32(pos[i]^pos[j]))
+	for i, pi := range s {
+		for _, pj := range s[i+1:] {
+			dup |= 1 ^ subtleext.IsNonZeroU32(uint32(pi^pj))
 		}
 	}
 	return dup != 0

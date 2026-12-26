@@ -124,9 +124,13 @@ func bmNextDiscrepancy(sig, synd []uint8, delta, nextMu int) uint8 {
 		return 0
 	}
 	d := synd[nextMu]
-	limit := min(nextMu, delta)
-	for i := 1; i <= limit && i < len(sig); i++ {
-		if idx := nextMu - i; idx >= 0 && idx < len(synd) {
+	n := min(min(nextMu, delta)+1, len(sig))
+	if n <= 1 {
+		return d
+	}
+	sig = sig[:n]
+	for i := 1; i < len(sig); i++ {
+		if idx := uint(nextMu - i); idx < uint(len(synd)) {
 			d ^= kernels.HQCGFMul(sig[i], synd[idx])
 		}
 	}

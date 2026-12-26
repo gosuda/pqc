@@ -106,11 +106,13 @@ func reducePolyTerm(p Parameters, prod *[2 * maxT]uint16, base int, c uint16) {
 }
 
 func reducePolyHighTerms(p Parameters, prod *[2 * maxT]uint16, t int) {
-	if t <= 0 || t > maxT {
+	hiEnd := 2*t - 1
+	if t <= 0 || t > maxT || hiEnd < t || hiEnd > len(prod) {
 		return
 	}
-	for i := 2*t - 2; i >= t && i < len(prod); i-- {
-		reducePolyTerm(p, prod, i-t, prod[i])
+	hi := prod[t:hiEnd]
+	for idx, v := range slices.Backward(hi) {
+		reducePolyTerm(p, prod, idx, v)
 	}
 }
 
