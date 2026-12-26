@@ -11,6 +11,11 @@ import (
 	"gosuda.org/pqc/internal/wire"
 )
 
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
+
 // StreamOptions configures chunk sizing for secretbox STREAM writers.
 type StreamOptions struct {
 	// ChunkSize sets the maximum plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB).
@@ -29,7 +34,8 @@ func resolveChunkSize(opts *StreamOptions) (uint32, error) {
 
 // StreamWriter encrypts an arbitrarily long byte stream into authenticated CMT-4 STREAM frames.
 type StreamWriter struct {
-	cw *boxaead.ChunkWriter
+	noCopy noCopy
+	cw     *boxaead.ChunkWriter
 }
 
 // NewStreamWriter writes the secretstream header to w and returns a streaming writer.
@@ -102,9 +108,18 @@ func (sw *StreamWriter) Close() error {
 	return sw.cw.Close()
 }
 
+// Destroy aborts the stream without emitting FrameFinal and wipes all buffered plaintext and key material.
+func (sw *StreamWriter) Destroy() {
+	if sw == nil || sw.cw == nil {
+		return
+	}
+	sw.cw.Destroy()
+}
+
 // StreamReader authenticates and decrypts a secretstream produced by NewStreamWriter.
 type StreamReader struct {
-	cr *boxaead.ChunkReader
+	noCopy noCopy
+	cr     *boxaead.ChunkReader
 }
 
 // NewStreamReader reads and validates the secretstream header from r.

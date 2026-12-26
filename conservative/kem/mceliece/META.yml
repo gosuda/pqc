@@ -9,4 +9,4 @@ sizes:
 kat-source: ISO/IEC-18033-2:2006/Amd2:2026
 testvectors-sha256: 51f3145c2b310d6b7ca5518eab8d332c0e89bb17bb91df3f87d0ec9dc59ba5de
 pqclean-compat: clean-algebraic-subset
-final-spec-delta: ISO/IEC 18033-2 Classic McEliece (all 10 parameter sets + X448/X25519 hybrids) with caller-owned Workspace; BSI 2026 recommends hybrid-only use
+final-spec-delta: ISO/IEC 18033-2 Classic McEliece (all 10 parameter sets) with caller-owned Workspace; BSI 2026 recommends serial cascaded hybrid use via conservative/suite

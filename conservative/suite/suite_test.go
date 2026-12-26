@@ -10,7 +10,6 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
 	"gosuda.org/pqc/conservative/suite"
-	"gosuda.org/pqc/hpke"
 	"gosuda.org/pqc/registry"
 	"gosuda.org/pqc/sealbox"
 )
@@ -20,25 +19,29 @@ func ExampleSuites() {
 	if err := reg.Add(suite.Suites()...); err != nil {
 		panic(err)
 	}
-	s, ok := reg.LookupSealBox(pqc.SuiteSealBoxSNTRUP761HQC192Draft2025)
+	s, ok := reg.LookupSealBox(pqc.SuiteSealBoxX448MLKEM1024HQC5)
 	fmt.Println(ok, s.Name())
 	// Output:
-	// true SealBox-SNTRUP761-HQC192Draft2025-X448-SHAKE256-AEGIS256-CMT
+	// true SealBox-X448-MLKEM1024-HQC5-AEGIS256-CMT
 }
 
 func TestTier2SealBoxSuitesAndProvisionalFlags(t *testing.T) {
 	cases := []struct {
 		s           sealbox.Suite
 		provisional bool
+		slow        bool
 	}{
-		{suite.SealBoxFrodo976X448AEGIS(), false},
-		{suite.SealBoxSNTRUP761Frodo976X448AEGIS(), false},
-		{suite.SealBoxSNTRUP761HQC192Draft2025X448(), true},
-		{suite.SealBoxSNTRUP1013HQC256Draft2025X448(), true},
-		{suite.SealBoxSNTRUP1277HQC256Draft2025X448(), true},
+		{suite.SealBoxX448MLKEM1024HQC5(), true, false},
+		{suite.SealBoxX448SNTRUP1013HQC5(), true, false},
+		{suite.SealBoxX448Frodo976(), false, false},
+		{suite.SealBoxX448SNTRUP761Frodo976(), false, false},
+		{suite.SealBoxX448McEliece460896(), false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.s.Name(), func(t *testing.T) {
+			if tc.slow && testing.Short() {
+				t.Skip("skipping McEliece-460896 keygen in -short mode")
+			}
 			verifyTier2SealBoxSuite(t, tc.s, tc.provisional)
 		})
 	}
@@ -56,6 +59,9 @@ func verifyTier2SealBoxSuite(t *testing.T, s sealbox.Suite, provisional bool) {
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
+	if len(ct)-len("conservative payload") != s.SealOverhead() {
+		t.Fatalf("overhead = %d, want %d", len(ct)-len("conservative payload"), s.SealOverhead())
+	}
 	if provisional {
 		verifyProvisionalFlag(t, sk, ct)
 	}
@@ -63,7 +69,7 @@ func verifyTier2SealBoxSuite(t *testing.T, s sealbox.Suite, provisional bool) {
 	if err != nil || string(pt) != "conservative payload" {
 		t.Fatalf("Open: %q, %v", pt, err)
 	}
-	if s.ID() == pqc.SuiteSealBoxSNTRUP761HQC192Draft2025 || s.ID() == pqc.SuiteSealBoxFrodo976X448AEGIS {
+	if s.ID() == pqc.SuiteSealBoxX448MLKEM1024HQC5 || s.ID() == pqc.SuiteSealBoxX448Frodo976 {
 		verifyTier2Stream(t, sk)
 	}
 }
@@ -109,51 +115,35 @@ func TestTier2AuthBoxAndRegistryIntegration(t *testing.T) {
 	if err := reg.Add(suite.Suites()...); err != nil {
 		t.Fatalf("reg.Add: %v", err)
 	}
-	s, ok := reg.LookupAuthBox(pqc.SuiteAuthBoxSNTRUP761HQC192Draft2025)
-	if !ok {
-		t.Fatalf("suite 0x8201 missing from registry")
-	}
-	aliceSK, err := authbox.GenerateSigningKey(s)
-	if err != nil {
-		t.Fatalf("GenerateSigningKey: %v", err)
-	}
-	defer aliceSK.Destroy()
-	bobSK, err := authbox.GenerateRecipientKey(s)
-	if err != nil {
-		t.Fatalf("GenerateRecipientKey: %v", err)
-	}
-	defer bobSK.Destroy()
+	for _, id := range []pqc.SuiteID{
+		pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5,
+		pqc.SuiteAuthBoxMLDSA87Ed448X448SNTRUP1013HQC5,
+	} {
+		s, ok := reg.LookupAuthBox(id)
+		if !ok {
+			t.Fatalf("suite %#04x missing from registry", uint16(id))
+		}
+		aliceSK, err := authbox.GenerateSigningKey(s)
+		if err != nil {
+			t.Fatalf("GenerateSigningKey: %v", err)
+		}
+		defer aliceSK.Destroy()
+		bobSK, err := authbox.GenerateRecipientKey(s)
+		if err != nil {
+			t.Fatalf("GenerateRecipientKey: %v", err)
+		}
+		defer bobSK.Destroy()
 
-	ct, err := authbox.Seal(aliceSK, bobSK.PublicKey(), []byte("flagship 3-way authbox"), []byte("aad"))
-	if err != nil {
-		t.Fatalf("authbox.Seal: %v", err)
-	}
-	if ct[8]&byte(pqc.FlagProvisionalSpec) == 0 {
-		t.Fatalf("expected FlagProvisionalSpec set on suite 0x8201")
-	}
-	pt, err := authbox.Open(aliceSK.VerifyKey(), bobSK, ct, []byte("aad"))
-	if err != nil || string(pt) != "flagship 3-way authbox" {
-		t.Fatalf("authbox.Open: %q, %v", pt, err)
-	}
-}
-
-func TestTier2PrivateHPKEKEMMcEliece(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping McEliece-460896 keygen in -short mode")
-	}
-	kem := suite.KEMMcEliece460896X448()
-	sk, err := kem.GenerateKey()
-	if err != nil {
-		t.Fatalf("McEliece GenerateKey: %v", err)
-	}
-	defer sk.Destroy()
-	s := hpke.Suite{KDF: hpke.SHAKE256(), AEAD: hpke.AES256GCM()}
-	ct, err := s.Seal(sk.PublicKey(), []byte("mc-info"), []byte("mceliece hpke"))
-	if err != nil {
-		t.Fatalf("hpke.Seal: %v", err)
-	}
-	pt, err := s.Open(sk, []byte("mc-info"), ct)
-	if err != nil || string(pt) != "mceliece hpke" {
-		t.Fatalf("hpke.Open: %q, %v", pt, err)
+		ct, err := authbox.Seal(aliceSK, bobSK.PublicKey(), []byte("flagship 3-way cat5 authbox"), []byte("aad"))
+		if err != nil {
+			t.Fatalf("authbox.Seal: %v", err)
+		}
+		if ct[8]&byte(pqc.FlagProvisionalSpec) == 0 {
+			t.Fatalf("expected FlagProvisionalSpec set on suite %#04x", uint16(id))
+		}
+		pt, err := authbox.Open(aliceSK.VerifyKey(), bobSK, ct, []byte("aad"))
+		if err != nil || string(pt) != "flagship 3-way cat5 authbox" {
+			t.Fatalf("authbox.Open: %q, %v", pt, err)
+		}
 	}
 }

@@ -7,8 +7,8 @@ import (
 )
 
 func ExampleLookupSuiteSpec() {
-	spec, ok := pqc.LookupSuiteSpec(pqc.SuiteSealBoxXWingAEGIS256)
+	spec, ok := pqc.LookupSuiteSpec(pqc.SuiteSealBoxX448MLKEM1024AEGIS256)
 	fmt.Println(ok, spec.Name, spec.TagSize)
 	// Output:
-	// true SealBox-XWing-SHAKE256-AEGIS256-CMT 32
+	// true SealBox-X448-MLKEM1024-AEGIS256-CMT 32
 }

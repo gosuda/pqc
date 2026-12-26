@@ -5,6 +5,8 @@ package boxaead
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
+	"crypto/sha3"
 	"encoding/binary"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -36,7 +38,6 @@ const (
 	domCTXChaCha   = "gosuda.pqc.sb.xchacha.ctx.v1"
 	domCTXAESGCM   = "gosuda.pqc.sb.aesgcm.ctx.v1"
 	domCTXGCMSIV   = "gosuda.pqc.sb.gcmsiv.ctx.v1"
-	domBoxAEAD     = "gosuda.pqc.box.aead.v1"
 	domStreamInit  = "gosuda.pqc.stream.init.v1"
 	domStreamCTX   = "gosuda.pqc.stream.ctx.v1"
 	domStreamRekey = "gosuda.pqc.stream.rekey.v1"
@@ -77,11 +78,43 @@ func TagSize(aeadID pqc.AEADID) (int, error) {
 	}
 }
 
-// BuildSingleAAD returns Header || LP64(userAAD).
-func BuildSingleAAD(header, userAAD []byte) []byte {
-	out := make([]byte, 0, len(header)+8+len(userAAD))
-	out = append(out, header...)
-	return wire.AppendLP64(out, userAAD)
+// CheckAEADLimits enforces per-AEAD message and AAD byte-length ceilings.
+func CheckAEADLimits(aeadID pqc.AEADID, ptLen, aadLen uint64) error {
+	switch aeadID {
+	case pqc.AEADAEGIS256CMT:
+		const maxAEGISPlaintext uint64 = (1 << 61) - 1
+		if ptLen > maxAEGISPlaintext {
+			return pqc.ErrMessageTooLarge
+		}
+		return nil
+	case pqc.AEADXChaCha20Poly1305CTX:
+		const maxChaChaPlaintext uint64 = (1 << 38) - 64
+		if ptLen > maxChaChaPlaintext {
+			return pqc.ErrMessageTooLarge
+		}
+		return nil
+	case pqc.AEADAES256GCMCTX:
+		const maxAESGCMPlaintext uint64 = (1 << 36) - 32
+		const maxAESGCMAAD uint64 = (1 << 61) - 1
+		if ptLen > maxAESGCMPlaintext || aadLen > maxAESGCMAAD {
+			return pqc.ErrMessageTooLarge
+		}
+		return nil
+	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
+		const maxRFC8452Bytes uint64 = 1 << 36
+		if ptLen > maxRFC8452Bytes || aadLen > maxRFC8452Bytes {
+			return pqc.ErrMessageTooLarge
+		}
+		return nil
+	default:
+		return pqc.ErrUnsupportedSuite
+	}
+}
+
+// AppendSingleAAD appends header || LP64(userAAD) to dst without allocating when dst has capacity.
+func AppendSingleAAD(dst, header, userAAD []byte) []byte {
+	dst = append(dst, header...)
+	return wire.AppendLP64(dst, userAAD)
 }
 
 func ctxDomain(aeadID pqc.AEADID) string {
@@ -110,55 +143,40 @@ func sbKDFDomain(aeadID pqc.AEADID) string {
 	}
 }
 
-// DeriveSecretBoxKeyNonce derives subkey(32B) || nonce(Nn) for secretbox suites 0x0002-0x0004.
-func DeriveSecretBoxKeyNonce(aeadID pqc.AEADID, fixedHeader, key, salt []byte) (subkey [32]byte, nonce []byte, err error) {
+// DeriveSecretBoxKeyNonce derives subkey(32B) and nonce(nonceLen) into stack arrays for secretbox suites 0x0002-0x0004.
+func DeriveSecretBoxKeyNonce(aeadID pqc.AEADID, fixedHeader, key, salt []byte) (subkey [32]byte, nonce [32]byte, nonceLen int, err error) {
 	nn, err := NonceSize(aeadID)
 	if err != nil {
-		return subkey, nil, err
+		return subkey, nonce, 0, err
 	}
 	dom := sbKDFDomain(aeadID)
 	if dom == "" {
-		return subkey, nil, pqc.ErrUnsupportedSuite
+		return subkey, nonce, 0, pqc.ErrUnsupportedSuite
 	}
 	var buf [32 + 32]byte
-	secretmem.Do(func() {
-		xof := keccak.NewSHAKE256()
-		xof.Write([]byte(dom))
-		xof.Write(fixedHeader)
-		xof.Write(key)
-		xof.Write(salt)
-		xof.Read(buf[:32+nn])
-		xof.Zeroize()
-	})
+	if fips140.Enabled() {
+		xof := sha3.NewSHAKE256()
+		_, _ = xof.Write([]byte(dom))
+		_, _ = xof.Write(fixedHeader)
+		_, _ = xof.Write(key)
+		_, _ = xof.Write(salt)
+		_, _ = xof.Read(buf[:32+nn])
+	} else {
+		secretmem.Do(func() {
+			xof := keccak.NewSHAKE256()
+			xof.Write([]byte(dom))
+			xof.Write(fixedHeader)
+			xof.Write(key)
+			xof.Write(salt)
+			xof.Read(buf[:32+nn])
+			xof.Zeroize()
+		})
+	}
 
 	copy(subkey[:], buf[:32])
-	nonce = make([]byte, nn)
-	copy(nonce, buf[32:32+nn])
+	copy(nonce[:nn], buf[32:32+nn])
 	subtleext.ClearBytes(buf[:])
-	return subkey, nonce, nil
-}
-
-// DeriveBoxKeyNonce derives aead_key(32B) || aead_nonce(Nn) from an HPKE export key for single-shot asymmetric boxes.
-func DeriveBoxKeyNonce(aeadID pqc.AEADID, fullHeader, exportKey []byte) (key [32]byte, nonce []byte, err error) {
-	nn, err := NonceSize(aeadID)
-	if err != nil {
-		return key, nil, err
-	}
-	var buf [32 + 32]byte
-	secretmem.Do(func() {
-		xof := keccak.NewSHAKE256()
-		xof.Write([]byte(domBoxAEAD))
-		xof.Write(fullHeader)
-		xof.Write(exportKey)
-		xof.Read(buf[:32+nn])
-		xof.Zeroize()
-	})
-
-	copy(key[:], buf[:32])
-	nonce = make([]byte, nn)
-	copy(nonce, buf[32:32+nn])
-	subtleext.ClearBytes(buf[:])
-	return key, nonce, nil
+	return subkey, nonce, nn, nil
 }
 
 func (op Op) computeCTXTag(origTag []byte) [CTXTagSize]byte {
@@ -166,6 +184,17 @@ func (op Op) computeCTXTag(origTag []byte) [CTXTagSize]byte {
 	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(op.AAD)))
 
 	var out [CTXTagSize]byte
+	if fips140.Enabled() {
+		h := sha3.New256()
+		_, _ = h.Write([]byte(op.ctxDom))
+		_, _ = h.Write(op.Key[:])
+		_, _ = h.Write(op.Nonce)
+		_, _ = h.Write(lenBuf[:])
+		_, _ = h.Write(op.AAD)
+		_, _ = h.Write(origTag)
+		h.Sum(out[:0])
+		return out
+	}
 	secretmem.Do(func() {
 		h := keccak.NewSHA3256()
 		h.Write([]byte(op.ctxDom))
@@ -178,6 +207,33 @@ func (op Op) computeCTXTag(origTag []byte) [CTXTagSize]byte {
 		h.Zeroize()
 	})
 	return out
+}
+
+// SealAEGIS256CMT encrypts plaintext directly via AEGIS-256-CMT with zero heap allocations
+// when dst has sufficient spare capacity.
+func SealAEGIS256CMT(key *[SymKeySize]byte, nonce *[aegis256.NonceSize]byte, dst, plaintext, aad []byte) ([]byte, error) {
+	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, uint64(len(plaintext)), uint64(len(aad))); err != nil {
+		return nil, err
+	}
+	c := aegis256.New(key)
+	out := c.SealCMT(dst, nonce, plaintext, aad)
+	c.Clear()
+	return out, nil
+}
+
+// OpenAEGIS256CMT verifies and decrypts ciphertext directly via AEGIS-256-CMT with zero heap allocations
+// when dst has sufficient spare capacity.
+func OpenAEGIS256CMT(key *[SymKeySize]byte, nonce *[aegis256.NonceSize]byte, dst, ciphertext, aad []byte) ([]byte, error) {
+	if len(ciphertext) < aegis256.TagSize256 {
+		return nil, pqc.ErrOpenFailed
+	}
+	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, uint64(len(ciphertext)-aegis256.TagSize256), uint64(len(aad))); err != nil {
+		return nil, err
+	}
+	c := aegis256.New(key)
+	pt, err := c.OpenCMT(dst, nonce, ciphertext, aad)
+	c.Clear()
+	return pt, err
 }
 
 // SealSingle encrypts plaintext using the CMT-4 single-shot AEAD in op, appending ciphertext || tag to dst.
@@ -193,6 +249,9 @@ func OpenSingle(op Op, dst, ciphertext []byte) ([]byte, error) {
 }
 
 func sealCore(op Op, dst, plaintext []byte) ([]byte, error) {
+	if err := CheckAEADLimits(op.AEADID, uint64(len(plaintext)), uint64(len(op.AAD))); err != nil {
+		return nil, err
+	}
 	if op.AEADID == pqc.AEADAEGIS256CMT {
 		if len(op.Nonce) != aegis256.NonceSize {
 			return nil, pqc.ErrInvalidInput
@@ -236,6 +295,16 @@ func sealCTX(op Op, dst, plaintext []byte) ([]byte, error) {
 }
 
 func openCore(op Op, dst, ciphertext []byte) ([]byte, error) {
+	tagSz, err := TagSize(op.AEADID)
+	if err != nil {
+		return nil, pqc.ErrOpenFailed
+	}
+	if len(ciphertext) < tagSz {
+		return nil, pqc.ErrOpenFailed
+	}
+	if err := CheckAEADLimits(op.AEADID, uint64(len(ciphertext)-tagSz), uint64(len(op.AAD))); err != nil {
+		return nil, err
+	}
 	if op.AEADID == pqc.AEADAEGIS256CMT {
 		if len(op.Nonce) != aegis256.NonceSize {
 			return nil, pqc.ErrOpenFailed
@@ -292,20 +361,12 @@ func rawSeal(op Op, dst, plaintext []byte) ([]byte, error) {
 		}
 		return a.Seal(dst, op.Nonce, plaintext, op.AAD), nil
 	case pqc.AEADAES256GCMCTX:
-		const maxAESGCMPlaintext uint64 = (1 << 36) - 32
-		if uint64(len(plaintext)) > maxAESGCMPlaintext {
-			return nil, pqc.ErrMessageTooLarge
-		}
 		a, err := newAESGCM(op.Key)
 		if err != nil {
 			return nil, err
 		}
 		return a.Seal(dst, op.Nonce, plaintext, op.AAD), nil
 	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
-		const maxRFC8452Bytes uint64 = 1 << 36
-		if uint64(len(op.AAD)) > maxRFC8452Bytes || uint64(len(plaintext)) > maxRFC8452Bytes {
-			return nil, pqc.ErrMessageTooLarge
-		}
 		var n [aesgcmsiv.NonceSize]byte
 		copy(n[:], op.Nonce)
 		c := aesgcmsiv.New(op.Key)
@@ -332,10 +393,6 @@ func rawOpen(op Op, dst, ctAndOrig []byte) ([]byte, error) {
 		}
 		return a.Open(dst, op.Nonce, ctAndOrig, op.AAD)
 	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
-		const maxRFC8452Bytes uint64 = 1 << 36
-		if uint64(len(op.AAD)) > maxRFC8452Bytes || uint64(len(ctAndOrig)) > maxRFC8452Bytes+aesgcmsiv.TagSize {
-			return nil, pqc.ErrMessageTooLarge
-		}
 		var n [aesgcmsiv.NonceSize]byte
 		copy(n[:], op.Nonce)
 		c := aesgcmsiv.New(op.Key)

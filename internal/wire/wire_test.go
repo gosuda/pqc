@@ -13,7 +13,7 @@ func TestFixedHeaderRoundTripAndFlags(t *testing.T) {
 	h := FixedHeader{
 		Version: pqc.WireVersion,
 		Kind:    pqc.KindSealBox,
-		SuiteID: pqc.SuiteSealBoxSNTRUP761HQC192Draft2025,
+		SuiteID: pqc.SuiteSealBoxX448MLKEM1024HQC5,
 		Flags:   pqc.FlagProvisionalSpec,
 	}
 	enc := EncodeFixedHeader(h)
@@ -21,7 +21,7 @@ func TestFixedHeaderRoundTripAndFlags(t *testing.T) {
 	if err != nil || got != h || spec.ID != h.SuiteID {
 		t.Fatalf("ValidateSingleHeader failed: (%+v, %+v, %v)", got, spec, err)
 	}
-	if _, _, err := ValidateSingleHeader(enc[:], pqc.SuiteSealBoxXWingAEGIS256); !errors.Is(err, pqc.ErrSuiteMismatch) {
+	if _, _, err := ValidateSingleHeader(enc[:], pqc.SuiteSealBoxX448MLKEM1024AEGIS256); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("wrong suite: got %v, want ErrSuiteMismatch", err)
 	}
 
@@ -29,7 +29,7 @@ func TestFixedHeaderRoundTripAndFlags(t *testing.T) {
 	authH := FixedHeader{
 		Version: pqc.WireVersion,
 		Kind:    pqc.KindAuthStream,
-		SuiteID: pqc.SuiteAuthBoxMLDSA65Ed25519XWing,
+		SuiteID: pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024,
 		Flags:   pqc.FlagEphemeralDelegate,
 	}
 	authEnc := EncodeFixedHeader(authH)
@@ -42,13 +42,13 @@ func TestFixedHeaderRejections(t *testing.T) {
 	prov := EncodeFixedHeader(FixedHeader{
 		Version: pqc.WireVersion,
 		Kind:    pqc.KindSealBox,
-		SuiteID: pqc.SuiteSealBoxSNTRUP761HQC192Draft2025,
+		SuiteID: pqc.SuiteSealBoxX448MLKEM1024HQC5,
 		Flags:   pqc.FlagProvisionalSpec,
 	})
 	nonProv := EncodeFixedHeader(FixedHeader{
 		Version: pqc.WireVersion,
 		Kind:    pqc.KindSealBox,
-		SuiteID: pqc.SuiteSealBoxXWingAEGIS256,
+		SuiteID: pqc.SuiteSealBoxX448MLKEM1024AEGIS256,
 		Flags:   pqc.FlagNone,
 	})
 
@@ -58,13 +58,13 @@ func TestFixedHeaderRejections(t *testing.T) {
 		want error
 	}{
 		{"short", prov[:5], pqc.ErrOpenFailed},
-		{"bad-magic", []byte{'X', 'P', 'Q', 'C', 1, 3, 0x01, 0x01, 0}, pqc.ErrOpenFailed},
-		{"bad-version", []byte{'G', 'P', 'Q', 'C', 2, 3, 0x01, 0x01, 0}, pqc.ErrUnsupportedSuite},
+		{"bad-magic", []byte{'X', 'P', 'Q', 'C', 1, 3, 0x01, 0x11, 0}, pqc.ErrOpenFailed},
+		{"bad-version", []byte{'G', 'P', 'Q', 'C', 2, 3, 0x01, 0x11, 0}, pqc.ErrUnsupportedSuite},
 		{"missing-provisional", []byte{prov[0], prov[1], prov[2], prov[3], prov[4], prov[5], prov[6], prov[7], 0x00}, pqc.ErrOpenFailed},
 		{"unexpected-provisional", []byte{nonProv[0], nonProv[1], nonProv[2], nonProv[3], nonProv[4], nonProv[5], nonProv[6], nonProv[7], uint8(pqc.FlagProvisionalSpec)}, pqc.ErrOpenFailed},
 		{"reserved-flag", []byte{prov[0], prov[1], prov[2], prov[3], prov[4], prov[5], prov[6], prov[7], uint8(pqc.FlagProvisionalSpec | 0x04)}, pqc.ErrOpenFailed},
 		{"delegate-on-sealbox", []byte{nonProv[0], nonProv[1], nonProv[2], nonProv[3], nonProv[4], nonProv[5], nonProv[6], nonProv[7], uint8(pqc.FlagEphemeralDelegate)}, pqc.ErrOpenFailed},
-		{"bad-suite-kind-pair", []byte{'G', 'P', 'Q', 'C', 1, uint8(pqc.KindSecretBox), 0x01, 0x01, 0}, pqc.ErrUnsupportedSuite},
+		{"bad-suite-kind-pair", []byte{'G', 'P', 'Q', 'C', 1, uint8(pqc.KindSecretBox), 0x01, 0x11, 0}, pqc.ErrUnsupportedSuite},
 	}
 	for _, tc := range cases {
 		if _, _, err := DecodeFixedHeader(tc.raw); !errors.Is(err, tc.want) {
@@ -77,13 +77,13 @@ func TestKeyHeaderValidation(t *testing.T) {
 	kh := KeyHeader{
 		Version: pqc.WireVersion,
 		KeyKind: pqc.KeyKindAuthPSKRecipPK,
-		SuiteID: pqc.SuiteAuthBoxPSKXWingAEGIS256,
+		SuiteID: pqc.SuiteAuthBoxPSKX448MLKEM1024AEGIS256,
 	}
 	raw := EncodeKeyHeader(kh)
 	payload := []byte{0xDE, 0xAD, 0xBE, 0xEF}
 	full := append(raw[:], payload...)
 
-	got, err := DecodeKeyHeader(full, pqc.KeyKindAuthPSKRecipPK, pqc.SuiteAuthBoxPSKXWingAEGIS256)
+	got, err := DecodeKeyHeader(full, pqc.KeyKindAuthPSKRecipPK, pqc.SuiteAuthBoxPSKX448MLKEM1024AEGIS256)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("DecodeKeyHeader failed: (%x, %v)", got, err)
 	}
@@ -103,7 +103,7 @@ func TestKeyHeaderValidation(t *testing.T) {
 	if _, err := DecodeKeyHeader(full, pqc.KeyKindSealPK, kh.SuiteID); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("wrong key kind: %v", err)
 	}
-	if _, err := DecodeKeyHeader(full, kh.KeyKind, pqc.SuiteSealBoxXWingAEGIS256); !errors.Is(err, pqc.ErrSuiteMismatch) {
+	if _, err := DecodeKeyHeader(full, kh.KeyKind, pqc.SuiteSealBoxX448MLKEM1024AEGIS256); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("wrong suite: %v", err)
 	}
 }
@@ -165,14 +165,14 @@ func TestStreamHeaderChunkBounds(t *testing.T) {
 	}{
 		{"secret-lt-1k", streamHdrInput{pqc.KindSecretStream, pqc.SuiteSecretBoxAEGIS256CMT, pqc.FlagNone, 32, 1023}},
 		{"secret-gt-1m", streamHdrInput{pqc.KindSecretStream, pqc.SuiteSecretBoxAEGIS256CMT, pqc.FlagNone, 32, MaxChunkSize + 1}},
-		{"auth-lt-64k", streamHdrInput{pqc.KindAuthStream, pqc.SuiteAuthBoxMLDSA65Ed25519XWing, pqc.FlagEphemeralDelegate, 1120, 4096}},
+		{"auth-lt-64k", streamHdrInput{pqc.KindAuthStream, pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024, pqc.FlagEphemeralDelegate, 1656, 4096}},
 	}
 	for _, tc := range badCases {
 		if _, err := ValidateStreamHeader(buildStreamHeader(tc.in)); !errors.Is(err, pqc.ErrOpenFailed) {
 			t.Fatalf("%s: got %v, want ErrOpenFailed", tc.name, err)
 		}
 	}
-	authOK := buildStreamHeader(streamHdrInput{pqc.KindAuthStream, pqc.SuiteAuthBoxMLDSA65Ed25519XWing, pqc.FlagEphemeralDelegate, 1120, 65536})
+	authOK := buildStreamHeader(streamHdrInput{pqc.KindAuthStream, pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024, pqc.FlagEphemeralDelegate, 1656, 65536})
 	if _, err := ValidateStreamHeader(authOK); err != nil {
 		t.Fatalf("authstream chunk 64KiB failed: %v", err)
 	}

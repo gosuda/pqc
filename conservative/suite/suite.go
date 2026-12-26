@@ -1,213 +1,301 @@
-// Package suite provides validated Tier 2 conservative HPKE KEM adapters, sealbox/authbox
-// suite constructors, and opt-in registry entries without coupling the root module to conservative code.
+// Package suite provides validated Tier 2 conservative serial cascaded sealbox and authbox
+// suite factories and opt-in registry entries without coupling the root module to conservative code.
 package suite
 
 import (
-	"crypto"
-
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
-	"gosuda.org/pqc/conservative/kem/frodohybrid"
+	"gosuda.org/pqc/conservative/kem/frodo"
+	"gosuda.org/pqc/conservative/kem/hqc"
 	"gosuda.org/pqc/conservative/kem/mceliece"
-	"gosuda.org/pqc/conservative/kem/sntruphqc"
-	"gosuda.org/pqc/hpke"
+	"gosuda.org/pqc/conservative/kem/sntrup"
+	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/registry"
 	"gosuda.org/pqc/sealbox"
 )
 
-// KEMSNTRUP761HQC192Draft2025X448 returns the private-use HPKE KEM 0xFF01.
-func KEMSNTRUP761HQC192Draft2025X448() hpke.KEM {
-	return sntrupHQCKEM(pqc.KEMIDSNTRUP761HQC192Draft2025, sntruphqc.SNTRUP761HQC192Draft2025X448())
-}
-
-// KEMSNTRUP1013HQC256Draft2025X448 returns the private-use HPKE KEM 0xFF02.
-func KEMSNTRUP1013HQC256Draft2025X448() hpke.KEM {
-	return sntrupHQCKEM(pqc.KEMIDSNTRUP1013HQC256Draft2025, sntruphqc.SNTRUP1013HQC256Draft2025X448())
-}
-
-// KEMSNTRUP1277HQC256Draft2025X448 returns the private-use HPKE KEM 0xFF03.
-func KEMSNTRUP1277HQC256Draft2025X448() hpke.KEM {
-	return sntrupHQCKEM(pqc.KEMIDSNTRUP1277HQC256Draft2025, sntruphqc.SNTRUP1277HQC256Draft2025X448())
-}
-
-// KEMFrodo976SHAKEX448 returns the private-use HPKE KEM 0xFF10.
-func KEMFrodo976SHAKEX448() hpke.KEM {
-	return frodoHybridKEM(pqc.KEMIDFrodo976SHAKEX448, frodohybrid.Frodo976SHAKEX448())
-}
-
-// KEMSNTRUP761Frodo976SHAKEX448 returns the private-use HPKE KEM 0xFF11.
-func KEMSNTRUP761Frodo976SHAKEX448() hpke.KEM {
-	return frodoHybridKEM(pqc.KEMIDSNTRUP761Frodo976X448, frodohybrid.SNTRUP761Frodo976SHAKEX448())
-}
-
-// KEMMcEliece460896X448 returns the private-use HPKE KEM 0xFF20.
-func KEMMcEliece460896X448() hpke.KEM {
-	k, err := hpke.NewKEM(hpke.KEMDesc{
-		ID:               pqc.KEMIDMcEliece460896X448,
-		Name:             "mceliece460896+X448",
-		PublicKeySize:    mceliece.McEliece460896().PublicKeySize() + 56,
-		PrivateKeySize:   mceliece.SeedSize,
-		EncSize:          mceliece.McEliece460896().CiphertextSize() + 56,
-		SharedSecretSize: mceliece.SharedKeySize,
-		GenerateKey: func() (crypto.Decapsulator, error) {
-			ws, err := mceliece.NewWorkspace(mceliece.McEliece460896())
+func mlkem1024Stage() pqc.StageKEM {
+	params := mlkem.MLKEM1024()
+	return pqc.StageKEM{
+		Name:           params.String(),
+		SeedSize:       mlkem.SeedSize,
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		DerivePublicKey: func(seed []byte) ([]byte, error) {
+			sk, err := mlkem.NewPrivateKey(params, seed)
 			if err != nil {
 				return nil, err
 			}
-			defer ws.Destroy()
-			return mceliece.GenerateHybrid460896X448Key(ws)
+			defer sk.Destroy()
+			return sk.PublicKey().Bytes(), nil
 		},
-		NewPublicKey: func(b []byte) (crypto.Encapsulator, error) {
-			return mceliece.NewHybrid460896X448PublicKey(b)
+		ExpandPrivateKey: func(seed []byte) (any, error) {
+			return mlkem.NewPrivateKey(params, seed)
 		},
-		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) {
-			ws, err := mceliece.NewWorkspace(mceliece.McEliece460896())
-			if err != nil {
-				return nil, err
-			}
-			defer ws.Destroy()
-			return mceliece.NewHybrid460896X448PrivateKeyFromSeed(ws, b)
-		},
-		PrivateKeyBytes: func(sk crypto.Decapsulator) ([]byte, error) {
-			k, ok := sk.(*mceliece.Hybrid460896X448PrivateKey)
-			if !ok {
-				return nil, pqc.ErrInvalidKey
-			}
-			b := k.Bytes()
-			if b == nil {
-				return nil, pqc.ErrKeyDestroyed
-			}
-			return b, nil
-		},
-		DestroyPrivateKey: func(sk crypto.Decapsulator) {
-			if k, ok := sk.(*mceliece.Hybrid460896X448PrivateKey); ok {
+		DestroyPrivateKey: func(sk any) {
+			if k, ok := sk.(*mlkem.PrivateKey); ok {
 				k.Destroy()
 			}
 		},
-	})
-	if err != nil {
-		panic("conservative/suite: invalid mceliece KEM descriptor")
-	}
-	return k
-}
-
-type kemKeyBytesDestroyer interface {
-	Bytes() []byte
-	Destroy()
-}
-
-func extractKEMBytes(sk crypto.Decapsulator) ([]byte, error) {
-	k, ok := sk.(kemKeyBytesDestroyer)
-	if !ok {
-		return nil, pqc.ErrInvalidKey
-	}
-	b := k.Bytes()
-	if b == nil {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	return b, nil
-}
-
-func destroyKEMKey(sk crypto.Decapsulator) {
-	if k, ok := sk.(kemKeyBytesDestroyer); ok {
-		k.Destroy()
+		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
+			pub, err := mlkem.NewPublicKey(params, pk)
+			if err != nil {
+				return nil, nil, err
+			}
+			ss, ct := pub.Encapsulate()
+			return ss, ct, nil
+		},
+		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
+			k, ok := sk.(*mlkem.PrivateKey)
+			if !ok {
+				return nil, pqc.ErrInvalidKey
+			}
+			return k.Decapsulate(ct)
+		},
 	}
 }
 
-func sntrupHQCKEM(id uint16, p sntruphqc.Parameters) hpke.KEM {
-	k, err := hpke.NewKEM(hpke.KEMDesc{
-		ID:                id,
-		Name:              p.String(),
-		PublicKeySize:     p.PublicKeySize(),
-		PrivateKeySize:    p.PrivateKeySize(),
-		EncSize:           p.CiphertextSize(),
-		SharedSecretSize:  p.SharedKeySize(),
-		GenerateKey:       func() (crypto.Decapsulator, error) { return sntruphqc.GenerateKey(p) },
-		NewPublicKey:      func(b []byte) (crypto.Encapsulator, error) { return sntruphqc.NewPublicKey(p, b) },
-		NewPrivateKey:     func(b []byte) (crypto.Decapsulator, error) { return sntruphqc.NewPrivateKey(p, b) },
-		PrivateKeyBytes:   extractKEMBytes,
-		DestroyPrivateKey: destroyKEMKey,
-	})
-	if err != nil {
-		panic("conservative/suite: invalid sntruphqc KEM descriptor")
+func hqc5Stage() pqc.StageKEM {
+	params := hqc.HQC5()
+	return pqc.StageKEM{
+		Name:           params.String(),
+		SeedSize:       hqc.SeedSize,
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		DerivePublicKey: func(seed []byte) ([]byte, error) {
+			sk, err := hqc.NewPrivateKey(params, seed)
+			if err != nil {
+				return nil, err
+			}
+			defer sk.Destroy()
+			return sk.PublicKey().Bytes(), nil
+		},
+		ExpandPrivateKey: func(seed []byte) (any, error) {
+			return hqc.NewPrivateKey(params, seed)
+		},
+		DestroyPrivateKey: func(sk any) {
+			if k, ok := sk.(*hqc.PrivateKey); ok {
+				k.Destroy()
+			}
+		},
+		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
+			pub, err := hqc.NewPublicKey(params, pk)
+			if err != nil {
+				return nil, nil, err
+			}
+			ss, ct := pub.Encapsulate()
+			return ss, ct, nil
+		},
+		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
+			k, ok := sk.(*hqc.PrivateKey)
+			if !ok {
+				return nil, pqc.ErrInvalidKey
+			}
+			return k.Decapsulate(ct)
+		},
 	}
-	return k
 }
 
-func frodoHybridKEM(id uint16, p frodohybrid.Parameters) hpke.KEM {
-	k, err := hpke.NewKEM(hpke.KEMDesc{
-		ID:                id,
-		Name:              p.String(),
-		PublicKeySize:     p.PublicKeySize(),
-		PrivateKeySize:    p.PrivateKeySize(),
-		EncSize:           p.CiphertextSize(),
-		SharedSecretSize:  p.SharedKeySize(),
-		GenerateKey:       func() (crypto.Decapsulator, error) { return frodohybrid.GenerateKey(p) },
-		NewPublicKey:      func(b []byte) (crypto.Encapsulator, error) { return frodohybrid.NewPublicKey(p, b) },
-		NewPrivateKey:     func(b []byte) (crypto.Decapsulator, error) { return frodohybrid.NewPrivateKey(p, b) },
-		PrivateKeyBytes:   extractKEMBytes,
-		DestroyPrivateKey: destroyKEMKey,
-	})
-	if err != nil {
-		panic("conservative/suite: invalid frodohybrid KEM descriptor")
+func sntrupStage(params sntrup.Parameters) pqc.StageKEM {
+	return pqc.StageKEM{
+		Name:           params.String(),
+		SeedSize:       sntrup.SeedSize,
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		DerivePublicKey: func(seed []byte) ([]byte, error) {
+			sk, err := sntrup.NewPrivateKeyFromSeed(params, seed)
+			if err != nil {
+				return nil, err
+			}
+			defer sk.Destroy()
+			return sk.PublicKey().Bytes(), nil
+		},
+		ExpandPrivateKey: func(seed []byte) (any, error) {
+			return sntrup.NewPrivateKeyFromSeed(params, seed)
+		},
+		DestroyPrivateKey: func(sk any) {
+			if k, ok := sk.(*sntrup.PrivateKey); ok {
+				k.Destroy()
+			}
+		},
+		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
+			pub, err := sntrup.NewPublicKey(params, pk)
+			if err != nil {
+				return nil, nil, err
+			}
+			ss, ct := pub.Encapsulate()
+			return ss, ct, nil
+		},
+		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
+			k, ok := sk.(*sntrup.PrivateKey)
+			if !ok {
+				return nil, pqc.ErrInvalidKey
+			}
+			return k.Decapsulate(ct)
+		},
 	}
-	return k
 }
 
-// SealBoxFrodo976X448AEGIS returns validated suite 0x0181 (ISO-frozen FrodoKEM-976-SHAKE+X448).
-func SealBoxFrodo976X448AEGIS() sealbox.Suite {
-	return mustSealBox(pqc.SuiteSealBoxFrodo976X448AEGIS, KEMFrodo976SHAKEX448())
-}
-
-// SealBoxSNTRUP761Frodo976X448AEGIS returns validated suite 0x0182 (ISO-frozen 3-way twin).
-func SealBoxSNTRUP761Frodo976X448AEGIS() sealbox.Suite {
-	return mustSealBox(pqc.SuiteSealBoxSNTRUP761Frodo976X448, KEMSNTRUP761Frodo976SHAKEX448())
-}
-
-// SealBoxSNTRUP761HQC192Draft2025X448 returns validated provisional suite 0x8101 (Flags |= ProvisionalSpec).
-func SealBoxSNTRUP761HQC192Draft2025X448() sealbox.Suite {
-	return mustSealBox(pqc.SuiteSealBoxSNTRUP761HQC192Draft2025, KEMSNTRUP761HQC192Draft2025X448())
-}
-
-// SealBoxSNTRUP1013HQC256Draft2025X448 returns validated provisional suite 0x8102 (Flags |= ProvisionalSpec).
-func SealBoxSNTRUP1013HQC256Draft2025X448() sealbox.Suite {
-	return mustSealBox(pqc.SuiteSealBoxSNTRUP1013HQC256Draft2025, KEMSNTRUP1013HQC256Draft2025X448())
-}
-
-// SealBoxSNTRUP1277HQC256Draft2025X448 returns validated provisional suite 0x8103 (Flags |= ProvisionalSpec).
-func SealBoxSNTRUP1277HQC256Draft2025X448() sealbox.Suite {
-	return mustSealBox(pqc.SuiteSealBoxSNTRUP1277HQC256Draft2025, KEMSNTRUP1277HQC256Draft2025X448())
-}
-
-// AuthBoxMLDSA65Ed25519SNTRUP761HQC192Draft2025X448 returns validated provisional authbox suite 0x8201.
-func AuthBoxMLDSA65Ed25519SNTRUP761HQC192Draft2025X448() authbox.Suite {
-	s, err := authbox.NewValidatedSuite(
-		pqc.SuiteAuthBoxSNTRUP761HQC192Draft2025,
-		KEMSNTRUP761HQC192Draft2025X448(),
-		authbox.MLDSA65Ed25519Signer(),
-	)
-	if err != nil {
-		panic("conservative/suite: invalid authbox suite 0x8201")
+func frodo976Stage() pqc.StageKEM {
+	params := frodo.FrodoKEM976SHAKE()
+	return pqc.StageKEM{
+		Name:           params.String(),
+		SeedSize:       params.SeedSize(),
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		DerivePublicKey: func(seed []byte) ([]byte, error) {
+			sk, err := frodo.NewPrivateKeyFromSeed(params, seed)
+			if err != nil {
+				return nil, err
+			}
+			defer sk.Destroy()
+			return sk.PublicKey().Bytes(), nil
+		},
+		ExpandPrivateKey: func(seed []byte) (any, error) {
+			return frodo.NewPrivateKeyFromSeed(params, seed)
+		},
+		DestroyPrivateKey: func(sk any) {
+			if k, ok := sk.(*frodo.PrivateKey); ok {
+				k.Destroy()
+			}
+		},
+		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
+			pub, err := frodo.NewPublicKey(params, pk)
+			if err != nil {
+				return nil, nil, err
+			}
+			ss, ct := pub.Encapsulate()
+			return ss, ct, nil
+		},
+		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
+			k, ok := sk.(*frodo.PrivateKey)
+			if !ok {
+				return nil, pqc.ErrInvalidKey
+			}
+			return k.Decapsulate(ct)
+		},
 	}
+}
+
+func mceliece460896Stage() pqc.StageKEM {
+	params := mceliece.McEliece460896()
+	return pqc.StageKEM{
+		Name:           "Classic-McEliece-460896",
+		SeedSize:       mceliece.SeedSize,
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		DerivePublicKey: func(seed []byte) ([]byte, error) {
+			ws, err := mceliece.NewWorkspace(params)
+			if err != nil {
+				return nil, err
+			}
+			defer ws.Destroy()
+			sk, err := mceliece.NewPrivateKeyFromSeedWithWorkspace(ws, seed)
+			if err != nil {
+				return nil, err
+			}
+			defer sk.Destroy()
+			return sk.PublicKey().Bytes(), nil
+		},
+		ExpandPrivateKey: func(seed []byte) (any, error) {
+			ws, err := mceliece.NewWorkspace(params)
+			if err != nil {
+				return nil, err
+			}
+			defer ws.Destroy()
+			return mceliece.NewPrivateKeyFromSeedWithWorkspace(ws, seed)
+		},
+		DestroyPrivateKey: func(sk any) {
+			if k, ok := sk.(*mceliece.PrivateKey); ok {
+				k.Destroy()
+			}
+		},
+		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
+			pub, err := mceliece.NewPublicKey(params, pk)
+			if err != nil {
+				return nil, nil, err
+			}
+			ss, ct := pub.Encapsulate()
+			return ss, ct, nil
+		},
+		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
+			k, ok := sk.(*mceliece.PrivateKey)
+			if !ok {
+				return nil, pqc.ErrInvalidKey
+			}
+			return k.Decapsulate(ct)
+		},
+	}
+}
+
+func buildSealBox(id pqc.SuiteID, stages ...pqc.StageKEM) sealbox.Suite {
+	spec, _ := pqc.LookupSuiteSpec(id)
+	s, _ := sealbox.NewCascadedSuite(spec, spec.ClassicalKEM, spec.AEAD, stages...)
 	return s
 }
 
-func mustSealBox(id pqc.SuiteID, kem hpke.KEM) sealbox.Suite {
-	s, err := sealbox.NewValidatedSuite(id, kem)
-	if err != nil {
-		panic("conservative/suite: invalid sealbox suite")
-	}
+func buildAuthBox(id pqc.SuiteID, stages ...pqc.StageKEM) authbox.Suite {
+	spec, _ := pqc.LookupSuiteSpec(id)
+	s, _ := authbox.NewCascadedSuite(spec, spec.SigAlgID, spec.ClassicalKEM, spec.AEAD, stages...)
 	return s
 }
 
-// Suites returns all validated Tier 2 box suites for opt-in registration with registry.Registry.Add.
+// SealBoxX448MLKEM1024HQC5 returns provisional 3-stage Cat. 5 suite 0x8111
+// (X448 -> ML-KEM-1024 -> HQC-5 -> AEGIS-256-CMT).
+func SealBoxX448MLKEM1024HQC5() sealbox.Suite {
+	return buildSealBox(pqc.SuiteSealBoxX448MLKEM1024HQC5, mlkem1024Stage(), hqc5Stage())
+}
+
+// AuthBoxX448MLKEM1024HQC5 returns provisional 3-stage Cat. 5 authbox suite 0x8211
+// (ML-DSA-87+Ed448 + X448 -> ML-KEM-1024 -> HQC-5 -> AEGIS-256-CMT).
+func AuthBoxX448MLKEM1024HQC5() authbox.Suite {
+	return buildAuthBox(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5, mlkem1024Stage(), hqc5Stage())
+}
+
+// SealBoxX448SNTRUP1013HQC5 returns provisional 3-stage Cat. 5 suite 0x8112
+// (X448 -> sntrup1013 -> HQC-5 -> AEGIS-256-CMT).
+func SealBoxX448SNTRUP1013HQC5() sealbox.Suite {
+	return buildSealBox(pqc.SuiteSealBoxX448SNTRUP1013HQC5, sntrupStage(sntrup.SNTRUP1013()), hqc5Stage())
+}
+
+// AuthBoxX448SNTRUP1013HQC5 returns provisional 3-stage Cat. 5 authbox suite 0x8212
+// (ML-DSA-87+Ed448 + X448 -> sntrup1013 -> HQC-5 -> AEGIS-256-CMT).
+func AuthBoxX448SNTRUP1013HQC5() authbox.Suite {
+	return buildAuthBox(pqc.SuiteAuthBoxMLDSA87Ed448X448SNTRUP1013HQC5, sntrupStage(sntrup.SNTRUP1013()), hqc5Stage())
+}
+
+// SealBoxX448Frodo976 returns ISO-frozen 2-stage suite 0x0191
+// (X448 -> FrodoKEM-976-SHAKE -> AEGIS-256-CMT).
+func SealBoxX448Frodo976() sealbox.Suite {
+	return buildSealBox(pqc.SuiteSealBoxX448Frodo976, frodo976Stage())
+}
+
+// SealBoxX448SNTRUP761Frodo976 returns ISO-frozen 3-stage suite 0x0192
+// (X448 -> sntrup761 -> FrodoKEM-976-SHAKE -> AEGIS-256-CMT).
+func SealBoxX448SNTRUP761Frodo976() sealbox.Suite {
+	return buildSealBox(pqc.SuiteSealBoxX448SNTRUP761Frodo976, sntrupStage(sntrup.SNTRUP761()), frodo976Stage())
+}
+
+// SealBoxX448McEliece460896 returns ISO-frozen 2-stage suite 0x0193
+// (X448 -> Classic McEliece 460896 -> AEGIS-256-CMT).
+func SealBoxX448McEliece460896() sealbox.Suite {
+	return buildSealBox(pqc.SuiteSealBoxX448McEliece460896, mceliece460896Stage())
+}
+
+// Suites returns all validated Tier 2 serial cascaded box suites for opt-in registration.
 func Suites() []registry.Entry {
 	return []registry.Entry{
-		registry.FromSealBox(SealBoxFrodo976X448AEGIS()),
-		registry.FromSealBox(SealBoxSNTRUP761Frodo976X448AEGIS()),
-		registry.FromSealBox(SealBoxSNTRUP761HQC192Draft2025X448()),
-		registry.FromSealBox(SealBoxSNTRUP1013HQC256Draft2025X448()),
-		registry.FromSealBox(SealBoxSNTRUP1277HQC256Draft2025X448()),
-		registry.FromAuthBox(AuthBoxMLDSA65Ed25519SNTRUP761HQC192Draft2025X448()),
+		registry.FromSealBox(SealBoxX448MLKEM1024HQC5()),
+		registry.FromAuthBox(AuthBoxX448MLKEM1024HQC5()),
+		registry.FromSealBox(SealBoxX448SNTRUP1013HQC5()),
+		registry.FromAuthBox(AuthBoxX448SNTRUP1013HQC5()),
+		registry.FromSealBox(SealBoxX448Frodo976()),
+		registry.FromSealBox(SealBoxX448SNTRUP761Frodo976()),
+		registry.FromSealBox(SealBoxX448McEliece460896()),
 	}
 }

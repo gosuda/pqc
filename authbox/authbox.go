@@ -1,98 +1,115 @@
 // Package authbox implements Inside-Bound post-quantum signcryption (single-shot)
-// and chained-chunk authenticated streaming (authstream) with KCI, UKS, and
-// Surreptitious Forwarding defenses.
+// and chained-chunk authenticated streaming (authstream) over serial cascaded hybrid
+// KEM envelopes with KCI, UKS, and Surreptitious Forwarding defenses.
 package authbox
 
 import (
+	"crypto/fips140"
+	"crypto/sha3"
 	"encoding/binary"
 	"errors"
 	"math"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/hpke"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
 
-const (
-	// DefaultMaxMessageSize is the default 64 MiB plaintext limit for single-shot authbox operations.
-	DefaultMaxMessageSize = 64 << 20
+// DefaultMaxMessageSize is the maximum plaintext size (64 MiB) for single-shot authbox operations.
+const DefaultMaxMessageSize = 64 << 20
 
-	domAuthBoxBind   = "gosuda.pqc.authbox.v1.bind"
-	domAuthBoxSig    = "gosuda.pqc.authbox.v1.sig"
-	domAuthBoxHPKE   = "gosuda.pqc.authbox.v1.hpke"
-	domAuthBoxExpKey = "gosuda.pqc.authbox.key.v1"
-)
-
-// Options configures optional limits for single-shot authbox Seal / Open operations.
-type Options struct {
-	// MaxMessageSize overrides DefaultMaxMessageSize (64 MiB) when > 0.
-	MaxMessageSize int
+type hash512Writer struct {
+	fips bool
+	std  *sha3.SHA3
+	cr   keccak.Sponge
 }
 
-func (o *Options) maxMessageSize() int {
-	if o == nil || o.MaxMessageSize <= 0 {
-		return DefaultMaxMessageSize
+func newSHA3512() hash512Writer {
+	if fips140.Enabled() {
+		return hash512Writer{fips: true, std: sha3.New512()}
 	}
-	return o.MaxMessageSize
+	return hash512Writer{cr: keccak.NewSHA3512()}
 }
 
-type singleBindInputs struct {
-	fh        [wire.FixedHeaderSize]byte
-	senderID  [64]byte
-	recipID   [64]byte
-	userAAD   []byte
-	plaintext []byte
+func (w *hash512Writer) write(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if w.fips {
+		_, _ = w.std.Write(p)
+		return
+	}
+	w.cr.Write(p)
 }
 
-func computeSingleBind(in singleBindInputs) [64]byte {
-	aadHash := keccak.SumSHA3512(in.userAAD)
-	ptHash := keccak.SumSHA3512(in.plaintext)
-	h := keccak.NewSHA3512()
-	h.Write([]byte(domAuthBoxBind))
-	h.Write(in.fh[:])
-	h.Write(in.senderID[:])
-	h.Write(in.recipID[:])
-	h.Write(aadHash[:])
-	h.Write(ptHash[:])
+func (w *hash512Writer) writeLP(p []byte) {
+	var lp [8]byte
+	binary.BigEndian.PutUint64(lp[:], uint64(len(p)))
+	w.write(lp[:])
+	w.write(p)
+}
+
+func (w *hash512Writer) sum(dst *[64]byte) {
+	if w.fips {
+		w.std.Sum(dst[:0])
+		return
+	}
+	w.cr.Read(dst[:])
+	w.cr.Zeroize()
+}
+
+func sumSHA3512(data []byte) [64]byte {
 	var out [64]byte
-	h.Read(out[:])
-	h.Zeroize()
+	h := newSHA3512()
+	h.write(data)
+	h.sum(&out)
+	return out
+}
+
+func computeSingleBind(hFinal, pkHash [32]byte, senderVK, plaintext []byte) [64]byte {
+	ptHash := sumSHA3512(plaintext)
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(plaintext)))
+	h := newSHA3512()
+	h.write([]byte(cascade.DomainAuthBoxSig))
+	h.write(hFinal[:])
+	h.write(pkHash[:])
+	h.writeLP(senderVK)
+	h.write(lenBuf[:])
+	h.write(ptHash[:])
+	var out [64]byte
+	h.sum(&out)
 	subtleext.ClearBytes(ptHash[:])
 	return out
 }
 
-func buildAuthHPKEInfo(fh [wire.FixedHeaderSize]byte, senderID, recipID [64]byte) []byte {
-	info := make([]byte, 0, len(domAuthBoxHPKE)+wire.FixedHeaderSize+len(senderID)+len(recipID))
-	info = append(info, domAuthBoxHPKE...)
-	info = append(info, fh[:]...)
-	info = append(info, senderID[:]...)
-	return append(info, recipID[:]...)
-}
-
-// Seal performs Inside-Bound Signcryption from senderSK to recipPK with DefaultMaxMessageSize.
+// Seal performs Inside-Bound Signcryption from senderSK to recipPK over the serial cascaded KEM envelope.
 func Seal(senderSK *SigningKey, recipPK *RecipientPublicKey, plaintext, aad []byte) ([]byte, error) {
-	return (&Options{}).Seal(senderSK, recipPK, plaintext, aad)
-}
-
-// Seal performs Inside-Bound Signcryption using o's message size limit.
-func (o *Options) Seal(senderSK *SigningKey, recipPK *RecipientPublicKey, plaintext, aad []byte) ([]byte, error) {
-	if err := validateSingleSealInputs(senderSK, recipPK, len(plaintext), o.maxMessageSize()); err != nil {
+	if err := validateSingleSealInputs(senderSK, recipPK, len(plaintext)); err != nil {
 		return nil, err
 	}
-	spec := recipPK.suite.spec
+	spec := recipPK.suite.prof.Spec
 	fh := wire.EncodeFixedHeader(wire.FixedHeader{
 		Version: pqc.WireVersion,
 		Kind:    pqc.KindAuthBox,
 		SuiteID: spec.ID,
 		Flags:   spec.RequiredFlags,
 	})
-	bind := computeSingleBind(singleBindInputs{
-		fh: fh, senderID: senderSK.vk.senderID, recipID: recipPK.recipID, userAAD: aad, plaintext: plaintext,
+	sr, err := cascade.SealHeader(recipPK.raw, cascade.HeaderParams{
+		Header9:  fh[:],
+		UserAAD:  aad,
+		SenderVK: senderSK.vk.rawBytes,
 	})
-	sig, err := senderSK.signWithContext(domAuthBoxSig, bind[:])
+	if err != nil {
+		return nil, err
+	}
+	defer sr.Destroy()
+
+	bind := computeSingleBind(sr.TranscriptHash, recipPK.raw.PKHash, senderSK.vk.rawBytes, plaintext)
+	sig, err := senderSK.signWithContext(cascade.DomainAuthBoxCtx, bind[:])
 	subtleext.ClearBytes(bind[:])
 	if err != nil {
 		return nil, err
@@ -101,64 +118,37 @@ func (o *Options) Seal(senderSK *SigningKey, recipPK *RecipientPublicKey, plaint
 	if len(sig) != spec.SigSize {
 		return nil, pqc.ErrInvalidSignature
 	}
-	inner, err := packSigPayload(sig, plaintext)
-	if err != nil {
-		return nil, err
-	}
+
+	inner := make([]byte, len(sig)+len(plaintext))
+	copy(inner[:len(sig)], sig)
+	copy(inner[len(sig):], plaintext)
 	defer subtleext.ClearBytes(inner)
-	return encryptInnerBox(recipPK, innerBoxEnv{fh: fh, senderID: senderSK.vk.senderID, aad: aad}, inner)
+
+	out := make([]byte, wire.FixedHeaderSize+len(sr.Enc), wire.FixedHeaderSize+len(sr.Enc)+len(inner)+spec.TagSize)
+	copy(out[:wire.FixedHeaderSize], fh[:])
+	copy(out[wire.FixedHeaderSize:], sr.Enc)
+	return boxaead.SealSingle(boxaead.Op{
+		AEADID: spec.AEAD,
+		Key:    &sr.DEMKey,
+		Nonce:  sr.DEMNonce,
+		AAD:    sr.TranscriptHash[:],
+	}, out, inner)
 }
 
-func validateSingleSealInputs(senderSK *SigningKey, recipPK *RecipientPublicKey, ptLen, maxPT int) error {
+func validateSingleSealInputs(senderSK *SigningKey, recipPK *RecipientPublicKey, ptLen int) error {
 	if err := senderSK.checkAlive(); err != nil {
 		return err
 	}
 	if recipPK == nil || !recipPK.suite.valid() || recipPK.raw == nil {
 		return pqc.ErrInvalidKey
 	}
-	if senderSK.suite.spec.ID != recipPK.suite.spec.ID {
+	if senderSK.suite.prof.Spec.ID != recipPK.suite.prof.Spec.ID {
 		return pqc.ErrSuiteMismatch
 	}
-	if ptLen > maxPT {
+	if ptLen > DefaultMaxMessageSize {
 		return pqc.ErrMessageTooLarge
 	}
 	return nil
-}
-
-type innerBoxEnv struct {
-	fh       [wire.FixedHeaderSize]byte
-	senderID [64]byte
-	aad      []byte
-}
-
-func encryptInnerBox(recipPK *RecipientPublicKey, env innerBoxEnv, inner []byte) ([]byte, error) {
-	spec := recipPK.suite.spec
-	info := buildAuthHPKEInfo(env.fh, env.senderID, recipPK.recipID)
-	enc, sender, err := hpke.NewSender(recipPK.raw, recipPK.suite.kdf, hpke.ExportOnly(), info)
-	if err != nil {
-		return nil, err
-	}
-	defer sender.Destroy()
-
-	exportKey, err := sender.Export(domAuthBoxExpKey, boxaead.SymKeySize)
-	if err != nil {
-		return nil, err
-	}
-	defer subtleext.ClearBytes(exportKey)
-
-	header := make([]byte, wire.FixedHeaderSize+len(enc))
-	copy(header[:wire.FixedHeaderSize], env.fh[:])
-	copy(header[wire.FixedHeaderSize:], enc)
-
-	aeadKey, aeadNonce, err := boxaead.DeriveBoxKeyNonce(spec.AEAD, header, exportKey)
-	if err != nil {
-		return nil, err
-	}
-	defer subtleext.Clear32(&aeadKey)
-	defer subtleext.ClearBytes(aeadNonce)
-
-	aadIn := boxaead.BuildSingleAAD(header, env.aad)
-	return boxaead.SealSingle(boxaead.Op{AEADID: spec.AEAD, Key: &aeadKey, Nonce: aeadNonce, AAD: aadIn}, header, inner)
 }
 
 func toUint32Len(n int) (uint32, error) {
@@ -168,110 +158,90 @@ func toUint32Len(n int) (uint32, error) {
 	return uint32(n), nil
 }
 
-func packSigPayload(sig, plaintext []byte) ([]byte, error) {
-	sigLen, err := toUint32Len(len(sig))
-	if err != nil {
-		return nil, err
-	}
-	inner := make([]byte, 4+len(sig)+len(plaintext))
-	binary.BigEndian.PutUint32(inner[0:4], sigLen)
-	copy(inner[4:4+len(sig)], sig)
-	copy(inner[4+len(sig):], plaintext)
-	return inner, nil
-}
-
 // Open verifies and decrypts a single-shot authbox ciphertext using AEAD-first verification.
 // On any AEAD or signature failure, Open returns uniform ErrOpenFailed and wipes plaintext buffers.
 func Open(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext, aad []byte) ([]byte, error) {
-	return (&Options{}).Open(senderVK, recipSK, ciphertext, aad)
-}
-
-// Open verifies and decrypts a single-shot authbox ciphertext using o's size limit.
-func (o *Options) Open(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext, aad []byte) ([]byte, error) {
-	headerLen, err := validateSingleOpenInputs(senderVK, recipSK, ciphertext, o.maxMessageSize())
+	headerLen, err := validateSingleOpenInputs(senderVK, recipSK, ciphertext)
 	if err != nil {
 		return nil, err
 	}
-	var fh [wire.FixedHeaderSize]byte
-	copy(fh[:], ciphertext[:wire.FixedHeaderSize])
-	env := innerBoxEnv{fh: fh, senderID: senderVK.senderID, aad: aad}
+	spec := recipSK.suite.prof.Spec
+	header := ciphertext[:headerLen]
+	body := ciphertext[headerLen:]
 
-	inner, err := decryptInnerBox(recipSK, env, ciphertext[:headerLen], ciphertext[headerLen:])
-	if errors.Is(err, pqc.ErrKeyDestroyed) {
+	recipSK.mu.RLock()
+	if recipSK.destroyed {
+		recipSK.mu.RUnlock()
 		return nil, pqc.ErrKeyDestroyed
 	}
+	if recipSK.raw == nil {
+		recipSK.mu.RUnlock()
+		return nil, pqc.ErrInvalidKey
+	}
+	or, hErr := cascade.OpenHeader(recipSK.raw, header[wire.FixedHeaderSize:], cascade.HeaderParams{
+		Header9:  header[:wire.FixedHeaderSize],
+		UserAAD:  aad,
+		SenderVK: senderVK.rawBytes,
+	})
+	recipSK.mu.RUnlock()
+	if errors.Is(hErr, pqc.ErrKeyDestroyed) {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	var inner []byte
+	var aeadErr error
+	if hErr == nil {
+		defer or.Destroy()
+		inner, aeadErr = boxaead.OpenSingle(boxaead.Op{
+			AEADID: spec.AEAD,
+			Key:    &or.DEMKey,
+			Nonce:  or.DEMNonce,
+			AAD:    or.TranscriptHash[:],
+		}, nil, body)
+	}
 	// Consult Gobra-verified AEAD-first decision: if !aeadOK, NEVER call Verify.
-	d1 := decideAfterAEAD(err == nil)
+	d1 := decideAfterAEAD(hErr == nil && aeadErr == nil)
 	if !d1.CallVerify {
 		subtleext.ClearBytes(inner)
 		return nil, pqc.ErrOpenFailed
 	}
-	return verifyAndExtractSingle(senderVK, recipSK, env, inner)
+	return verifyAndExtractSingle(senderVK, recipSK.pub.raw.PKHash, or.TranscriptHash, inner)
 }
 
-func validateSingleOpenInputs(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext []byte, maxPT int) (int, error) {
+func validateSingleOpenInputs(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext []byte) (int, error) {
 	if senderVK == nil || !senderVK.suite.valid() || senderVK.raw == nil {
 		return 0, pqc.ErrInvalidKey
 	}
 	if err := recipSK.checkAlive(); err != nil {
 		return 0, err
 	}
-	if senderVK.suite.spec.ID != recipSK.suite.spec.ID {
+	if senderVK.suite.prof.Spec.ID != recipSK.suite.prof.Spec.ID {
 		return 0, pqc.ErrSuiteMismatch
 	}
-	spec := recipSK.suite.spec
+	spec := recipSK.suite.prof.Spec
 	if _, _, err := wire.ValidateSingleHeader(ciphertext, spec.ID); err != nil {
 		return 0, err
 	}
 	headerLen := wire.FixedHeaderSize + spec.EncOrSaltSize
-	minInner := 4 + spec.SigSize
-	if len(ciphertext) < headerLen+minInner+spec.TagSize {
+	if len(ciphertext) < headerLen+spec.SigSize+spec.TagSize {
 		return 0, pqc.ErrOpenFailed
 	}
-	if len(ciphertext)-headerLen-minInner-spec.TagSize > maxPT {
+	if len(ciphertext)-headerLen-spec.SigSize-spec.TagSize > DefaultMaxMessageSize {
 		return 0, pqc.ErrMessageTooLarge
 	}
 	return headerLen, nil
 }
 
-func decryptInnerBox(recipSK *RecipientPrivateKey, env innerBoxEnv, header, body []byte) ([]byte, error) {
-	spec := recipSK.suite.spec
-	info := buildAuthHPKEInfo(env.fh, env.senderID, recipSK.pub.recipID)
-	exportKey, err := recipSK.deriveExportKey(header[wire.FixedHeaderSize:], info, domAuthBoxExpKey)
-	if err != nil {
-		return nil, err
-	}
-	defer subtleext.ClearBytes(exportKey)
-
-	aeadKey, aeadNonce, err := boxaead.DeriveBoxKeyNonce(spec.AEAD, header, exportKey)
-	if err != nil {
-		return nil, pqc.ErrOpenFailed
-	}
-	defer subtleext.Clear32(&aeadKey)
-	defer subtleext.ClearBytes(aeadNonce)
-
-	aadIn := boxaead.BuildSingleAAD(header, env.aad)
-	return boxaead.OpenSingle(boxaead.Op{AEADID: spec.AEAD, Key: &aeadKey, Nonce: aeadNonce, AAD: aadIn}, nil, body)
-}
-
-func verifyAndExtractSingle(senderVK *VerifyKey, recipSK *RecipientPrivateKey, env innerBoxEnv, inner []byte) ([]byte, error) {
-	spec := senderVK.suite.spec
-	if len(inner) < 4 {
+func verifyAndExtractSingle(senderVK *VerifyKey, pkHash, hFinal [32]byte, inner []byte) ([]byte, error) {
+	spec := senderVK.suite.prof.Spec
+	if len(inner) < spec.SigSize {
 		subtleext.ClearBytes(inner)
 		return nil, pqc.ErrOpenFailed
 	}
-	sigLen := int(binary.BigEndian.Uint32(inner[0:4]))
-	if sigLen != spec.SigSize || len(inner) < 4+sigLen {
-		subtleext.ClearBytes(inner)
-		return nil, pqc.ErrOpenFailed
-	}
-	sig := inner[4 : 4+sigLen]
-	pt := inner[4+sigLen:]
+	sig := inner[:spec.SigSize]
+	pt := inner[spec.SigSize:]
 
-	bind := computeSingleBind(singleBindInputs{
-		fh: env.fh, senderID: senderVK.senderID, recipID: recipSK.pub.recipID, userAAD: env.aad, plaintext: pt,
-	})
-	vErr := senderVK.suite.sig.Verify(senderVK.raw, bind[:], sig, &pqc.SignOptions{Context: domAuthBoxSig})
+	bind := computeSingleBind(hFinal, pkHash, senderVK.rawBytes, pt)
+	vErr := senderVK.suite.sig.verify(senderVK.raw, bind[:], sig, &pqc.SignOptions{Context: cascade.DomainAuthBoxCtx})
 	subtleext.ClearBytes(bind[:])
 
 	d2 := decideAfterVerify(true, vErr == nil)

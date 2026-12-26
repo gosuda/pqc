@@ -14,9 +14,9 @@ const (
 	maxChunkSeq uint64 = 18446744073709551615
 )
 
-// SingleOpenDecision encodes the verified AEAD-first verification and zeroization policy
+// singleOpenDecision encodes the verified AEAD-first verification and zeroization policy
 // for single-shot authbox decryption.
-type SingleOpenDecision struct {
+type singleOpenDecision struct {
 	CallVerify bool
 	ZeroizePT  bool
 	ErrCode    uint8
@@ -28,15 +28,15 @@ ensures  !aeadOK ==> (!res.CallVerify && res.ZeroizePT && res.ErrCode == errCode
 ensures  aeadOK ==> (res.CallVerify && !res.ZeroizePT && res.ErrCode == errCodeOK)
 @*/
 
-func decideAfterAEAD(aeadOK bool) (res SingleOpenDecision) {
+func decideAfterAEAD(aeadOK bool) (res singleOpenDecision) {
 	if !aeadOK {
-		return SingleOpenDecision{
+		return singleOpenDecision{
 			CallVerify: false,
 			ZeroizePT:  true,
 			ErrCode:    errCodeOpenFailed,
 		}
 	}
-	return SingleOpenDecision{
+	return singleOpenDecision{
 		CallVerify: true,
 		ZeroizePT:  false,
 		ErrCode:    errCodeOK,
@@ -49,23 +49,23 @@ ensures  (!aeadOK || !sigOK) ==> (res.ZeroizePT && res.ErrCode == errCodeOpenFai
 ensures  (aeadOK && sigOK) ==> (!res.ZeroizePT && res.ErrCode == errCodeOK)
 @*/
 
-func decideAfterVerify(aeadOK bool, sigOK bool) (res SingleOpenDecision) {
+func decideAfterVerify(aeadOK bool, sigOK bool) (res singleOpenDecision) {
 	if !aeadOK || !sigOK {
-		return SingleOpenDecision{
+		return singleOpenDecision{
 			CallVerify: aeadOK,
 			ZeroizePT:  true,
 			ErrCode:    errCodeOpenFailed,
 		}
 	}
-	return SingleOpenDecision{
+	return singleOpenDecision{
 		CallVerify: true,
 		ZeroizePT:  false,
 		ErrCode:    errCodeOK,
 	}
 }
 
-// AuthStreamState captures the verified state machine for chained-chunk authstream readers.
-type AuthStreamState struct {
+// authStreamState captures the verified state machine for chained-chunk authstream readers.
+type authStreamState struct {
 	ExpectDelegate bool
 	Delegated      bool
 	FinalSeen      bool
@@ -79,8 +79,8 @@ ensures  st.ExpectDelegate == ephemeralDelegate
 ensures  !st.Delegated && !st.FinalSeen && !st.Closed && st.ChunkSeq == 0
 @*/
 
-func initAuthStreamState(ephemeralDelegate bool) (st AuthStreamState) {
-	return AuthStreamState{
+func initAuthStreamState(ephemeralDelegate bool) (st authStreamState) {
+	return authStreamState{
 		ExpectDelegate: ephemeralDelegate,
 		Delegated:      false,
 		FinalSeen:      false,
@@ -96,7 +96,7 @@ ensures  (!st.ExpectDelegate || st.Delegated || st.FinalSeen || st.Closed || st.
 ensures  allow ==> (aeadOK && st.ExpectDelegate && !st.Delegated && !st.FinalSeen && !st.Closed && st.ChunkSeq == 0)
 @*/
 
-func canVerifyDelegateFrame(st AuthStreamState, aeadOK bool) (allow bool) {
+func canVerifyDelegateFrame(st authStreamState, aeadOK bool) (allow bool) {
 	if !aeadOK {
 		return false
 	}
@@ -114,7 +114,7 @@ ensures  !sigOK ==> (!ok && next.Closed)
 ensures  ok ==> (aeadOK && sigOK && callVerify && !next.ExpectDelegate && next.Delegated && !next.FinalSeen && !next.Closed && next.ChunkSeq == 0)
 @*/
 
-func stepDelegateFrame(st AuthStreamState, aeadOK bool, sigOK bool) (next AuthStreamState, callVerify bool, ok bool) {
+func stepDelegateFrame(st authStreamState, aeadOK bool, sigOK bool) (next authStreamState, callVerify bool, ok bool) {
 	if !canVerifyDelegateFrame(st, aeadOK) {
 		st.Closed = true
 		return st, false, false
@@ -136,7 +136,7 @@ ensures  (st.ExpectDelegate || st.FinalSeen || st.Closed || (frameType != frameT
 ensures  allow ==> (aeadOK && !st.ExpectDelegate && !st.FinalSeen && !st.Closed && (frameType == frameTypeData || frameType == frameTypeFinal) && st.ChunkSeq < maxChunkSeq)
 @*/
 
-func canVerifyDataOrFinalFrame(st AuthStreamState, frameType uint8, aeadOK bool) (allow bool) {
+func canVerifyDataOrFinalFrame(st authStreamState, frameType uint8, aeadOK bool) (allow bool) {
 	if !aeadOK {
 		return false
 	}
@@ -160,7 +160,7 @@ ensures  !sigOK ==> (!emitPlaintext && !ok && next.Closed)
 ensures  ok ==> (aeadOK && sigOK && callVerify && emitPlaintext && next.ChunkSeq == st.ChunkSeq + 1 && next.FinalSeen == (frameType == frameTypeFinal) && !next.Closed)
 @*/
 
-func stepDataOrFinalFrame(st AuthStreamState, frameType uint8, aeadOK bool, sigOK bool) (next AuthStreamState, callVerify bool, emitPlaintext bool, ok bool) {
+func stepDataOrFinalFrame(st authStreamState, frameType uint8, aeadOK bool, sigOK bool) (next authStreamState, callVerify bool, emitPlaintext bool, ok bool) {
 	if !canVerifyDataOrFinalFrame(st, frameType, aeadOK) {
 		st.Closed = true
 		return st, false, false, false
@@ -183,7 +183,7 @@ ensures  (!aeadOK || st.ExpectDelegate || st.FinalSeen || st.Closed) ==> (!ok &&
 ensures  ok ==> (aeadOK && next.ChunkSeq == st.ChunkSeq && next.Delegated == st.Delegated && !next.FinalSeen && !next.Closed)
 @*/
 
-func stepRekeyFrame(st AuthStreamState, aeadOK bool) (next AuthStreamState, ok bool) {
+func stepRekeyFrame(st authStreamState, aeadOK bool) (next authStreamState, ok bool) {
 	if !aeadOK || st.ExpectDelegate || st.FinalSeen || st.Closed {
 		st.Closed = true
 		return st, false
@@ -198,7 +198,7 @@ ensures  (st.FinalSeen && hasTrailing) ==> code == errCodeTrailing
 ensures  (st.FinalSeen && !hasTrailing) ==> code == errCodeOK
 @*/
 
-func checkStreamEOF(st AuthStreamState, hasTrailing bool) (code uint8) {
+func checkStreamEOF(st authStreamState, hasTrailing bool) (code uint8) {
 	if !st.FinalSeen {
 		return errCodeTruncated
 	}

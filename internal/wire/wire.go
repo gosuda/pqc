@@ -25,7 +25,7 @@ var (
 	magicKey    = [4]byte{'G', 'P', 'Q', 'K'}
 )
 
-// FixedHeader is the 9-byte prefix bound into HPKE info and AEAD AAD.
+// FixedHeader is the 9-byte prefix bound into cascade transcripts and AEAD AAD.
 type FixedHeader struct {
 	Version uint8
 	Kind    pqc.Kind
@@ -49,26 +49,16 @@ func EncodeFixedHeader(h FixedHeader) [FixedHeaderSize]byte {
 
 // DecodeFixedHeader parses and validates the 9-byte GPQC fixed header prefix of b.
 func DecodeFixedHeader(b []byte) (FixedHeader, pqc.SuiteSpec, error) {
-	if len(b) < FixedHeaderSize || !hasMagic(b, magicPacket) {
-		return FixedHeader{}, pqc.SuiteSpec{}, pqc.ErrOpenFailed
-	}
-	if b[4] != pqc.WireVersion {
-		return FixedHeader{}, pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
-	}
-	h := FixedHeader{
-		Version: b[4],
-		Kind:    pqc.Kind(b[5]),
-		SuiteID: pqc.SuiteID(binary.BigEndian.Uint16(b[6:8])),
-		Flags:   pqc.Flags(b[8]),
-	}
-	spec, ok := pqc.LookupSuiteSpec(h.SuiteID)
-	if !ok || !spec.SupportsKind(h.Kind) {
-		return FixedHeader{}, pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
-	}
-	if err := validateHeaderFlags(h, spec); err != nil {
+	info, err := pqc.InspectPacket(b)
+	if err != nil {
 		return FixedHeader{}, pqc.SuiteSpec{}, err
 	}
-	return h, spec, nil
+	return FixedHeader{
+		Version: info.Version,
+		Kind:    info.Kind,
+		SuiteID: info.SuiteID,
+		Flags:   info.Flags,
+	}, info.Spec, nil
 }
 
 // DecodeFixedHeaderFor parses a GPQC fixed header and verifies it matches expectedKind and expectedSuite.
@@ -93,23 +83,6 @@ func ValidateSingleHeader(b []byte, expectedSuite pqc.SuiteID) (FixedHeader, pqc
 		return FixedHeader{}, pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
 	}
 	return DecodeFixedHeaderFor(b, spec.SingleKind, expectedSuite)
-}
-
-func validateHeaderFlags(h FixedHeader, spec pqc.SuiteSpec) error {
-	if h.Flags&pqc.FlagReservedMask != 0 {
-		return pqc.ErrOpenFailed
-	}
-	if (h.Flags & spec.RequiredFlags) != spec.RequiredFlags {
-		return pqc.ErrOpenFailed
-	}
-	allowed := spec.RequiredFlags
-	if h.Kind == pqc.KindAuthStream {
-		allowed |= pqc.FlagEphemeralDelegate
-	}
-	if h.Flags&^allowed != 0 {
-		return pqc.ErrOpenFailed
-	}
-	return nil
 }
 
 func hasMagic(b []byte, magic [4]byte) bool {

@@ -6,10 +6,12 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/subtle"
+	"math"
 	"sync"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -19,9 +21,11 @@ const (
 	KeySize = boxaead.SymKeySize
 	// DefaultChunkSize is the default STREAM chunk size (64 KiB).
 	DefaultChunkSize = 64 * 1024
+	// DeterministicSealOverhead is the fixed byte overhead for DeterministicKey (9B header + 48B CTX tag).
+	DeterministicSealOverhead = wire.FixedHeaderSize + boxaead.OrigTagSize + boxaead.CTXTagSize
 )
 
-// Suite identifies a vetted 256-bit CMT-4 secretbox suite.
+// Suite identifies a vetted randomized 256-bit CMT-4 secretbox suite.
 type Suite struct {
 	id pqc.SuiteID
 }
@@ -38,11 +42,12 @@ func SuiteAES256GCMCTX() Suite { return Suite{id: pqc.SuiteSecretBoxAES256GCMCTX
 // SuiteAES256GCMSIVCTX returns suite 0x0004 (randomized AES-256-GCM-SIV-CTX).
 func SuiteAES256GCMSIVCTX() Suite { return Suite{id: pqc.SuiteSecretBoxAES256GCMSIVCTX} }
 
-// SuiteAES256GCMSIVDetCTX returns suite 0x0005 (deterministic AES-256-GCM-SIV-CTX, SealDeterministic only).
-func SuiteAES256GCMSIVDetCTX() Suite { return Suite{id: pqc.SuiteSecretBoxAES256GCMSIVDetCTX} }
-
-// SuiteByID looks up a secretbox suite by SuiteID.
+// SuiteByID looks up a randomized secretbox suite by SuiteID.
+// Deterministic suite 0x0005 is separated into DeterministicKey and returns ErrUnsupportedSuite.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
+	if id == pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
+		return Suite{}, pqc.ErrUnsupportedSuite
+	}
 	spec, ok := pqc.LookupSuiteSpec(id)
 	if !ok || spec.SingleKind != pqc.KindSecretBox {
 		return Suite{}, pqc.ErrUnsupportedSuite
@@ -51,6 +56,9 @@ func SuiteByID(id pqc.SuiteID) (Suite, error) {
 }
 
 func (s Suite) spec() (pqc.SuiteSpec, error) {
+	if s.id == pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
+		return pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
+	}
 	spec, ok := pqc.LookupSuiteSpec(s.id)
 	if !ok || spec.SingleKind != pqc.KindSecretBox {
 		return pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
@@ -61,7 +69,7 @@ func (s Suite) spec() (pqc.SuiteSpec, error) {
 // ID returns the 16-bit SuiteID of s.
 func (s Suite) ID() pqc.SuiteID { return s.id }
 
-// Name returns the canonical suite name.
+// Name returns the canonical suite name, or "secretbox-invalid" for zero/invalid suites.
 func (s Suite) Name() string {
 	spec, err := s.spec()
 	if err != nil {
@@ -70,7 +78,25 @@ func (s Suite) Name() string {
 	return spec.Name
 }
 
-// Key is a 256-bit symmetric key bound to a single secretbox Suite.
+// Spec returns the immutable SuiteSpec metadata for s, or a zero SuiteSpec if invalid.
+func (s Suite) Spec() pqc.SuiteSpec {
+	spec, err := s.spec()
+	if err != nil {
+		return pqc.SuiteSpec{}
+	}
+	return spec
+}
+
+// SealOverhead returns the exact byte overhead added by Seal/AppendSeal, or 0 for invalid suites.
+func (s Suite) SealOverhead() int {
+	spec, err := s.spec()
+	if err != nil {
+		return 0
+	}
+	return wire.FixedHeaderSize + spec.EncOrSaltSize + spec.TagSize
+}
+
+// Key is a 256-bit symmetric key bound to a single randomized secretbox Suite.
 type Key struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -131,46 +157,51 @@ func (k *Key) SuiteID() pqc.SuiteID {
 	return k.suite.id
 }
 
-// Bytes returns a fresh 32-byte copy of k, or nil if uninitialized, destroyed, or nil.
-func (k *Key) Bytes() []byte {
-	if k == nil {
-		return nil
-	}
-	if _, err := k.suite.spec(); err != nil {
-		return nil
-	}
-	k.mu.RLock()
-	defer k.mu.RUnlock()
-	if k.destroyed {
-		return nil
+// Bytes returns a fresh 32-byte copy of k.
+func (k *Key) Bytes() ([]byte, error) {
+	var raw [KeySize]byte
+	if _, err := k.snapshot(&raw); err != nil {
+		return nil, err
 	}
 	out := make([]byte, KeySize)
-	copy(out, k.raw[:])
-	return out
+	copy(out, raw[:])
+	subtleext.Clear32(&raw)
+	return out, nil
+}
+
+// BytesTo copies the 32-byte raw key into dst without heap allocation.
+func (k *Key) BytesTo(dst []byte) error {
+	if len(dst) != KeySize {
+		return pqc.ErrShortBuffer
+	}
+	var raw [KeySize]byte
+	if _, err := k.snapshot(&raw); err != nil {
+		return err
+	}
+	copy(dst, raw[:])
+	subtleext.Clear32(&raw)
+	return nil
 }
 
 // MarshalBinary encodes k in GPQK tagged binary format.
 func (k *Key) MarshalBinary() ([]byte, error) {
-	if k == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	if _, err := k.suite.spec(); err != nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	k.mu.RLock()
-	defer k.mu.RUnlock()
-	if k.destroyed {
-		return nil, pqc.ErrKeyDestroyed
+	return k.AppendBinary(nil)
+}
+
+// AppendBinary appends the GPQK tagged binary encoding of k to dst.
+func (k *Key) AppendBinary(dst []byte) ([]byte, error) {
+	var raw [KeySize]byte
+	defer subtleext.Clear32(&raw)
+	if _, err := k.snapshot(&raw); err != nil {
+		return nil, err
 	}
 	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
 		Version: pqc.WireVersion,
 		KeyKind: pqc.KeyKindSymKey,
 		SuiteID: k.suite.id,
 	})
-	out := make([]byte, wire.KeyHeaderSize+KeySize)
-	copy(out[:wire.KeyHeaderSize], hdr[:])
-	copy(out[wire.KeyHeaderSize:], k.raw[:])
-	return out, nil
+	dst = append(dst, hdr[:]...)
+	return append(dst, raw[:]...), nil
 }
 
 // Destroy wipes key material from k. Repeated calls are idempotent.
@@ -235,69 +266,88 @@ func (k *Key) Equal(x crypto.PrivateKey) bool {
 }
 
 // Seal encrypts and authenticates plaintext with a fresh 32-byte random salt/nonce.
-// Deterministic suite 0x0005 is rejected; use SealDeterministic for it.
 func Seal(key *Key, plaintext, aad []byte) ([]byte, error) {
+	return AppendSeal(nil, key, plaintext, aad)
+}
+
+// AppendSeal encrypts plaintext and appends the complete GPQC packet to dst.
+// On AEGIS-256-CMT with sufficient dst capacity and len(aad) <= 207, AppendSeal performs zero heap allocations.
+func AppendSeal(dst []byte, key *Key, plaintext, aad []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
 	spec, err := key.snapshot(&raw)
 	if err != nil {
 		return nil, err
 	}
-	if spec.ID == pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
-		return nil, pqc.ErrUnsupportedSuite
+	overhead := wire.FixedHeaderSize + spec.EncOrSaltSize + spec.TagSize
+	if len(plaintext) > math.MaxInt-overhead {
+		return nil, pqc.ErrMessageTooLarge
 	}
+	needed := overhead + len(plaintext)
+	if err := boxaead.CheckAEADLimits(spec.AEAD, uint64(len(plaintext)), uint64(wire.FixedHeaderSize+spec.EncOrSaltSize+8+len(aad))); err != nil {
+		return nil, err
+	}
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
+		if slicealias.AnyOverlap(outRegion, plaintext) || slicealias.AnyOverlap(outRegion, aad) {
+			return nil, pqc.ErrInvalidInput
+		}
+	}
+
+	origLen := len(dst)
+	var header [wire.FixedHeaderSize + boxaead.SaltSize]byte
 	fh := wire.EncodeFixedHeader(wire.FixedHeader{
 		Version: pqc.WireVersion,
 		Kind:    pqc.KindSecretBox,
 		SuiteID: spec.ID,
 		Flags:   spec.RequiredFlags,
 	})
-	var salt [boxaead.SaltSize]byte
-	_, _ = rand.Read(salt[:])
-
-	header := make([]byte, wire.FixedHeaderSize+boxaead.SaltSize)
 	copy(header[:wire.FixedHeaderSize], fh[:])
-	copy(header[wire.FixedHeaderSize:], salt[:])
-	aadIn := boxaead.BuildSingleAAD(header, aad)
+	_, _ = rand.Read(header[wire.FixedHeaderSize:])
 
+	if cap(dst)-origLen < needed {
+		grown := make([]byte, origLen, origLen+needed)
+		copy(grown, dst)
+		dst = grown
+	}
+	dst = append(dst, header[:]...)
+
+	var sealed []byte
 	if spec.AEAD == pqc.AEADAEGIS256CMT {
-		return boxaead.SealSingle(boxaead.Op{AEADID: spec.AEAD, Key: &raw, Nonce: salt[:], AAD: aadIn}, header, plaintext)
+		var aadStack [256]byte
+		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header[:], aad)
+		var nonceArr [boxaead.SaltSize]byte
+		copy(nonceArr[:], header[wire.FixedHeaderSize:])
+		sealed, err = boxaead.SealAEGIS256CMT(&raw, &nonceArr, dst, plaintext, aadIn)
+		subtleext.Clear32(&nonceArr)
+	} else {
+		var aadStack [256]byte
+		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header[:], aad)
+		subkey, nonceArr, nn, kerr := boxaead.DeriveSecretBoxKeyNonce(spec.AEAD, fh[:], raw[:], header[wire.FixedHeaderSize:])
+		if kerr != nil {
+			subtleext.ClearBytes(dst[origLen:])
+			return nil, kerr
+		}
+		sealed, err = boxaead.SealSingle(boxaead.Op{
+			AEADID: spec.AEAD, Key: &subkey, Nonce: nonceArr[:nn], AAD: aadIn,
+		}, dst, plaintext)
+		subtleext.Clear32(&subkey)
+		subtleext.Clear32(&nonceArr)
 	}
-	subkey, nonce, err := boxaead.DeriveSecretBoxKeyNonce(spec.AEAD, fh[:], raw[:], salt[:])
 	if err != nil {
+		subtleext.ClearBytes(dst[origLen:])
 		return nil, err
 	}
-	defer subtleext.Clear32(&subkey)
-	defer subtleext.ClearBytes(nonce)
-	return boxaead.SealSingle(boxaead.Op{AEADID: spec.AEAD, Key: &subkey, Nonce: nonce, AAD: aadIn}, header, plaintext)
+	return sealed, nil
 }
 
-// SealDeterministic encrypts plaintext deterministically using suite 0x0005 (AES-256-GCM-SIV-Det-CTX).
-// Equal plaintexts under the same key and AAD produce identical ciphertexts.
-func SealDeterministic(key *Key, plaintext, aad []byte) ([]byte, error) {
-	var raw [KeySize]byte
-	defer subtleext.Clear32(&raw)
-	spec, err := key.snapshot(&raw)
-	if err != nil {
-		return nil, err
-	}
-	if spec.ID != pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
-		return nil, pqc.ErrUnsupportedSuite
-	}
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
-		Version: pqc.WireVersion,
-		Kind:    pqc.KindSecretBox,
-		SuiteID: spec.ID,
-		Flags:   spec.RequiredFlags,
-	})
-	header := append([]byte(nil), fh[:]...)
-	aadIn := boxaead.BuildSingleAAD(header, aad)
-	var zeroNonce [12]byte
-	return boxaead.SealSingle(boxaead.Op{AEADID: spec.AEAD, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn}, header, plaintext)
-}
-
-// Open verifies and decrypts a single-shot secretbox packet produced by Seal or SealDeterministic.
+// Open verifies and decrypts a single-shot secretbox packet produced by Seal or AppendSeal.
 func Open(key *Key, ciphertext, aad []byte) ([]byte, error) {
+	return AppendOpen(nil, key, ciphertext, aad)
+}
+
+// AppendOpen verifies and decrypts ciphertext, appending plaintext to dst.
+// On AEGIS-256-CMT with sufficient dst capacity and len(aad) <= 207, AppendOpen performs zero heap allocations.
+func AppendOpen(dst []byte, key *Key, ciphertext, aad []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
 	spec, err := key.snapshot(&raw)
@@ -311,23 +361,294 @@ func Open(key *Key, ciphertext, aad []byte) ([]byte, error) {
 	if len(ciphertext) < headerLen+spec.TagSize {
 		return nil, pqc.ErrOpenFailed
 	}
+	ptLen := len(ciphertext) - headerLen - spec.TagSize
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, ptLen); willReuse {
+		if slicealias.AnyOverlap(outRegion, ciphertext) || slicealias.AnyOverlap(outRegion, aad) {
+			return nil, pqc.ErrInvalidInput
+		}
+	}
+
+	origLen := len(dst)
 	header := ciphertext[:headerLen]
 	body := ciphertext[headerLen:]
-	aadIn := boxaead.BuildSingleAAD(header, aad)
 
-	if spec.ID == pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
-		var zeroNonce [12]byte
-		return boxaead.OpenSingle(boxaead.Op{AEADID: spec.AEAD, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn}, nil, body)
-	}
 	salt := header[wire.FixedHeaderSize:]
+	var out []byte
 	if spec.AEAD == pqc.AEADAEGIS256CMT {
-		return boxaead.OpenSingle(boxaead.Op{AEADID: spec.AEAD, Key: &raw, Nonce: salt, AAD: aadIn}, nil, body)
+		var aadStack [256]byte
+		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
+		var nonceArr [boxaead.SaltSize]byte
+		copy(nonceArr[:], salt)
+		out, err = boxaead.OpenAEGIS256CMT(&raw, &nonceArr, dst, body, aadIn)
+		subtleext.Clear32(&nonceArr)
+	} else {
+		var aadStack [256]byte
+		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
+		subkey, nonceArr, nn, kerr := boxaead.DeriveSecretBoxKeyNonce(spec.AEAD, header[:wire.FixedHeaderSize], raw[:], salt)
+		if kerr != nil {
+			return nil, pqc.ErrOpenFailed
+		}
+		out, err = boxaead.OpenSingle(boxaead.Op{AEADID: spec.AEAD, Key: &subkey, Nonce: nonceArr[:nn], AAD: aadIn}, dst, body)
+		subtleext.Clear32(&subkey)
+		subtleext.Clear32(&nonceArr)
 	}
-	subkey, nonce, err := boxaead.DeriveSecretBoxKeyNonce(spec.AEAD, header[:wire.FixedHeaderSize], raw[:], salt)
 	if err != nil {
+		if cap(dst) >= origLen+ptLen {
+			subtleext.ClearBytes(dst[origLen : origLen+ptLen])
+		}
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeterministicKey is a dedicated 256-bit key for deterministic AES-256-GCM-SIV-CTX (suite 0x0005).
+// Equal plaintexts under the same key and AAD produce identical ciphertexts; use only for
+// key-wrap or deterministic deduplication where equality leakage is explicitly acceptable.
+type DeterministicKey struct {
+	mu sync.RWMutex
+	// +checklocks:mu
+	initialized bool
+	// +checklocks:mu
+	destroyed bool
+	// +checklocks:mu
+	raw [KeySize]byte
+}
+
+// GenerateDeterministicKey generates a fresh random 256-bit DeterministicKey for suite 0x0005.
+func GenerateDeterministicKey() (*DeterministicKey, error) {
+	k := &DeterministicKey{initialized: true}
+	_, _ = rand.Read(k.raw[:])
+	return k, nil
+}
+
+// NewDeterministicKey wraps a 32-byte raw secret key as a DeterministicKey for suite 0x0005.
+func NewDeterministicKey(raw []byte) (*DeterministicKey, error) {
+	if len(raw) != KeySize {
+		return nil, pqc.ErrInvalidKey
+	}
+	k := &DeterministicKey{initialized: true}
+	copy(k.raw[:], raw)
+	return k, nil
+}
+
+// ParseDeterministicKey parses a GPQK-tagged DeterministicKey (suite 0x0005).
+func ParseDeterministicKey(gpqk []byte) (*DeterministicKey, error) {
+	raw, err := wire.DecodeKeyHeader(gpqk, pqc.KeyKindSymKey, pqc.SuiteSecretBoxAES256GCMSIVDetCTX)
+	if err != nil {
+		return nil, err
+	}
+	return NewDeterministicKey(raw)
+}
+
+// SuiteID returns pqc.SuiteSecretBoxAES256GCMSIVDetCTX (0x0005).
+func (k *DeterministicKey) SuiteID() pqc.SuiteID {
+	if k == nil {
+		return 0
+	}
+	return pqc.SuiteSecretBoxAES256GCMSIVDetCTX
+}
+
+// SealOverhead returns DeterministicSealOverhead (57 bytes).
+func (k *DeterministicKey) SealOverhead() int {
+	if k == nil {
+		return 0
+	}
+	return DeterministicSealOverhead
+}
+
+func (k *DeterministicKey) snapshot(dst *[KeySize]byte) error {
+	if k == nil {
+		return pqc.ErrInvalidKey
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if !k.initialized {
+		return pqc.ErrInvalidKey
+	}
+	if k.destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	*dst = k.raw
+	return nil
+}
+
+// Bytes returns a fresh 32-byte copy of k.
+func (k *DeterministicKey) Bytes() ([]byte, error) {
+	var raw [KeySize]byte
+	if err := k.snapshot(&raw); err != nil {
+		return nil, err
+	}
+	out := make([]byte, KeySize)
+	copy(out, raw[:])
+	subtleext.Clear32(&raw)
+	return out, nil
+}
+
+// BytesTo copies the 32-byte raw key into dst without heap allocation.
+func (k *DeterministicKey) BytesTo(dst []byte) error {
+	if len(dst) != KeySize {
+		return pqc.ErrShortBuffer
+	}
+	var raw [KeySize]byte
+	if err := k.snapshot(&raw); err != nil {
+		return err
+	}
+	copy(dst, raw[:])
+	subtleext.Clear32(&raw)
+	return nil
+}
+
+// MarshalBinary encodes k in GPQK tagged binary format.
+func (k *DeterministicKey) MarshalBinary() ([]byte, error) {
+	return k.AppendBinary(nil)
+}
+
+// AppendBinary appends the GPQK tagged binary encoding of k to dst.
+func (k *DeterministicKey) AppendBinary(dst []byte) ([]byte, error) {
+	var raw [KeySize]byte
+	defer subtleext.Clear32(&raw)
+	if err := k.snapshot(&raw); err != nil {
+		return nil, err
+	}
+	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
+		Version: pqc.WireVersion,
+		KeyKind: pqc.KeyKindSymKey,
+		SuiteID: pqc.SuiteSecretBoxAES256GCMSIVDetCTX,
+	})
+	dst = append(dst, hdr[:]...)
+	return append(dst, raw[:]...), nil
+}
+
+// Destroy wipes key material from k. Repeated calls are idempotent.
+func (k *DeterministicKey) Destroy() {
+	if k == nil {
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.destroyed {
+		return
+	}
+	subtleext.Clear32(&k.raw)
+	k.destroyed = true
+}
+
+// Equal reports whether x is a DeterministicKey with identical secret bytes.
+func (k *DeterministicKey) Equal(x crypto.PrivateKey) bool {
+	other, ok := x.(*DeterministicKey)
+	if !ok || k == nil || other == nil {
+		return false
+	}
+	if k == other {
+		k.mu.RLock()
+		alive := k.initialized && !k.destroyed
+		k.mu.RUnlock()
+		return alive
+	}
+	var a, b [KeySize]byte
+	defer subtleext.Clear32(&a)
+	defer subtleext.Clear32(&b)
+	if err := k.snapshot(&a); err != nil {
+		return false
+	}
+	if err := other.snapshot(&b); err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+// Seal encrypts plaintext deterministically under suite 0x0005.
+func (k *DeterministicKey) Seal(plaintext, aad []byte) ([]byte, error) {
+	return k.AppendSeal(nil, plaintext, aad)
+}
+
+// AppendSeal encrypts plaintext deterministically under suite 0x0005 and appends the packet to dst.
+func (k *DeterministicKey) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
+	var raw [KeySize]byte
+	defer subtleext.Clear32(&raw)
+	if err := k.snapshot(&raw); err != nil {
+		return nil, err
+	}
+	if len(plaintext) > math.MaxInt-DeterministicSealOverhead {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	needed := DeterministicSealOverhead + len(plaintext)
+	if err := boxaead.CheckAEADLimits(pqc.AEADAES256GCMSIVDetCTX, uint64(len(plaintext)), uint64(wire.FixedHeaderSize+8+len(aad))); err != nil {
+		return nil, err
+	}
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
+		if slicealias.AnyOverlap(outRegion, plaintext) || slicealias.AnyOverlap(outRegion, aad) {
+			return nil, pqc.ErrInvalidInput
+		}
+	}
+
+	origLen := len(dst)
+	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+		Version: pqc.WireVersion,
+		Kind:    pqc.KindSecretBox,
+		SuiteID: pqc.SuiteSecretBoxAES256GCMSIVDetCTX,
+		Flags:   pqc.FlagNone,
+	})
+	var aadStack [256]byte
+	aadIn := boxaead.AppendSingleAAD(aadStack[:0], fh[:], aad)
+
+	if cap(dst)-origLen < needed {
+		grown := make([]byte, origLen, origLen+needed)
+		copy(grown, dst)
+		dst = grown
+	}
+	dst = append(dst, fh[:]...)
+
+	var zeroNonce [12]byte
+	sealed, err := boxaead.SealSingle(boxaead.Op{
+		AEADID: pqc.AEADAES256GCMSIVDetCTX, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn,
+	}, dst, plaintext)
+	if err != nil {
+		subtleext.ClearBytes(dst[origLen:])
+		return nil, err
+	}
+	return sealed, nil
+}
+
+// Open verifies and decrypts a deterministic suite 0x0005 packet.
+func (k *DeterministicKey) Open(ciphertext, aad []byte) ([]byte, error) {
+	return k.AppendOpen(nil, ciphertext, aad)
+}
+
+// AppendOpen verifies and decrypts a deterministic suite 0x0005 packet, appending plaintext to dst.
+func (k *DeterministicKey) AppendOpen(dst, ciphertext, aad []byte) ([]byte, error) {
+	var raw [KeySize]byte
+	defer subtleext.Clear32(&raw)
+	if err := k.snapshot(&raw); err != nil {
+		return nil, err
+	}
+	if _, _, err := wire.ValidateSingleHeader(ciphertext, pqc.SuiteSecretBoxAES256GCMSIVDetCTX); err != nil {
+		return nil, err
+	}
+	if len(ciphertext) < DeterministicSealOverhead {
 		return nil, pqc.ErrOpenFailed
 	}
-	defer subtleext.Clear32(&subkey)
-	defer subtleext.ClearBytes(nonce)
-	return boxaead.OpenSingle(boxaead.Op{AEADID: spec.AEAD, Key: &subkey, Nonce: nonce, AAD: aadIn}, nil, body)
+	ptLen := len(ciphertext) - DeterministicSealOverhead
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, ptLen); willReuse {
+		if slicealias.AnyOverlap(outRegion, ciphertext) || slicealias.AnyOverlap(outRegion, aad) {
+			return nil, pqc.ErrInvalidInput
+		}
+	}
+
+	origLen := len(dst)
+	header := ciphertext[:wire.FixedHeaderSize]
+	body := ciphertext[wire.FixedHeaderSize:]
+	var aadStack [256]byte
+	aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
+	var zeroNonce [12]byte
+	out, err := boxaead.OpenSingle(boxaead.Op{
+		AEADID: pqc.AEADAES256GCMSIVDetCTX, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn,
+	}, dst, body)
+	if err != nil {
+		if cap(dst) >= origLen+ptLen {
+			subtleext.ClearBytes(dst[origLen : origLen+ptLen])
+		}
+		return nil, err
+	}
+	return out, nil
 }

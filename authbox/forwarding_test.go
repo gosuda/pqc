@@ -10,34 +10,117 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/hpke"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/wire"
+	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 	"gosuda.org/pqc/sign/mldsa"
 )
 
-func countingSuite(t *testing.T, calls *atomic.Int64) Suite {
+func countingSuite(t *testing.T, calls *atomic.Int64, forceFail *atomic.Bool) Suite {
 	t.Helper()
-	baseSig := MLDSA65Ed25519Signer()
+	baseSig := mldsa87Ed448Signer()
 	sig := baseSig
-	sig.Verify = func(pk crypto.PublicKey, msg, s []byte, opts *pqc.SignOptions) error {
+	sig.verify = func(pk crypto.PublicKey, msg, s []byte, opts *pqc.SignOptions) error {
 		calls.Add(1)
-		return baseSig.Verify(pk, msg, s, opts)
+		if forceFail != nil && forceFail.Load() {
+			return pqc.ErrInvalidSignature
+		}
+		return baseSig.verify(pk, msg, s, opts)
 	}
-	s, err := NewValidatedSuite(pqc.SuiteAuthBoxMLDSA65Ed25519XWing, hpke.XWing(), sig)
+	spec, _ := pqc.LookupSuiteSpec(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024)
+	s, err := newCascadedSuiteWithSigner(spec, sig, spec.ClassicalKEM, spec.AEAD, mlkem1024Stage())
 	if err != nil {
-		t.Fatalf("NewValidatedSuite: %v", err)
+		t.Fatalf("newCascadedSuiteWithSigner: %v", err)
 	}
 	return s
 }
 
-// TestSurreptitiousForwardingReEncryption proves that even if Bob legitimately decrypts
-// Alice's message to recover (sig_Alice, plaintext) and re-encrypts that exact inner payload
-// inside a valid AEAD packet addressed to Charlie, Charlie's AEAD succeeds, Verify is called
-// once, and Verify rejects because recip_id(Bob) != recip_id(Charlie).
+func encryptInnerForTest(t *testing.T, recipPK *RecipientPublicKey, senderVK []byte, aad, inner []byte) []byte {
+	t.Helper()
+	spec := recipPK.suite.prof.Spec
+	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+		Version: pqc.WireVersion, Kind: pqc.KindAuthBox, SuiteID: spec.ID, Flags: spec.RequiredFlags,
+	})
+	sr, err := cascade.SealHeader(recipPK.raw, cascade.HeaderParams{
+		Header9: fh[:], UserAAD: aad, SenderVK: senderVK,
+	})
+	if err != nil {
+		t.Fatalf("SealHeader: %v", err)
+	}
+	defer sr.Destroy()
+	out := make([]byte, wire.FixedHeaderSize+len(sr.Enc))
+	copy(out[:wire.FixedHeaderSize], fh[:])
+	copy(out[wire.FixedHeaderSize:], sr.Enc)
+	sealed, err := boxaead.SealSingle(boxaead.Op{
+		AEADID: spec.AEAD, Key: &sr.DEMKey, Nonce: sr.DEMNonce, AAD: sr.TranscriptHash[:],
+	}, out, inner)
+	if err != nil {
+		t.Fatalf("SealSingle: %v", err)
+	}
+	return sealed
+}
+
+func decryptInnerForTest(t *testing.T, recipSK *RecipientPrivateKey, senderVK, ct, aad []byte) []byte {
+	t.Helper()
+	spec := recipSK.suite.prof.Spec
+	headerLen := wire.FixedHeaderSize + spec.EncOrSaltSize
+	or, err := cascade.OpenHeader(recipSK.raw, ct[wire.FixedHeaderSize:headerLen], cascade.HeaderParams{
+		Header9: ct[:wire.FixedHeaderSize], UserAAD: aad, SenderVK: senderVK,
+	})
+	if err != nil {
+		t.Fatalf("OpenHeader: %v", err)
+	}
+	defer or.Destroy()
+	inner, err := boxaead.OpenSingle(boxaead.Op{
+		AEADID: spec.AEAD, Key: &or.DEMKey, Nonce: or.DEMNonce, AAD: or.TranscriptHash[:],
+	}, nil, ct[headerLen:])
+	if err != nil {
+		t.Fatalf("OpenSingle: %v", err)
+	}
+	return inner
+}
+
+// TestAEADFirstZeroVerifyCallsAndUniformErrors proves that when AEAD fails,
+// Verify is called ZERO times, and when Verify fails, Open returns uniform ErrOpenFailed.
+func TestAEADFirstZeroVerifyCallsAndUniformErrors(t *testing.T) {
+	var verifyCalls atomic.Int64
+	var forceVerifyFail atomic.Bool
+	s := countingSuite(t, &verifyCalls, &forceVerifyFail)
+	aliceSK, _ := GenerateSigningKey(s)
+	defer aliceSK.Destroy()
+	bobSK, _ := GenerateRecipientKey(s)
+	defer bobSK.Destroy()
+
+	ct, err := Seal(aliceSK, bobSK.PublicKey(), []byte("sensitive"), []byte("aad"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	badCT := append([]byte(nil), ct...)
+	badCT[len(badCT)-1] ^= 0x01
+	verifyCalls.Store(0)
+	if _, err := Open(aliceSK.VerifyKey(), bobSK, badCT, []byte("aad")); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("tampered AEAD err = %v, want ErrOpenFailed", err)
+	}
+	if n := verifyCalls.Load(); n != 0 {
+		t.Fatalf("AEAD-first violated: Verify called %d times on AEAD failure (want 0)", n)
+	}
+
+	forceVerifyFail.Store(true)
+	verifyCalls.Store(0)
+	if _, err := Open(aliceSK.VerifyKey(), bobSK, ct, []byte("aad")); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("sig failure err = %v, want uniform ErrOpenFailed", err)
+	}
+	if n := verifyCalls.Load(); n != 1 {
+		t.Fatalf("expected 1 Verify call on valid AEAD, got %d", n)
+	}
+}
+
+// TestSurreptitiousForwardingReEncryption proves that re-encrypting Alice's inner (sig || pt)
+// to Charlie passes Charlie's AEAD, calls Verify once, and fails signature verification.
 func TestSurreptitiousForwardingReEncryption(t *testing.T) {
 	var verifyCalls atomic.Int64
-	s := countingSuite(t, &verifyCalls)
+	s := countingSuite(t, &verifyCalls, nil)
 	aliceSK, _ := GenerateSigningKey(s)
 	defer aliceSK.Destroy()
 	bobSK, _ := GenerateRecipientKey(s)
@@ -50,56 +133,35 @@ func TestSurreptitiousForwardingReEncryption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	spec := s.Spec()
-	headerLen := wire.FixedHeaderSize + spec.EncOrSaltSize
-	var fh [wire.FixedHeaderSize]byte
-	copy(fh[:], ctForBob[:wire.FixedHeaderSize])
-	env := innerBoxEnv{fh: fh, senderID: aliceSK.VerifyKey().senderID, aad: aad}
+	innerFromAlice := decryptInnerForTest(t, bobSK, aliceSK.VerifyKey().rawBytes, ctForBob, aad)
+	forwardedToCharlie := encryptInnerForTest(t, charlieSK.PublicKey(), aliceSK.VerifyKey().rawBytes, aad, innerFromAlice)
 
-	innerFromAlice, err := decryptInnerBox(bobSK, env, ctForBob[:headerLen], ctForBob[headerLen:])
-	if err != nil {
-		t.Fatalf("Bob decryptInnerBox: %v", err)
-	}
-	forwardedToCharlie, err := encryptInnerBox(charlieSK.PublicKey(), env, innerFromAlice)
-	if err != nil {
-		t.Fatalf("Bob re-encrypt to Charlie: %v", err)
-	}
 	verifyCalls.Store(0)
 	if _, err := Open(aliceSK.VerifyKey(), charlieSK, forwardedToCharlie, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("surreptitious forwarding err = %v, want ErrOpenFailed", err)
 	}
 	if n := verifyCalls.Load(); n != 1 {
-		t.Fatalf("Verify calls = %d, want 1 (AEAD must pass and signature must reject)", n)
+		t.Fatalf("Verify calls = %d, want 1", n)
 	}
 }
 
-// TestWhiteBoxKCISingleShot proves that an attacker who compromises Bob's KEM private key
-// and crafts a valid HPKE+AEAD envelope with sender_id = Alice and a forged inner signature
-// passes AEAD but fails at signature verification with uniform ErrOpenFailed.
+// TestWhiteBoxKCISingleShot proves that a KCI attacker with forged inner signature passes AEAD
+// and fails signature verification with uniform ErrOpenFailed.
 func TestWhiteBoxKCISingleShot(t *testing.T) {
 	var verifyCalls atomic.Int64
-	s := countingSuite(t, &verifyCalls)
+	s := countingSuite(t, &verifyCalls, nil)
 	aliceSK, _ := GenerateSigningKey(s)
 	defer aliceSK.Destroy()
 	bobSK, _ := GenerateRecipientKey(s)
 	defer bobSK.Destroy()
 
 	spec := s.Spec()
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
-		Version: pqc.WireVersion, Kind: pqc.KindAuthBox, SuiteID: spec.ID, Flags: spec.RequiredFlags,
-	})
-	forgedSig := make([]byte, spec.SigSize)
-	forgedSig[0] = 0xDE
-	inner, err := packSigPayload(forgedSig, []byte("forged by KCI attacker"))
-	if err != nil {
-		t.Fatalf("packSigPayload: %v", err)
-	}
+	inner := make([]byte, spec.SigSize+len("forged by KCI attacker"))
+	inner[0] = 0xDE
+	copy(inner[spec.SigSize:], "forged by KCI attacker")
 	aad := []byte("kci-aad")
-	env := innerBoxEnv{fh: fh, senderID: aliceSK.VerifyKey().senderID, aad: aad}
-	forgedCT, err := encryptInnerBox(bobSK.PublicKey(), env, inner)
-	if err != nil {
-		t.Fatalf("encryptInnerBox: %v", err)
-	}
+	forgedCT := encryptInnerForTest(t, bobSK.PublicKey(), aliceSK.VerifyKey().rawBytes, aad, inner)
+
 	verifyCalls.Store(0)
 	if _, err := Open(aliceSK.VerifyKey(), bobSK, forgedCT, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("white-box KCI err = %v, want ErrOpenFailed", err)
@@ -109,16 +171,8 @@ func TestWhiteBoxKCISingleShot(t *testing.T) {
 	}
 }
 
-type streamAttackEnv struct {
-	verifyCalls *atomic.Int64
-	alice       *SigningKey
-	bob         *RecipientPrivateKey
-	charlie     *RecipientPrivateKey
-	aad         []byte
-}
-
 type rawStreamSpec struct {
-	senderID  [64]byte
+	senderVK  []byte
 	recipPK   *RecipientPublicKey
 	aad       []byte
 	useDeleg  bool
@@ -126,178 +180,37 @@ type rawStreamSpec struct {
 	inner     []byte
 }
 
-// TestAuthStreamSurreptitiousForwardingAndKCI tests white-box KCI (forged Delegate & forged Data)
-// and white-box Surreptitious Forwarding re-encryption on authstream.
-func TestAuthStreamSurreptitiousForwardingAndKCI(t *testing.T) {
-	var verifyCalls atomic.Int64
-	s := countingSuite(t, &verifyCalls)
-	aliceSK, _ := GenerateSigningKey(s)
-	defer aliceSK.Destroy()
-	bobSK, _ := GenerateRecipientKey(s)
-	defer bobSK.Destroy()
-	charlieSK, _ := GenerateRecipientKey(s)
-	defer charlieSK.Destroy()
-
-	env := streamAttackEnv{
-		verifyCalls: &verifyCalls,
-		alice:       aliceSK,
-		bob:         bobSK,
-		charlie:     charlieSK,
-		aad:         []byte("stream-attack-aad"),
-	}
-	verifyStreamSurreptitiousForwarding(t, env)
-	verifyStreamKCI(t, env)
-	verifyStreamAEADFirstZeroVerify(t, env)
-}
-
-func verifyStreamSurreptitiousForwarding(t *testing.T, env streamAttackEnv) {
-	t.Helper()
-	var bobWire bytes.Buffer
-	opts := &StreamOptions{ChunkSize: 65536}
-	sw, err := opts.NewWriter(&bobWire, env.alice, env.bob.PublicKey(), env.aad)
-	if err != nil {
-		t.Fatalf("NewWriter: %v", err)
-	}
-	_, _ = sw.Write([]byte("secret stream for bob"))
-	_ = sw.Close()
-
-	// Bob decrypts the raw FrameFinal inner payload (len(sig) || sig || pt) without modifying it.
-	rawBob := bobWire.Bytes()
-	spec := env.bob.suite.spec
-	hdrLen := wire.FixedHeaderSize + spec.EncOrSaltSize + 4
-	var fhBob [wire.FixedHeaderSize]byte
-	copy(fhBob[:], rawBob[:wire.FixedHeaderSize])
-	infoBob := buildAuthHPKEInfo(fhBob, env.alice.VerifyKey().senderID, env.bob.pub.recipID)
-	bobKey, err := env.bob.deriveExportKey(rawBob[wire.FixedHeaderSize:hdrLen-4], infoBob, domAuthStreamExpKey)
-	if err != nil {
-		t.Fatalf("bob deriveExportKey: %v", err)
-	}
-	bobSt, err := boxaead.InitStreamState(boxaead.StreamConfig{
-		AEADID: spec.AEAD, StreamHeader: rawBob[:hdrLen], StreamKey: bobKey,
-		UserAAD: env.aad, MaxFramePayload: maxAuthFramePayload(spec, 65536, false),
-	})
-	if err != nil {
-		t.Fatalf("bob InitStreamState: %v", err)
-	}
-	defer bobSt.Destroy()
-	ft, innerFromAlice, err := bobSt.ReadFrame(bytes.NewReader(rawBob[hdrLen:]), false)
-	if err != nil || ft != boxaead.FrameFinal {
-		t.Fatalf("bob ReadFrame = (%d, %v)", ft, err)
-	}
-
-	// Bob re-encrypts Alice's exact inner chunk payload into a valid authstream addressed to Charlie.
-	fwdWire := craftRawAuthStream(t, rawStreamSpec{
-		senderID: env.alice.VerifyKey().senderID, recipPK: env.charlie.PublicKey(),
-		aad: env.aad, frameType: boxaead.FrameFinal, inner: innerFromAlice,
-	})
-	env.verifyCalls.Store(0)
-	sr, err := NewStreamReader(bytes.NewReader(fwdWire), env.alice.VerifyKey(), env.charlie, env.aad)
-	if err != nil {
-		t.Fatalf("Charlie NewStreamReader: %v", err)
-	}
-	if _, err := io.ReadAll(sr); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("authstream surreptitious forwarding err = %v, want ErrOpenFailed", err)
-	}
-	if n := env.verifyCalls.Load(); n != 1 {
-		t.Fatalf("authstream forwarding Verify calls = %d, want 1", n)
-	}
-}
-
-func verifyStreamKCI(t *testing.T, env streamAttackEnv) {
-	t.Helper()
-	spec := env.bob.suite.spec
-	forgedInner, _ := packSigPayload(make([]byte, spec.SigSize), []byte("kci-chunk"))
-	kciDirect := craftRawAuthStream(t, rawStreamSpec{
-		senderID: env.alice.VerifyKey().senderID, recipPK: env.bob.PublicKey(),
-		aad: env.aad, frameType: boxaead.FrameFinal, inner: forgedInner,
-	})
-	env.verifyCalls.Store(0)
-	sr1, err := NewStreamReader(bytes.NewReader(kciDirect), env.alice.VerifyKey(), env.bob, env.aad)
-	if err != nil {
-		t.Fatalf("KCI direct NewStreamReader: %v", err)
-	}
-	if _, err := io.ReadAll(sr1); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("KCI direct stream err = %v, want ErrOpenFailed", err)
-	}
-	if n := env.verifyCalls.Load(); n != 1 {
-		t.Fatalf("KCI direct Verify calls = %d, want 1", n)
-	}
-
-	ephSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
-	defer ephSK.Destroy()
-	forgedDeleg, _ := encodeDelegatePayload(pqc.SigIDMLDSA65, ephSK.PublicKey().Bytes(), make([]byte, spec.SigSize))
-	kciDeleg := craftRawAuthStream(t, rawStreamSpec{
-		senderID: env.alice.VerifyKey().senderID, recipPK: env.bob.PublicKey(),
-		aad: env.aad, useDeleg: true, frameType: boxaead.FrameDelegate, inner: forgedDeleg,
-	})
-	env.verifyCalls.Store(0)
-	sr2, err := NewStreamReader(bytes.NewReader(kciDeleg), env.alice.VerifyKey(), env.bob, env.aad)
-	if err != nil {
-		t.Fatalf("KCI delegate NewStreamReader: %v", err)
-	}
-	if _, err := io.ReadAll(sr2); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("KCI delegate stream err = %v, want ErrOpenFailed", err)
-	}
-	if n := env.verifyCalls.Load(); n != 1 {
-		t.Fatalf("KCI delegate Verify calls = %d, want 1", n)
-	}
-}
-
-func verifyStreamAEADFirstZeroVerify(t *testing.T, env streamAttackEnv) {
-	t.Helper()
-	var wireBuf bytes.Buffer
-	opts := &StreamOptions{ChunkSize: 65536, EphemeralDelegate: true}
-	sw, _ := opts.NewWriter(&wireBuf, env.alice, env.bob.PublicKey(), env.aad)
-	_, _ = sw.Write([]byte("aead-first-stream"))
-	_ = sw.Close()
-
-	badTag := append([]byte(nil), wireBuf.Bytes()...)
-	spec := env.bob.suite.spec
-	hdrLen := wire.FixedHeaderSize + spec.EncOrSaltSize + 4
-	ptLen0 := int(binary.BigEndian.Uint32(badTag[hdrLen : hdrLen+4]))
-	badTag[hdrLen+5+ptLen0] ^= 0xFF
-	env.verifyCalls.Store(0)
-	sr, err := NewStreamReader(bytes.NewReader(badTag), env.alice.VerifyKey(), env.bob, env.aad)
-	if err != nil {
-		t.Fatalf("NewStreamReader badTag: %v", err)
-	}
-	if _, err := io.ReadAll(sr); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("bad AEAD tag stream err = %v, want ErrOpenFailed", err)
-	}
-	if n := env.verifyCalls.Load(); n != 0 {
-		t.Fatalf("authstream AEAD-first violated: Verify called %d times (want 0)", n)
-	}
-
-	ephSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
-	defer ephSK.Destroy()
-	delegPayload, _ := encodeDelegatePayload(pqc.SigIDMLDSA65, ephSK.PublicKey().Bytes(), make([]byte, spec.SigSize))
-	unexpectedDeleg := craftRawAuthStream(t, rawStreamSpec{
-		senderID: env.alice.VerifyKey().senderID, recipPK: env.bob.PublicKey(),
-		aad: env.aad, frameType: boxaead.FrameDelegate, inner: delegPayload,
-	})
-	env.verifyCalls.Store(0)
-	sr2, err := NewStreamReader(bytes.NewReader(unexpectedDeleg), env.alice.VerifyKey(), env.bob, env.aad)
-	if err != nil {
-		t.Fatalf("NewStreamReader unexpectedDeleg: %v", err)
-	}
-	if _, err := io.ReadAll(sr2); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("unexpected Delegate err = %v, want ErrOpenFailed", err)
-	}
-	if n := env.verifyCalls.Load(); n != 0 {
-		t.Fatalf("unexpected Delegate called Verify %d times (want 0)", n)
-	}
-}
-
 func craftRawAuthStream(t *testing.T, rs rawStreamSpec) []byte {
 	t.Helper()
-	cfg := streamInitOpts{aad: rs.aad, chunkSize: 65536, useDeleg: rs.useDeleg}
-	hdr, streamKey, err := buildAuthStreamHeader(rs.senderID, rs.recipPK, cfg)
-	if err != nil {
-		t.Fatalf("buildAuthStreamHeader: %v", err)
+	spec := rs.recipPK.suite.prof.Spec
+	flags := spec.RequiredFlags
+	if rs.useDeleg {
+		flags |= pqc.FlagEphemeralDelegate
 	}
-	spec := rs.recipPK.suite.spec
+	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+		Version: pqc.WireVersion, Kind: pqc.KindAuthStream, SuiteID: spec.ID, Flags: flags,
+	})
+	var csBuf [4]byte
+	binary.BigEndian.PutUint32(csBuf[:], 65536)
+	sr, err := cascade.SealHeader(rs.recipPK.raw, cascade.HeaderParams{
+		Header9: fh[:], UserAAD: rs.aad, ChunkSize: csBuf[:], SenderVK: rs.senderVK,
+	})
+	if err != nil {
+		t.Fatalf("SealHeader: %v", err)
+	}
+	rootKey, noncePrefix := sr.State.DeriveStreamRoot()
+	sr.Destroy()
+	var streamKey [48]byte
+	copy(streamKey[:32], rootKey[:])
+	copy(streamKey[32:], noncePrefix[:])
+
+	hdr := make([]byte, wire.FixedHeaderSize+len(sr.Enc)+4)
+	copy(hdr[:wire.FixedHeaderSize], fh[:])
+	copy(hdr[wire.FixedHeaderSize:wire.FixedHeaderSize+len(sr.Enc)], sr.Enc)
+	copy(hdr[wire.FixedHeaderSize+len(sr.Enc):], csBuf[:])
+
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
-		AEADID: spec.AEAD, StreamHeader: hdr, StreamKey: streamKey,
+		AEADID: spec.AEAD, StreamHeader: hdr, StreamKey: streamKey[:],
 		UserAAD: rs.aad, MaxFramePayload: maxAuthFramePayload(spec, 65536, true),
 	})
 	if err != nil {
@@ -312,6 +225,56 @@ func craftRawAuthStream(t *testing.T, rs rawStreamSpec) []byte {
 	return buf.Bytes()
 }
 
+// TestAuthStreamDelegateDowngradeRejected proves that a downgraded pure-ML-DSA Delegate frame
+// is rejected on a hybrid ML-DSA-87+Ed448 suite with uniform ErrOpenFailed (0 Verify calls).
+func TestAuthStreamDelegateDowngradeRejected(t *testing.T) {
+	var verifyCalls atomic.Int64
+	s := countingSuite(t, &verifyCalls, nil)
+	aliceSK, _ := GenerateSigningKey(s)
+	defer aliceSK.Destroy()
+	bobSK, _ := GenerateRecipientKey(s)
+	defer bobSK.Destroy()
+
+	pureEph, _ := mldsa.GenerateKey(mldsa.MLDSA87())
+	defer pureEph.Destroy()
+	downgraded, _ := encodeDelegatePayload(pqc.SigIDMLDSA87, pureEph.PublicKey().Bytes(), make([]byte, s.Spec().SigSize))
+	wireDowngraded := craftRawAuthStream(t, rawStreamSpec{
+		senderVK: aliceSK.VerifyKey().rawBytes, recipPK: bobSK.PublicKey(),
+		aad: []byte("aad"), useDeleg: true, frameType: boxaead.FrameDelegate, inner: downgraded,
+	})
+	verifyCalls.Store(0)
+	sr, err := NewStreamReader(bytes.NewReader(wireDowngraded), aliceSK.VerifyKey(), bobSK, []byte("aad"))
+	if err != nil {
+		t.Fatalf("NewStreamReader: %v", err)
+	}
+	if _, err := io.ReadAll(sr); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("downgraded Delegate err = %v, want ErrOpenFailed", err)
+	}
+	if n := verifyCalls.Load(); n != 0 {
+		t.Fatalf("downgraded Delegate called Verify %d times, want 0", n)
+	}
+
+	// Valid hybrid delegate key with forged signature calls Verify once and rejects.
+	hybEph, _ := mldsaed448.GenerateKey()
+	defer hybEph.Destroy()
+	forgedHybrid, _ := encodeDelegatePayload(pqc.SigIDMLDSA87Ed448, hybEph.PublicKey().Bytes(), make([]byte, s.Spec().SigSize))
+	wireForged := craftRawAuthStream(t, rawStreamSpec{
+		senderVK: aliceSK.VerifyKey().rawBytes, recipPK: bobSK.PublicKey(),
+		aad: []byte("aad"), useDeleg: true, frameType: boxaead.FrameDelegate, inner: forgedHybrid,
+	})
+	verifyCalls.Store(0)
+	sr2, err := NewStreamReader(bytes.NewReader(wireForged), aliceSK.VerifyKey(), bobSK, []byte("aad"))
+	if err != nil {
+		t.Fatalf("NewStreamReader forgedHybrid: %v", err)
+	}
+	if _, err := io.ReadAll(sr2); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("forged hybrid Delegate err = %v, want ErrOpenFailed", err)
+	}
+	if n := verifyCalls.Load(); n != 1 {
+		t.Fatalf("forged hybrid Delegate called Verify %d times, want 1", n)
+	}
+}
+
 func TestStateMachineCoreAEADFirstDelegateRejection(t *testing.T) {
 	st := initAuthStreamState(true)
 	next, callV, ok := stepDelegateFrame(st, false, true)
@@ -321,7 +284,7 @@ func TestStateMachineCoreAEADFirstDelegateRejection(t *testing.T) {
 	if code := checkStreamEOF(initAuthStreamState(false), false); code != errCodeTruncated {
 		t.Fatalf("unfinished stream EOF code = %d, want %d", code, errCodeTruncated)
 	}
-	done := AuthStreamState{FinalSeen: true}
+	done := authStreamState{FinalSeen: true}
 	if code := checkStreamEOF(done, true); code != errCodeTrailing {
 		t.Fatalf("trailing EOF code = %d, want %d", code, errCodeTrailing)
 	}

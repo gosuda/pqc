@@ -4,62 +4,96 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/binary"
 	"sync"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/hpke"
-	"gosuda.org/pqc/internal/boxaead"
-	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
-	"gosuda.org/pqc/sign/hybrid/mldsaed25519"
+	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 )
 
-const (
-	domSenderID = "gosuda.pqc.id.sig.v1"
-	domRecipID  = "gosuda.pqc.id.kem.v1"
-)
-
-// SignerDesc describes a pluggable signature algorithm bound into an authbox Suite.
-type SignerDesc struct {
-	ID                uint16
-	Name              string
-	PublicKeySize     int
-	PrivateKeySize    int
-	SignatureSize     int
-	GenerateKey       func() (crypto.Signer, error)
-	NewPublicKey      func(b []byte) (crypto.PublicKey, error)
-	NewPrivateKey     func(b []byte) (crypto.Signer, error)
-	PublicKeyBytes    func(pk crypto.PublicKey) ([]byte, error)
-	PrivateKeyBytes   func(sk crypto.Signer) ([]byte, error)
-	DestroyPrivateKey func(sk crypto.Signer)
-	Sign              func(sk crypto.Signer, msg []byte, opts *pqc.SignOptions) ([]byte, error)
-	Verify            func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error
+// signerDesc describes a signature backend bound into an authbox Suite.
+type signerDesc struct {
+	id                pqc.SigAlgID
+	name              string
+	publicKeySize     int
+	privateKeySize    int
+	signatureSize     int
+	generateKey       func() (crypto.Signer, error)
+	newPublicKey      func(b []byte) (crypto.PublicKey, error)
+	newPrivateKey     func(b []byte) (crypto.Signer, error)
+	publicKeyBytes    func(pk crypto.PublicKey) ([]byte, error)
+	privateKeyBytes   func(sk crypto.Signer) ([]byte, error)
+	destroyPrivateKey func(sk crypto.Signer)
+	sign              func(sk crypto.Signer, msg []byte, opts *pqc.SignOptions) ([]byte, error)
+	verify            func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error
 }
 
-// Suite represents a validated authbox cryptographic suite combining a KEM, KDF, AEAD, and Signature.
+// Suite represents a validated serial cascaded authbox suite combining a classical + PQ KEM cascade,
+// CMT-4 AEAD DEM, and hybrid post-quantum signature scheme.
 type Suite struct {
-	spec pqc.SuiteSpec
-	kem  hpke.KEM
-	kdf  hpke.KDF
-	sig  SignerDesc
+	prof cascade.Profile
+	sig  signerDesc
 }
 
-// SuiteMLDSA65Ed25519XWing returns suite 0x0201 (ML-DSA-65+Ed25519 + X-Wing + SHAKE256 + AEGIS-256-CMT).
-func SuiteMLDSA65Ed25519XWing() Suite { return mustTier1Suite(pqc.SuiteAuthBoxMLDSA65Ed25519XWing) }
-
-// SuiteMLDSA87Ed448MLKEM1024 returns suite 0x0202 (ML-DSA-87+Ed448 + MLKEM1024-P384 + HKDF-SHA384 + AES-256-GCM-CTX).
-func SuiteMLDSA87Ed448MLKEM1024() Suite { return mustTier1Suite(pqc.SuiteAuthBoxMLDSA87Ed448MLKEM1024) }
-
-type sigKeyBytesDestroyer interface {
-	Bytes() []byte
-	Destroy()
+func mlkem1024Stage() pqc.StageKEM {
+	params := mlkem.MLKEM1024()
+	return pqc.StageKEM{
+		Name:           params.String(),
+		SeedSize:       mlkem.SeedSize,
+		PublicKeySize:  params.PublicKeySize(),
+		CiphertextSize: params.CiphertextSize(),
+		SharedKeySize:  params.SharedKeySize(),
+		DerivePublicKey: func(seed []byte) ([]byte, error) {
+			sk, err := mlkem.NewPrivateKey(params, seed)
+			if err != nil {
+				return nil, err
+			}
+			defer sk.Destroy()
+			return sk.PublicKey().Bytes(), nil
+		},
+		ExpandPrivateKey: func(seed []byte) (any, error) {
+			return mlkem.NewPrivateKey(params, seed)
+		},
+		DestroyPrivateKey: func(sk any) {
+			if k, ok := sk.(*mlkem.PrivateKey); ok {
+				k.Destroy()
+			}
+		},
+		Encapsulate: func(pk []byte) ([]byte, []byte, error) {
+			pub, err := mlkem.NewPublicKey(params, pk)
+			if err != nil {
+				return nil, nil, err
+			}
+			ss, ct := pub.Encapsulate()
+			return ss, ct, nil
+		},
+		Decapsulate: func(sk any, ct []byte) ([]byte, error) {
+			k, ok := sk.(*mlkem.PrivateKey)
+			if !ok {
+				return nil, pqc.ErrInvalidKey
+			}
+			return k.Decapsulate(ct)
+		},
+	}
 }
 
 type pubKeyBytes interface {
 	Bytes() []byte
+}
+
+type seedKeyGetter interface {
+	Seed() ([]byte, error)
+}
+
+type legacyBytesGetter interface {
+	Bytes() []byte
+}
+
+type destroyer interface {
+	Destroy()
 }
 
 func extractSigPKBytes(pk crypto.PublicKey) ([]byte, error) {
@@ -71,19 +105,21 @@ func extractSigPKBytes(pk crypto.PublicKey) ([]byte, error) {
 }
 
 func extractSigSKBytes(sk crypto.Signer) ([]byte, error) {
-	k, ok := sk.(sigKeyBytesDestroyer)
-	if !ok {
-		return nil, pqc.ErrInvalidKey
+	if s, ok := sk.(seedKeyGetter); ok {
+		return s.Seed()
 	}
-	b := k.Bytes()
-	if b == nil {
-		return nil, pqc.ErrKeyDestroyed
+	if b, ok := sk.(legacyBytesGetter); ok {
+		raw := b.Bytes()
+		if raw == nil {
+			return nil, pqc.ErrKeyDestroyed
+		}
+		return raw, nil
 	}
-	return b, nil
+	return nil, pqc.ErrInvalidKey
 }
 
 func destroySigKey(sk crypto.Signer) {
-	if k, ok := sk.(sigKeyBytesDestroyer); ok {
+	if k, ok := sk.(destroyer); ok {
 		k.Destroy()
 	}
 }
@@ -92,164 +128,143 @@ func signRand(sk crypto.Signer, msg []byte, opts *pqc.SignOptions) ([]byte, erro
 	return sk.Sign(rand.Reader, msg, opts)
 }
 
-type compositeSpec struct {
-	id      uint16
-	name    string
-	pkSize  int
-	skSize  int
-	sigSize int
-	gen     func() (crypto.Signer, error)
-	parsePK func([]byte) (crypto.PublicKey, error)
-	parseSK func([]byte) (crypto.Signer, error)
-	verify  func(crypto.PublicKey, []byte, []byte, *pqc.SignOptions) error
-}
-
-func buildSignerDesc(c compositeSpec) SignerDesc {
-	return SignerDesc{
-		ID:                c.id,
-		Name:              c.name,
-		PublicKeySize:     c.pkSize,
-		PrivateKeySize:    c.skSize,
-		SignatureSize:     c.sigSize,
-		GenerateKey:       c.gen,
-		NewPublicKey:      c.parsePK,
-		NewPrivateKey:     c.parseSK,
-		PublicKeyBytes:    extractSigPKBytes,
-		PrivateKeyBytes:   extractSigSKBytes,
-		DestroyPrivateKey: destroySigKey,
-		Sign:              signRand,
-		Verify:            c.verify,
+func mldsa87Ed448Signer() signerDesc {
+	return signerDesc{
+		id:                pqc.SigIDMLDSA87Ed448,
+		name:              "ML-DSA-87+Ed448",
+		publicKeySize:     mldsaed448.PublicKeySize,
+		privateKeySize:    mldsaed448.SeedSize,
+		signatureSize:     mldsaed448.SignatureSize,
+		generateKey:       func() (crypto.Signer, error) { return mldsaed448.GenerateKey() },
+		newPublicKey:      func(b []byte) (crypto.PublicKey, error) { return mldsaed448.NewPublicKey(b) },
+		newPrivateKey:     func(b []byte) (crypto.Signer, error) { return mldsaed448.NewPrivateKey(b) },
+		publicKeyBytes:    extractSigPKBytes,
+		privateKeyBytes:   extractSigSKBytes,
+		destroyPrivateKey: destroySigKey,
+		sign:              signRand,
+		verify: func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
+			k, ok := pk.(*mldsaed448.PublicKey)
+			if !ok {
+				return pqc.ErrInvalidKey
+			}
+			return mldsaed448.Verify(k, msg, sig, opts)
+		},
 	}
 }
 
-func makeTypedVerifier[K any](fn func(K, []byte, []byte, *pqc.SignOptions) error) func(crypto.PublicKey, []byte, []byte, *pqc.SignOptions) error {
-	return func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-		k, ok := pk.(K)
-		if !ok {
-			return pqc.ErrInvalidKey
-		}
-		return fn(k, msg, sig, opts)
+func signerForAlgID(sig pqc.SigAlgID) (signerDesc, error) {
+	switch sig {
+	case pqc.SigIDMLDSA87Ed448:
+		return mldsa87Ed448Signer(), nil
+	default:
+		return signerDesc{}, pqc.ErrUnsupportedSuite
 	}
 }
 
-// MLDSA65Ed25519Signer returns the built-in SignerDesc for LAMPS composite ML-DSA-65+Ed25519 (0x0011).
-func MLDSA65Ed25519Signer() SignerDesc {
-	return buildSignerDesc(compositeSpec{
-		id:      pqc.SigIDMLDSA65Ed25519,
-		name:    "ML-DSA-65+Ed25519",
-		pkSize:  mldsaed25519.PublicKeySize,
-		skSize:  mldsaed25519.SeedSize,
-		sigSize: mldsaed25519.SignatureSize,
-		gen:     func() (crypto.Signer, error) { return mldsaed25519.GenerateKey() },
-		parsePK: func(b []byte) (crypto.PublicKey, error) { return mldsaed25519.NewPublicKey(b) },
-		parseSK: func(b []byte) (crypto.Signer, error) { return mldsaed25519.NewPrivateKey(b) },
-		verify:  makeTypedVerifier(mldsaed25519.Verify),
-	})
+func builtInSuite(id pqc.SuiteID) Suite {
+	spec, _ := pqc.LookupSuiteSpec(id)
+	return Suite{
+		prof: cascade.Profile{
+			Spec:      spec,
+			Classical: spec.ClassicalKEM,
+			AEAD:      spec.AEAD,
+			Stages:    []pqc.StageKEM{mlkem1024Stage()},
+		},
+		sig: mldsa87Ed448Signer(),
+	}
 }
 
-// MLDSA87Ed448Signer returns the built-in SignerDesc for LAMPS composite ML-DSA-87+Ed448 (0x0012).
-func MLDSA87Ed448Signer() SignerDesc {
-	return buildSignerDesc(compositeSpec{
-		id:      pqc.SigIDMLDSA87Ed448,
-		name:    "ML-DSA-87+Ed448",
-		pkSize:  mldsaed448.PublicKeySize,
-		skSize:  mldsaed448.SeedSize,
-		sigSize: mldsaed448.SignatureSize,
-		gen:     func() (crypto.Signer, error) { return mldsaed448.GenerateKey() },
-		parsePK: func(b []byte) (crypto.PublicKey, error) { return mldsaed448.NewPublicKey(b) },
-		parseSK: func(b []byte) (crypto.Signer, error) { return mldsaed448.NewPrivateKey(b) },
-		verify:  makeTypedVerifier(mldsaed448.Verify),
-	})
+// SuiteMLDSA87Ed448X448MLKEM1024 returns the default root authbox suite 0x0211.
+func SuiteMLDSA87Ed448X448MLKEM1024() Suite {
+	return builtInSuite(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024)
 }
 
-// SuiteByID looks up a built-in Tier 1 authbox suite by SuiteID.
+// SuiteMLDSA87Ed448P384MLKEM1024 returns the NIST/FIPS root authbox suite 0x0212.
+func SuiteMLDSA87Ed448P384MLKEM1024() Suite {
+	return builtInSuite(pqc.SuiteAuthBoxMLDSA87Ed448P384MLKEM1024)
+}
+
+// SuiteMLDSA87Ed448P521MLKEM1024 returns root authbox suite 0x0213.
+func SuiteMLDSA87Ed448P521MLKEM1024() Suite {
+	return builtInSuite(pqc.SuiteAuthBoxMLDSA87Ed448P521MLKEM1024)
+}
+
+// SuiteByID looks up a built-in Tier 1 serial cascaded authbox suite by SuiteID.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
 	switch id {
-	case pqc.SuiteAuthBoxMLDSA65Ed25519XWing:
-		return NewValidatedSuite(id, hpke.XWing(), MLDSA65Ed25519Signer())
-	case pqc.SuiteAuthBoxMLDSA87Ed448MLKEM1024:
-		return NewValidatedSuite(id, hpke.MLKEM1024P384(), MLDSA87Ed448Signer())
+	case pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024:
+		return SuiteMLDSA87Ed448X448MLKEM1024(), nil
+	case pqc.SuiteAuthBoxMLDSA87Ed448P384MLKEM1024:
+		return SuiteMLDSA87Ed448P384MLKEM1024(), nil
+	case pqc.SuiteAuthBoxMLDSA87Ed448P521MLKEM1024:
+		return SuiteMLDSA87Ed448P521MLKEM1024(), nil
 	default:
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
 }
 
-func mustTier1Suite(id pqc.SuiteID) Suite {
-	s, err := SuiteByID(id)
+// NewCascadedSuite constructs a validated 2-stage or 3-stage serial cascaded authbox Suite
+// against the immutable root SuiteSpec table without any global registration.
+func NewCascadedSuite(spec pqc.SuiteSpec, sig pqc.SigAlgID, classical pqc.ClassicalKEMID, aead pqc.AEADID, stages ...pqc.StageKEM) (Suite, error) {
+	sd, err := signerForAlgID(sig)
 	if err != nil {
-		panic("authbox: invalid built-in suite")
+		return Suite{}, err
 	}
-	return s
+	return newCascadedSuiteWithSigner(spec, sd, classical, aead, stages...)
 }
 
-// NewValidatedSuite constructs an authbox Suite after verifying that kem and sig strictly match
-// the immutable SuiteSpec registered under specID.
-func NewValidatedSuite(specID pqc.SuiteID, kem hpke.KEM, sig SignerDesc) (Suite, error) {
-	spec, ok := pqc.LookupSuiteSpec(specID)
-	if !ok || spec.SingleKind != pqc.KindAuthBox {
+func newCascadedSuiteWithSigner(spec pqc.SuiteSpec, sd signerDesc, classical pqc.ClassicalKEMID, aead pqc.AEADID, stages ...pqc.StageKEM) (Suite, error) {
+	regSpec, ok := pqc.LookupSuiteSpec(spec.ID)
+	if !ok || regSpec.SingleKind != pqc.KindAuthBox {
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
-	if err := validateSuiteComponents(spec, kem, sig); err != nil {
+	if regSpec != spec {
+		return Suite{}, pqc.ErrSuiteMismatch
+	}
+	if sd.id != regSpec.SigAlgID || sd.publicKeySize != regSpec.SigPKSize ||
+		sd.privateKeySize != regSpec.SigSKSize || sd.signatureSize != regSpec.SigSize {
+		return Suite{}, pqc.ErrSuiteMismatch
+	}
+	if sd.generateKey == nil || sd.newPublicKey == nil || sd.newPrivateKey == nil ||
+		sd.publicKeyBytes == nil || sd.privateKeyBytes == nil || sd.sign == nil || sd.verify == nil {
+		return Suite{}, pqc.ErrInvalidInput
+	}
+	prof := cascade.Profile{
+		Spec:      regSpec,
+		Classical: classical,
+		AEAD:      aead,
+		Stages:    append([]pqc.StageKEM(nil), stages...),
+	}
+	if err := cascade.ValidateProfile(prof); err != nil {
 		return Suite{}, err
 	}
-	kdf, err := hpke.NewKDF(spec.KDFAlgID)
-	if err != nil {
-		return Suite{}, err
-	}
-	if _, err := boxaead.TagSize(spec.AEAD); err != nil {
-		return Suite{}, err
-	}
-	return Suite{spec: spec, kem: kem, kdf: kdf, sig: sig}, nil
+	return Suite{prof: prof, sig: sd}, nil
 }
 
-func validateSuiteComponents(spec pqc.SuiteSpec, kem hpke.KEM, sig SignerDesc) error {
-	if !kemMatchesSpec(spec, kem) || !sigMatchesSpec(spec, sig) {
-		return pqc.ErrSuiteMismatch
-	}
-	if !sigCallbacksComplete(sig) {
-		return pqc.ErrInvalidInput
-	}
-	return nil
+func (s Suite) valid() bool {
+	return s.prof.Spec.ID != 0 && len(s.prof.Stages) > 0 && s.sig.id != 0
 }
-
-func kemMatchesSpec(spec pqc.SuiteSpec, kem hpke.KEM) bool {
-	return kem.ID() == spec.KEMAlgID && kem.PublicKeySize() == spec.KEMPKSize &&
-		kem.PrivateKeySize() == spec.KEMSKSize && kem.EncSize() == spec.EncOrSaltSize &&
-		kem.SharedSecretSize() == 32
-}
-
-func sigMatchesSpec(spec pqc.SuiteSpec, sig SignerDesc) bool {
-	return sig.ID == spec.SigAlgID && sig.PublicKeySize == spec.SigPKSize &&
-		sig.PrivateKeySize == spec.SigSKSize && sig.SignatureSize == spec.SigSize
-}
-
-func sigCallbacksComplete(sig SignerDesc) bool {
-	return sig.GenerateKey != nil && sig.NewPublicKey != nil && sig.NewPrivateKey != nil &&
-		sig.PublicKeyBytes != nil && sig.PrivateKeyBytes != nil && sig.Sign != nil && sig.Verify != nil
-}
-
-func (s Suite) valid() bool { return s.spec.ID != 0 && s.kem.ID() != 0 && s.sig.ID != 0 }
 
 // ID returns the 16-bit SuiteID of s.
-func (s Suite) ID() pqc.SuiteID { return s.spec.ID }
+func (s Suite) ID() pqc.SuiteID { return s.prof.Spec.ID }
 
-// Name returns the canonical suite name.
-func (s Suite) Name() string { return s.spec.Name }
+// Name returns the canonical suite name, or "authbox-invalid" for zero/invalid suites.
+func (s Suite) Name() string {
+	if !s.valid() {
+		return "authbox-invalid"
+	}
+	return s.prof.Spec.Name
+}
 
 // Spec returns the immutable SuiteSpec metadata for s.
-func (s Suite) Spec() pqc.SuiteSpec { return s.spec }
+func (s Suite) Spec() pqc.SuiteSpec { return s.prof.Spec }
 
-func computeTypedID(domain string, algID uint16, pkBytes []byte) [64]byte {
-	var idBuf [2]byte
-	binary.BigEndian.PutUint16(idBuf[:], algID)
-	h := keccak.NewSHA3512()
-	h.Write([]byte(domain))
-	h.Write(idBuf[:])
-	h.Write(pkBytes)
-	var out [64]byte
-	h.Read(out[:])
-	h.Zeroize()
-	return out
+// SealOverhead returns the exact byte overhead added by single-shot Seal, or 0 for invalid suites.
+func (s Suite) SealOverhead() int {
+	if !s.valid() {
+		return 0
+	}
+	return wire.FixedHeaderSize + s.prof.Spec.EncOrSaltSize + s.prof.Spec.TagSize + s.prof.Spec.SigSize
 }
 
 // VerifyKey is an immutable sender signature verification key (KeyKindAuthVK = 0x03).
@@ -257,15 +272,14 @@ type VerifyKey struct {
 	suite    Suite
 	raw      crypto.PublicKey
 	rawBytes []byte
-	senderID [64]byte
 }
 
 func newVerifyKey(s Suite, raw crypto.PublicKey) (*VerifyKey, error) {
 	if raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	b, err := s.sig.PublicKeyBytes(raw)
-	if err != nil || len(b) != s.spec.SigPKSize {
+	b, err := s.sig.publicKeyBytes(raw)
+	if err != nil || len(b) != s.prof.Spec.SigPKSize {
 		return nil, pqc.ErrInvalidKey
 	}
 	cp := append([]byte(nil), b...)
@@ -273,7 +287,6 @@ func newVerifyKey(s Suite, raw crypto.PublicKey) (*VerifyKey, error) {
 		suite:    s,
 		raw:      raw,
 		rawBytes: cp,
-		senderID: computeTypedID(domSenderID, s.spec.SigAlgID, cp),
 	}, nil
 }
 
@@ -290,21 +303,26 @@ func (vk *VerifyKey) SuiteID() pqc.SuiteID {
 	if vk == nil {
 		return 0
 	}
-	return vk.suite.spec.ID
+	return vk.suite.prof.Spec.ID
 }
 
 // MarshalBinary encodes vk in GPQK tagged binary format (KeyKindAuthVK = 0x03).
 func (vk *VerifyKey) MarshalBinary() ([]byte, error) {
+	return vk.AppendBinary(nil)
+}
+
+// AppendBinary appends the GPQK tagged binary encoding of vk to dst.
+func (vk *VerifyKey) AppendBinary(dst []byte) ([]byte, error) {
 	if vk == nil || !vk.suite.valid() || vk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	return encodeGPQK(pqc.KeyKindAuthVK, vk.suite.spec.ID, vk.rawBytes), nil
+	return appendGPQK(dst, pqc.KeyKindAuthVK, vk.suite.prof.Spec.ID, vk.rawBytes), nil
 }
 
 // Equal reports whether x is a VerifyKey with the same SuiteID and bytes.
 func (vk *VerifyKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(*VerifyKey)
-	if !ok || vk == nil || other == nil || !vk.suite.valid() || vk.raw == nil || other.raw == nil || vk.suite.spec.ID != other.suite.spec.ID {
+	if !ok || vk == nil || other == nil || !vk.suite.valid() || vk.raw == nil || other.raw == nil || vk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
 	return subtle.ConstantTimeCompare(vk.rawBytes, other.rawBytes) == 1
@@ -315,14 +333,14 @@ func (s Suite) UnmarshalVerifyKey(encoded []byte) (*VerifyKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthVK, s.spec.ID)
+	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthVK, s.prof.Spec.ID)
 	if err != nil {
 		return nil, err
 	}
-	if len(rawBytes) != s.spec.SigPKSize {
+	if len(rawBytes) != s.prof.Spec.SigPKSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	raw, err := s.sig.NewPublicKey(rawBytes)
+	raw, err := s.sig.newPublicKey(rawBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +363,7 @@ func GenerateSigningKey(s Suite) (*SigningKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	raw, err := s.sig.GenerateKey()
+	raw, err := s.sig.generateKey()
 	if err != nil {
 		return nil, err
 	}
@@ -354,8 +372,8 @@ func GenerateSigningKey(s Suite) (*SigningKey, error) {
 	}
 	vk, err := newVerifyKey(s, raw.Public())
 	if err != nil {
-		if s.sig.DestroyPrivateKey != nil {
-			s.sig.DestroyPrivateKey(raw)
+		if s.sig.destroyPrivateKey != nil {
+			s.sig.destroyPrivateKey(raw)
 		}
 		return nil, err
 	}
@@ -367,14 +385,14 @@ func (s Suite) UnmarshalSigningKey(encoded []byte) (*SigningKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthSK, s.spec.ID)
+	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthSK, s.prof.Spec.ID)
 	if err != nil {
 		return nil, err
 	}
-	if len(rawBytes) != s.spec.SigSKSize {
+	if len(rawBytes) != s.prof.Spec.SigSKSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	raw, err := s.sig.NewPrivateKey(rawBytes)
+	raw, err := s.sig.newPrivateKey(rawBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -383,8 +401,8 @@ func (s Suite) UnmarshalSigningKey(encoded []byte) (*SigningKey, error) {
 	}
 	vk, err := newVerifyKey(s, raw.Public())
 	if err != nil {
-		if s.sig.DestroyPrivateKey != nil {
-			s.sig.DestroyPrivateKey(raw)
+		if s.sig.destroyPrivateKey != nil {
+			s.sig.destroyPrivateKey(raw)
 		}
 		return nil, err
 	}
@@ -404,7 +422,7 @@ func (sk *SigningKey) SuiteID() pqc.SuiteID {
 	if sk == nil {
 		return 0
 	}
-	return sk.suite.spec.ID
+	return sk.suite.prof.Spec.ID
 }
 
 // VerifyKey returns the immutable public VerifyKey corresponding to sk.
@@ -417,7 +435,12 @@ func (sk *SigningKey) VerifyKey() *VerifyKey {
 
 // MarshalBinary encodes sk in GPQK tagged binary format (KeyKindAuthSK = 0x04).
 func (sk *SigningKey) MarshalBinary() ([]byte, error) {
-	if sk == nil {
+	return sk.AppendBinary(nil)
+}
+
+// AppendBinary appends the GPQK tagged binary encoding of sk to dst.
+func (sk *SigningKey) AppendBinary(dst []byte) ([]byte, error) {
+	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
@@ -428,12 +451,12 @@ func (sk *SigningKey) MarshalBinary() ([]byte, error) {
 	if sk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	rawBytes, err := sk.suite.sig.PrivateKeyBytes(sk.raw)
+	rawBytes, err := sk.suite.sig.privateKeyBytes(sk.raw)
 	if err != nil {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(rawBytes)
-	return encodeGPQK(pqc.KeyKindAuthSK, sk.suite.spec.ID, rawBytes), nil
+	return appendGPQK(dst, pqc.KeyKindAuthSK, sk.suite.prof.Spec.ID, rawBytes), nil
 }
 
 // Destroy wipes private signing key material from sk.
@@ -446,8 +469,8 @@ func (sk *SigningKey) Destroy() {
 	if sk.destroyed {
 		return
 	}
-	if sk.raw != nil && sk.suite.sig.DestroyPrivateKey != nil {
-		sk.suite.sig.DestroyPrivateKey(sk.raw)
+	if sk.raw != nil && sk.suite.sig.destroyPrivateKey != nil {
+		sk.suite.sig.destroyPrivateKey(sk.raw) // zeroize:callback-destroy
 	}
 	sk.raw = nil
 	sk.destroyed = true
@@ -465,7 +488,7 @@ func (sk *SigningKey) Equal(x crypto.PrivateKey) bool {
 		sk.mu.RUnlock()
 		return alive
 	}
-	if sk.suite.spec.ID != other.suite.spec.ID {
+	if sk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
 	a, err := sk.MarshalBinary()
@@ -508,24 +531,14 @@ func (sk *SigningKey) signWithContext(ctxStr string, digest []byte) ([]byte, err
 	if sk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	return sk.suite.sig.Sign(sk.raw, digest, &pqc.SignOptions{Context: ctxStr})
+	return sk.suite.sig.sign(sk.raw, digest, &pqc.SignOptions{Context: ctxStr})
 }
 
 // RecipientPublicKey is an immutable recipient KEM public key (KeyKindAuthRecipPK = 0x06),
 // cryptographically domain-separated from sealbox keys.
 type RecipientPublicKey struct {
-	suite   Suite
-	raw     *hpke.PublicKey
-	recipID [64]byte
-}
-
-func newRecipientPublicKey(s Suite, raw *hpke.PublicKey) *RecipientPublicKey {
-	pkBytes := raw.Bytes()
-	return &RecipientPublicKey{
-		suite:   s,
-		raw:     raw,
-		recipID: computeTypedID(domRecipID, s.spec.KEMAlgID, pkBytes),
-	}
+	suite Suite
+	raw   *cascade.PublicKey
 }
 
 // Suite returns the Suite bound to pk.
@@ -541,15 +554,20 @@ func (pk *RecipientPublicKey) SuiteID() pqc.SuiteID {
 	if pk == nil {
 		return 0
 	}
-	return pk.suite.spec.ID
+	return pk.suite.prof.Spec.ID
 }
 
 // MarshalBinary encodes pk in GPQK tagged binary format (KeyKindAuthRecipPK = 0x06).
 func (pk *RecipientPublicKey) MarshalBinary() ([]byte, error) {
+	return pk.AppendBinary(nil)
+}
+
+// AppendBinary appends the GPQK tagged binary encoding of pk to dst.
+func (pk *RecipientPublicKey) AppendBinary(dst []byte) ([]byte, error) {
 	if pk == nil || !pk.suite.valid() || pk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	return encodeGPQK(pqc.KeyKindAuthRecipPK, pk.suite.spec.ID, pk.raw.Bytes()), nil
+	return appendGPQK(dst, pqc.KeyKindAuthRecipPK, pk.suite.prof.Spec.ID, pk.raw.Raw), nil
 }
 
 // Equal reports whether x is a RecipientPublicKey with the same SuiteID and bytes.
@@ -558,7 +576,7 @@ func (pk *RecipientPublicKey) Equal(x crypto.PublicKey) bool {
 	if !ok || pk == nil || other == nil || pk.raw == nil || other.raw == nil {
 		return false
 	}
-	return pk.suite.spec.ID == other.suite.spec.ID && pk.raw.Equal(other.raw)
+	return pk.suite.prof.Spec.ID == other.suite.prof.Spec.ID && pk.raw.Equal(other.raw)
 }
 
 // UnmarshalRecipientPublicKey parses a GPQK-tagged RecipientPublicKey for suite s.
@@ -566,18 +584,15 @@ func (s Suite) UnmarshalRecipientPublicKey(encoded []byte) (*RecipientPublicKey,
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthRecipPK, s.spec.ID)
+	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthRecipPK, s.prof.Spec.ID)
 	if err != nil {
 		return nil, err
 	}
-	if len(rawBytes) != s.spec.KEMPKSize {
-		return nil, pqc.ErrInvalidKey
-	}
-	raw, err := s.kem.NewPublicKey(rawBytes)
+	raw, err := cascade.ParsePublicKey(s.prof, rawBytes)
 	if err != nil {
 		return nil, err
 	}
-	return newRecipientPublicKey(s, raw), nil
+	return &RecipientPublicKey{suite: s, raw: raw}, nil
 }
 
 // RecipientPrivateKey is a recipient KEM private key (KeyKindAuthRecipSK = 0x07).
@@ -587,7 +602,7 @@ type RecipientPrivateKey struct {
 	destroyed bool
 	suite     Suite
 	// +checklocks:mu
-	raw *hpke.PrivateKey
+	raw *cascade.PrivateKey
 	pub *RecipientPublicKey
 }
 
@@ -596,37 +611,34 @@ func GenerateRecipientKey(s Suite) (*RecipientPrivateKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	raw, err := s.kem.GenerateKey()
+	raw, err := cascade.GeneratePrivateKey(s.prof)
 	if err != nil {
 		return nil, err
 	}
 	return &RecipientPrivateKey{
 		suite: s,
 		raw:   raw,
-		pub:   newRecipientPublicKey(s, raw.PublicKey()),
+		pub:   &RecipientPublicKey{suite: s, raw: raw.PublicKey()},
 	}, nil
 }
 
-// UnmarshalRecipientPrivateKey parses a GPQK-tagged RecipientPrivateKey for suite s.
+// UnmarshalRecipientPrivateKey parses a 40-byte GPQK-tagged RecipientPrivateKey for suite s.
 func (s Suite) UnmarshalRecipientPrivateKey(encoded []byte) (*RecipientPrivateKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthRecipSK, s.spec.ID)
+	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthRecipSK, s.prof.Spec.ID)
 	if err != nil {
 		return nil, err
 	}
-	if len(rawBytes) != s.spec.KEMSKSize {
-		return nil, pqc.ErrInvalidKey
-	}
-	raw, err := s.kem.NewPrivateKey(rawBytes)
+	raw, err := cascade.ExpandPrivateKey(s.prof, rawBytes)
 	if err != nil {
 		return nil, err
 	}
 	return &RecipientPrivateKey{
 		suite: s,
 		raw:   raw,
-		pub:   newRecipientPublicKey(s, raw.PublicKey()),
+		pub:   &RecipientPublicKey{suite: s, raw: raw.PublicKey()},
 	}, nil
 }
 
@@ -643,7 +655,7 @@ func (sk *RecipientPrivateKey) SuiteID() pqc.SuiteID {
 	if sk == nil {
 		return 0
 	}
-	return sk.suite.spec.ID
+	return sk.suite.prof.Spec.ID
 }
 
 // PublicKey returns the immutable RecipientPublicKey corresponding to sk.
@@ -654,9 +666,14 @@ func (sk *RecipientPrivateKey) PublicKey() *RecipientPublicKey {
 	return sk.pub
 }
 
-// MarshalBinary encodes sk in GPQK tagged binary format (KeyKindAuthRecipSK = 0x07).
+// MarshalBinary encodes sk in 40-byte GPQK master-seed format (KeyKindAuthRecipSK = 0x07).
 func (sk *RecipientPrivateKey) MarshalBinary() ([]byte, error) {
-	if sk == nil {
+	return sk.AppendBinary(nil)
+}
+
+// AppendBinary appends the 40-byte GPQK master-seed encoding of sk to dst.
+func (sk *RecipientPrivateKey) AppendBinary(dst []byte) ([]byte, error) {
+	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
@@ -667,12 +684,12 @@ func (sk *RecipientPrivateKey) MarshalBinary() ([]byte, error) {
 	if sk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	rawBytes, err := sk.raw.Bytes()
+	seed, err := sk.raw.MasterSeed()
 	if err != nil {
 		return nil, err
 	}
-	defer subtleext.ClearBytes(rawBytes)
-	return encodeGPQK(pqc.KeyKindAuthRecipSK, sk.suite.spec.ID, rawBytes), nil
+	defer subtleext.Clear32(&seed)
+	return appendGPQK(dst, pqc.KeyKindAuthRecipSK, sk.suite.prof.Spec.ID, seed[:]), nil
 }
 
 // Destroy wipes private KEM key material from sk.
@@ -704,20 +721,17 @@ func (sk *RecipientPrivateKey) Equal(x crypto.PrivateKey) bool {
 		sk.mu.RUnlock()
 		return alive
 	}
-	if sk.suite.spec.ID != other.suite.spec.ID {
+	if sk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
-	a, err := sk.MarshalBinary()
-	if err != nil {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	other.mu.RLock()
+	defer other.mu.RUnlock()
+	if sk.destroyed || other.destroyed || sk.raw == nil || other.raw == nil {
 		return false
 	}
-	defer subtleext.ClearBytes(a)
-	b, err := other.MarshalBinary()
-	if err != nil {
-		return false
-	}
-	defer subtleext.ClearBytes(b)
-	return subtle.ConstantTimeCompare(a, b) == 1
+	return sk.raw.Equal(other.raw)
 }
 
 func (sk *RecipientPrivateKey) checkAlive() error {
@@ -735,35 +749,12 @@ func (sk *RecipientPrivateKey) checkAlive() error {
 	return nil
 }
 
-func (sk *RecipientPrivateKey) deriveExportKey(enc, info []byte, exportLabel string) ([]byte, error) {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if sk.raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	r, err := hpke.Suite{KDF: sk.suite.kdf, AEAD: hpke.ExportOnly()}.NewRecipient(enc, sk.raw, info)
-	if err != nil {
-		return nil, pqc.ErrOpenFailed
-	}
-	defer r.Destroy()
-	key, err := r.Export(exportLabel, boxaead.SymKeySize)
-	if err != nil {
-		return nil, pqc.ErrOpenFailed
-	}
-	return key, nil
-}
-
-func encodeGPQK(kind pqc.KeyKind, suiteID pqc.SuiteID, raw []byte) []byte {
+func appendGPQK(dst []byte, kind pqc.KeyKind, suiteID pqc.SuiteID, raw []byte) []byte {
 	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
 		Version: pqc.WireVersion,
 		KeyKind: kind,
 		SuiteID: suiteID,
 	})
-	out := make([]byte, wire.KeyHeaderSize+len(raw))
-	copy(out[:wire.KeyHeaderSize], hdr[:])
-	copy(out[wire.KeyHeaderSize:], raw)
-	return out
+	dst = append(dst, hdr[:]...)
+	return append(dst, raw...)
 }

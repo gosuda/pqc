@@ -158,8 +158,16 @@ func TestCMT4RealTwoKeyAESGCMCollisionRejected(t *testing.T) {
 	hdr := buildAESGCMHeaderForTest()
 	userAAD := []byte("cmt4-collision-aad")
 	aadIn := buildSingleAADForTest(hdr, userAAD)
-	ek1, n1 := deriveAESGCMKeyNonceForTest(hdr[:9], k1.Bytes(), hdr[9:])
-	ek2, n2 := deriveAESGCMKeyNonceForTest(hdr[:9], k2.Bytes(), hdr[9:])
+	k1Bytes, err := k1.Bytes()
+	if err != nil {
+		t.Fatalf("k1.Bytes: %v", err)
+	}
+	k2Bytes, err := k2.Bytes()
+	if err != nil {
+		t.Fatalf("k2.Bytes: %v", err)
+	}
+	ek1, n1 := deriveAESGCMKeyNonceForTest(hdr[:9], k1Bytes, hdr[9:])
+	ek2, n2 := deriveAESGCMKeyNonceForTest(hdr[:9], k2Bytes, hdr[9:])
 	collidingCT, tag1, pt1 := solveTwoKeyAESGCMCollision(t, [2][32]byte{ek1, ek2}, [2][12]byte{n1, n2}, aadIn)
 
 	ctxTag := computeCTXTagForTest(ek1[:], n1[:], aadIn, tag1[:])

@@ -5,11 +5,16 @@ import (
 	"io"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/hpke"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
+
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
 
 // StreamOptions configures chunk sizing for sealbox STREAM writers.
 type StreamOptions struct {
@@ -27,9 +32,10 @@ func resolveChunkSize(opts *StreamOptions) (uint32, error) {
 	return uint32(opts.ChunkSize), nil
 }
 
-// StreamWriter encrypts a byte stream to recipient PublicKey using HPKE ExportOnly + CMT-4 STREAM.
+// StreamWriter encrypts a byte stream to recipient PublicKey using serial cascaded KEM + CMT-4 STREAM.
 type StreamWriter struct {
-	cw *boxaead.ChunkWriter
+	noCopy noCopy
+	cw     *boxaead.ChunkWriter
 }
 
 // NewStreamWriter writes the sealstream header to w and returns a streaming writer.
@@ -44,14 +50,45 @@ func NewStreamWriter(w io.Writer, pk *PublicKey, aad []byte, opts *StreamOptions
 	if err != nil {
 		return nil, err
 	}
-	hdr, streamKey, err := initSealStreamKey(pk, chunkSize)
+	spec := pk.suite.prof.Spec
+	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+		Version: pqc.WireVersion,
+		Kind:    pqc.KindSealStream,
+		SuiteID: spec.ID,
+		Flags:   spec.RequiredFlags,
+	})
+	var csBuf [4]byte
+	binary.BigEndian.PutUint32(csBuf[:], chunkSize)
+
+	sr, err := cascade.SealHeader(pk.raw, cascade.HeaderParams{
+		Header9:   fh[:],
+		UserAAD:   aad,
+		ChunkSize: csBuf[:],
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer subtleext.ClearBytes(streamKey)
+	rootKey, noncePrefix := sr.State.DeriveStreamRoot()
+	sr.Destroy()
+
+	var streamKey [48]byte
+	copy(streamKey[:32], rootKey[:])
+	copy(streamKey[32:], noncePrefix[:])
+	subtleext.Clear32(&rootKey)
+	subtleext.ClearBytes(noncePrefix[:])
+	defer subtleext.ClearBytes(streamKey[:])
+
+	hdr := make([]byte, wire.FixedHeaderSize+len(sr.Enc)+4)
+	copy(hdr[:wire.FixedHeaderSize], fh[:])
+	copy(hdr[wire.FixedHeaderSize:wire.FixedHeaderSize+len(sr.Enc)], sr.Enc)
+	copy(hdr[wire.FixedHeaderSize+len(sr.Enc):], csBuf[:])
 
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
-		AEADID: pk.suite.spec.AEAD, StreamHeader: hdr, StreamKey: streamKey, UserAAD: aad, MaxFramePayload: chunkSize,
+		AEADID:          spec.AEAD,
+		StreamHeader:    hdr,
+		StreamKey:       streamKey[:],
+		UserAAD:         aad,
+		MaxFramePayload: chunkSize,
 	})
 	if err != nil {
 		return nil, err
@@ -61,32 +98,6 @@ func NewStreamWriter(w io.Writer, pk *PublicKey, aad []byte, opts *StreamOptions
 		return nil, err
 	}
 	return &StreamWriter{cw: boxaead.NewChunkWriter(w, st, chunkSize)}, nil
-}
-
-func initSealStreamKey(pk *PublicKey, chunkSize uint32) (hdr, streamKey []byte, err error) {
-	spec := pk.suite.spec
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
-		Version: pqc.WireVersion,
-		Kind:    pqc.KindSealStream,
-		SuiteID: spec.ID,
-		Flags:   spec.RequiredFlags,
-	})
-	info := buildHPKEInfo(fh, pk.hash)
-	enc, sender, err := hpke.NewSender(pk.raw, pk.suite.kdf, hpke.ExportOnly(), info)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer sender.Destroy()
-
-	streamKey, err = sender.Export(domSealStreamExpKey, boxaead.SymKeySize)
-	if err != nil {
-		return nil, nil, err
-	}
-	hdr = make([]byte, wire.FixedHeaderSize+len(enc)+4)
-	copy(hdr[:wire.FixedHeaderSize], fh[:])
-	copy(hdr[wire.FixedHeaderSize:wire.FixedHeaderSize+len(enc)], enc)
-	binary.BigEndian.PutUint32(hdr[wire.FixedHeaderSize+len(enc):], chunkSize)
-	return hdr, streamKey, nil
 }
 
 // Write buffers plaintext and emits encrypted Data frames when full chunks accumulate.
@@ -113,9 +124,18 @@ func (sw *StreamWriter) Close() error {
 	return sw.cw.Close()
 }
 
+// Destroy aborts the stream without emitting FrameFinal and wipes all buffered plaintext and key material.
+func (sw *StreamWriter) Destroy() {
+	if sw == nil || sw.cw == nil {
+		return
+	}
+	sw.cw.Destroy()
+}
+
 // StreamReader decrypts and authenticates a sealstream produced by NewStreamWriter.
 type StreamReader struct {
-	cr *boxaead.ChunkReader
+	noCopy noCopy
+	cr     *boxaead.ChunkReader
 }
 
 // NewStreamReader reads and validates the sealstream header from r.
@@ -126,21 +146,48 @@ func NewStreamReader(r io.Reader, sk *PrivateKey, aad []byte) (*StreamReader, er
 	if err := sk.checkAlive(); err != nil {
 		return nil, err
 	}
-	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.KindSealStream, sk.suite.spec)
+	spec := sk.suite.prof.Spec
+	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.KindSealStream, spec)
 	if err != nil {
 		return nil, err
 	}
-	var fh [wire.FixedHeaderSize]byte
-	copy(fh[:], hdr[:wire.FixedHeaderSize])
-	info := buildHPKEInfo(fh, sk.pub.hash)
-	streamKey, err := sk.deriveExportKey(res.EncOrSalt, info, domSealStreamExpKey)
+	var csBuf [4]byte
+	binary.BigEndian.PutUint32(csBuf[:], res.ChunkSize)
+
+	sk.mu.RLock()
+	if sk.destroyed {
+		sk.mu.RUnlock()
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if sk.raw == nil {
+		sk.mu.RUnlock()
+		return nil, pqc.ErrInvalidKey
+	}
+	or, err := cascade.OpenHeader(sk.raw, res.EncOrSalt, cascade.HeaderParams{
+		Header9:   hdr[:wire.FixedHeaderSize],
+		UserAAD:   aad,
+		ChunkSize: csBuf[:],
+	})
+	sk.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
-	defer subtleext.ClearBytes(streamKey)
+	rootKey, noncePrefix := or.State.DeriveStreamRoot()
+	or.Destroy()
+
+	var streamKey [48]byte
+	copy(streamKey[:32], rootKey[:])
+	copy(streamKey[32:], noncePrefix[:])
+	subtleext.Clear32(&rootKey)
+	subtleext.ClearBytes(noncePrefix[:])
+	defer subtleext.ClearBytes(streamKey[:])
 
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
-		AEADID: sk.suite.spec.AEAD, StreamHeader: hdr, StreamKey: streamKey, UserAAD: aad, MaxFramePayload: res.ChunkSize,
+		AEADID:          spec.AEAD,
+		StreamHeader:    hdr,
+		StreamKey:       streamKey[:],
+		UserAAD:         aad,
+		MaxFramePayload: res.ChunkSize,
 	})
 	if err != nil {
 		return nil, err

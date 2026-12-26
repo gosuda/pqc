@@ -1,10 +1,13 @@
 package boxaead
 
 import (
+	"crypto/fips140"
+	"crypto/sha3"
 	"encoding/binary"
 	"errors"
 	"io"
 	"math"
+	"sync"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
@@ -35,7 +38,8 @@ type StreamConfig struct {
 	MaxFramePayload uint32
 }
 
-// StreamState tracks the epoch key, nonce prefix, sequence counter, and AAD binding for STREAM framing.
+// StreamState tracks the epoch key, nonce prefix, sequence counter, reusable frame buffers,
+// and AAD binding for STREAM framing.
 type StreamState struct {
 	aeadID          pqc.AEADID
 	noncePrefixLen  int
@@ -46,6 +50,7 @@ type StreamState struct {
 	epoch           uint64
 	seq             uint64
 	firstFrameAAD   []byte
+	frameBuf        []byte
 	maxFramePayload uint32
 	lastWasRekey    bool
 	closed          bool
@@ -63,14 +68,22 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 		return nil, err
 	}
 	var derived [SymKeySize + maxNoncePrefixSize]byte
-	secretmem.Do(func() {
-		xof := keccak.NewSHAKE256()
-		xof.Write([]byte(domStreamInit))
-		xof.Write(cfg.StreamHeader)
-		xof.Write(cfg.StreamKey)
-		xof.Read(derived[:SymKeySize+np])
-		xof.Zeroize()
-	})
+	if fips140.Enabled() {
+		xof := sha3.NewSHAKE256()
+		_, _ = xof.Write([]byte(domStreamInit))
+		_, _ = xof.Write(cfg.StreamHeader)
+		_, _ = xof.Write(cfg.StreamKey)
+		_, _ = xof.Read(derived[:SymKeySize+np])
+	} else {
+		secretmem.Do(func() {
+			xof := keccak.NewSHAKE256()
+			xof.Write([]byte(domStreamInit))
+			xof.Write(cfg.StreamHeader)
+			xof.Write(cfg.StreamKey)
+			xof.Read(derived[:SymKeySize+np])
+			xof.Zeroize()
+		})
+	}
 
 	st := &StreamState{
 		aeadID:          cfg.AEADID,
@@ -78,6 +91,7 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 		tagSize:         tagSz,
 		autoRekeyAt:     autoAt,
 		maxFramePayload: cfg.MaxFramePayload,
+		frameBuf:        make([]byte, 0, frameHeaderSize+int(cfg.MaxFramePayload)+tagSz),
 	}
 	copy(st.key[:], derived[:SymKeySize])
 	copy(st.noncePrefix[:np], derived[SymKeySize:SymKeySize+np])
@@ -102,7 +116,7 @@ func streamParams(aeadID pqc.AEADID) (noncePrefixLen int, autoRekey uint64, err 
 	}
 }
 
-// Destroy wipes key and nonce prefix material from st and marks it permanently closed.
+// Destroy wipes key, nonce prefix, and reusable frame buffer memory from st and marks it closed.
 func (st *StreamState) Destroy() {
 	if st == nil {
 		return
@@ -111,6 +125,10 @@ func (st *StreamState) Destroy() {
 	subtleext.ClearBytes(st.noncePrefix[:])
 	subtleext.ClearBytes(st.firstFrameAAD)
 	st.firstFrameAAD = nil
+	if cap(st.frameBuf) > 0 {
+		subtleext.ClearBytes(st.frameBuf[:cap(st.frameBuf)])
+	}
+	st.frameBuf = nil
 	st.closed = true
 }
 
@@ -141,20 +159,17 @@ func (st *StreamState) buildNonce(frameType uint8) [32]byte {
 	return nonce
 }
 
-func (st *StreamState) buildFrameAAD(frameType uint8, ptLen uint32) []byte {
-	extra := 0
-	if st.epoch == 0 && st.seq == 0 {
-		extra = len(st.firstFrameAAD)
+func (st *StreamState) buildFrameAAD(dst []byte, frameType uint8, ptLen uint32) []byte {
+	var hdr [21]byte
+	binary.BigEndian.PutUint64(hdr[0:8], st.epoch)
+	binary.BigEndian.PutUint64(hdr[8:16], st.seq)
+	hdr[16] = frameType
+	binary.BigEndian.PutUint32(hdr[17:21], ptLen)
+	dst = append(dst[:0], hdr[:]...)
+	if st.epoch == 0 && st.seq == 0 && len(st.firstFrameAAD) > 0 {
+		dst = append(dst, st.firstFrameAAD...)
 	}
-	aad := make([]byte, 8+8+1+4+extra)
-	binary.BigEndian.PutUint64(aad[0:8], st.epoch)
-	binary.BigEndian.PutUint64(aad[8:16], st.seq)
-	aad[16] = frameType
-	binary.BigEndian.PutUint32(aad[17:21], ptLen)
-	if extra > 0 {
-		copy(aad[21:], st.firstFrameAAD)
-	}
-	return aad
+	return dst
 }
 
 func (st *StreamState) advanceAfterFrame(frameType uint8) error {
@@ -187,15 +202,24 @@ func (st *StreamState) rotateKey() error {
 	binary.BigEndian.PutUint64(epochSeq[8:16], st.seq)
 
 	var derived [SymKeySize + maxNoncePrefixSize]byte
-	secretmem.Do(func() {
-		xof := keccak.NewSHAKE256()
-		xof.Write([]byte(domStreamRekey))
-		xof.Write(st.key[:])
-		xof.Write(st.noncePrefix[:st.noncePrefixLen])
-		xof.Write(epochSeq[:])
-		xof.Read(derived[:SymKeySize+st.noncePrefixLen])
-		xof.Zeroize()
-	})
+	if fips140.Enabled() {
+		xof := sha3.NewSHAKE256()
+		_, _ = xof.Write([]byte(domStreamRekey))
+		_, _ = xof.Write(st.key[:])
+		_, _ = xof.Write(st.noncePrefix[:st.noncePrefixLen])
+		_, _ = xof.Write(epochSeq[:])
+		_, _ = xof.Read(derived[:SymKeySize+st.noncePrefixLen])
+	} else {
+		secretmem.Do(func() {
+			xof := keccak.NewSHAKE256()
+			xof.Write([]byte(domStreamRekey))
+			xof.Write(st.key[:])
+			xof.Write(st.noncePrefix[:st.noncePrefixLen])
+			xof.Write(epochSeq[:])
+			xof.Read(derived[:SymKeySize+st.noncePrefixLen])
+			xof.Zeroize()
+		})
+	}
 
 	subtleext.Clear32(&st.key)
 	subtleext.ClearBytes(st.noncePrefix[:])
@@ -237,9 +261,10 @@ func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []by
 	}
 	nonceBuf := st.buildNonce(frameType)
 	nonce := nonceBuf[:st.noncePrefixLen+9]
-	aad := st.buildFrameAAD(frameType, ptLen)
+	var aadStack [64]byte
+	aad := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
 
-	wireBuf := make([]byte, frameHeaderSize, frameHeaderSize+len(payload)+st.tagSize)
+	wireBuf := st.frameBuf[:frameHeaderSize]
 	binary.BigEndian.PutUint32(wireBuf[0:4], ptLen)
 	wireBuf[4] = frameType
 	sealed, err := sealCore(Op{
@@ -253,6 +278,7 @@ func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []by
 	if err != nil {
 		return st.poison(err)
 	}
+	st.frameBuf = sealed[:0]
 	// Poison and wipe state immediately on any w.Write or short-write error so this nonce can NEVER be reused.
 	n, err := w.Write(sealed)
 	if err != nil {
@@ -284,7 +310,11 @@ func (st *StreamState) ReadFrame(r io.Reader, allowDelegate bool) (frameType uin
 	if err != nil {
 		return 0, nil, st.poison(err)
 	}
-	ctBuf := make([]byte, int(ptLen)+st.tagSize)
+	ctLen := int(ptLen) + st.tagSize
+	if cap(st.frameBuf) < ctLen {
+		st.frameBuf = make([]byte, ctLen)
+	}
+	ctBuf := st.frameBuf[:ctLen]
 	if _, err := io.ReadFull(r, ctBuf); err != nil {
 		return 0, nil, st.poison(mapReadErr(err))
 	}
@@ -323,7 +353,8 @@ func (st *StreamState) readAndCheckFrameHeader(r io.Reader, allowDelegate bool) 
 func (st *StreamState) openFrameBody(frameType uint8, ptLen uint32, ctBuf []byte) ([]byte, error) {
 	nonceBuf := st.buildNonce(frameType)
 	nonce := nonceBuf[:st.noncePrefixLen+9]
-	aad := st.buildFrameAAD(frameType, ptLen)
+	var aadStack [64]byte
+	aad := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
 	pt, err := openCore(Op{
 		AEADID: st.aeadID,
 		Key:    &st.key,
@@ -418,12 +449,18 @@ func ReadValidatedStreamHeader(r io.Reader, expectedKind pqc.Kind, spec pqc.Suit
 
 // ChunkWriter buffers plaintext into chunkSize frames over a StreamState and fails closed on errors.
 type ChunkWriter struct {
-	w         io.Writer
+	mu sync.Mutex
+	// +checklocks:mu
+	w io.Writer
+	// +checklocks:mu
 	state     *StreamState
 	chunkSize int
-	buf       []byte
-	closed    bool
-	err       error
+	// +checklocks:mu
+	buf []byte
+	// +checklocks:mu
+	closed bool
+	// +checklocks:mu
+	err error
 }
 
 // NewChunkWriter constructs a ChunkWriter over an initialized StreamState.
@@ -436,10 +473,13 @@ func NewChunkWriter(w io.Writer, state *StreamState, chunkSize uint32) *ChunkWri
 	}
 }
 
-func (cw *ChunkWriter) fail(err error) error {
+// +checklocks:cw.mu
+func (cw *ChunkWriter) failLocked(err error) error {
 	cw.err = err
 	cw.closed = true
-	subtleext.ClearBytes(cw.buf)
+	if cap(cw.buf) > 0 {
+		subtleext.ClearBytes(cw.buf[:cap(cw.buf)])
+	}
 	cw.buf = nil
 	if cw.state != nil {
 		cw.state.Destroy()
@@ -449,7 +489,12 @@ func (cw *ChunkWriter) fail(err error) error {
 
 // Write buffers p and emits FrameData frames whenever full chunks accumulate.
 func (cw *ChunkWriter) Write(p []byte) (int, error) {
-	if cw == nil || cw.state == nil {
+	if cw == nil {
+		return 0, pqc.ErrInvalidInput
+	}
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	if cw.state == nil {
 		return 0, pqc.ErrInvalidInput
 	}
 	if cw.err != nil {
@@ -462,7 +507,7 @@ func (cw *ChunkWriter) Write(p []byte) (int, error) {
 	for len(p) > 0 {
 		if len(cw.buf) == cw.chunkSize {
 			if err := cw.state.WriteFrame(cw.w, FrameData, cw.buf); err != nil {
-				return written, cw.fail(err)
+				return written, cw.failLocked(err)
 			}
 			subtleext.ClearBytes(cw.buf)
 			cw.buf = cw.buf[:0]
@@ -478,7 +523,12 @@ func (cw *ChunkWriter) Write(p []byte) (int, error) {
 
 // Rekey flushes buffered plaintext and rotates the stream epoch key in-band.
 func (cw *ChunkWriter) Rekey() error {
-	if cw == nil || cw.state == nil {
+	if cw == nil {
+		return pqc.ErrInvalidInput
+	}
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	if cw.state == nil {
 		return pqc.ErrInvalidInput
 	}
 	if cw.err != nil {
@@ -489,20 +539,25 @@ func (cw *ChunkWriter) Rekey() error {
 	}
 	if len(cw.buf) > 0 {
 		if err := cw.state.WriteFrame(cw.w, FrameData, cw.buf); err != nil {
-			return cw.fail(err)
+			return cw.failLocked(err)
 		}
 		subtleext.ClearBytes(cw.buf)
 		cw.buf = cw.buf[:0]
 	}
 	if err := cw.state.WriteFrame(cw.w, FrameRekey, nil); err != nil {
-		return cw.fail(err)
+		return cw.failLocked(err)
 	}
 	return nil
 }
 
 // Close emits FrameFinal (even for an empty stream) and wipes all stream state.
 func (cw *ChunkWriter) Close() error {
-	if cw == nil || cw.state == nil {
+	if cw == nil {
+		return pqc.ErrInvalidInput
+	}
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	if cw.state == nil {
 		return pqc.ErrInvalidInput
 	}
 	if cw.err != nil {
@@ -513,7 +568,9 @@ func (cw *ChunkWriter) Close() error {
 	}
 	cw.closed = true
 	err := cw.state.WriteFrame(cw.w, FrameFinal, cw.buf)
-	subtleext.ClearBytes(cw.buf)
+	if cap(cw.buf) > 0 {
+		subtleext.ClearBytes(cw.buf[:cap(cw.buf)])
+	}
 	cw.buf = nil
 	cw.state.Destroy()
 	if err != nil {
@@ -522,13 +579,39 @@ func (cw *ChunkWriter) Close() error {
 	return err
 }
 
+// Destroy aborts the stream without emitting FrameFinal and wipes all buffered plaintext and key material.
+func (cw *ChunkWriter) Destroy() {
+	if cw == nil {
+		return
+	}
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	cw.closed = true
+	if cw.err == nil {
+		cw.err = pqc.ErrInvalidInput
+	}
+	if cap(cw.buf) > 0 {
+		subtleext.ClearBytes(cw.buf[:cap(cw.buf)])
+	}
+	cw.buf = nil
+	if cw.state != nil {
+		cw.state.Destroy()
+	}
+}
+
 // ChunkReader decrypts and authenticates frames from a StreamState with fail-closed cleanup.
 type ChunkReader struct {
-	r       io.Reader
-	state   *StreamState
+	mu sync.Mutex
+	// +checklocks:mu
+	r io.Reader
+	// +checklocks:mu
+	state *StreamState
+	// +checklocks:mu
 	pending []byte
-	eof     bool
-	err     error
+	// +checklocks:mu
+	eof bool
+	// +checklocks:mu
+	err error
 }
 
 // NewChunkReader constructs a ChunkReader over an initialized StreamState.
@@ -538,7 +621,12 @@ func NewChunkReader(r io.Reader, state *StreamState) *ChunkReader {
 
 // Read authenticates frames and copies decrypted plaintext into p.
 func (cr *ChunkReader) Read(p []byte) (int, error) {
-	if cr == nil || cr.state == nil {
+	if cr == nil {
+		return 0, pqc.ErrInvalidInput
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cr.state == nil {
 		return 0, pqc.ErrInvalidInput
 	}
 	if cr.err != nil {
@@ -548,7 +636,7 @@ func (cr *ChunkReader) Read(p []byte) (int, error) {
 		if cr.eof {
 			return 0, io.EOF
 		}
-		if err := cr.fillNext(); err != nil {
+		if err := cr.fillNextLocked(); err != nil {
 			cr.err = err
 			cr.state.Destroy()
 			return 0, err
@@ -570,7 +658,11 @@ func (cr *ChunkReader) Close() error {
 	if cr == nil {
 		return nil
 	}
-	subtleext.ClearBytes(cr.pending)
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cap(cr.pending) > 0 {
+		subtleext.ClearBytes(cr.pending[:cap(cr.pending)])
+	}
 	cr.pending = nil
 	if cr.state != nil {
 		cr.state.Destroy()
@@ -581,7 +673,8 @@ func (cr *ChunkReader) Close() error {
 	return nil
 }
 
-func (cr *ChunkReader) fillNext() error {
+// +checklocks:cr.mu
+func (cr *ChunkReader) fillNextLocked() error {
 	for {
 		ft, pt, err := cr.state.ReadFrame(cr.r, false)
 		if err != nil {

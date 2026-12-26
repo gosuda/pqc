@@ -38,12 +38,14 @@ func TestAllSuitesRoundTripAndCommitment(t *testing.T) {
 		secretbox.SuiteXChaCha20Poly1305CTX(),
 		secretbox.SuiteAES256GCMCTX(),
 		secretbox.SuiteAES256GCMSIVCTX(),
-		secretbox.SuiteAES256GCMSIVDetCTX(),
 	}
 	for _, s := range suites {
 		t.Run(s.Name(), func(t *testing.T) {
 			verifySecretBoxSuite(t, s)
 		})
+	}
+	if _, err := secretbox.SuiteByID(pqc.SuiteSecretBoxAES256GCMSIVDetCTX); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("SuiteByID(0x0005) = %v, want ErrUnsupportedSuite", err)
 	}
 }
 
@@ -65,7 +67,13 @@ func verifySecretBoxSuite(t *testing.T, s secretbox.Suite) {
 
 	msg := []byte("confidential post-quantum record")
 	aad := []byte("record-metadata")
-	ct := sealWithModeCheck(t, k1, msg, aad)
+	ct, err := secretbox.Seal(k1, msg, aad)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if len(ct)-len(msg) != s.SealOverhead() {
+		t.Fatalf("overhead = %d, want %d", len(ct)-len(msg), s.SealOverhead())
+	}
 
 	pt, err := secretbox.Open(k1Parsed, ct, aad)
 	if err != nil || !bytes.Equal(pt, msg) {
@@ -80,6 +88,18 @@ func roundTripSecretKey(t *testing.T, s secretbox.Suite, k1, k2 *secretbox.Key) 
 	if err != nil {
 		t.Fatalf("MarshalBinary: %v", err)
 	}
+	appended, err := k1.AppendBinary([]byte("pre"))
+	if err != nil || !bytes.Equal(appended[3:], encoded) {
+		t.Fatalf("AppendBinary mismatch: %v", err)
+	}
+	var rawBuf [secretbox.KeySize]byte
+	if err := k1.BytesTo(rawBuf[:]); err != nil {
+		t.Fatalf("BytesTo: %v", err)
+	}
+	rawCopy, err := k1.Bytes()
+	if err != nil || !bytes.Equal(rawCopy, rawBuf[:]) {
+		t.Fatalf("Bytes mismatch: %v", err)
+	}
 	parsed, err := s.UnmarshalKey(encoded)
 	if err != nil {
 		t.Fatalf("UnmarshalKey: %v", err)
@@ -88,32 +108,6 @@ func roundTripSecretKey(t *testing.T, s secretbox.Suite, k1, k2 *secretbox.Key) 
 		t.Fatalf("Equal mismatch")
 	}
 	return parsed
-}
-
-func sealWithModeCheck(t *testing.T, k *secretbox.Key, msg, aad []byte) []byte {
-	t.Helper()
-	if k.SuiteID() == pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
-		if _, err := secretbox.Seal(k, msg, aad); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("Seal on det suite err = %v, want ErrUnsupportedSuite", err)
-		}
-		ct, err := secretbox.SealDeterministic(k, msg, aad)
-		if err != nil {
-			t.Fatalf("SealDeterministic: %v", err)
-		}
-		ct2, err := secretbox.SealDeterministic(k, msg, aad)
-		if err != nil || !bytes.Equal(ct, ct2) {
-			t.Fatalf("deterministic seal must repeat identically")
-		}
-		return ct
-	}
-	if _, err := secretbox.SealDeterministic(k, msg, aad); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("SealDeterministic on random suite err = %v, want ErrUnsupportedSuite", err)
-	}
-	ct, err := secretbox.Seal(k, msg, aad)
-	if err != nil {
-		t.Fatalf("Seal: %v", err)
-	}
-	return ct
 }
 
 func verifySecretBoxTampering(t *testing.T, keys [2]*secretbox.Key, ct, aad []byte) {
@@ -139,6 +133,133 @@ func verifySecretBoxTampering(t *testing.T, keys [2]*secretbox.Key, ct, aad []by
 	badFlags[8] = 0x04
 	if _, err := secretbox.Open(k1, badFlags, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("bad flags err = %v, want ErrOpenFailed", err)
+	}
+}
+
+func TestDeterministicKeyRoundTripAndAlias(t *testing.T) {
+	dk, err := secretbox.GenerateDeterministicKey()
+	if err != nil {
+		t.Fatalf("GenerateDeterministicKey: %v", err)
+	}
+	defer dk.Destroy()
+	bin, err := dk.MarshalBinary()
+	if err != nil {
+		t.Fatalf("MarshalBinary: %v", err)
+	}
+	dk2, err := secretbox.ParseDeterministicKey(bin)
+	if err != nil || !dk.Equal(dk2) {
+		t.Fatalf("ParseDeterministicKey: %v", err)
+	}
+	defer dk2.Destroy()
+
+	msg := []byte("deterministic key wrap")
+	aad := []byte("wrap-aad")
+	ct1, err := dk.Seal(msg, aad)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	ct2, err := dk2.Seal(msg, aad)
+	if err != nil || !bytes.Equal(ct1, ct2) {
+		t.Fatalf("deterministic seal must repeat identically")
+	}
+	if len(ct1)-len(msg) != dk.SealOverhead() {
+		t.Fatalf("overhead = %d, want %d", len(ct1)-len(msg), dk.SealOverhead())
+	}
+	pt, err := dk2.Open(ct1, aad)
+	if err != nil || !bytes.Equal(pt, msg) {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// Alias rejection on framed AppendSeal.
+	buf := make([]byte, 256)
+	copy(buf[:len(msg)], msg)
+	if _, err := dk.AppendSeal(buf[:0], buf[:len(msg)], aad); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("overlapping AppendSeal err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestAppendSealOpenZeroAllocAEGISAndAliasing(t *testing.T) {
+	k, err := secretbox.GenerateKey(secretbox.SuiteAEGIS256CMT())
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer k.Destroy()
+
+	pt := bytes.Repeat([]byte{0x42}, 64)
+	aad := []byte("short-aad")
+	ctBuf := make([]byte, 0, len(pt)+secretbox.SuiteAEGIS256CMT().SealOverhead())
+	ptBuf := make([]byte, 0, len(pt))
+
+	// Alias rejection on framed AppendSeal / AppendOpen.
+	shared := make([]byte, 256)
+	copy(shared[:64], pt)
+	if _, err := secretbox.AppendSeal(shared[:0], k, shared[:64], aad); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("overlapping AppendSeal err = %v, want ErrInvalidInput", err)
+	}
+	ctValid, err := secretbox.AppendSeal(ctBuf[:0], k, pt, aad)
+	if err != nil {
+		t.Fatalf("AppendSeal: %v", err)
+	}
+	copy(shared[:len(ctValid)], ctValid)
+	if _, err := secretbox.AppendOpen(shared[:0], k, shared[:len(ctValid)], aad); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("overlapping AppendOpen err = %v, want ErrInvalidInput", err)
+	}
+
+	// Zero-allocation check on AEGIS-256-CMT.
+	allocsSeal := testing.AllocsPerRun(100, func() {
+		out, err := secretbox.AppendSeal(ctBuf[:0], k, pt, aad)
+		if err != nil {
+			t.Fatalf("AppendSeal: %v", err)
+		}
+		ctBuf = out
+	})
+	if allocsSeal != 0 {
+		t.Fatalf("AEGIS-256-CMT AppendSeal allocs = %v, want 0", allocsSeal)
+	}
+	allocsOpen := testing.AllocsPerRun(100, func() {
+		out, err := secretbox.AppendOpen(ptBuf[:0], k, ctBuf, aad)
+		if err != nil {
+			t.Fatalf("AppendOpen: %v", err)
+		}
+		ptBuf = out
+	})
+	if allocsOpen != 0 {
+		t.Fatalf("AEGIS-256-CMT AppendOpen allocs = %v, want 0", allocsOpen)
+	}
+	if !bytes.Equal(ptBuf, pt) {
+		t.Fatalf("AppendOpen plaintext mismatch")
+	}
+}
+
+func TestZeroValueAndNilSafety(t *testing.T) {
+	var zeroSuite secretbox.Suite
+	if zeroSuite.Name() != "secretbox-invalid" || zeroSuite.SealOverhead() != 0 {
+		t.Fatalf("zero Suite unexpected: %q %d", zeroSuite.Name(), zeroSuite.SealOverhead())
+	}
+	var zeroKey secretbox.Key
+	if _, err := secretbox.Seal(&zeroKey, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero Key Seal = %v, want ErrInvalidKey", err)
+	}
+	if _, err := secretbox.Seal(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nil Key Seal = %v, want ErrInvalidKey", err)
+	}
+	var zeroDK secretbox.DeterministicKey
+	if _, err := zeroDK.Seal([]byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero DeterministicKey Seal = %v, want ErrInvalidKey", err)
+	}
+	var nilDK *secretbox.DeterministicKey
+	if _, err := nilDK.Open([]byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nil DeterministicKey Open = %v, want ErrInvalidKey", err)
+	}
+	var zeroSW secretbox.StreamWriter
+	zeroSW.Destroy()
+	if _, err := zeroSW.Write([]byte("x")); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("zero StreamWriter Write = %v, want ErrInvalidInput", err)
+	}
+	var zeroSR secretbox.StreamReader
+	_ = zeroSR.Close()
+	if _, err := zeroSR.Read(make([]byte, 4)); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("zero StreamReader Read = %v, want ErrInvalidInput", err)
 	}
 }
 
@@ -227,7 +348,7 @@ func writeMultiChunkSecretStream(t *testing.T, key *secretbox.Key) (raw, want []
 
 func verifySecretStreamFrameAttacks(t *testing.T, s secretbox.Suite, key *secretbox.Key, raw []byte) {
 	t.Helper()
-	spec, _ := pqc.LookupSuiteSpec(s.ID())
+	spec := s.Spec()
 	hdrLen := 9 + 32 + 4
 	frames := splitFrames(t, raw[hdrLen:], spec.TagSize)
 	if len(frames) != 4 {

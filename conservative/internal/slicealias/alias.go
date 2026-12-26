@@ -18,3 +18,17 @@ func InexactOverlap(x, y []byte) bool {
 	}
 	return AnyOverlap(x, y)
 }
+
+// ProspectiveAppend reports whether appending extra bytes to dst will reuse dst's
+// existing backing array, and if so returns the exact slice region dst[len(dst):len(dst)+extra]
+// that will be overwritten.
+func ProspectiveAppend(dst []byte, extra int) (out []byte, willReuse bool) {
+	if extra <= 0 {
+		return nil, false
+	}
+	origLen := len(dst)
+	if cap(dst)-origLen < extra {
+		return nil, false
+	}
+	return dst[origLen : origLen+extra], true
+}
