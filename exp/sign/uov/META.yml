@@ -14,6 +14,7 @@ sizes:
   ov-v-pk: 446992
   ov-v-sk: 32
   ov-v-sig: 260
+kat-provenance: self-generated-cleanroom
 kat-source: cleanroom-deterministic-v0
 testvectors-sha256: 6af1adf4df8803b7099c3441885b4e16d4b565132b41b3c105d2e765c50bbb95
 pqclean-compat: experimental-cleanroom

@@ -14,6 +14,7 @@ sizes:
   mayo-5-pk: 5554
   mayo-5-sk: 32
   mayo-5-sig: 948
+kat-provenance: self-generated-cleanroom
 kat-source: cleanroom-deterministic-v0
 testvectors-sha256: 8c8acee48f85ab79de0302197afaf3ae5b79bfec73f7bbc241b630fd4c3f0aad
 pqclean-compat: experimental-cleanroom

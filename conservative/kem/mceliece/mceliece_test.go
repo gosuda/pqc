@@ -82,6 +82,17 @@ func checkMcElieceKeysAndEncap(t *testing.T, p mceliece.Parameters, sk *mceliece
 	if _, err := sk2.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
 		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
 	}
+	// Freivalds check must reject any tampered PK bit or tampered Goppa polynomial byte.
+	badPK := pk2.Bytes()
+	badPK[len(badPK)/2] ^= 0x01
+	if _, err := mceliece.NewPrivateKeyFromExpanded(p, exp, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("tampered PK in NewPrivateKeyFromExpanded err = %v, want ErrInvalidKey", err)
+	}
+	badSK := append([]byte(nil), exp...)
+	badSK[42] ^= 0x01
+	if _, err := mceliece.NewPrivateKeyFromExpanded(p, badSK, pk2.Bytes()); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("tampered SK in NewPrivateKeyFromExpanded err = %v, want ErrInvalidKey", err)
+	}
 	checkMcElieceEncapDecap(t, pk2, sk2)
 }
 

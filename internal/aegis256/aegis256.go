@@ -340,9 +340,12 @@ func (c *Cipher) OpenRaw256(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag
 	if len(ciphertextAndTag) < TagSize256 {
 		return nil, pqc.ErrOpenFailed
 	}
-	adBits := checkBitLength(len(ad))
 	ctLen := len(ciphertextAndTag) - TagSize256
-	ptBits := checkBitLength(ctLen)
+	if uint64(len(ad)) > maxRFC10032Bytes || uint64(ctLen) > maxRFC10032Bytes {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	adBits := uint64(len(ad)) * 8
+	ptBits := uint64(ctLen) * 8
 
 	ct := ciphertextAndTag[:ctLen]
 	var wantTag [TagSize256]byte

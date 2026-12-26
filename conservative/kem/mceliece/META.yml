@@ -6,6 +6,7 @@ sizes:
   sk: 6492
   ct: 96
   ss: 32
+kat-provenance: self-generated-cleanroom
 kat-source: ISO/IEC-18033-2:2006/Amd2:2026
 testvectors-sha256: 51f3145c2b310d6b7ca5518eab8d332c0e89bb17bb91df3f87d0ec9dc59ba5de
 pqclean-compat: clean-algebraic-subset

@@ -5,6 +5,7 @@ sizes:
   pk: 32
   sk: 64
   sig: 17088
+kat-provenance: official-external
 kat-source: NIST-ACVP-FIPS205
 testvectors-sha256: af459f3b58ea8debe7e0f0be59106ce515659bc013806fafa143f7cdc5d34355
 parameter-sets-sha256:

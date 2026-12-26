@@ -6,6 +6,7 @@ sizes:
   sk_seed: 32
   ct: 1153
   ss: 32
+kat-provenance: stdlib-interop
 kat-source: stdlib-crypto-hpke-mlkem-ecdh
 testvectors-sha256: ced4096a75680606cd67b6bbb660491e67e0a4bbf81e2dc10f452f9960ad2520
 parameter-sets-sha256:

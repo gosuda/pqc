@@ -85,8 +85,8 @@ func runCommand(ctx context.Context, args []string) error {
 }
 
 func runMetaCmd(args []string) error {
-	if len(args) < 3 {
-		return fmt.Errorf("usage: ctaudit meta <repo-root> <meta-path>")
+	if len(args) == 2 {
+		return validateAllMetaFiles(args[1])
 	}
 	return audit.ValidateMetaFile(args[2])
 }

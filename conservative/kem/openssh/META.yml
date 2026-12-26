@@ -6,6 +6,7 @@ sizes:
   sk_seed: 32
   ct: 1071
   ss: 64
+kat-provenance: hybrid-from-verified-components
 kat-source: draft-ietf-sshm-ntruprime-ssh
 testvectors-sha256: f05534416b439ee745cf2c5db4660ca47bd067eb3bc5aaa1f1e7385478f2e59f
 pqclean-compat: n/a

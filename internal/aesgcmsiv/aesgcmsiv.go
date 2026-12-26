@@ -286,9 +286,10 @@ func (c *Cipher) Open(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag, aad 
 	if len(ciphertextAndTag) < TagSize {
 		return nil, pqc.ErrOpenFailed
 	}
-	checkLength(len(aad))
 	ctLen := len(ciphertextAndTag) - TagSize
-	checkLength(ctLen)
+	if uint64(len(aad)) > maxRFC8452Bytes || uint64(ctLen) > maxRFC8452Bytes {
+		return nil, pqc.ErrMessageTooLarge
+	}
 
 	ct := ciphertextAndTag[:ctLen]
 	var wantTag [TagSize]byte

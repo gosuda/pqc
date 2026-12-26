@@ -6,6 +6,7 @@ sizes:
   sk: 19888
   ct: 9752
   ss: 16
+kat-provenance: self-generated-cleanroom
 kat-source: ISO/IEC-18033-2:2006/Amd2:2026
 testvectors-sha256: 3cf4ed8b14ca1a2a47bb8c569f119b3de2362f2077b864fcbe2091b5b16ba682
 pqclean-compat: n/a

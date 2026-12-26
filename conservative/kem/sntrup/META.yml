@@ -6,6 +6,7 @@ sizes:
   sk: 1763
   ct: 1039
   ss: 32
+kat-provenance: self-generated-cleanroom
 kat-source: libntruprime
 testvectors-sha256: e5699527bbdca27b27dc8fc9470ec5007f641de6df13429e19bd52dd079a5495
 pqclean-compat: clean-algebraic-subset

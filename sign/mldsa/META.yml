@@ -6,6 +6,7 @@ sizes:
   sk_seed: 32
   sk_expanded: 4032
   sig: 3309
+kat-provenance: official-external
 kat-source: NIST-ACVP-FIPS204-stdlib-go127
 testvectors-sha256: 5a02274e60c13badbedcb75e31e9cfe9c12bdc02916c00a8e0aa071cb40ddcb3
 parameter-sets-sha256:

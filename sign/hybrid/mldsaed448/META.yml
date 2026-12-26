@@ -5,6 +5,7 @@ sizes:
   pk: 2649
   sk_seed: 32
   sig: 4741
+kat-provenance: hybrid-from-verified-components
 kat-source: draft-ietf-lamps-pq-composite-sigs
 testvectors-sha256: 950a7f98ed10371f4f05d9c4f30cd6f5a6f6c78c065fc33f4df985dfd4f1afff
 pqclean-compat: n/a

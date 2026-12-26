@@ -7,6 +7,7 @@ sizes:
   sk_expanded: 1632
   ct: 768
   ss: 32
+kat-provenance: official-external
 kat-source: NIST-ACVP-FIPS203
 testvectors-sha256: 4d88f25b4a7fe9e834a798513fde9d8284f60b896f8c65ddea72efa2c59b3ee1
 parameter-sets-sha256:

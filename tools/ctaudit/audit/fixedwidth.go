@@ -13,7 +13,11 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-var hex64Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	hex64Re         = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	katAllowRe      = regexp.MustCompile(`(?i)(rfc|nist|iso|fips|acvp|openssh|libntruprime|pqclean|pqcp|pqc-hqc|ietf|draft-)`)
+	katDenyOfficial = regexp.MustCompile(`(?i)(cleanroom|self-generated)`)
+)
 
 // CheckFixedWidth enforces PQClean fixed-width integer discipline in cryptographic kernels
 // across amd64, arm64, purego, and goexperiment.simd using go/packages + go/types:
@@ -457,12 +461,23 @@ func ValidateMetaFile(path string) error {
 	parsed := parseMetaYAML(string(raw))
 	scalarRequired := []string{
 		"scheme", "tier", "assurance",
-		"kat-source", "testvectors-sha256", "pqclean-compat", "final-spec-delta",
+		"kat-provenance", "kat-source", "testvectors-sha256", "pqclean-compat", "final-spec-delta",
 	}
 	for _, key := range scalarRequired {
 		if strings.TrimSpace(parsed.fields[key]) == "" {
 			return fmt.Errorf("ctaudit meta: %s missing or empty scalar key %q", path, key)
 		}
+	}
+	prov := strings.TrimSpace(parsed.fields["kat-provenance"])
+	switch prov {
+	case "official-external":
+		src := parsed.fields["kat-source"]
+		if !katAllowRe.MatchString(src) || katDenyOfficial.MatchString(src) {
+			return fmt.Errorf("ctaudit meta: %s official-external kat-source %q rejected by provenance policy", path, src)
+		}
+	case "stdlib-interop", "hybrid-from-verified-components", "self-generated-cleanroom":
+	default:
+		return fmt.Errorf("ctaudit meta: %s invalid kat-provenance %q", path, prov)
 	}
 	if !parsed.hasSizesChildren {
 		return fmt.Errorf("ctaudit meta: %s missing non-empty sizes mapping", path)

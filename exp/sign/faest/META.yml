@@ -14,6 +14,7 @@ sizes:
   faest-256f-pk: 64
   faest-256f-sk: 64
   faest-256f-sig: 28352
+kat-provenance: self-generated-cleanroom
 kat-source: cleanroom-deterministic-v0
 testvectors-sha256: 2fe07e697784bfb13063c2c65c4788b23260d0ef172176734d8c11a1753c5920
 pqclean-compat: experimental-cleanroom

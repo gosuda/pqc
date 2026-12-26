@@ -371,10 +371,12 @@ func TestNegativeFixedWidthAndMetaAndEdgegen(t *testing.T) {
 func verifyMetaAndEdgegenFixtures(t *testing.T) {
 	t.Helper()
 	tmpDir := t.TempDir()
-	metaText := "scheme: ML-KEM-768\ntier: 1\nassurance: FIPS-203\nsizes:\n  pk: 1184\nkat-source: NIST-ACVP\ntestvectors-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\npqclean-compat: mlkem-native\nfinal-spec-delta: none\n"
+	metaText := "scheme: ML-KEM-768\ntier: 1\nassurance: FIPS-203\nsizes:\n  pk: 1184\nkat-provenance: official-external\nkat-source: NIST-ACVP\ntestvectors-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\npqclean-compat: mlkem-native\nfinal-spec-delta: none\n"
 	writeAndCheckMeta(t, filepath.Join(tmpDir, "META.yml"), metaText, true)
-	emptyText := "scheme:\ntier: 1\nassurance: FIPS-203\nsizes:\n  pk: 1184\nkat-source: NIST-ACVP\ntestvectors-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\npqclean-compat: mlkem-native\nfinal-spec-delta: none\n"
+	emptyText := "scheme:\ntier: 1\nassurance: FIPS-203\nsizes:\n  pk: 1184\nkat-provenance: official-external\nkat-source: NIST-ACVP\ntestvectors-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\npqclean-compat: mlkem-native\nfinal-spec-delta: none\n"
 	writeAndCheckMeta(t, filepath.Join(tmpDir, "EMPTY.yml"), emptyText, false)
+	badProvText := "scheme: X\ntier: 1\nassurance: X\nsizes:\n  pk: 1\nkat-provenance: official-external\nkat-source: cleanroom-self-generated\ntestvectors-sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\npqclean-compat: n/a\nfinal-spec-delta: none\n"
+	writeAndCheckMeta(t, filepath.Join(tmpDir, "BADPROV.yml"), badProvText, false)
 	writeAndCheckMeta(t, filepath.Join(tmpDir, "BADPARAM.yml"), metaText+"parameter-sets-sha256:\n  ML-KEM-512: not-a-hex-digest\n", false)
 	n, err := audit.GenerateEdgeCorpora(tmpDir)
 	if err != nil || n != 8 {

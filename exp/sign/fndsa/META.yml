@@ -8,6 +8,7 @@ sizes:
   fndsa-1024-pk: 1793
   fndsa-1024-sk: 48
   fndsa-1024-sig: 1280
+kat-provenance: self-generated-cleanroom
 kat-source: cleanroom-deterministic-v0
 testvectors-sha256: c4f27fb4a4354a00ba200929fa9ca524db356861b9f58ced9a25a6235ab5da4e
 pqclean-compat: experimental-cleanroom

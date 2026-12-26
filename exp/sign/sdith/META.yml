@@ -11,6 +11,7 @@ sizes:
   sdith-l5-gf256-pk: 240
   sdith-l5-gf256-sk: 32
   sdith-l5-gf256-sig: 31808
+kat-provenance: self-generated-cleanroom
 kat-source: cleanroom-deterministic-v0
 testvectors-sha256: 3f8ee3c6b97a05806591d524d8ed3ba020fd692fd02ac5c1934a8f5393c8c886
 pqclean-compat: experimental-cleanroom

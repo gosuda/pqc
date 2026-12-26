@@ -16,6 +16,7 @@ import (
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 	"gosuda.org/pqc/sign/mldsa"
 	"gosuda.org/pqc/sign/slhdsa"
+	"gosuda.org/pqc/x448"
 	"gosuda.org/pqc/x509key"
 )
 
@@ -45,6 +46,7 @@ func TestAllOIDConstants(t *testing.T) {
 		oid  asn1.ObjectIdentifier
 		want string
 	}{
+		{"X448", x509key.OIDX448(), "1.3.101.111"},
 		{"ML-KEM-512", x509key.OIDMLKEM512(), "2.16.840.1.101.3.4.4.1"},
 		{"ML-KEM-768", x509key.OIDMLKEM768(), "2.16.840.1.101.3.4.4.2"},
 		{"ML-KEM-1024", x509key.OIDMLKEM1024(), "2.16.840.1.101.3.4.4.3"},
@@ -70,6 +72,122 @@ func TestAllOIDConstants(t *testing.T) {
 		if got := tc.oid.String(); got != tc.want {
 			t.Errorf("%s OID = %s, want %s", tc.name, got, tc.want)
 		}
+		if name, ok := x509key.AlgorithmName(tc.oid); !ok || name == "" {
+			t.Errorf("AlgorithmName(%s) = (%q, %v), want non-empty true", tc.oid, name, ok)
+		}
+	}
+}
+
+func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
+	// 1. RFC 8410 X448 SPKI, PKCS#8, and PEM round-trip.
+	xsk, err := x448.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer xsk.Destroy()
+	assertSPKIRoundTrip(t, xsk.PublicKey(), func(got any) bool { return got.(*x448.PublicKey).Equal(xsk.PublicKey()) })
+	assertPKCS8RoundTrip(t, xsk, func(got any) bool {
+		k := got.(*x448.PrivateKey)
+		defer k.Destroy()
+		return k.Equal(xsk)
+	})
+	assertPEMRoundTrip(t, xsk.PublicKey(), xsk, [2]func(any) bool{
+		func(got any) bool { return got.(*x448.PublicKey).Equal(xsk.PublicKey()) },
+		func(got any) bool {
+			k := got.(*x448.PrivateKey)
+			defer k.Destroy()
+			return k.Equal(xsk)
+		},
+	})
+
+	// 2. Expanded-only ML-KEM and ML-DSA marshal as OCTET STRING (0x04) and round-trip.
+	kemSK, _ := mlkem.GenerateKey(mlkem.MLKEM768())
+	defer kemSK.Destroy()
+	kemExpBytes, _ := kemSK.ExpandedBytes()
+	kemExp, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), kemExpBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kemExp.Destroy()
+	assertPKCS8RoundTrip(t, kemExp, func(got any) bool {
+		k := got.(*mlkem.PrivateKey)
+		defer k.Destroy()
+		return k.Equal(kemExp)
+	})
+
+	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
+	defer dsaSK.Destroy()
+	dsaExpBytes, _ := dsaSK.ExpandedBytes()
+	dsaExp, err := mldsa.NewPrivateKeyFromExpanded(mldsa.MLDSA65(), dsaExpBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dsaExp.Destroy()
+	assertPKCS8RoundTrip(t, dsaExp, func(got any) bool {
+		k := got.(*mldsa.PrivateKey)
+		defer k.Destroy()
+		return k.Equal(dsaExp)
+	})
+
+	// 3. RFC 9881/9935 CHOICE "both" SEQUENCE { seed, expandedKey } + mismatch rejection.
+	dsaSeed, _ := dsaSK.Seed()
+	bothInner, _ := asn1.Marshal(struct{ S, E []byte }{dsaSeed, dsaExpBytes})
+	bothPK8, _ := asn1.Marshal(struct {
+		Ver  int
+		Algo pkix.AlgorithmIdentifier
+		Key  []byte
+	}{0, pkix.AlgorithmIdentifier{Algorithm: x509key.OIDMLDSA65()}, bothInner})
+	parsedBoth, err := x509key.ParsePKCS8PrivateKey(bothPK8)
+	if err != nil || !parsedBoth.(*mldsa.PrivateKey).Equal(dsaSK) {
+		t.Fatalf("CHOICE both parse failed: %v", err)
+	}
+	parsedBoth.(*mldsa.PrivateKey).Destroy()
+
+	badExp := append([]byte(nil), dsaExpBytes...)
+	badExp[len(badExp)-1] ^= 0x01
+	badBothInner, _ := asn1.Marshal(struct{ S, E []byte }{dsaSeed, badExp})
+	badBothPK8, _ := asn1.Marshal(struct {
+		Ver  int
+		Algo pkix.AlgorithmIdentifier
+		Key  []byte
+	}{0, pkix.AlgorithmIdentifier{Algorithm: x509key.OIDMLDSA65()}, badBothInner})
+	if _, err := x509key.ParsePKCS8PrivateKey(badBothPK8); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("mismatched CHOICE both err = %v, want ErrInvalidKey", err)
+	}
+
+	// 4. RFC 5958 v1 with [1] publicKey accepted on match, rejected on mismatch or v0.
+	pubBitStr := append([]byte{0x00}, dsaSK.PublicKey().Bytes()...)
+	v1OK, _ := asn1.Marshal(struct {
+		Ver  int
+		Algo pkix.AlgorithmIdentifier
+		Key  []byte
+		Pub  []byte `asn1:"tag:1"`
+	}{1, pkix.AlgorithmIdentifier{Algorithm: x509key.OIDMLDSA65()}, append([]byte{0x80, 32}, dsaSeed...), pubBitStr})
+	parsedV1, err := x509key.ParsePKCS8PrivateKey(v1OK)
+	if err != nil || !parsedV1.(*mldsa.PrivateKey).Equal(dsaSK) {
+		t.Fatalf("v1 with matching [1] publicKey failed: %v", err)
+	}
+	parsedV1.(*mldsa.PrivateKey).Destroy()
+
+	badPubBitStr := append([]byte(nil), pubBitStr...)
+	badPubBitStr[len(badPubBitStr)-1] ^= 0x01
+	v1BadPub, _ := asn1.Marshal(struct {
+		Ver  int
+		Algo pkix.AlgorithmIdentifier
+		Key  []byte
+		Pub  []byte `asn1:"tag:1"`
+	}{1, pkix.AlgorithmIdentifier{Algorithm: x509key.OIDMLDSA65()}, append([]byte{0x80, 32}, dsaSeed...), badPubBitStr})
+	if _, err := x509key.ParsePKCS8PrivateKey(v1BadPub); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("v1 mismatched [1] publicKey err = %v, want ErrInvalidKey", err)
+	}
+	v0WithPub, _ := asn1.Marshal(struct {
+		Ver  int
+		Algo pkix.AlgorithmIdentifier
+		Key  []byte
+		Pub  []byte `asn1:"tag:1"`
+	}{0, pkix.AlgorithmIdentifier{Algorithm: x509key.OIDMLDSA65()}, append([]byte{0x80, 32}, dsaSeed...), pubBitStr})
+	if _, err := x509key.ParsePKCS8PrivateKey(v0WithPub); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("v0 with [1] publicKey err = %v, want ErrInvalidKey", err)
 	}
 }
 
@@ -229,12 +347,12 @@ func verifyStrictDERRejections(t *testing.T) {
 		Algo pkix.AlgorithmIdentifier
 		Key  []byte
 	}{
-		Ver:  1,
+		Ver:  2,
 		Algo: pkix.AlgorithmIdentifier{Algorithm: x509key.OIDMLDSA65()},
 		Key:  append([]byte{0x80, 32}, make([]byte, 32)...),
 	})
 	if _, err := x509key.ParsePKCS8PrivateKey(badVerPK8); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("version=1 PKCS#8 err = %v, want ErrInvalidKey", err)
+		t.Fatalf("version=2 PKCS#8 err = %v, want ErrInvalidKey", err)
 	}
 }
 
@@ -319,8 +437,8 @@ func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 		t.Fatalf("mlkem.NewPrivateKeyFromExpanded: %v", err)
 	}
 	defer kemExp.Destroy()
-	if _, err := x509key.MarshalPKCS8PrivateKey(kemExp); !errors.Is(err, pqc.ErrNoSeed) {
-		t.Fatalf("expanded-only ML-KEM err = %v, want ErrNoSeed", err)
+	if pk8, err := x509key.MarshalPKCS8PrivateKey(kemExp); err != nil || len(pk8) < mlkem.MLKEM768ExpandedKeySize {
+		t.Fatalf("expanded-only ML-KEM marshal failed: err=%v len=%d", err, len(pk8))
 	}
 	kemSK.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(kemSK); !errors.Is(err, pqc.ErrKeyDestroyed) {
@@ -337,8 +455,8 @@ func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 		t.Fatalf("mldsa.NewPrivateKeyFromExpanded: %v", err)
 	}
 	defer dsaExp.Destroy()
-	if _, err := x509key.MarshalPKCS8PrivateKey(dsaExp); !errors.Is(err, pqc.ErrNoSeed) {
-		t.Fatalf("expanded-only ML-DSA err = %v, want ErrNoSeed", err)
+	if pk8, err := x509key.MarshalPKCS8PrivateKey(dsaExp); err != nil || len(pk8) < mldsa.MLDSA65ExpandedKeySize {
+		t.Fatalf("expanded-only ML-DSA marshal failed: err=%v len=%d", err, len(pk8))
 	}
 	dsaSK.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(dsaSK); !errors.Is(err, pqc.ErrKeyDestroyed) {
