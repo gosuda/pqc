@@ -373,14 +373,7 @@ func (s *repoVerifySession) verifyOneLLVMKernel(fn *LLVMFunc, ks KernelSpec) err
 		if err := VerifyLLVMScalarSemantics(fn, ks); err != nil {
 			return fmt.Errorf("C-LLVM semantics/UB check for %s (@%s): %w", ks.Name, ks.CSymbol, err)
 		}
-		if len(s.specSMTRaw) > 0 {
-			q, err := EmitLLVMKernelSMT(fn, ks, preconds, s.specSMTRaw)
-			if err != nil {
-				return fmt.Errorf("emit C-LLVM SMT for %s: %w", ks.Name, err)
-			}
-			s.queries["llvm/"+ks.CSymbol] = q
-		}
-		return nil
+		return s.emitLLVMScalarSMTQueries(fn, ks, preconds)
 	}
 	if err := VerifyLLVMArraySemantics(fn, ks); err != nil {
 		return fmt.Errorf("C-LLVM array semantics/UB check for %s (@%s): %w", ks.Name, ks.CSymbol, err)
@@ -391,6 +384,25 @@ func (s *repoVerifySession) verifyOneLLVMKernel(fn *LLVMFunc, ks KernelSpec) err
 			return fmt.Errorf("emit C-LLVM array SMT for %s: %w", ks.Name, err)
 		}
 		s.queries["llvm/"+ks.CSymbol] = q
+	}
+	return nil
+}
+
+func (s *repoVerifySession) emitLLVMScalarSMTQueries(fn *LLVMFunc, ks KernelSpec, preconds []bigInterval) error {
+	if len(s.specSMTRaw) == 0 {
+		return nil
+	}
+	q, err := EmitLLVMKernelSMT(fn, ks, preconds, s.specSMTRaw)
+	if err != nil {
+		return fmt.Errorf("emit C-LLVM SMT for %s: %w", ks.Name, err)
+	}
+	s.queries["llvm/"+ks.CSymbol] = q
+	ubQ, err := EmitLLVMKernelUBSMT(fn, ks, preconds)
+	if err != nil {
+		return fmt.Errorf("emit C-LLVM UB SMT for %s: %w", ks.Name, err)
+	}
+	if ubQ != "" {
+		s.queries["llvm/"+ks.CSymbol+"/ub"] = ubQ
 	}
 	return nil
 }

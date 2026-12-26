@@ -327,8 +327,8 @@ func parseLLVMSelect(dst string, tokens []string) (LLVMInst, error) {
 	return LLVMInst{Dst: dst, Op: "select", Bits: w, Args: []string{cond, tVal, fVal}}, nil
 }
 
-// EmitLLVMKernelSMT lowers a parsed C23 LLVM IR scalar function into QF_BV SMT-LIB2,
-// proving both equivalence against ks.SMTSpec and absence of LLVM poison/UB (nsw/nuw/exact/disjoint/shifts).
+// EmitLLVMKernelSMT lowers a parsed C23 LLVM IR scalar function into a QF_BV SMT-LIB2
+// functional equivalence VC proving c_func == ks.SMTSpec under preconds.
 func EmitLLVMKernelSMT(fn *LLVMFunc, ks KernelSpec, preconds []bigInterval, specSMTRaw []byte) (string, error) {
 	if len(fn.Params) != len(preconds) || ks.SMTSpec == "" {
 		return "", fmt.Errorf("LLVM SMT param/spec mismatch for %s", ks.Name)
@@ -343,7 +343,7 @@ func EmitLLVMKernelSMT(fn *LLVMFunc, ks KernelSpec, preconds []bigInterval, spec
 	buf.WriteByte('\n')
 
 	exprs, argNames := declareLLVMScalarParams(&buf, promoted.Params, preconds)
-	defs, ubConds, err := lowerLLVMScalarBody(promoted, exprs)
+	defs, _, err := lowerLLVMScalarBody(promoted, exprs, false)
 	if err != nil {
 		return "", err
 	}
@@ -351,7 +351,43 @@ func EmitLLVMKernelSMT(fn *LLVMFunc, ks KernelSpec, preconds []bigInterval, spec
 		buf.WriteString(d)
 		buf.WriteByte('\n')
 	}
-	return finishLLVMScalarSMT(&buf, llvmScalarSMTOut{fn: promoted, specName: ks.SMTSpec, argNames: argNames, exprs: exprs, ubConds: ubConds})
+	return finishLLVMScalarSMT(&buf, llvmScalarSMTOut{fn: promoted, specName: ks.SMTSpec, argNames: argNames, exprs: exprs})
+}
+
+// EmitLLVMKernelUBSMT lowers a parsed C23 LLVM IR scalar function into a QF_BV SMT-LIB2
+// VC proving absence of LLVM poison/UB (nsw/nuw/exact/disjoint/shift-amount) under preconds.
+// Unflagged modular wraparound multiplications (no nsw/nuw) are soundly over-approximated
+// as unconstrained BitVec constants so universal UB-absence entails concrete UB-absence
+// without cascading 64-bit SAT bit-blasting.
+func EmitLLVMKernelUBSMT(fn *LLVMFunc, ks KernelSpec, preconds []bigInterval) (string, error) {
+	if len(fn.Params) != len(preconds) {
+		return "", fmt.Errorf("LLVM UB SMT param mismatch for %s", ks.Name)
+	}
+	promoted, err := promoteLocalAllocas(fn)
+	if err != nil {
+		return "", fmt.Errorf("@%s mem2reg: %w", fn.Name, err)
+	}
+	var buf bytes.Buffer
+	buf.WriteString("(set-logic QF_BV)\n")
+
+	exprs, _ := declareLLVMScalarParams(&buf, promoted.Params, preconds)
+	defs, ubConds, err := lowerLLVMScalarBody(promoted, exprs, true)
+	if err != nil {
+		return "", err
+	}
+	if len(ubConds) == 0 {
+		return "", nil
+	}
+	for _, d := range defs {
+		buf.WriteString(d)
+		buf.WriteByte('\n')
+	}
+	if len(ubConds) == 1 {
+		fmt.Fprintf(&buf, "(assert %s)\n(check-sat)\n", ubConds[0])
+	} else {
+		fmt.Fprintf(&buf, "(assert (or %s))\n(check-sat)\n", strings.Join(ubConds, " "))
+	}
+	return buf.String(), nil
 }
 
 type llvmScalarSMTOut struct {
@@ -359,7 +395,6 @@ type llvmScalarSMTOut struct {
 	specName string
 	argNames []string
 	exprs    map[string]string
-	ubConds  []string
 }
 
 func declareLLVMScalarParams(buf *bytes.Buffer, params []LLVMParam, preconds []bigInterval) (map[string]string, []string) {
@@ -375,13 +410,22 @@ func declareLLVMScalarParams(buf *bytes.Buffer, params []LLVMParam, preconds []b
 	return exprs, argNames
 }
 
-func lowerLLVMScalarBody(fn *LLVMFunc, exprs map[string]string) (defs, ubConds []string, err error) {
+func isUnflaggedWrapMul(inst LLVMInst) bool {
+	return inst.Op == "mul" && !slices.Contains(inst.Flags, "nsw") && !slices.Contains(inst.Flags, "nuw")
+}
+
+func lowerLLVMScalarBody(fn *LLVMFunc, exprs map[string]string, abstractWrapMul bool) (defs, ubConds []string, err error) {
 	for i, inst := range fn.Insts {
+		vName := fmt.Sprintf("cv_%d", i)
+		if abstractWrapMul && isUnflaggedWrapMul(inst) {
+			defs = append(defs, fmt.Sprintf("(declare-const %s (_ BitVec %d))", vName, inst.Bits))
+			exprs[inst.Dst] = vName
+			continue
+		}
 		rhs, ubs, err := lowerLLVMInstSMT(inst, exprs)
 		if err != nil {
 			return nil, nil, fmt.Errorf("@%s inst %d: %w", fn.Name, i, err)
 		}
-		vName := fmt.Sprintf("cv_%d", i)
 		defs = append(defs, fmt.Sprintf("(define-fun %s () (_ BitVec %d) %s)", vName, inst.Bits, rhs))
 		exprs[inst.Dst] = vName
 		ubConds = append(ubConds, ubs...)
@@ -395,12 +439,7 @@ func finishLLVMScalarSMT(buf *bytes.Buffer, o llvmScalarSMTOut) (string, error) 
 		return "", err
 	}
 	specCall := fmt.Sprintf("(%s %s)", o.specName, strings.Join(o.argNames, " "))
-	eqFail := fmt.Sprintf("(not (= %s %s))", retExpr, specCall)
-	if len(o.ubConds) == 0 {
-		fmt.Fprintf(buf, "(assert %s)\n(check-sat)\n", eqFail)
-	} else {
-		fmt.Fprintf(buf, "(assert (or %s %s))\n(check-sat)\n", eqFail, strings.Join(o.ubConds, " "))
-	}
+	fmt.Fprintf(buf, "(assert (not (= %s %s)))\n(check-sat)\n", retExpr, specCall)
 	return buf.String(), nil
 }
 
