@@ -85,6 +85,7 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   new ie0 : dh_sk;
   out(c, ie0);
   new ie1 : kem_sk;
+  new r_rs1 : kem_rand;
   let h0 = h3(DOM_PQS, dpk2bs(rpk0), kpk2bs(rpk1)) in
   let ck0 = h2(DOM_CK0, h0) in
   let h1 = h2(h0, dpk2bs(pk_dh(ie0))) in
@@ -92,7 +93,6 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let ck1 = kdf_ck(ck0, dpk2bs(pk_dh(ie0)), ss0) in
   let k0 = derive_k(ck1) in
   let n0 = n_of(h1) in
-  new r_rs1 : kem_rand;
   let ct_rs1 = kem_ct(rpk1, r_rs1) in
   let ss1 = kem_ss(rpk1, r_rs1) in
   let h2v = h2(h1, ct_rs1) in
@@ -133,6 +133,10 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   out(c, aead_enc(ki2r, n_of(h5p), h5p, m_i2r)).
 
 let Responder(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk) =
+  new re0 : dh_sk;
+  out(c, re0);
+  new r_ie1 : kem_rand;
+  new r_is1 : kem_rand;
   in(c, (iepk0 : dh_pk, enc0 : bitstring, enc_p1 : bitstring));
   let h0 = h3(DOM_PQS, dpk2bs(pk_dh(rs0)), kpk2bs(kem_pk_of(rs1))) in
   let ck0 = h2(DOM_CK0, h0) in
@@ -159,15 +163,11 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk) =
   let h3p = h2(h3v, DOM_SIG) in
 
   (* Flight 2 *)
-  new re0 : dh_sk;
-  out(c, re0);
   let h4v = h2(h3p, dpk2bs(pk_dh(re0))) in
   let f2_ss0 = (dh(re0, iepk0), dh(re0, ispk0)) in
   let ck4 = kdf_ck(ck3, dpk2bs(pk_dh(re0)), f2_ss0) in
   let f2_k0 = derive_k(ck4) in
   let f2_n0 = n_of(h4v) in
-  new r_ie1 : kem_rand;
-  new r_is1 : kem_rand;
   let ct_ie1 = kem_ct(iepk1, r_ie1) in
   let ss_ie1 = kem_ss(iepk1, r_ie1) in
   let ct_is1 = kem_ct(ispk1, r_is1) in

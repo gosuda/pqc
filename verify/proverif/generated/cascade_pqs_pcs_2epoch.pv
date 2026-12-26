@@ -108,16 +108,16 @@ let RatchetInitiator(k1_i2r : key, k1_r2i : key) =
   out(c, aead_enc(k2_i2r, n_of(h_r1), h_r1, m_epoch2_i2r)).
 
 let RatchetResponder(k1_i2r : key, k1_r2i : key) =
-  in(pcs_init_ch, init_body : bitstring);
-  let (epk0 : dh_pk, epk1 : kem_pk) = init_body in
   new re0 : dh_sk;
   out(c, re0);
+  new r1 : kem_rand;
+  in(pcs_init_ch, init_body : bitstring);
+  let (epk0 : dh_pk, epk1 : kem_pk) = init_body in
   let ss0 = dh(re0, epk0) in
   let h_r = h4(DOM_RATCHET, (k1_i2r, k1_r2i), init_body, dpk2bs(pk_dh(re0))) in
   let ck0 = kdf_ck(h2(DOM_RATCHET, (k1_i2r, k1_r2i)), dpk2bs(pk_dh(re0)), ss0) in
   let kr0 = derive_k(ck0) in
   let nr0 = n_of(h_r) in
-  new r1 : kem_rand;
   let ct1 = kem_ct(epk1, r1) in
   let ss1 = kem_ss(epk1, r1) in
   let enc0 = aead_enc(kr0, nr0, h_r, ct1) in

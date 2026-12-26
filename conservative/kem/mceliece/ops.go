@@ -215,7 +215,9 @@ func reversePoly(dst, src []uint16) {
 	n := min(len(dst), len(src))
 	dst, src = dst[:n], src[:n]
 	for i := range dst {
-		dst[i] = src[len(src)-1-i]
+		if j := uint(len(src) - 1 - i); j < uint(len(src)) {
+			dst[i] = src[j]
+		}
 	}
 }
 
