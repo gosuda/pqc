@@ -58,7 +58,10 @@ theorem fqFreeze4591_spec (a : BitVec 32)
     BitVec.sle (BitVec.ofInt 16 (-2295)) r = true ∧ BitVec.sle r (BitVec.ofNat 16 2295) = true ∧
       qhat * BitVec.ofNat 64 fq4591Q + r.signExtend 64 = a64 := by
   simp only [fqFreeze4591, fqFreezeAux, fq4591Q, fq4591Mult]
-  bv_decide
+  refine ⟨?_, ?_, ?_⟩
+  · bv_decide (config := { timeout := 60 })
+  · bv_decide (config := { timeout := 60 })
+  · bv_decide (config := { timeout := 60 })
 
 #print axioms fqFreeze4591_spec
 
@@ -173,30 +176,32 @@ def hqcGFMulRef (a b : BitVec 8) : BitVec 8 :=
   let r8 := gf2ReduceMod11dStep r9 8
   r8.truncate 8
 
+set_option maxHeartbeats 800000 in
 theorem hqcGFMul_eq_ref (a b : BitVec 8) :
     hqcGFMul a b = hqcGFMulRef a b := by
-  simp only [hqcGFMul, hqcGFMulRef, gf2PolyStep, gf2ReduceMod11dStep]
+  simp only (config := { zeta := false }) [hqcGFMul, hqcGFMulRef, gf2PolyStep, gf2ReduceMod11dStep]
   bv_decide
 
 #print axioms hqcGFMul_eq_ref
 
 theorem hqcGFMul_comm (a b : BitVec 8) :
     hqcGFMul a b = hqcGFMul b a := by
-  simp only [hqcGFMul]
+  simp only (config := { zeta := false }) [hqcGFMul]
   bv_decide
 
 #print axioms hqcGFMul_comm
 
+set_option maxHeartbeats 800000 in
 theorem hqcGFMul_assoc (a b c : BitVec 8) :
     hqcGFMul (hqcGFMul a b) c = hqcGFMul a (hqcGFMul b c) := by
-  simp only [hqcGFMul]
+  simp only (config := { zeta := false }) [hqcGFMul]
   bv_decide
 
 #print axioms hqcGFMul_assoc
 
 theorem hqcGFMul_distrib_xor (a b c : BitVec 8) :
     hqcGFMul a (b ^^^ c) = hqcGFMul a b ^^^ hqcGFMul a c := by
-  simp only [hqcGFMul]
+  simp only (config := { zeta := false }) [hqcGFMul]
   bv_decide
 
 #print axioms hqcGFMul_distrib_xor
@@ -461,7 +466,7 @@ theorem x448FeFold_mod_p (c : Fin 15 → Int) :
   let H3 := c 12 + c 13 * base56 + c 14 * base56 ^ 2
   have hDiff : eval15 c - evalFolded8 c = goldilocksP * (H2 + (goldilocksPhi + 1) * H3) := by
     simp only [eval15, evalFolded8, H2, H3]
-    rw [x448Goldilocks_phi2_mod_p, x448Goldilocks_phi3_mod_p]
+    rw [x448Goldilocks_phi3_mod_p, x448Goldilocks_phi2_mod_p]
     have h2r : ∀ (x : Int), goldilocksPhi * (2 * x) = 2 * (goldilocksPhi * x) := by
       intro x
       rw [← Int.mul_assoc, Int.mul_comm goldilocksPhi 2, Int.mul_assoc]

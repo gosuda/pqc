@@ -129,7 +129,7 @@ def scalarSMTLib : String :=
   "        (let ((notPos (bvxor posMask #xffffffffffffffff)))\n" ++
   "          (let ((adj (bvor (bvand inc posMask) (bvand dec notPos)))\n" ++
   "                (hMask (bvsub #x0000000000000000 (bvand ((_ zero_extend 56) hint) #x0000000000000001))))\n" ++
-  "            ((_ extract 31 0) (bvor (bvand adj hMask) (bvand a1 (bvxor hMask #xffffffffffffffff)))))))))\n\n" ++
+  "            ((_ extract 31 0) (bvor (bvand adj hMask) (bvand a1 (bvxor hMask #xffffffffffffffff))))))))))\n\n" ++
   "(define-fun spec_gf2_xor_lane ((d (_ BitVec 64)) (s (_ BitVec 64))) (_ BitVec 64)\n" ++
   "  (bvxor d s))\n\n" ++
   "(define-fun spec_rotl64 ((x (_ BitVec 64)) (n (_ BitVec 64))) (_ BitVec 64)\n" ++

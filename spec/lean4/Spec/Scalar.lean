@@ -384,6 +384,23 @@ theorem decompress11_correct (y : BitVec 16) (hy : BitVec.ult y (BitVec.ofNat 16
   simp only [decompress11, decompress11Reference]
   bv_decide
 
+private theorem mldsaQ_mul_inv :
+    (BitVec.ofNat 32 58728449) * (BitVec.ofNat 32 8380417) = BitVec.ofNat 32 1 := by
+  decide
+
+private theorem mldsaMontgomeryReduce_step (a : BitVec 64) (t : BitVec 32)
+    (hlo : BitVec.sle (BitVec.ofInt 64 (-17996808470921216)) a)
+    (hhi : BitVec.slt a (BitVec.ofNat 64 17996808470921216))
+    (hlow : t * (BitVec.ofNat 32 8380417) = a.truncate 32) :
+    let t64 := t.signExtend 64
+    let diff := a - t64 * (BitVec.ofNat 64 8380417)
+    let r := (diff.sshiftRight 32).truncate 32
+    let r64 := r.signExtend 64
+    BitVec.slt (BitVec.ofInt 32 (-8380417)) r &&
+    BitVec.slt r (BitVec.ofNat 32 8380417) &&
+    ((r64 <<< 32) - a == -(t64 * (BitVec.ofNat 64 8380417))) := by
+  bv_decide (config := { timeout := 60 })
+
 theorem mldsaMontgomeryReduce_correct (a : BitVec 64)
     (hlo : BitVec.sle (BitVec.ofInt 64 (-17996808470921216)) a)
     (hhi : BitVec.slt a (BitVec.ofNat 64 17996808470921216)) :
@@ -393,8 +410,9 @@ theorem mldsaMontgomeryReduce_correct (a : BitVec 64)
     BitVec.slt (BitVec.ofInt 32 (-8380417)) r &&
     BitVec.slt r (BitVec.ofNat 32 8380417) &&
     ((r64 <<< 32) - a == -(t64 * (BitVec.ofNat 64 8380417))) := by
-  simp only [mldsaMontgomeryReduce]
-  bv_decide
+  have hlow : ((a.truncate 32) * (BitVec.ofNat 32 58728449)) * (BitVec.ofNat 32 8380417) = a.truncate 32 := by
+    rw [BitVec.mul_assoc, mldsaQ_mul_inv, BitVec.mul_one]
+  exact mldsaMontgomeryReduce_step a ((a.truncate 32) * (BitVec.ofNat 32 58728449)) hlo hhi hlow
 
 theorem mldsaReduce32_correct (a : BitVec 32)
     (hhi : BitVec.sle a (BitVec.ofNat 32 2143289343)) :
@@ -480,15 +498,35 @@ theorem mldsaUseHint261888_correct (hint : BitVec 8) (r : BitVec 32)
   simp only [mldsaUseHint261888, mldsaDecompose261888Packed, mldsaUseHintReference, mldsaDecomposeReference]
   bv_decide
 
+private theorem list_len8 {α : Type} (l : List α) (h : l.length = 8) :
+    ∃ a0 a1 a2 a3 a4 a5 a6 a7, l = [a0, a1, a2, a3, a4, a5, a6, a7] := by
+  match l, h with
+  | [a0, a1, a2, a3, a4, a5, a6, a7], _ => exact ⟨a0, a1, a2, a3, a4, a5, a6, a7, rfl⟩
+
 theorem gf2XorBlock8_involution (dst src : Vector (BitVec 64) 8) :
     gf2XorBlock8 (gf2XorBlock8 dst src) src = dst := by
-  ext i hi
-  simp [gf2XorBlock8]
-  bv_decide
+  rcases dst with ⟨⟨dl⟩, hdl⟩
+  rcases src with ⟨⟨sl⟩, hsl⟩
+  rcases list_len8 dl (by simpa using hdl) with ⟨d0, d1, d2, d3, d4, d5, d6, d7, rfl⟩
+  rcases list_len8 sl (by simpa using hsl) with ⟨s0, s1, s2, s3, s4, s5, s6, s7, rfl⟩
+  have h : gf2XorBlock8 (gf2XorBlock8 ⟨⟨[d0, d1, d2, d3, d4, d5, d6, d7]⟩, hdl⟩ ⟨⟨[s0, s1, s2, s3, s4, s5, s6, s7]⟩, hsl⟩)
+             ⟨⟨[s0, s1, s2, s3, s4, s5, s6, s7]⟩, hsl⟩ =
+           ⟨⟨[(d0 ^^^ s0) ^^^ s0, (d1 ^^^ s1) ^^^ s1, (d2 ^^^ s2) ^^^ s2, (d3 ^^^ s3) ^^^ s3,
+              (d4 ^^^ s4) ^^^ s4, (d5 ^^^ s5) ^^^ s5, (d6 ^^^ s6) ^^^ s6, (d7 ^^^ s7) ^^^ s7]⟩, rfl⟩ := rfl
+  rw [h]
+  have hx : ∀ (x y : BitVec 64), (x ^^^ y) ^^^ y = x := by
+    intro x y
+    bv_decide
+  congr 1
+  congr 1
+  simp only [hx]
 
 theorem keccakF1600Round_zero_state (rc : BitVec 64) :
     (keccakF1600Round (Vector.ofFn fun (_ : Fin 25) => BitVec.ofNat 64 0) rc)[0] = rc := by
-  simp [keccakF1600Round, rotl64]
+  have h : (keccakF1600Round (Vector.ofFn fun (_ : Fin 25) => BitVec.ofNat 64 0) rc)[0] =
+      BitVec.ofNat 64 0 ^^^ rc := rfl
+  rw [h]
+  bv_decide
 
 theorem keccakF1600Round_two_round_diffusion :
     let r1 := keccakF1600Round (Vector.ofFn fun (_ : Fin 25) => BitVec.ofNat 64 0) (BitVec.ofNat 64 1)

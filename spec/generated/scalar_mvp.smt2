@@ -112,7 +112,7 @@
         (let ((notPos (bvxor posMask #xffffffffffffffff)))
           (let ((adj (bvor (bvand inc posMask) (bvand dec notPos)))
                 (hMask (bvsub #x0000000000000000 (bvand ((_ zero_extend 56) hint) #x0000000000000001))))
-            ((_ extract 31 0) (bvor (bvand adj hMask) (bvand a1 (bvxor hMask #xffffffffffffffff)))))))))
+            ((_ extract 31 0) (bvor (bvand adj hMask) (bvand a1 (bvxor hMask #xffffffffffffffff))))))))))
 
 (define-fun spec_gf2_xor_lane ((d (_ BitVec 64)) (s (_ BitVec 64))) (_ BitVec 64)
   (bvxor d s))

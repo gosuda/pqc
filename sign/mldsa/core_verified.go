@@ -633,11 +633,12 @@ ensures  forall k int :: 0 <= k && k < len(out) ==> acc(&out[k])
 
 func recomputeW1Packed(args w1RecomputeArgs, out []byte) {
 	spec := args.spec
-	if !validSigSpec(spec) || len(args.pkBytes) < 32 {
+	pkBytes := args.pkBytes
+	if !validSigSpec(spec) || len(pkBytes) < 32 {
 		return
 	}
 	var rho /*@ @ @*/ [32]byte
-	copy(rho[:], args.pkBytes[:32])
+	copy(rho[:], pkBytes[:32])
 	//@ invariant 0 <= i && i <= spec.k && len(args.pkBytes) == spec.pkSize && len(out) == spec.k*spec.polyW1Bytes
 	//@ invariant acc(args.c, 1/2) && acc(args.z, 1/2) && acc(args.hints, 1/2) && acc(&rho)
 	//@ invariant forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753

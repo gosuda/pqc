@@ -305,7 +305,7 @@ func solveNTRUBasis(logn uint8, seed []byte) (f, g, bigF, bigG []int8, h []uint1
 	_, _ = xof.Write([]byte{logn})
 	_, _ = xof.Write(seed)
 
-	for range 64 {
+	for range 4096 {
 		f = sampleGaussianPoly(xof, n, sigmaFG)
 		g = sampleGaussianPoly(xof, n, sigmaFG)
 		if !checkOrthoNorm(f, g) {

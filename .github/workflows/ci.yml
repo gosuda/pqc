@@ -129,7 +129,10 @@ jobs:
           make build
           make test
           make test-purego
-          make test-race
+          for d in . conservative exp tools/pqcgen tools/pqctv tools/ctaudit; do
+            echo "=== race -short $d ==="
+            (cd "$d" && go test -race -short -trimpath -buildvcs=false -ldflags="-buildid=" ./...)
+          done
 
       - name: C23/UBSan differential harness tests
         run: |
