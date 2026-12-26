@@ -1,13 +1,19 @@
-package session
+package cascade
 
-// replayWindow implements a constant-memory 128-message sliding anti-replay window.
+const (
+	// DefaultReplayWindow is the 128-packet sliding anti-replay window size.
+	DefaultReplayWindow = 128
+	// MaxReplayWindow is the maximum supported sliding anti-replay window size.
+	MaxReplayWindow = 128
+)
+
+// replayWindow implements a constant-memory 128-packet sliding anti-replay window.
 // Callers MUST invoke check before AEAD Open and mark ONLY after AEAD Open succeeds.
 type replayWindow struct {
 	size        uint64
 	initialized bool
 	highest     uint64
-	bitmapLo    uint64 // offsets 0..63 below highest
-	bitmapHi    uint64 // offsets 64..127 below highest
+	bitmap      [2]uint64
 }
 
 func newReplayWindow(size uint64) replayWindow {
@@ -20,11 +26,10 @@ func newReplayWindow(size uint64) replayWindow {
 func (w *replayWindow) reset() {
 	w.initialized = false
 	w.highest = 0
-	w.bitmapLo = 0
-	w.bitmapHi = 0
+	w.bitmap[0] = 0
+	w.bitmap[1] = 0
 }
 
-// check returns true iff counter has not been seen and falls inside [highest-size+1, infinity).
 func (w *replayWindow) check(counter uint64) bool {
 	if !w.initialized {
 		return true
@@ -37,25 +42,23 @@ func (w *replayWindow) check(counter uint64) bool {
 		return false
 	}
 	if diff < 64 {
-		return (w.bitmapLo>>diff)&1 == 0
+		return (w.bitmap[0]>>diff)&1 == 0
 	}
-	return (w.bitmapHi>>(diff-64))&1 == 0
+	return (w.bitmap[1]>>(diff-64))&1 == 0
 }
 
-// mark records counter as seen after AEAD authentication has succeeded.
 func (w *replayWindow) mark(counter uint64) {
 	if !w.initialized {
 		w.initialized = true
 		w.highest = counter
-		w.bitmapLo = 1
-		w.bitmapHi = 0
+		w.bitmap[0] = 1
+		w.bitmap[1] = 0
 		return
 	}
 	if counter > w.highest {
-		shift := counter - w.highest
-		w.shiftLeft(shift)
+		w.shiftLeft(counter - w.highest)
 		w.highest = counter
-		w.bitmapLo |= 1
+		w.bitmap[0] |= 1
 		return
 	}
 	diff := w.highest - counter
@@ -63,23 +66,23 @@ func (w *replayWindow) mark(counter uint64) {
 		return
 	}
 	if diff < 64 {
-		w.bitmapLo |= uint64(1) << diff
+		w.bitmap[0] |= uint64(1) << diff
 		return
 	}
-	w.bitmapHi |= uint64(1) << (diff - 64)
+	w.bitmap[1] |= uint64(1) << (diff - 64)
 }
 
 func (w *replayWindow) shiftLeft(shift uint64) {
 	if shift >= MaxReplayWindow {
-		w.bitmapLo = 0
-		w.bitmapHi = 0
+		w.bitmap[0] = 0
+		w.bitmap[1] = 0
 		return
 	}
 	if shift >= 64 {
-		w.bitmapHi = w.bitmapLo << (shift - 64)
-		w.bitmapLo = 0
+		w.bitmap[1] = w.bitmap[0] << (shift - 64)
+		w.bitmap[0] = 0
 		return
 	}
-	w.bitmapHi = (w.bitmapHi << shift) | (w.bitmapLo >> (64 - shift))
-	w.bitmapLo <<= shift
+	w.bitmap[1] = (w.bitmap[1] << shift) | (w.bitmap[0] >> (64 - shift))
+	w.bitmap[0] <<= shift
 }
