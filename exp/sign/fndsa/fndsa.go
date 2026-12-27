@@ -470,12 +470,20 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 	return nil, pqc.ErrInvalidSignature
 }
 
+//go:noinline
 func clearFloatSlice(s []float64) {
-	clear(s)
+	for i := range s {
+		s[i] = 0
+	}
+	runtime.KeepAlive(s)
 }
 
+//go:noinline
 func clearInt16Slice(s []int16) {
-	clear(s)
+	for i := range s {
+		s[i] = 0
+	}
+	runtime.KeepAlive(s)
 }
 
 func validateVerifyInputs(pk *PublicKey, sig []byte, opts *pqc.SignOptions) (string, error) {

@@ -211,6 +211,35 @@ if "-16383 <= a[i] && a[i] <= 16383" not in mlkem_txt:
 if "//@ invariant 0 <= r && r <= k" not in mlkem_txt:
     raise SystemExit("kem/mlkem/core_verified.go missing sampleMatrixA loop invariant")
 
+# Verify internal/slicealias/prospective.go is byte-identical across all 3 modules and
+# alias.gobra carries non-empty slice disjointness postconditions without leaking slice perms.
+prospective_paths = (
+    "internal/slicealias/prospective.go",
+    "conservative/internal/slicealias/prospective.go",
+    "exp/internal/slicealias/prospective.go",
+)
+prospective_ref = (root / prospective_paths[0]).read_bytes()
+for rel in prospective_paths[1:]:
+    if (root / rel).read_bytes() != prospective_ref:
+        raise SystemExit(f"slicealias prospective.go drift: {rel} differs from {prospective_paths[0]}")
+alias_stub = (root / "verify/gobra/stubs/internal/slicealias/alias.gobra").read_text(encoding="utf-8")
+for must in (
+    "acc(&x[i], 1/8)",
+    "acc(&y[j], 1/8)",
+    "&x[i] != &y[j]",
+    "&x[0] == &y[0]",
+):
+    if must not in alias_stub:
+        raise SystemExit(f"internal/slicealias/alias.gobra missing strengthened contract {must!r}")
+for block in alias_stub.split("\n\n"):
+    if "func " not in block:
+        continue
+    req_slices = set(re.findall(r"requires\s+.*acc\(&([A-Za-z0-9_]+)\[", block))
+    ens_slices = set(re.findall(r"ensures\s+.*acc\(&([A-Za-z0-9_]+)\[", block))
+    missing = req_slices - ens_slices
+    if missing:
+        raise SystemExit(f"alias.gobra leaks slice permissions {sorted(missing)} in:\n{block}")
+
 print("gobra native stubs, module marker, full-file contracts, and all-loop invariants PASS")
 PY
 

@@ -1,5 +1,7 @@
 package aegis256
 
+import "gosuda.org/pqc/internal/kernels"
+
 type bitPlanes [8]uint16
 
 type sboxTopState struct {
@@ -172,8 +174,7 @@ func aesSBoxBitsliced(in [16]byte) [16]byte {
 //ct:strict
 //go:noinline
 func xtime(b uint8) uint8 {
-	hi := uint8(0) - (b >> 7)
-	return (b << 1) ^ (0x1B & hi)
+	return kernels.AEGISXTime(b)
 }
 
 // AESRound computes one AES encryption round: AddRoundKey(MixColumns(ShiftRows(SubBytes(st))), rk),

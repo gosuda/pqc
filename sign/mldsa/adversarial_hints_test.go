@@ -189,12 +189,14 @@ func assertMalleableHintRejected(t *testing.T, pk *PublicKey, msg, sig []byte) {
 		t.Fatal(err)
 	}
 	hintOff := len(sig) - (spec.omega + spec.k)
-	if int(sig[len(sig)-1]) < spec.omega {
-		badPad := append([]byte(nil), sig...)
-		badPad[hintOff+spec.omega-1] ^= 0x01
-		if Verify(pk, msg, badPad, nil) == nil {
-			t.Fatal("Verify accepted signature with non-zero trailing hint padding")
-		}
+	totalHints := int(sig[len(sig)-1])
+	if totalHints >= spec.omega {
+		t.Fatalf("precondition failed: signature has %d hints (omega=%d), no trailing padding byte to test", totalHints, spec.omega)
+	}
+	badPad := append([]byte(nil), sig...)
+	badPad[hintOff+spec.omega-1] ^= 0x01
+	if Verify(pk, msg, badPad, nil) == nil {
+		t.Fatal("Verify accepted signature with non-zero trailing hint padding")
 	}
 
 	badCount := append([]byte(nil), sig...)
@@ -203,12 +205,14 @@ func assertMalleableHintRejected(t *testing.T, pk *PublicKey, msg, sig []byte) {
 		t.Fatal("Verify accepted signature with hint count > omega")
 	}
 
-	if swapOff := findHintSwapOffset(sig, hintOff, spec.k, spec.omega); swapOff >= 0 {
-		badSwap := append([]byte(nil), sig...)
-		badSwap[swapOff], badSwap[swapOff+1] = badSwap[swapOff+1], badSwap[swapOff]
-		if Verify(pk, msg, badSwap, nil) == nil {
-			t.Fatal("Verify accepted signature with non-monotonic swapped hint indices")
-		}
+	swapOff := findHintSwapOffset(sig, hintOff, spec.k, spec.omega)
+	if swapOff < 0 {
+		t.Fatalf("precondition failed: signature has no polynomial with >=2 hints to test swap malleability")
+	}
+	badSwap := append([]byte(nil), sig...)
+	badSwap[swapOff], badSwap[swapOff+1] = badSwap[swapOff+1], badSwap[swapOff]
+	if Verify(pk, msg, badSwap, nil) == nil {
+		t.Fatal("Verify accepted signature with non-monotonic swapped hint indices")
 	}
 }
 

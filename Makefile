@@ -85,22 +85,25 @@ proverif-ci:
 
 lean4:
 	@bash -euo pipefail -c ' \
+	if grep -rnE "(native_decide|@\[implemented_by|@\[extern|(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$$))" spec/lean4/Spec >/dev/null 2>&1; then echo "lean4: found forbidden native_decide/implemented_by/extern/unsafe in spec/lean4/Spec" >&2; exit 1; fi; \
 	if command -v lake >/dev/null 2>&1; then \
 		$(MAKE) lean4-ci; \
 	else \
 		if grep -rnw "sorry" spec/lean4/Spec >/dev/null 2>&1; then echo "lean4: found sorry in spec/lean4/Spec" >&2; exit 1; fi; \
 		if grep -rnE "^[[:space:]]*axiom[[:space:]]" spec/lean4/Spec >/dev/null 2>&1; then echo "lean4: found axiom in spec/lean4/Spec" >&2; exit 1; fi; \
 		test -s spec/generated/scalar_mvp.smt2 && test -s spec/generated/scalar_mvp.cl && test -s spec/generated/phase2_scalar.smt2 && test -s spec/generated/phase2_scalar.cl && test -s spec/generated/phase3_scalar.smt2; \
-		echo "lean4: lake not in PATH; verified 0 sorry/axiom and non-empty committed spec/generated artifacts"; \
+		echo "lean4: lake not in PATH; verified 0 sorry/axiom/unsafe/native_decide and non-empty committed spec/generated artifacts"; \
 	fi'
 
 lean4-ci:
 	@bash -euo pipefail -c ' \
+	if grep -rnE "(native_decide|@\[implemented_by|@\[extern|(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$$))" spec/lean4/Spec >/dev/null 2>&1; then echo "lean4-ci: found forbidden native_decide/implemented_by/extern/unsafe in spec/lean4/Spec" >&2; exit 1; fi; \
 	cd spec/lean4; \
 	lake clean; \
 	OUT="$$(lake build 2>&1)" || { printf "%s\n" "$$OUT"; exit 1; }; \
 	printf "%s\n" "$$OUT"; \
-	printf "%s\n" "$$OUT" | python3 -c "import re,sys; allowed={\"propext\",\"Classical.choice\",\"Quot.sound\",\"Lean.ofReduceBool\",\"Lean.trustCompiler\"}; text=sys.stdin.read(); deps=list(re.finditer(r\"depends on axioms: \[([^\]]*)\]\", text)); none=list(re.finditer(r\"does not depend on any axioms\", text)); total=len(deps)+len(none); sys.exit(f\"expected >= 114 #print axioms lines, got {total}\") if total < 114 else None; bad=[a for m in deps for a in re.findall(r\"[A-Za-z0-9_.]+\", m.group(1)) if a not in allowed]; sys.exit(f\"disallowed Lean axioms: {sorted(set(bad))}\") if bad else None"; \
+	if printf "%s\n" "$$OUT" | grep -qF "declaration uses '\''sorry'\''"; then echo "lean4-ci: found sorry in lake build output" >&2; exit 1; fi; \
+	printf "%s\n" "$$OUT" | python3 -c "import glob,re,sys; allowed={\"propext\",\"Classical.choice\",\"Quot.sound\",\"Lean.ofReduceBool\",\"Lean.trustCompiler\"}; text=sys.stdin.read(); deps=list(re.finditer(r\"'\''([A-Za-z0-9_.]+)'\'' depends on axioms: \[([^\]]*)\]\", text)); none=list(re.finditer(r\"'\''([A-Za-z0-9_.]+)'\'' does not depend on any axioms\", text)); total=len(deps)+len(none); sys.exit(f\"expected >= 114 #print axioms lines, got {total}\") if total < 114 else None; bad=[a for m in deps for a in re.findall(r\"[A-Za-z0-9_.]+\", m.group(2)) if a not in allowed]; sys.exit(f\"disallowed Lean axioms: {sorted(set(bad))}\") if bad else None; printed={m.group(1) for m in deps}|{m.group(1) for m in none}; declared=set(); [((m0:=re.match(r\"^\s*namespace\s+([A-Za-z0-9_.]+)\", line)) and ns.append(m0.group(1)), (m1:=re.match(r\"^\s*end\s+([A-Za-z0-9_.]+)\", line)) and ns and ns[-1]==m1.group(1) and ns.pop(), (m2:=re.match(r\"^(?!\s*private\s+)\s*theorem\s+([A-Za-z0-9_.]+)\", line)) and declared.add(\".\".join(ns+[m2.group(1)]) if ns else m2.group(1))) for p in sorted(glob.glob(\"Spec/*.lean\")) for ns in [[]] for line in open(p)]; missing=sorted(declared-printed); sys.exit(f\"theorems missing #print axioms ({len(missing)}): {missing[:10]}\") if missing else None"; \
 	lake exe export_artifacts'
 
 audit-reproduce:

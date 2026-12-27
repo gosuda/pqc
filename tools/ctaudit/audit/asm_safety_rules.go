@@ -67,18 +67,76 @@ func (v *asmFuncVerifier) checkMemoryAndProvenance(inst asmInst) error {
 	if len(inst.ops) == 0 {
 		return nil
 	}
-	// Check FP parameter loads.
-	if m := asmFPRe.FindStringSubmatch(inst.ops[0]); m != nil {
+	if err := v.validateParenOperands(inst); err != nil {
+		return err
+	}
+	derivedPtr, err := v.checkFPAndSBOperands(inst)
+	if err != nil {
+		return err
+	}
+	if err := v.checkMemOperands(inst); err != nil {
+		return err
+	}
+	if !derivedPtr {
+		derivedPtr = v.tryTrackPtrCopy(inst.op, inst.ops) || v.tryTrackPtrAdd(inst.op, inst.ops)
+	}
+	if !derivedPtr {
+		v.invalidateOverwrittenPtr(inst)
+	}
+	return nil
+}
+
+func (v *asmFuncVerifier) validateParenOperands(inst asmInst) error {
+	for _, operand := range inst.ops {
+		if !strings.ContainsAny(operand, "()") {
+			continue
+		}
+		if !asmMemRe.MatchString(operand) && !asmFPRe.MatchString(operand) && !asmSBRefRe.MatchString(operand) {
+			return fmt.Errorf("ctaudit asm-safety: %s:%d %s unsupported parenthesized operand %q", v.rel, inst.lineNo, v.name, operand)
+		}
+	}
+	return nil
+}
+
+func (v *asmFuncVerifier) checkFPAndSBOperands(inst asmInst) (bool, error) {
+	derivedPtr := false
+	lastIdx := len(inst.ops) - 1
+	for i, operand := range inst.ops {
+		isPtr, err := v.checkOneFPOrSBOperand(inst, operand, i == lastIdx)
+		if err != nil {
+			return false, err
+		}
+		derivedPtr = derivedPtr || isPtr
+	}
+	return derivedPtr, nil
+}
+
+func (v *asmFuncVerifier) checkOneFPOrSBOperand(inst asmInst, operand string, isDst bool) (bool, error) {
+	if m := asmFPRe.FindStringSubmatch(operand); m != nil {
+		if isDst {
+			return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s forbidden write to FP operand %s", v.rel, inst.lineNo, v.name, operand)
+		}
 		return v.handleFPLoad(inst, m)
 	}
-	// Check RODATA address load or direct RODATA memory read.
-	if m := asmSBRefRe.FindStringSubmatch(inst.ops[0]); m != nil {
-		return v.handleSBRef(inst, m)
+	if m := asmSBRefRe.FindStringSubmatch(operand); m != nil {
+		if isDst {
+			return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s forbidden write to SB operand %s", v.rel, inst.lineNo, v.name, operand)
+		}
+		return v.handleSBRef(inst, operand, m)
 	}
-	if v.tryTrackPtrCopy(inst.op, inst.ops) || v.tryTrackPtrAdd(inst.op, inst.ops) {
-		return nil
+	return false, nil
+}
+
+func (v *asmFuncVerifier) invalidateOverwrittenPtr(inst asmInst) {
+	if inst.op == "MULQ" && v.arch == "amd64" {
+		delete(v.ptrs, "AX")
+		delete(v.ptrs, "DX")
+		return
 	}
-	return v.checkMemOperands(inst)
+	dst := inst.ops[len(inst.ops)-1]
+	if isGPReg(v.arch, dst) {
+		delete(v.ptrs, dst)
+	}
 }
 
 func (v *asmFuncVerifier) tryTrackPtrCopy(op string, ops []string) bool {
@@ -87,7 +145,7 @@ func (v *asmFuncVerifier) tryTrackPtrCopy(op string, ops []string) bool {
 		return false
 	}
 	pb, ok := v.ptrs[ops[0]]
-	if !ok || asmMemRe.MatchString(ops[1]) {
+	if !ok || !isGPReg(v.arch, ops[1]) {
 		return false
 	}
 	v.ptrs[ops[1]] = pb
@@ -108,8 +166,14 @@ func (v *asmFuncVerifier) tryTrackPtrAdd(op string, ops []string) bool {
 	if !ok {
 		return false
 	}
-	imm, _ := strconv.ParseInt(immM[1], 0, 64)
 	dstReg := ops[len(ops)-1]
+	if !isGPReg(v.arch, dstReg) {
+		return false
+	}
+	imm, err := strconv.ParseInt(immM[1], 0, 64)
+	if err != nil {
+		return false
+	}
 	v.ptrs[dstReg] = asmPtrBound{kind: pb.kind, baseOff: pb.baseOff + int(imm), limit: pb.limit}
 	delete(v.dirtySecGPs, dstReg)
 	return true
@@ -142,52 +206,67 @@ func (v *asmFuncVerifier) checkMemOperands(inst asmInst) error {
 	return nil
 }
 
-func (v *asmFuncVerifier) handleFPLoad(inst asmInst, m []string) error {
+func (v *asmFuncVerifier) lookupStubParam(off int) (asmStubParam, bool) {
+	for _, p := range v.stub.params {
+		if p.fpOff == off {
+			return p, true
+		}
+	}
+	return asmStubParam{}, false
+}
+
+func (v *asmFuncVerifier) handleFPLoad(inst asmInst, m []string) (bool, error) {
 	dst := inst.ops[len(inst.ops)-1]
 	off, _ := strconv.Atoi(m[2])
 	width := inferMemAccessWidth(v.arch, inst.op, []string{m[0], dst})
-	if off < 0 || off+width > v.argsSize {
-		return fmt.Errorf("ctaudit asm-safety: %s:%d %s FP load +%d(FP) width %d out of args size %d", v.rel, inst.lineNo, v.name, off, width, v.argsSize)
+	if width <= 0 || off < 0 || off+width > v.argsSize {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s FP load +%d(FP) width %d out of args size %d", v.rel, inst.lineNo, v.name, off, width, v.argsSize)
 	}
-	for _, p := range v.stub.params {
-		if p.fpOff == off {
-			if p.bufBytes > 0 {
-				v.ptrs[dst] = asmPtrBound{kind: p.name, baseOff: 0, limit: p.bufBytes}
-				delete(v.dirtySecGPs, dst)
-			} else if isGPReg(v.arch, dst) {
-				v.dirtySecGPs[dst] = true
-			}
-			return nil
-		}
+	p, ok := v.lookupStubParam(off)
+	if !ok {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s FP load +%d(FP) does not match any Go parameter offset", v.rel, inst.lineNo, v.name, off)
 	}
-	return fmt.Errorf("ctaudit asm-safety: %s:%d %s FP load +%d(FP) does not match any Go parameter offset", v.rel, inst.lineNo, v.name, off)
+	if !isGPReg(v.arch, dst) {
+		return false, nil
+	}
+	if p.bufBytes > 0 && len(inst.ops) == 2 {
+		v.ptrs[dst] = asmPtrBound{kind: p.name, baseOff: 0, limit: p.bufBytes}
+		delete(v.dirtySecGPs, dst)
+		return true, nil
+	}
+	v.dirtySecGPs[dst] = true
+	return false, nil
 }
 
-func (v *asmFuncVerifier) handleSBRef(inst asmInst, m []string) error {
-	rawSrc := inst.ops[0]
-	dst := inst.ops[len(inst.ops)-1]
-	sym := m[1]
-	off := 0
-	if m[2] != "" {
-		off, _ = strconv.Atoi(m[2])
+func (v *asmFuncVerifier) handleSBAddrLoad(inst asmInst, sym string, off, lim int) (bool, error) {
+	if off < 0 || off > lim {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s RODATA base %s+%d out of size %d", v.rel, inst.lineNo, v.name, sym, off, lim)
 	}
+	dst := inst.ops[len(inst.ops)-1]
+	if len(inst.ops) != 2 || !isGPReg(v.arch, dst) {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s RODATA address load requires GP destination, got %s", v.rel, inst.lineNo, v.name, dst)
+	}
+	v.ptrs[dst] = asmPtrBound{kind: sym, baseOff: off, limit: lim}
+	delete(v.dirtySecGPs, dst)
+	return true, nil
+}
+
+func (v *asmFuncVerifier) handleSBRef(inst asmInst, rawSrc string, m []string) (bool, error) {
+	sym := m[1]
+	off, _ := strconv.Atoi(m[2])
 	lim, ok := v.rodata[sym]
 	if !ok {
-		return fmt.Errorf("ctaudit asm-safety: %s:%d %s references unknown/non-RODATA symbol %s(SB)", v.rel, inst.lineNo, v.name, sym)
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s references unknown/non-RODATA symbol %s(SB)", v.rel, inst.lineNo, v.name, sym)
 	}
 	if strings.HasPrefix(rawSrc, "$") || inst.op == "LEAQ" {
-		if off < 0 || off > lim {
-			return fmt.Errorf("ctaudit asm-safety: %s:%d %s RODATA base %s+%d out of size %d", v.rel, inst.lineNo, v.name, sym, off, lim)
-		}
-		v.ptrs[dst] = asmPtrBound{kind: sym, baseOff: off, limit: lim}
-		delete(v.dirtySecGPs, dst)
-		return nil
+		return v.handleSBAddrLoad(inst, sym, off, lim)
 	}
+	dst := inst.ops[len(inst.ops)-1]
 	width := inferMemAccessWidth(v.arch, inst.op, []string{rawSrc, dst})
-	if off < 0 || off+width > lim {
-		return fmt.Errorf("ctaudit asm-safety: %s:%d %s RODATA read %s+%d width %d out of size %d", v.rel, inst.lineNo, v.name, sym, off, width, lim)
+	if width <= 0 || off < 0 || off+width > lim {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s RODATA read %s+%d width %d out of size %d", v.rel, inst.lineNo, v.name, sym, off, width, lim)
 	}
-	return nil
+	return false, nil
 }
 
 func (v *asmFuncVerifier) verifyMemAccess(acc asmMemAccess) error {

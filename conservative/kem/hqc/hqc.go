@@ -519,6 +519,16 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	return nil
 }
 
+//ct:strict
+//go:noinline
+func hqcFOSelect(out, kRej, kOK *[SharedKeySize]byte, ctOK uint8) {
+	mask := subtleext.SelectMaskU8(ctOK)
+	inv := ^mask
+	for i := range 32 { // ct:public-loop
+		out[i] = (kOK[i] & mask) | (kRej[i] & inv)
+	}
+}
+
 func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, y *[maxVecWords]uint64, sigma *[maxK]byte) {
 	p := sk.params
 	k, ctB := p.k, p.ctBytes
@@ -548,8 +558,7 @@ func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, y *[maxVec
 
 	sha3256WithDomain(&kRej, domJ, sk.pub.ekHash[:], sigma[:k], ct)
 
-	*out = kRej
-	subtleext.Copy32(ctOK, out, &kOK)
+	hqcFOSelect(out, &kRej, &kOK, ctOK)
 
 	subtleext.ClearU64(u[:])
 	subtleext.ClearU64(v[:])

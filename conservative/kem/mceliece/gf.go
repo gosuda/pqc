@@ -3,45 +3,20 @@ package mceliece
 import (
 	"slices"
 
+	"gosuda.org/pqc/conservative/internal/kernels"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 )
 
 //ct:strict
 //go:noinline
 func gfMul12(a, b uint16) uint16 {
-	var prod uint32
-	a32 := uint32(a)
-	b32 := uint32(b)
-	for i := range 12 { // ct:public-loop
-		sh := uint8(i & 31)
-		mask := uint32(0) - ((b32 >> sh) & 1)
-		prod ^= (a32 << sh) & mask
-	}
-	for step := range 11 { // ct:public-loop
-		bit := 22 - step
-		mask := uint32(0) - ((prod >> uint8(bit&31)) & 1)
-		prod ^= (uint32(0x1009) << uint8((bit-12)&31)) & mask
-	}
-	return uint16(prod & 0xFFFF)
+	return kernels.McElieceGFMul12(a, b)
 }
 
 //ct:strict
 //go:noinline
 func gfMul13(a, b uint16) uint16 {
-	var prod uint32
-	a32 := uint32(a)
-	b32 := uint32(b)
-	for i := range 13 { // ct:public-loop
-		sh := uint8(i & 31)
-		mask := uint32(0) - ((b32 >> sh) & 1)
-		prod ^= (a32 << sh) & mask
-	}
-	for step := range 12 { // ct:public-loop
-		bit := 24 - step
-		mask := uint32(0) - ((prod >> uint8(bit&31)) & 1)
-		prod ^= (uint32(0x201B) << uint8((bit-13)&31)) & mask
-	}
-	return uint16(prod & 0xFFFF)
+	return kernels.McElieceGFMul13(a, b)
 }
 
 // gfMul multiplies a, b in GF(2^m) modulo p.gfPoly in constant time (zero lookup tables, zero DIV).
@@ -371,6 +346,16 @@ func goppaBMDiscrepancy(p Parameters, cSlice, synd []uint16, stepAndL [2]uint32)
 	return d
 }
 
+//ct:strict
+//go:noinline
+func mcelieceBMUpdateStep(d, bScalar uint16, lVal, step uint32) (updM16 uint16, nextL uint32, nextB uint16) {
+	updM32 := kernels.McElieceBMSelectMask(uint32(d), 2*lVal, step)
+	updM16 = uint16(updM32 & 0xFFFF)
+	nextL = ((step + 1 - lVal) & updM32) | (lVal & ^updM32)
+	nextB = (d & updM16) | (bScalar & ^updM16)
+	return updM16, nextL, nextB
+}
+
 // berlekampMasseyCT computes the degree-<=t Goppa error locator polynomial C(x) in constant time.
 func berlekampMasseyCT(p Parameters, cOut, synd []uint16) {
 	t := p.t
@@ -390,11 +375,7 @@ func berlekampMasseyCT(p Parameters, cOut, synd []uint16) {
 		}
 		bs[0] = 0
 		d := goppaBMDiscrepancy(p, cs, synd, [2]uint32{uint32(step & 0xFFFF), lVal})
-		dNZ := subtleext.IsNonZeroU32(uint32(d))
-		le2L := uint8((1 ^ ((uint32(step&0xFFFF) - 2*lVal) >> 31)) & 1)
-		upd := dNZ & le2L
-		updM16 := subtleext.SelectMaskU16(uint16(upd))
-		updM32 := subtleext.SelectMaskU32(uint32(upd))
+		updM16, nextL, nextB := mcelieceBMUpdateStep(d, bScalar, lVal, uint32(step&0xFFFF))
 
 		copy(ts, cs)
 		coef := gfMul(p, d, gfInv(p, bScalar))
@@ -402,8 +383,8 @@ func berlekampMasseyCT(p Parameters, cOut, synd []uint16) {
 			cs[i] ^= gfMul(p, coef, bs[i])
 			bs[i] = (ts[i] & updM16) | (bs[i] & ^updM16)
 		}
-		lVal = ((uint32((step+1)&0xFFFF) - lVal) & updM32) | (lVal & ^updM32)
-		bScalar = (d & updM16) | (bScalar & ^updM16)
+		lVal = nextL
+		bScalar = nextB
 	}
 	copy(cOut[:t+1], cs)
 	clear(cPoly[:])
@@ -688,6 +669,16 @@ func benesRec(pi []uint16, fr benesFrame, ws *benesScratch) {
 	benesRec(m1, benesFrame{w: fr.w - 1, layerOff: fr.layerOff + 1, blkOff: fr.blkOff + fr.blkStep, blkStep: fr.blkStep * 2, halfQ: fr.halfQ}, ws)
 }
 
+//ct:strict
+//go:noinline
+func mcelieceBenesSwapPair(a, b *uint16, cond uint8) {
+	av := uint64(*a)
+	bv := uint64(*b)
+	cv := uint64(cond & 1)
+	*a = uint16(kernels.McElieceBenesSwapStep(av, bv, cv) & 0xFFFF)
+	*b = uint16(kernels.McElieceBenesSwapStep(bv, av, cv) & 0xFFFF)
+}
+
 func applyBenesLayer(arr []uint16, cbits []byte, bitBase, stride int) {
 	q := len(arr)
 	for b := 0; b < q; b += 2 * stride {
@@ -698,10 +689,7 @@ func applyBenesLayer(arr []uint16, cbits []byte, bitBase, stride int) {
 			i1 := i0 + stride
 			if byteIdx >= 0 && byteIdx < len(cbits) && i0 >= 0 && i0 < len(arr) && i1 >= 0 && i1 < len(arr) {
 				bit := (cbits[byteIdx] >> uint8(bitIdx&7)) & 1
-				mask := subtleext.SelectMaskU16(uint16(bit))
-				diff := (arr[i0] ^ arr[i1]) & mask
-				arr[i0] ^= diff
-				arr[i1] ^= diff
+				mcelieceBenesSwapPair(&arr[i0], &arr[i1], bit)
 			}
 		}
 	}

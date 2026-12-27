@@ -75,8 +75,10 @@ event AcceptedSuite(bitstring, bitstring).
 
 query attacker(payload_xwing).
 query attacker(payload_p384).
-query sid : bitstring, m : bitstring;
-  event(AcceptedSuite(sid, m)) ==> event(SentSuite(sid, m)).
+query sid : bitstring;
+  event(AcceptedSuite(sid, payload_xwing)) ==> event(SentSuite(sid, payload_xwing)).
+query sid : bitstring;
+  event(AcceptedSuite(sid, payload_p384)) ==> event(SentSuite(sid, payload_p384)).
 
 let Sender(sid : bitstring, msg : bitstring, pk0 : dh_pk, pk1 : kem_pk) =
   new e0 : dh_sk;

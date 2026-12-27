@@ -64,6 +64,7 @@ nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x
 
 free m_seal : bitstring [private].
 free m_auth : bitstring [private].
+free m_auth_kci : bitstring.
 free aad_seal : bitstring.
 free aad_auth : bitstring.
 
@@ -73,6 +74,8 @@ event SealBoxCommitted(key, nonce, bitstring, bitstring).
 event SealBoxOpened(key, nonce, bitstring, bitstring).
 event AuthBoxCommitted(sig_pk, key, nonce, bitstring, bitstring).
 event AuthBoxOpened(sig_pk, key, nonce, bitstring, bitstring).
+event AuthBoxKCICommitted(sig_pk, key, nonce, bitstring, bitstring).
+event AuthBoxAccepted(sig_pk, key, nonce, bitstring, bitstring).
 
 query attacker(m_seal).
 query attacker(m_auth).
@@ -80,6 +83,8 @@ query k : key, n : nonce, ad : bitstring, m : bitstring;
   event(SealBoxOpened(k, n, ad, m)) ==> event(SealBoxCommitted(k, n, ad, m)).
 query vk : sig_pk, k : key, n : nonce, ad : bitstring, m : bitstring;
   event(AuthBoxOpened(vk, k, n, ad, m)) ==> event(AuthBoxCommitted(vk, k, n, ad, m)).
+query vk : sig_pk, k : key, n : nonce, ad : bitstring, m : bitstring;
+  event(AuthBoxAccepted(vk, k, n, ad, m)) ==> event(AuthBoxKCICommitted(vk, k, n, ad, m)).
 
 let SealSender(k : key, n : nonce) =
   let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_SEALBOX, aad_seal)) in
@@ -105,14 +110,32 @@ let AuthRecipient(s_vk : sig_pk, k : key, n : nonce) =
   if verify(sig, h3(DOM_SIG, cmt, pt), s_vk) = true then
   event AuthBoxOpened(s_vk, k, n, aad_auth, pt).
 
+let AuthKCISender(s_sk : sig_sk, k : key, n : nonce) =
+  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, spk(s_sk), aad_auth)) in
+  let sig = sign(h3(DOM_SIG, cmt, m_auth_kci), s_sk) in
+  event AuthBoxKCICommitted(spk(s_sk), k, n, aad_auth, m_auth_kci);
+  out(c, aead_enc(k, n, cmt, (sig, m_auth_kci))).
+
+let AuthKCIRecipient(s_vk : sig_pk, k : key, n : nonce) =
+  in(c, ct : bitstring);
+  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, s_vk, aad_auth)) in
+  let (sig : bitstring, pt : bitstring) = aead_dec(ct, k, n, cmt) in
+  if verify(sig, h3(DOM_SIG, cmt, pt), s_vk) = true then
+  event AuthBoxAccepted(s_vk, k, n, aad_auth, pt).
+
 process
   new s_sk : sig_sk;
   new k_shared : key;
+  new k_leaked : key;
   new n_shared : nonce;
   out(c, (spk(s_sk), n_shared));
+  (* Symmetric key compromise test: leaking k_leaked must not allow forging AuthBoxAccepted without s_sk *)
+  out(c, k_leaked);
   (
     (!SealSender(k_shared, n_shared)) |
     (!SealRecipient(k_shared, n_shared)) |
     (!AuthSender(s_sk, k_shared, n_shared)) |
-    (!AuthRecipient(spk(s_sk), k_shared, n_shared))
+    (!AuthRecipient(spk(s_sk), k_shared, n_shared)) |
+    (!AuthKCISender(s_sk, k_leaked, n_shared)) |
+    (!AuthKCIRecipient(spk(s_sk), k_leaked, n_shared))
   )

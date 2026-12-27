@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/kernels"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
@@ -24,8 +25,6 @@ const (
 
 	// RFC 8452 Section 6 limits AAD and plaintext lengths to 2^36 bytes.
 	maxRFC8452Bytes uint64 = 1 << 36
-	// polyvalInvXHi encodes x^127 + x^126 + x^125 + x^120 (x^-1 mod x^128+x^127+x^126+x^121+1).
-	polyvalInvXHi uint64 = 0xE100000000000000
 )
 
 // Cipher holds an AES-256-GCM-SIV key on the stack.
@@ -78,13 +77,12 @@ func polyvalMul(a, b *[16]byte) [16]byte {
 //go:noinline
 func polyvalMulHalf(z, a u128, limb uint64) u128 {
 	for range 64 { // ct:public-loop
-		bitMask := uint64(0) - (limb & 1)
+		bit := limb & 1
 		limb >>= 1
-		z.lo ^= a.lo & bitMask
-		z.hi ^= a.hi & bitMask
-		redMask := uint64(0) - (z.lo & 1)
-		z.lo = (z.lo >> 1) | (z.hi << 63)
-		z.hi = (z.hi >> 1) ^ (polyvalInvXHi & redMask)
+		nextLo := kernels.PolyvalMulStepLo(z.lo, z.hi, a.lo, a.hi, bit)
+		nextHi := kernels.PolyvalMulStepHi(z.lo, z.hi, a.lo, a.hi, bit)
+		z.lo = nextLo
+		z.hi = nextHi
 	}
 	return z
 }

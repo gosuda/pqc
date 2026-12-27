@@ -176,6 +176,8 @@ func allowedCursorFieldsForStruct(structName string) map[string]bool {
 		return map[string]bool{"pos": true, "rate": true}
 	case "PublicKey", "PrivateKey":
 		return map[string]bool{"rawLen": true, "dkLen": true, "skLen": true}
+	case "Options":
+		return map[string]bool{"Hash": true}
 	case "wots4xState":
 		return map[string]bool{"n": true}
 	case "ggmTree", "ggmCtx", "treeOpen":

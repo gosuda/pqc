@@ -1,15 +1,10 @@
 package frodo
 
-import (
-	"testing"
-
-	"gosuda.org/pqc/conservative/internal/subtleext"
-)
+import "testing"
 
 //go:noinline
 func binsecFrodoFOSelect(dst, a, b *[32]byte, okPtr *uint8) {
-	*dst = *a
-	subtleext.Copy32(*okPtr&1, dst, b)
+	frodoFOSelect(dst[:], a[:], b[:], *okPtr&1)
 }
 
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {

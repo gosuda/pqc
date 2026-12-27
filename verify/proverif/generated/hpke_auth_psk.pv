@@ -64,22 +64,24 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-free payload : bitstring [private].
-free psk : bitstring [private].
-free psk_id : bitstring.
+free payload_psk_only : bitstring [private].
+free payload_kem_only : bitstring [private].
 free info : bitstring.
 free aad : bitstring.
 
-const DOM_HPKE_AUTH_PSK, SUITE_HPKE : bitstring.
+const DOM_HPKE_AUTH_PSK, SUITE_HPKE, PSK_ID_HONEST, PSK_ID_LEAKED : bitstring.
 
 event HPKEAuthPSKSent(dh_pk, dh_pk, bitstring, bitstring, bitstring).
 event HPKEAuthPSKAccepted(dh_pk, dh_pk, bitstring, bitstring, bitstring).
 
-query attacker(payload).
-query pks : dh_pk, pkr : dh_pk, pid : bitstring, inf : bitstring, m : bitstring;
-  event(HPKEAuthPSKAccepted(pks, pkr, pid, inf, m)) ==> event(HPKEAuthPSKSent(pks, pkr, pid, inf, m)).
+query attacker(payload_psk_only).
+query attacker(payload_kem_only).
+query pks : dh_pk, pkr : dh_pk, inf : bitstring, m : bitstring;
+  event(HPKEAuthPSKAccepted(pks, pkr, PSK_ID_HONEST, inf, m)) ==> event(HPKEAuthPSKSent(pks, pkr, PSK_ID_HONEST, inf, m)).
+query pks : dh_pk, pkr : dh_pk, inf : bitstring;
+  event(HPKEAuthPSKAccepted(pks, pkr, PSK_ID_LEAKED, inf, payload_kem_only)) ==> event(HPKEAuthPSKSent(pks, pkr, PSK_ID_LEAKED, inf, payload_kem_only)).
 
-let Sender(skS : dh_sk, pkR : dh_pk, kpkR : kem_pk) =
+let Sender(skS : dh_sk, pkR : dh_pk, kpkR : kem_pk, psk_val : bitstring, pid : bitstring, msg : bitstring) =
   new e : dh_sk;
   out(c, e);
   new r : kem_rand;
@@ -87,29 +89,42 @@ let Sender(skS : dh_sk, pkR : dh_pk, kpkR : kem_pk) =
   let ct = kem_ct(kpkR, r) in
   let ss_cl = h2(dh_pub(epk, pkR), dh_pub(pk_dh(skS), pkR)) in
   let ss_pq = kem_ss(kpkR, r) in
-  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pk_dh(skS), pkR, kpkR, psk_id), info) in
-  let k = kdf_k(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
-  let n = kdf_n(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
-  event HPKEAuthPSKSent(pk_dh(skS), pkR, psk_id, info, payload);
-  out(c, (epk, ct, aead_enc(k, n, (ctx, aad), payload))).
+  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pk_dh(skS), pkR, kpkR, pid), info) in
+  let k = kdf_k(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
+  let n = kdf_n(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
+  event HPKEAuthPSKSent(pk_dh(skS), pkR, pid, info, msg);
+  out(c, (epk, ct, aead_enc(k, n, (ctx, aad), msg))).
 
-let Recipient(skR : dh_sk, kskR : kem_sk, pkS : dh_pk) =
+let Recipient(skR : dh_sk, kskR : kem_sk, pkS : dh_pk, psk_val : bitstring, pid : bitstring) =
   in(c, (epk : dh_pk, ct : bitstring, body : bitstring));
   let pkR = pk_dh(skR) in
   let kpkR = kem_pk_of(kskR) in
   let ss_cl = h2(dh_pub(epk, pkR), dh_pub(pkS, pkR)) in
   let ss_pq = kem_dec(ct, kskR) in
-  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pkS, pkR, kpkR, psk_id), info) in
-  let k = kdf_k(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
-  let n = kdf_n(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
+  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pkS, pkR, kpkR, pid), info) in
+  let k = kdf_k(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
+  let n = kdf_n(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
   let pt = aead_dec(body, k, n, (ctx, aad)) in
-  event HPKEAuthPSKAccepted(pkS, pkR, psk_id, info, pt).
+  event HPKEAuthPSKAccepted(pkS, pkR, pid, info, pt).
 
 process
-  new skS : dh_sk;
-  new skR : dh_sk;
-  new kskR : kem_sk;
-  out(c, (pk_dh(skS), pk_dh(skR), kem_pk_of(kskR)));
-  (* KCI + CRQC threat model: classical DH static keys skS and skR are compromised; PQ KEM + PSK remain honest *)
-  out(c, (skS, skR));
-  ((!Sender(skS, pk_dh(skR), kem_pk_of(kskR))) | (!Recipient(skR, kskR, pk_dh(skS))))
+  new skS_a : dh_sk;
+  new skR_a : dh_sk;
+  new kskR_a : kem_sk;
+  new psk_honest : bitstring;
+  new skS_b : dh_sk;
+  new skR_b : dh_sk;
+  new kskR_honest : kem_sk;
+  new psk_leaked : bitstring;
+  out(c, (pk_dh(skS_a), pk_dh(skR_a), kem_pk_of(kskR_a)));
+  out(c, (pk_dh(skS_b), pk_dh(skR_b), kem_pk_of(kskR_honest)));
+  (* Compromise A: CRQC + KCI + PQ KEM sk leaked while psk_honest remains secret *)
+  out(c, (skS_a, skR_a, kskR_a));
+  (* Compromise B: CRQC + KCI + psk_leaked compromised while PQ KEM kskR_honest remains secret *)
+  out(c, (skS_b, skR_b, psk_leaked));
+  (
+    (!Sender(skS_a, pk_dh(skR_a), kem_pk_of(kskR_a), psk_honest, PSK_ID_HONEST, payload_psk_only)) |
+    (!Recipient(skR_a, kskR_a, pk_dh(skS_a), psk_honest, PSK_ID_HONEST)) |
+    (!Sender(skS_b, pk_dh(skR_b), kem_pk_of(kskR_honest), psk_leaked, PSK_ID_LEAKED, payload_kem_only)) |
+    (!Recipient(skR_b, kskR_honest, pk_dh(skS_b), psk_leaked, PSK_ID_LEAKED))
+  )

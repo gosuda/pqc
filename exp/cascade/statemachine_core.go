@@ -82,14 +82,19 @@ pure
 decreases
 @*/
 
-func maxFlightsForPattern(pattern uint8) uint8 {
-	if pattern == patternCoreCIK {
-		return cikMaxFlights
-	}
-	if pattern == patternCoreCXX {
-		return cxxMaxFlights
-	}
-	return 0
+func isFinalFlight(pattern uint8, flight uint8) bool {
+	return (pattern == patternCoreCIK && flight == cikMaxFlights) ||
+		(pattern == patternCoreCXX && flight == cxxMaxFlights)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validFlightBound(pattern uint8, flight uint8) bool {
+	return (pattern == patternCoreCIK && flight <= cikMaxFlights) ||
+		(pattern == patternCoreCXX && flight <= cxxMaxFlights)
 }
 
 /*@
@@ -99,7 +104,7 @@ decreases
 
 func validHandshakeFlags(st pqsHandshakeState) bool {
 	return (!st.Failed || !st.Finished) &&
-		(!st.Finished || st.Flight == maxFlightsForPattern(st.Pattern)) &&
+		(!st.Finished || isFinalFlight(st.Pattern, st.Flight)) &&
 		(!st.SplitDone || st.Finished)
 }
 
@@ -110,7 +115,7 @@ decreases
 
 func validHandshakeCore(st pqsHandshakeState) bool {
 	return (st.Pattern == patternCoreCIK || st.Pattern == patternCoreCXX) &&
-		st.Flight <= maxFlightsForPattern(st.Pattern) &&
+		validFlightBound(st.Pattern, st.Flight) &&
 		validHandshakeFlags(st)
 }
 
@@ -119,26 +124,28 @@ pure
 decreases
 @*/
 
+func isExpectedCIKDirection(initiator bool, curFlight uint8, isWrite bool) bool {
+	return (curFlight == 0 && initiator == isWrite) || (curFlight == 1 && initiator != isWrite)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func isExpectedCXXDirection(initiator bool, curFlight uint8, isWrite bool) bool {
+	return ((curFlight == 0 || curFlight == 2) && initiator == isWrite) ||
+		((curFlight == 1 || curFlight == 3) && initiator != isWrite)
+}
+
+/*@
+pure
+decreases
+@*/
+
 func isExpectedFlightDirection(pattern uint8, initiator bool, curFlight uint8, isWrite bool) bool {
-	if pattern == patternCoreCIK {
-		if curFlight == 0 {
-			return initiator == isWrite
-		}
-		if curFlight == 1 {
-			return initiator != isWrite
-		}
-		return false
-	}
-	if pattern == patternCoreCXX {
-		if curFlight == 0 || curFlight == 2 {
-			return initiator == isWrite
-		}
-		if curFlight == 1 || curFlight == 3 {
-			return initiator != isWrite
-		}
-		return false
-	}
-	return false
+	return (pattern == patternCoreCIK && isExpectedCIKDirection(initiator, curFlight, isWrite)) ||
+		(pattern == patternCoreCXX && isExpectedCXXDirection(initiator, curFlight, isWrite))
 }
 
 /*@
@@ -198,27 +205,51 @@ func failHandshakeCore(st pqsHandshakeState, errCode uint8) (res pqsHandshakeSte
 /*@
 requires validHandshakeCore(st) && 0 <= st.Flight
 ensures  validHandshakeCore(res.Next)
-ensures  (st.Failed || st.Finished || st.SplitDone || !isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, isWrite) || !cryptoOK) ==>
-	(res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode != errPQSOK)
+ensures  (st.Failed || st.Finished || st.SplitDone) ==>
+	(res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)
+ensures  (!st.Failed && !st.Finished && !st.SplitDone && !isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, isWrite)) ==>
+	(res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)
+ensures  (!st.Failed && !st.Finished && !st.SplitDone && isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, isWrite) && !cryptoOK && !isWrite) ==>
+	(res.Next == st && !res.Next.Failed && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)
+ensures  (!st.Failed && !st.Finished && !st.SplitDone && isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, isWrite) && !cryptoOK && isWrite) ==>
+	(res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)
 ensures  (!st.Failed && !st.Finished && !st.SplitDone && isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, isWrite) && cryptoOK) ==>
 	(!res.Next.Failed && res.Next.Flight == st.Flight + 1 &&
-		res.Next.Finished == (res.Next.Flight == maxFlightsForPattern(st.Pattern)) &&
+		res.Next.Finished == isFinalFlight(st.Pattern, res.Next.Flight) &&
 		res.CanSplit == res.Next.Finished && !res.ZeroizeSecrets && res.ErrCode == errPQSOK)
 @*/
 
 func stepHandshakeFlightCore(st pqsHandshakeState, isWrite bool, cryptoOK bool) (res pqsHandshakeStep) {
 	if st.Failed || st.Finished || st.SplitDone {
-		return failHandshakeCore(st, errPQSInvalidState)
+		return pqsHandshakeStep{
+			Next:           st,
+			ZeroizeSecrets: st.Failed,
+			CanSplit:       false,
+			ErrCode:        errPQSInvalidState,
+		}
 	}
 	if !isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, isWrite) {
-		return failHandshakeCore(st, errPQSFlightOrder)
+		return pqsHandshakeStep{
+			Next:           st,
+			ZeroizeSecrets: false,
+			CanSplit:       false,
+			ErrCode:        errPQSFlightOrder,
+		}
 	}
 	if !cryptoOK {
+		if !isWrite {
+			return pqsHandshakeStep{
+				Next:           st,
+				ZeroizeSecrets: true,
+				CanSplit:       false,
+				ErrCode:        errPQSCryptoFailed,
+			}
+		}
 		return failHandshakeCore(st, errPQSCryptoFailed)
 	}
 	next := st
 	next.Flight = st.Flight + 1
-	if next.Flight == maxFlightsForPattern(st.Pattern) {
+	if isFinalFlight(st.Pattern, next.Flight) {
 		next.Finished = true
 	}
 	return pqsHandshakeStep{
@@ -232,21 +263,33 @@ func stepHandshakeFlightCore(st pqsHandshakeState, isWrite bool, cryptoOK bool) 
 /*@
 requires validHandshakeCore(st) && 0 <= st.Flight
 ensures  validHandshakeCore(res.Next)
-ensures  res.ZeroizeSecrets
-ensures  (st.Failed || !st.Finished || st.SplitDone) ==>
-	(res.Next.Failed && !res.CanSplit && res.ErrCode != errPQSOK && tr.Failed)
+ensures  (st.Failed || st.SplitDone) ==>
+	(res.Next == st && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState && tr.Failed)
+ensures  (!st.Failed && !st.SplitDone && !st.Finished) ==>
+	(res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSNotFinished && tr.Failed)
 ensures  (!st.Failed && st.Finished && !st.SplitDone) ==>
-	(!res.Next.Failed && res.Next.Finished && res.Next.SplitDone && res.ErrCode == errPQSOK &&
+	(!res.Next.Failed && res.Next.Finished && res.Next.SplitDone && res.ZeroizeSecrets &&
+		!res.CanSplit && res.ErrCode == errPQSOK &&
 		!tr.Failed && tr.SendEpoch == 0 && tr.SendSeq == 0 && tr.RecvEpoch == 0 && tr.RatchetEpoch == 0 &&
 		!tr.ReplayInitialized && tr.ReplayHighest == 0 && !tr.RatchetPending)
 @*/
 
 func stepHandshakeSplitCore(st pqsHandshakeState) (res pqsHandshakeStep, tr pqsTransportState) {
 	if st.Failed || st.SplitDone {
-		return failHandshakeCore(st, errPQSInvalidState), pqsTransportState{Failed: true}
+		return pqsHandshakeStep{
+			Next:           st,
+			ZeroizeSecrets: true,
+			CanSplit:       false,
+			ErrCode:        errPQSInvalidState,
+		}, pqsTransportState{Failed: true}
 	}
 	if !st.Finished {
-		return failHandshakeCore(st, errPQSNotFinished), pqsTransportState{Failed: true}
+		return pqsHandshakeStep{
+			Next:           st,
+			ZeroizeSecrets: false,
+			CanSplit:       false,
+			ErrCode:        errPQSNotFinished,
+		}, pqsTransportState{Failed: true}
 	}
 	next := st
 	next.SplitDone = true
@@ -264,19 +307,7 @@ decreases
 @*/
 
 func isReplayWindowRejected(initialized bool, highest uint64, counter uint64, alreadySeen bool) bool {
-	if !initialized {
-		return false
-	}
-	if counter > highest {
-		return false
-	}
-	if counter == highest {
-		return true
-	}
-	if highest-counter >= replayWindowCore {
-		return true
-	}
-	return alreadySeen
+	return initialized && counter <= highest && (counter == highest || highest-counter >= replayWindowCore || alreadySeen)
 }
 
 /*@
@@ -318,10 +349,10 @@ func stepTransportSealCore(st pqsTransportState, aeadOK bool) (res pqsTransportS
 /*@
 requires 0 <= st.RecvEpoch && 0 <= st.ReplayHighest && 0 <= pkt.Epoch && 0 <= pkt.Seq
 ensures  (st.Failed || pkt.Epoch != st.RecvEpoch || isReplayWindowRejected(st.ReplayInitialized, st.ReplayHighest, pkt.Seq, pkt.AlreadySeen) || !pkt.AEADOK) ==>
-	(!res.Accepted && res.ZeroizeSecrets && res.ErrCode != errPQSOK &&
-		res.Next.ReplayInitialized == st.ReplayInitialized && res.Next.ReplayHighest == st.ReplayHighest)
+	(!res.Accepted && res.ZeroizeSecrets && res.ErrCode != errPQSOK && res.Next == st &&
+		res.Next.Failed == st.Failed && res.Next.ReplayInitialized == st.ReplayInitialized && res.Next.ReplayHighest == st.ReplayHighest)
 ensures  (!st.Failed && pkt.Epoch == st.RecvEpoch && !isReplayWindowRejected(st.ReplayInitialized, st.ReplayHighest, pkt.Seq, pkt.AlreadySeen) && pkt.AEADOK) ==>
-	(res.Accepted && !res.ZeroizeSecrets && res.ErrCode == errPQSOK && res.Next.ReplayInitialized &&
+	(res.Accepted && !res.ZeroizeSecrets && res.ErrCode == errPQSOK && !res.Next.Failed && res.Next.ReplayInitialized &&
 		(!st.ReplayInitialized ==> res.Next.ReplayHighest == pkt.Seq) &&
 		(st.ReplayInitialized && pkt.Seq > st.ReplayHighest ==> res.Next.ReplayHighest == pkt.Seq) &&
 		(st.ReplayInitialized && pkt.Seq < st.ReplayHighest ==> res.Next.ReplayHighest == st.ReplayHighest))
@@ -387,6 +418,72 @@ func stepSymRekeySendCore(st pqsTransportState, aeadOK bool) (res pqsTransportSt
 		AssignedEpoch:  next.SendEpoch,
 		AssignedSeq:    0,
 		ZeroizeSecrets: true,
+		Accepted:       true,
+		ErrCode:        errPQSOK,
+	}
+}
+
+/*@
+requires 0 <= st.RecvEpoch && 0 <= st.ReplayHighest
+ensures  res.ZeroizeSecrets
+ensures  (st.Failed || st.RecvEpoch == maxTransportEpoch) ==>
+	(res.Next.Failed && !res.Accepted && res.ErrCode != errPQSOK)
+ensures  (!st.Failed && st.RecvEpoch < maxTransportEpoch) ==>
+	(!res.Next.Failed && res.Accepted && res.ErrCode == errPQSOK &&
+		res.Next.RecvEpoch == st.RecvEpoch + 1 &&
+		!res.Next.ReplayInitialized && res.Next.ReplayHighest == 0)
+@*/
+
+func stepSymRekeyRecvCore(st pqsTransportState) (res pqsTransportStep) {
+	if st.Failed {
+		return pqsTransportStep{Next: st, ZeroizeSecrets: true, Accepted: false, ErrCode: errPQSInvalidState}
+	}
+	if st.RecvEpoch >= maxTransportEpoch {
+		failed := st
+		failed.Failed = true
+		return pqsTransportStep{Next: failed, ZeroizeSecrets: true, Accepted: false, ErrCode: errPQSOverflow}
+	}
+	next := st
+	next.RecvEpoch = st.RecvEpoch + 1
+	next.ReplayInitialized = false
+	next.ReplayHighest = 0
+	return pqsTransportStep{
+		Next:           next,
+		AssignedEpoch:  next.RecvEpoch,
+		AssignedSeq:    0,
+		ZeroizeSecrets: true,
+		Accepted:       true,
+		ErrCode:        errPQSOK,
+	}
+}
+
+/*@
+requires 0 <= st.RecvEpoch && 0 <= st.SendEpoch && 0 <= st.RatchetEpoch && 0 <= ratchetID
+ensures  (st.Failed || ratchetID == 0 || st.SendEpoch == maxTransportEpoch || st.RecvEpoch == maxTransportEpoch || st.RatchetEpoch == maxTransportEpoch) ==>
+	(!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)
+ensures  (!st.Failed && ratchetID > 0 && st.SendEpoch < maxTransportEpoch && st.RecvEpoch < maxTransportEpoch && st.RatchetEpoch < maxTransportEpoch) ==>
+	(!res.Next.Failed && res.Accepted && res.ErrCode == errPQSOK &&
+		res.Next.RatchetPending && res.Next.PendingRatchetID == ratchetID)
+@*/
+
+func stepKEMRatchetInitCore(st pqsTransportState, ratchetID uint32) (res pqsTransportStep) {
+	if st.Failed {
+		return pqsTransportStep{Next: st, ZeroizeSecrets: true, Accepted: false, ErrCode: errPQSInvalidState}
+	}
+	if st.SendEpoch >= maxTransportEpoch || st.RecvEpoch >= maxTransportEpoch || st.RatchetEpoch >= maxTransportEpoch {
+		return pqsTransportStep{Next: st, ZeroizeSecrets: false, Accepted: false, ErrCode: errPQSOverflow}
+	}
+	if ratchetID == 0 {
+		return pqsTransportStep{Next: st, ZeroizeSecrets: false, Accepted: false, ErrCode: errPQSRatchetState}
+	}
+	next := st
+	next.RatchetPending = true
+	next.PendingRatchetID = ratchetID
+	return pqsTransportStep{
+		Next:           next,
+		AssignedEpoch:  next.RatchetEpoch,
+		AssignedSeq:    0,
+		ZeroizeSecrets: false,
 		Accepted:       true,
 		ErrCode:        errPQSOK,
 	}

@@ -10,6 +10,8 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REQUIRE_EXTERNAL=0
 OUT_DIR=""
 JSON_OUTPUT=0
+SKIP_PQCTV=0
+SKIP_SMT_ASM=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -21,6 +23,14 @@ while [ "$#" -gt 0 ]; do
 			JSON_OUTPUT=1
 			shift
 			;;
+		--skip-pqctv)
+			SKIP_PQCTV=1
+			shift
+			;;
+		--skip-smt-asm)
+			SKIP_SMT_ASM=1
+			shift
+			;;
 		--out)
 			if [ "$#" -lt 2 ]; then
 				echo "reproduce_audit: --out requires a directory argument" >&2
@@ -30,7 +40,7 @@ while [ "$#" -gt 0 ]; do
 			shift 2
 			;;
 		*)
-			echo "usage: $0 [--require-external-tools] [--out <dir>] [--json]" >&2
+			echo "usage: $0 [--require-external-tools] [--out <dir>] [--json] [--skip-pqctv] [--skip-smt-asm]" >&2
 			exit 2
 			;;
 	esac
@@ -86,18 +96,6 @@ emit_receipt_json() {
 	printf '}\n'
 }
 
-run_or_fail() {
-	local label="$1"
-	shift
-	log_step "START: $label"
-	if "$@"; then
-		log_step "PASS:  $label"
-	else
-		log_step "FAIL:  $label"
-		exit 1
-	fi
-}
-
 sha256_file() {
 	if command -v sha256sum >/dev/null 2>&1; then
 		sha256sum "$1" | awk '{print $1}'
@@ -117,11 +115,16 @@ check_lean4() {
 		echo "reproduce_audit: found forbidden axiom declaration in spec/lean4/Spec" >&2
 		return 1
 	fi
+	if grep -rnE '\b(native_decide|unsafe)\b|@\[(implemented_by|extern)\b' "$REPO_ROOT/spec/lean4/Spec" >/dev/null 2>&1; then
+		echo "reproduce_audit: found forbidden Lean escape hatch (native_decide/unsafe/implemented_by/extern) in spec/lean4/Spec" >&2
+		return 1
+	fi
 	for req in \
 		"$REPO_ROOT/spec/generated/scalar_mvp.smt2" \
 		"$REPO_ROOT/spec/generated/scalar_mvp.cl" \
 		"$REPO_ROOT/spec/generated/phase2_scalar.smt2" \
-		"$REPO_ROOT/spec/generated/phase2_scalar.cl"; do
+		"$REPO_ROOT/spec/generated/phase2_scalar.cl" \
+		"$REPO_ROOT/spec/generated/phase3_scalar.smt2"; do
 		if [ ! -s "$req" ]; then
 			echo "reproduce_audit: missing or empty committed artifact: $req" >&2
 			return 1
@@ -143,6 +146,14 @@ check_pqctv() {
 		(cd "$REPO_ROOT" && make pqctv-ci)
 	else
 		(cd "$REPO_ROOT" && make pqctv)
+	fi
+}
+
+check_smt_asm() {
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		(cd "$REPO_ROOT" && make smt-asm-ci)
+	else
+		(cd "$REPO_ROOT" && make smt-asm)
 	fi
 }
 
@@ -364,7 +375,12 @@ run_layer() {
 }
 
 run_layer "lean4" "Layer 0 Lean 4" "$(layer_mode lake)" check_lean4
-run_layer "pqctv" "Layer 2 tools/pqctv" "$(layer_mode bitwuzla z3 clang)" check_pqctv
+if [ "$SKIP_PQCTV" -eq 0 ]; then
+	run_layer "pqctv" "Layer 2 tools/pqctv" "$(layer_mode bitwuzla z3 clang)" check_pqctv
+fi
+if [ "$SKIP_SMT_ASM" -eq 0 ]; then
+	run_layer "smt_asm" "Layer 3 smt-asm" "$(layer_mode bitwuzla z3)" check_smt_asm
+fi
 run_layer "gobra" "Layer 1 Gobra" "$(layer_mode gobra)" check_gobra
 run_layer "cryptoline" "Layer 3 CryptoLine" "$(layer_mode cv)" check_cryptoline
 run_layer "binsec" "Binsec/Rel ABIInternal" "$(layer_mode binsec)" check_binsec

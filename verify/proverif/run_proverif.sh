@@ -77,6 +77,77 @@ verify_one() {
     return 1
   fi
   echo "proverif PASS: $fname ($trues/$expected true)"
+
+  # Reachability sanity check: ensure terminal acceptance events are genuinely reachable (non-vacuous).
+  local tmp_reach
+  tmp_reach="$(mktemp /tmp/pqc-pv-reach-XXXXXX.pv)"
+  trap 'rm -f "$tmp_reach"' RETURN
+  local reach_expected
+  reach_expected="$(python3 - "$GEN_DIR/$fname" "$tmp_reach" <<'PY'
+import re, sys
+from pathlib import Path
+
+src_path, dst_path = sys.argv[1:]
+text = Path(src_path).read_text(encoding="utf-8")
+ev_re = re.compile(
+    r"^event\s+([A-Za-z0-9_]*(?:Accepted|Verified|Opened|Confirmed|Done|Recv)[A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\.",
+    re.MULTILINE,
+)
+matches = ev_re.findall(text)
+if not matches:
+    print(0)
+    raise SystemExit(0)
+
+# Strip original security queries and insert reachability queries for each acceptance event.
+stripped = re.sub(r"(?ms)^query\b.*?\.\s*$", "", text)
+queries = []
+for ev_name, raw_types in matches:
+    types = [t.strip() for t in raw_types.split(",") if t.strip()]
+    if types:
+        binders = ", ".join(f"rx{i} : {t}" for i, t in enumerate(types))
+        args = ", ".join(f"rx{i}" for i in range(len(types)))
+        queries.append(f"query {binders}; event({ev_name}({args})).")
+    else:
+        queries.append(f"query event({ev_name}()).")
+
+insert_block = "\n" + "\n".join(queries) + "\n\n"
+m_proc = re.search(r"(?m)^(?:let\s+|process\b)", stripped)
+if not m_proc:
+    raise SystemExit(f"could not locate let/process in {src_path}")
+out_text = stripped[: m_proc.start()] + insert_block + stripped[m_proc.start() :]
+Path(dst_path).write_text(out_text, encoding="utf-8")
+print(len(queries))
+PY
+)"
+  if [ "$reach_expected" -gt 0 ]; then
+    local rout
+    if command -v timeout >/dev/null 2>&1; then
+      rout="$(timeout 120 proverif "$tmp_reach" 2>&1)" || {
+        echo "proverif FAIL ($fname reachability): non-zero exit or timeout" >&2
+        printf '%s\n' "$rout" | tail -n 80 >&2
+        return 1
+      }
+    else
+      rout="$(proverif "$tmp_reach" 2>&1)" || {
+        echo "proverif FAIL ($fname reachability): non-zero exit" >&2
+        printf '%s\n' "$rout" | tail -n 80 >&2
+        return 1
+      }
+    fi
+    if printf '%s\n' "$rout" | grep -qE "is true\.|cannot be proved\.|^Error:|Syntax error"; then
+      echo "proverif FAIL ($fname reachability): vacuous or unproved acceptance event" >&2
+      printf '%s\n' "$rout" | tail -n 80 >&2
+      return 1
+    fi
+    local falses
+    falses="$(printf '%s\n' "$rout" | grep -cE '^RESULT not event\(.*\) is false\.$' || true)"
+    if [ "$falses" -lt "$reach_expected" ]; then
+      echo "proverif FAIL ($fname reachability): got $falses reachable events, expected $reach_expected" >&2
+      printf '%s\n' "$rout" | tail -n 80 >&2
+      return 1
+    fi
+    echo "proverif REACHABLE: $fname ($falses/$reach_expected acceptance events reachable)"
+  fi
 }
 export -f verify_one
 export GEN_DIR

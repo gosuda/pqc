@@ -524,6 +524,23 @@ func TestNegativeMorestackAndArm64Zeroize(t *testing.T) {
 	}
 }
 
+func makeFullUnsafeRepoFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "conservative/go.mod", "module gosuda.org/pqc/conservative\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "exp/go.mod", "module gosuda.org/pqc/exp\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "internal/kernels/mvp_unsafe_le_gen.go", "package kernels\nimport \"unsafe\"\nvar _ unsafe.Pointer\n")
+	writeIsoFixture(t, root, "conservative/internal/kernels/phase2_unsafe_le_gen.go", "package kernels\nimport \"unsafe\"\nvar _ unsafe.Pointer\n")
+	aliasSrc := "package slicealias\nimport \"unsafe\"\nvar _ unsafe.Pointer\n"
+	prospSrc := "package slicealias\nfunc P() bool { return false }\n"
+	for _, dir := range []string{"internal/slicealias", "conservative/internal/slicealias", "exp/internal/slicealias"} {
+		writeIsoFixture(t, root, dir+"/alias.go", aliasSrc)
+		writeIsoFixture(t, root, dir+"/prospective.go", prospSrc)
+	}
+	return root
+}
+
 func TestNegativeUnsafeAllowlist(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -535,12 +552,47 @@ func TestNegativeUnsafeAllowlist(t *testing.T) {
 		t.Fatalf("unapproved unsafe import err = %v, want allowlist failure", err)
 	}
 
+	dirRaw := makeTempModule(t, map[string]string{
+		"bad_raw.go": "package ctneg\nimport `unsafe`\nfunc P(x *int) unsafe.Pointer { return unsafe.Pointer(x) }\n",
+	})
+	if err := audit.CheckUnsafeAllowlist(ctx, dirRaw); err == nil || !strings.Contains(err.Error(), "bad_raw.go") {
+		t.Fatalf("raw-string unsafe import err = %v, want allowlist failure", err)
+	}
+
 	dirWinTag := makeTempModule(t, map[string]string{
 		"ok.go":          "package ctneg\nfunc OK() int { return 1 }\n",
 		"bad_windows.go": "//go:build windows\n\npackage ctneg\nimport \"unsafe\"\nfunc W(x *int) unsafe.Pointer { return unsafe.Pointer(x) }\n",
 	})
 	if err := audit.CheckUnsafeAllowlist(ctx, dirWinTag); err == nil || !strings.Contains(err.Error(), "bad_windows.go") {
 		t.Fatalf("windows-tagged unsafe import err = %v, want allowlist failure", err)
+	}
+
+	checkUnsafeRepoParityAndStale(t, ctx)
+}
+
+func checkUnsafeRepoParityAndStale(t *testing.T, ctx context.Context) {
+	t.Helper()
+	baseline := makeFullUnsafeRepoFixture(t)
+	if err := audit.CheckUnsafeAllowlist(ctx, baseline); err != nil {
+		t.Fatalf("valid full unsafe fixture failed: %v", err)
+	}
+
+	driftRoot := makeFullUnsafeRepoFixture(t)
+	writeIsoFixture(t, driftRoot, "exp/internal/slicealias/prospective.go", "package slicealias\nfunc P() bool { return true }\n")
+	if err := audit.CheckUnsafeAllowlist(ctx, driftRoot); err == nil || !strings.Contains(err.Error(), "drifted from") {
+		t.Fatalf("slicealias content drift err = %v, want drift error", err)
+	}
+
+	extraRoot := makeFullUnsafeRepoFixture(t)
+	writeIsoFixture(t, extraRoot, "exp/internal/slicealias/extra.go", "package slicealias\nfunc Extra() {}\n")
+	if err := audit.CheckUnsafeAllowlist(ctx, extraRoot); err == nil || !strings.Contains(err.Error(), "file set") {
+		t.Fatalf("slicealias extra file err = %v, want file set drift error", err)
+	}
+
+	staleRoot := makeFullUnsafeRepoFixture(t)
+	writeIsoFixture(t, staleRoot, "internal/kernels/mvp_unsafe_le_gen.go", "package kernels\nfunc NoUnsafe() {}\n")
+	if err := audit.CheckUnsafeAllowlist(ctx, staleRoot); err == nil || !strings.Contains(err.Error(), "stale allowlist entry") {
+		t.Fatalf("stale allowlist err = %v, want stale allowlist entry error", err)
 	}
 }
 
@@ -610,6 +662,104 @@ func TestNegativeAsmSafety(t *testing.T) {
 			goStub:  "package ctneg\nfunc kAsm(dst *[8]uint64, b int16)\n",
 			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-10\n\tMOVQ dst+0(FP), DI\n\tMOVWLSX b+8(FP), AX\n\tRET\n",
 			wantSub: "secret-bearing GP register(s) unwiped",
+		},
+		{
+			name:    "semicolon-chaining",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI; CALL evil(SB)\n\tRET\n",
+			wantSub: "forbidden ';'",
+		},
+		{
+			name:    "unmatched-text-header",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·evil(SB), 0, $0\n\tRET\n",
+			wantSub: "malformed or disallowed TEXT header",
+		},
+		{
+			name:    "abiinternal-text-smuggling",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm<ABIInternal>(SB), NOSPLIT, $0-8\n\tRET\n",
+			wantSub: "malformed or disallowed TEXT header",
+		},
+		{
+			name:    "raw-byte-directive",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tBYTE $0x90\n\tRET\n",
+			wantSub: "forbidden raw machine-code directive BYTE",
+		},
+		{
+			name:    "preprocessor-define",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "#define EVIL RET\nTEXT ·kAsm(SB), NOSPLIT, $0-8\n\tRET\n",
+			wantSub: "forbidden preprocessor directive",
+		},
+		{
+			name:    "inline-label",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tloop: XORQ AX, AX\n\tRET\n",
+			wantSub: "contains branch label",
+		},
+		{
+			name:    "indexed-addressing",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI\n\tMOVOU (DI)(AX*8), X0\n\tPXOR X0, X0\n\tRET\n",
+			wantSub: "unsupported parenthesized operand",
+		},
+		{
+			name:    "unparsed-named-stack-ref",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $16-8\n\tMOVQ x+0(SP), AX\n\tXORQ AX, AX\n\tRET\n",
+			wantSub: "unsupported parenthesized operand",
+		},
+		{
+			name:    "stale-ptr-add-reg",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI\n\tADDQ AX, DI\n\tMOVOU (DI), X0\n\tPXOR X0, X0\n\tRET\n",
+			wantSub: "dereferences untracked pointer register DI",
+		},
+		{
+			name:    "stale-ptr-load-overwrite",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst, src *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-16\n\tMOVQ dst+0(FP), DI\n\tMOVQ src+8(FP), SI\n\tMOVQ (SI), DI\n\tMOVOU (DI), X0\n\tPXOR X0, X0\n\tXORQ DI, DI\n\tRET\n",
+			wantSub: "dereferences untracked pointer register DI",
+		},
+		{
+			name:    "post-ret-wipe",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI\n\tMOVOU (DI), X0\n\tRET\n\tPXOR X0, X0\n",
+			wantSub: "left dirty vector register(s) at RET",
+		},
+		{
+			name:    "unreachable-inst-after-ret",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tRET\n\tXORQ AX, AX\n",
+			wantSub: "unreachable instruction after RET",
+		},
+		{
+			name:    "unallowed-opcode",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tSYSCALL\n\tRET\n",
+			wantSub: "unallowed amd64 opcode SYSCALL",
+		},
+		{
+			name:    "fp-write-destination",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ AX, dst+0(FP)\n\tRET\n",
+			wantSub: "forbidden write to FP operand",
 		},
 	}
 	for _, tc := range cases {

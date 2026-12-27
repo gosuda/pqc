@@ -273,7 +273,11 @@ func (c *llvmArrSMTCtx) lowerLoad(inst LLVMInst) error {
 	if !ok {
 		return fmt.Errorf("untracked load ptr %s", inst.Args[0])
 	}
-	c.exprs[inst.Dst] = c.state[loc.paramIdx][loc.offset]
+	slots, ok := c.state[loc.paramIdx]
+	if !ok || loc.offset < 0 || loc.offset >= len(slots) {
+		return fmt.Errorf("OOB load ptr %s[%d]", inst.Args[0], loc.offset)
+	}
+	c.exprs[inst.Dst] = slots[loc.offset]
 	return nil
 }
 
@@ -282,11 +286,15 @@ func (c *llvmArrSMTCtx) lowerStore(inst LLVMInst) error {
 	if !ok {
 		return fmt.Errorf("untracked store ptr %s", inst.Args[1])
 	}
+	slots, ok := c.state[loc.paramIdx]
+	if !ok || loc.offset < 0 || loc.offset >= len(slots) {
+		return fmt.Errorf("OOB store ptr %s[%d]", inst.Args[1], loc.offset)
+	}
 	val, err := llvmArgSMT(inst.Args[0], inst.Bits, c.exprs)
 	if err != nil {
 		return err
 	}
-	c.state[loc.paramIdx][loc.offset] = val
+	slots[loc.offset] = val
 	return nil
 }
 
@@ -375,9 +383,16 @@ func execLLVMArrayConcrete(fn *LLVMFunc, arrs map[int][]uint64, scalars map[int]
 	ptrs := make(map[string]llvmArrPtr)
 	for i, p := range fn.Params {
 		if p.IsPtr {
+			if _, ok := arrs[i]; !ok {
+				return fmt.Errorf("unexpected ptr param %d in @%s", i, fn.Name)
+			}
 			ptrs[p.Name] = llvmArrPtr{paramIdx: i}
 		} else {
-			vals[p.Name] = new(big.Int).SetUint64(scalars[i])
+			sc, ok := scalars[i]
+			if !ok {
+				return fmt.Errorf("unexpected scalar param %d in @%s", i, fn.Name)
+			}
+			vals[p.Name] = new(big.Int).SetUint64(sc)
 		}
 	}
 	for _, inst := range fn.Insts {
@@ -393,17 +408,9 @@ func stepLLVMArrayConcrete(inst LLVMInst, arrs map[int][]uint64, vals map[string
 	case "gep":
 		return stepLLVMGEPConcrete(inst, arrs, ptrs)
 	case "load":
-		loc := ptrs[inst.Args[0]]
-		vals[inst.Dst] = new(big.Int).SetUint64(arrs[loc.paramIdx][loc.offset])
-		return nil
+		return stepLLVMLoadConcrete(inst, arrs, vals, ptrs)
 	case "store":
-		loc := ptrs[inst.Args[1]]
-		v, err := llvmOperandBig(inst.Args[0], inst.Bits, vals)
-		if err != nil {
-			return err
-		}
-		arrs[loc.paramIdx][loc.offset] = v.Uint64()
-		return nil
+		return stepLLVMStoreConcrete(inst, arrs, vals, ptrs)
 	default:
 		v, err := evalLLVMInstConcrete(inst, vals)
 		if err != nil {
@@ -414,17 +421,51 @@ func stepLLVMArrayConcrete(inst LLVMInst, arrs map[int][]uint64, vals map[string
 	}
 }
 
+func stepLLVMLoadConcrete(inst LLVMInst, arrs map[int][]uint64, vals map[string]*big.Int, ptrs map[string]llvmArrPtr) error {
+	loc, ok := ptrs[inst.Args[0]]
+	if !ok {
+		return fmt.Errorf("untracked load ptr %s", inst.Args[0])
+	}
+	arr, ok := arrs[loc.paramIdx]
+	if !ok || loc.offset < 0 || loc.offset >= len(arr) {
+		return fmt.Errorf("OOB load %s[%d]", inst.Args[0], loc.offset)
+	}
+	vals[inst.Dst] = new(big.Int).SetUint64(arr[loc.offset])
+	return nil
+}
+
+func stepLLVMStoreConcrete(inst LLVMInst, arrs map[int][]uint64, vals map[string]*big.Int, ptrs map[string]llvmArrPtr) error {
+	loc, ok := ptrs[inst.Args[1]]
+	if !ok {
+		return fmt.Errorf("untracked store ptr %s", inst.Args[1])
+	}
+	arr, ok := arrs[loc.paramIdx]
+	if !ok || loc.offset < 0 || loc.offset >= len(arr) {
+		return fmt.Errorf("OOB store %s[%d]", inst.Args[1], loc.offset)
+	}
+	v, err := llvmOperandBig(inst.Args[0], inst.Bits, vals)
+	if err != nil {
+		return err
+	}
+	arr[loc.offset] = v.Uint64()
+	return nil
+}
+
 func stepLLVMGEPConcrete(inst LLVMInst, arrs map[int][]uint64, ptrs map[string]llvmArrPtr) error {
 	base, ok := ptrs[inst.Args[0]]
 	if !ok {
 		return fmt.Errorf("untracked GEP %s", inst.Args[0])
+	}
+	arr, ok := arrs[base.paramIdx]
+	if !ok {
+		return fmt.Errorf("unknown array param %d in GEP", base.paramIdx)
 	}
 	delta, err := strconv.Atoi(inst.Args[1])
 	if err != nil {
 		return err
 	}
 	off := base.offset + delta
-	if off < 0 || off >= len(arrs[base.paramIdx]) {
+	if off < 0 || off >= len(arr) {
 		return fmt.Errorf("OOB GEP %d", off)
 	}
 	ptrs[inst.Dst] = llvmArrPtr{paramIdx: base.paramIdx, offset: off}

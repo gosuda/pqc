@@ -1,10 +1,21 @@
 // Layer 1 Gobra stub for internal/slicealias (unsafe pointer overlap checks).
 package slicealias
 
-requires true
+requires forall i int :: 0 <= i && i < len(x) ==> acc(&x[i], 1/8)
+requires forall j int :: 0 <= j && j < len(y) ==> acc(&y[j], 1/8)
+ensures  forall i int :: 0 <= i && i < len(x) ==> acc(&x[i], 1/8)
+ensures  forall j int :: 0 <= j && j < len(y) ==> acc(&y[j], 1/8)
 ensures  (len(x) == 0 || len(y) == 0) ==> !res
+ensures  res ==> (len(x) > 0 && len(y) > 0)
+ensures  !res ==> forall i int, j int :: 0 <= i && i < len(x) && 0 <= j && j < len(y) ==> &x[i] != &y[j]
 func AnyOverlap(x, y []byte) (res bool)
 
-requires true
+requires forall i int :: 0 <= i && i < len(x) ==> acc(&x[i], 1/8)
+requires forall j int :: 0 <= j && j < len(y) ==> acc(&y[j], 1/8)
+ensures  forall i int :: 0 <= i && i < len(x) ==> acc(&x[i], 1/8)
+ensures  forall j int :: 0 <= j && j < len(y) ==> acc(&y[j], 1/8)
 ensures  (len(x) == 0 || len(y) == 0) ==> !res
+ensures  (len(x) > 0 && len(y) > 0 && &x[0] == &y[0]) ==> !res
+ensures  res ==> (len(x) > 0 && len(y) > 0 && &x[0] != &y[0])
+ensures  (!res && len(x) > 0 && len(y) > 0 && &x[0] != &y[0]) ==> forall i int, j int :: 0 <= i && i < len(x) && 0 <= j && j < len(y) ==> &x[i] != &y[j]
 func InexactOverlap(x, y []byte) (res bool)

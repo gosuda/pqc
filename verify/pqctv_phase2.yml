@@ -124,6 +124,7 @@ kernels:
     go_func: GF2XorBlock8PureGo
     c_symbol: p2_c_gf2_xor_block8
     smt_spec: spec_gf2_xor_lane
+    array_kind: gf2_xor8
     secret_args: [dst, src]
     public_args: []
     disjoint_ptrs: [["dst", "src"]]
@@ -133,6 +134,7 @@ kernels:
     go_func: GF2XorBlock8
     c_symbol: p2_c_gf2_xor_block8
     smt_spec: spec_gf2_xor_lane
+    array_kind: gf2_xor8
     secret_args: [dst, src]
     public_args: []
     disjoint_ptrs: [["dst", "src"]]

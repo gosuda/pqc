@@ -35,7 +35,6 @@ func (hs *Handshake) writeCXXF1Locked() ([]byte, error) {
 		out = append(out, pk...)
 	}
 	hs.st.mixHash(out[HandshakeHeaderSize:])
-	hs.step = stepF1Done
 	return out, nil
 }
 
@@ -63,7 +62,6 @@ func (hs *Handshake) readCXXF1Locked(msg []byte) ([]byte, error) {
 	hs.st = st
 	hs.remoteEph0 = remEph0
 	hs.remoteEphPQ = remEphPQ
-	hs.step = stepF1Done
 	return nil, nil
 }
 
@@ -119,7 +117,6 @@ func (hs *Handshake) writeCXXF2Locked(payload []byte) ([]byte, error) {
 	out = append(out, hdr[:]...)
 	out = append(out, re0.pk...)
 	out = append(out, env0...)
-	hs.step = stepF2Done
 	return out, nil
 }
 
@@ -174,7 +171,6 @@ func (hs *Handshake) readCXXF2Locked(msg []byte) ([]byte, error) {
 	hs.remoteEph0 = append([]byte(nil), re0...)
 	hs.remoteStatic = remoteStatic
 	hs.clearLocalEphPQLocked()
-	hs.step = stepF2Done
 	return append([]byte(nil), innerPT[rsLen:]...), nil
 }
 
@@ -217,7 +213,6 @@ func (hs *Handshake) writeCXXF3Locked(payload []byte) ([]byte, error) {
 	out = append(out, hdr[:]...)
 	out = append(out, ie2.pk...)
 	out = append(out, env0...)
-	hs.step = stepF3Done
 	return out, nil
 }
 
@@ -272,7 +267,6 @@ func (hs *Handshake) readCXXF3Locked(msg []byte) ([]byte, error) {
 	hs.localEph0.destroy()
 	hs.remoteEph0 = append([]byte(nil), ie2...)
 	hs.remoteStatic = remoteStatic
-	hs.step = stepF3Done
 	return append([]byte(nil), innerPT[isLen:]...), nil
 }
 
@@ -303,8 +297,6 @@ func (hs *Handshake) writeCXXF4Locked(payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	hs.i2r, hs.r2i = hs.st.splitTransport()
-	hs.step = stepComplete
 
 	out := make([]byte, 0, HandshakeHeaderSize+len(re2.pk)+len(env0))
 	out = append(out, hdr[:]...)
@@ -353,8 +345,6 @@ func (hs *Handshake) readCXXF4Locked(msg []byte) ([]byte, error) {
 	committed = true
 	hs.localEph0.destroy()
 	hs.clearLocalEphPQLocked()
-	hs.i2r, hs.r2i = hs.st.splitTransport()
-	hs.step = stepComplete
 	return pt4, nil
 }
 

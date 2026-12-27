@@ -100,4 +100,5 @@ process
   new skS : dh_sk;
   new skR : dh_sk;
   out(c, (pk_dh(skS), pk_dh(skR)));
-  ((!Sender(skS, pk_dh(skR))) | (!Recipient(skR, pk_dh(skS))))
+  (* Phase 1 compromises sender static key skS; payload preserves Forward Secrecy *)
+  ((!Sender(skS, pk_dh(skR))) | (!Recipient(skR, pk_dh(skS))) | (phase 1; out(c, skS)))

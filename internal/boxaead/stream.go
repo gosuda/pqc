@@ -91,7 +91,6 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 		tagSize:         tagSz,
 		autoRekeyAt:     autoAt,
 		maxFramePayload: cfg.MaxFramePayload,
-		frameBuf:        make([]byte, 0, frameHeaderSize+int(cfg.MaxFramePayload)+tagSz),
 	}
 	copy(st.key[:], derived[:SymKeySize])
 	copy(st.noncePrefix[:np], derived[SymKeySize:SymKeySize+np])
@@ -254,6 +253,16 @@ func (st *StreamState) WriteFrame(w io.Writer, frameType uint8, payload []byte) 
 	return st.writeFrameOnce(w, frameType, payload)
 }
 
+func (st *StreamState) ensureFrameBuf(need int) {
+	if cap(st.frameBuf) >= need {
+		return
+	}
+	if cap(st.frameBuf) > 0 {
+		subtleext.ClearBytes(st.frameBuf[:cap(st.frameBuf)])
+	}
+	st.frameBuf = make([]byte, 0, need)
+}
+
 func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []byte) error {
 	ptLen, err := validateWriteFrame(frameType, len(payload), st.maxFramePayload)
 	if err != nil {
@@ -264,6 +273,7 @@ func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []by
 	var aadStack [64]byte
 	aad := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
 
+	st.ensureFrameBuf(frameHeaderSize + int(ptLen) + st.tagSize)
 	wireBuf := st.frameBuf[:frameHeaderSize]
 	binary.BigEndian.PutUint32(wireBuf[0:4], ptLen)
 	wireBuf[4] = frameType
@@ -311,9 +321,7 @@ func (st *StreamState) ReadFrame(r io.Reader, allowDelegate bool) (frameType uin
 		return 0, nil, st.poison(err)
 	}
 	ctLen := int(ptLen) + st.tagSize
-	if cap(st.frameBuf) < ctLen {
-		st.frameBuf = make([]byte, ctLen)
-	}
+	st.ensureFrameBuf(ctLen)
 	ctBuf := st.frameBuf[:ctLen]
 	if _, err := io.ReadFull(r, ctBuf); err != nil {
 		return 0, nil, st.poison(mapReadErr(err))

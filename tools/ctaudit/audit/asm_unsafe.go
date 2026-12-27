@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -22,17 +24,10 @@ var allowedProductionUnsafeFiles = map[string]bool{
 	"exp/internal/slicealias/alias.go":                      true,
 }
 
-var syncedSliceAliasGroups = [][]string{
-	{
-		"internal/slicealias/alias.go",
-		"conservative/internal/slicealias/alias.go",
-		"exp/internal/slicealias/alias.go",
-	},
-	{
-		"internal/slicealias/prospective.go",
-		"conservative/internal/slicealias/prospective.go",
-		"exp/internal/slicealias/prospective.go",
-	},
+var sliceAliasDirs = []string{
+	"internal/slicealias",
+	"conservative/internal/slicealias",
+	"exp/internal/slicealias",
 }
 
 // CheckUnsafeAllowlist walks every non-test Go file across all build tags in the three
@@ -110,7 +105,11 @@ func fileImportsUnsafe(fset *token.FileSet, path string) (bool, error) {
 		return false, err
 	}
 	for _, imp := range f.Imports {
-		if strings.Trim(imp.Path.Value, `"`) == "unsafe" {
+		unquoted, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			return false, fmt.Errorf("invalid import path %s: %w", imp.Path.Value, err)
+		}
+		if unquoted == "unsafe" {
 			return true, nil
 		}
 	}
@@ -152,25 +151,64 @@ func checkAllowedUnsafePresent(cleanRoot string, foundUnsafe []string) error {
 	return nil
 }
 
+func listNonTestGoFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, e := range entries {
+		if e.IsDir() {
+			return nil, fmt.Errorf("unexpected subdirectory %q", e.Name())
+		}
+		if strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") {
+			files = append(files, e.Name())
+		}
+	}
+	sort.Strings(files)
+	return files, nil
+}
+
 func checkSliceAliasParity(cleanRoot string) error {
 	ok, err := hasConservativeModule(cleanRoot)
 	if err != nil || !ok {
 		return err
 	}
-	for _, group := range syncedSliceAliasGroups {
-		refPath := filepath.Join(cleanRoot, filepath.FromSlash(group[0]))
-		refData, err := os.ReadFile(refPath) //nolint:gosec // audited repo path
+	refDir := sliceAliasDirs[0]
+	refFiles, err := listNonTestGoFiles(filepath.Join(cleanRoot, filepath.FromSlash(refDir)))
+	if err != nil {
+		return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", refDir, err)
+	}
+	if len(refFiles) == 0 {
+		return fmt.Errorf("ctaudit unsafe-allowlist: %s contains no non-test .go files", refDir)
+	}
+	for _, otherDir := range sliceAliasDirs[1:] {
+		otherFiles, err := listNonTestGoFiles(filepath.Join(cleanRoot, filepath.FromSlash(otherDir)))
 		if err != nil {
-			return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", group[0], err)
+			return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", otherDir, err)
 		}
-		for _, other := range group[1:] {
-			otherPath := filepath.Join(cleanRoot, filepath.FromSlash(other))
-			otherData, err := os.ReadFile(otherPath) //nolint:gosec // audited repo path
+		if !slices.Equal(refFiles, otherFiles) {
+			return fmt.Errorf("ctaudit unsafe-allowlist: %s file set %v drifted from %s %v", otherDir, otherFiles, refDir, refFiles)
+		}
+	}
+	return checkSliceAliasFileContents(cleanRoot, refDir, refFiles)
+}
+
+func checkSliceAliasFileContents(cleanRoot, refDir string, refFiles []string) error {
+	for _, name := range refFiles {
+		refRel := refDir + "/" + name
+		refData, err := os.ReadFile(filepath.Join(cleanRoot, filepath.FromSlash(refRel))) //nolint:gosec // audited repo path
+		if err != nil {
+			return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", refRel, err)
+		}
+		for _, otherDir := range sliceAliasDirs[1:] {
+			otherRel := otherDir + "/" + name
+			otherData, err := os.ReadFile(filepath.Join(cleanRoot, filepath.FromSlash(otherRel))) //nolint:gosec // audited repo path
 			if err != nil {
-				return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", other, err)
+				return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", otherRel, err)
 			}
 			if !bytes.Equal(refData, otherData) {
-				return fmt.Errorf("ctaudit unsafe-allowlist: %s drifted from %s", other, group[0])
+				return fmt.Errorf("ctaudit unsafe-allowlist: %s drifted from %s", otherRel, refRel)
 			}
 		}
 	}

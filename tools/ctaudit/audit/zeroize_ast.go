@@ -244,11 +244,15 @@ func forbidRawClearInBody(sym, file string, fset *token.FileSet, body *ast.Block
 	return badErr
 }
 
+var clearingCallPrefixes = []string{
+	"Clear", "clear", "Zeroize", "zeroize", "Destroy", "destroy", "Wipe", "wipe",
+}
+
 func isClearingCallName(name string) bool {
-	if strings.HasPrefix(name, "Clear") || strings.HasPrefix(name, "clear") ||
-		strings.HasPrefix(name, "Zeroize") || strings.HasPrefix(name, "zeroize") ||
-		strings.HasPrefix(name, "Destroy") || strings.HasPrefix(name, "destroy") {
-		return true
+	for _, p := range clearingCallPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
 	}
 	switch name {
 	case "Close", "cleanup", "release", "Free":
@@ -736,7 +740,8 @@ func isSecretFieldType(expr ast.Expr) bool {
 		return isSecretPtrTarget(t.X)
 	case *ast.Ident:
 		switch t.Name {
-		case "expandedSK", "benesScratch", "State", "StreamState", "Cipher", "stdPrivateBackend":
+		case "expandedSK", "benesScratch", "State", "StreamState", "Cipher", "stdPrivateBackend",
+			"basisFFT", "pendingRatchet", "transcriptState", "classicalEph":
 			return true
 		}
 	case *ast.SelectorExpr:
@@ -767,7 +772,8 @@ var (
 	secretLocalPtrTypes = map[string]bool{
 		"hpkeCtx": true, "PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,
 		"Key": true, "StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
-		"stdPrivateBackend": true,
+		"stdPrivateBackend": true, "ldlTree": true, "basisFFT": true,
+		"pendingRatchet": true, "transcriptState": true, "classicalEph": true,
 	}
 	secretSelectorPtrTypes = map[string]bool{
 		"PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,

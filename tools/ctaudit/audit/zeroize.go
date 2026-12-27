@@ -64,9 +64,6 @@ func CheckZeroizeObjdump(ctx context.Context, repoRoot string, pkgPatterns []str
 }
 
 func checkZeroizeSIMDTargets(ctx context.Context, repoRoot string, pkgPatterns []string) error {
-	if go126ObjdumpVexBug {
-		return nil
-	}
 	var simdPkgs []string
 	for _, p := range pkgPatterns {
 		if strings.Contains(p, "keccak") {
@@ -237,23 +234,35 @@ func auditZeroizePkgArchive(ctx context.Context, cfg zeroizeBuildCfg, plan *zero
 			return err
 		}
 	}
+	return auditZeroizeLeafSymbols(plan, blocksBySym, cfg.tgt.goarch)
+}
+
+func auditZeroizeLeafSymbols(plan *zeroizePkgPlan, blocksBySym map[string][]string, goarch string) error {
+	observedLeaves := 0
 	for sym := range plan.leafClearSyms {
-		if err := verifyLeafClearSymbol(sym, blocksBySym, cfg.tgt.goarch); err != nil {
+		observed, err := verifyLeafClearSymbol(sym, blocksBySym, goarch)
+		if err != nil {
 			return err
 		}
+		if observed {
+			observedLeaves++
+		}
+	}
+	if len(plan.destructors) == 0 && len(plan.clearCallSyms) == 0 && observedLeaves == 0 {
+		return fmt.Errorf("verified 0 destructors, 0 codec clear callers, and 0 leaf wipers in disassembly (add //go:noinline)")
 	}
 	return nil
 }
 
-func verifyLeafClearSymbol(sym string, blocksBySym map[string][]string, goarch string) error {
+func verifyLeafClearSymbol(sym string, blocksBySym map[string][]string, goarch string) (bool, error) {
 	lines, ok := blocksBySym[sym]
 	if !ok {
-		return nil // inlined private helper; covered via caller destructors or public Clear* leaves
+		return false, nil // inlined private helper; covered via caller destructors or public Clear* leaves
 	}
 	if blockCallsClearLeaf(sym, lines) || hasZeroMemoryStore(lines, goarch) {
-		return nil
+		return true, nil
 	}
-	return fmt.Errorf("clearing leaf %s has no verified zero memory store in disassembly", sym)
+	return true, fmt.Errorf("clearing leaf %s has no verified zero memory store in disassembly", sym)
 }
 
 func disassembleZeroizeArchive(ctx context.Context, cfg zeroizeBuildCfg, impPath string) (map[string][]string, error) {

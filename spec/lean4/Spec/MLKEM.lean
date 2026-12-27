@@ -781,4 +781,43 @@ theorem intt256Fn_ntt256Fn (f : Fin 256 → Int) (i : Fin 256) :
 #print axioms baseMulSpec_eval_hom
 #print axioms decompress4_roundtrip_bound
 
+#print axioms checkPow2_sound
+#print axioms checkPow2_fin
+#print axioms intPow_mod
+#print axioms intPow_even
+#print axioms intPow_odd
+#print axioms sumFin_congr
+#print axioms sumFin_scale
+#print axioms sumFin_double
+#print axioms ctLayerFn_mod
+#print axioms gsLayerFn_mod
+#print axioms gsLayerFn_scale
+#print axioms gsLayerFn_ctLayerFn_step
+#print axioms ctLayerFn_polyModStage_step
+#print axioms polyModStage_zero
+#print axioms intPow_add
+#print axioms intPow_mul
+#print axioms intPow_one
+#print axioms intPow_neg_one_odd
+#print axioms pow_ne_one_of_half_neg_one
+#print axioms distinct_of_lt_pow2
+#print axioms rootZeta_half_neg_one
+#print axioms bitRev7_invol
+#print axioms bitRev7_lt
+#print axioms layerSq0
+#print axioms layerSq1
+#print axioms layerSq2
+#print axioms layerSq3
+#print axioms layerSq4
+#print axioms layerSq5
+#print axioms layerSq6
+#print axioms layerInv2
+#print axioms layerInv4
+#print axioms layerInv8
+#print axioms layerInv16
+#print axioms layerInv32
+#print axioms layerInv64
+#print axioms layerInv128
+#print axioms layerRoot_final_eq_spec
+
 end Spec.MLKEM

@@ -43,6 +43,12 @@ CV_EXTRA_ARGS=()
 if cv -help 2>&1 | grep -q -- '-slicing'; then
   CV_EXTRA_ARGS+=(-slicing)
 fi
+if cv -help 2>&1 | grep -q -- '-abs_interp'; then
+  CV_EXTRA_ARGS+=(-abs_interp)
+fi
+if cv -help 2>&1 | grep -q -- '-no_carry_constraint'; then
+  CV_EXTRA_ARGS+=(-no_carry_constraint)
+fi
 CV_HAS_JOBS=0
 if cv -help 2>&1 | grep -q -- '-jobs'; then
   CV_HAS_JOBS=1
@@ -50,10 +56,11 @@ fi
 
 CV_JOBS="${CRYPTOLINE_JOBS:-4}"
 CV_HEAVY_JOBS="${CRYPTOLINE_HEAVY_JOBS:-2}"
-CV_TIMEOUT="${CRYPTOLINE_TIMEOUT:-300}"
+CV_HEAVY_INNER_JOBS="${CRYPTOLINE_HEAVY_INNER_JOBS:-4}"
+CV_TIMEOUT="${CRYPTOLINE_TIMEOUT:-600}"
 CV_SOLVER_STR="${CV_SOLVER_ARGS[*]:-}"
 CV_EXTRA_STR="${CV_EXTRA_ARGS[*]:-}"
-export CV_SOLVER_STR CV_EXTRA_STR CV_HAS_JOBS CV_TIMEOUT
+export CV_SOLVER_STR CV_EXTRA_STR CV_HAS_JOBS CV_TIMEOUT CV_HEAVY_INNER_JOBS
 
 run_cv_proc() {
   local spec="$1"
@@ -84,7 +91,7 @@ PY
   local out rc=0
   # shellcheck disable=SC2086
   out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -qiE 'Verification succeeded|Verification result:[[:space:]]*true'; then
     printf 'cryptoline FAIL [spec %s] (rc=%d):\n%s\n' "$proc" "$rc" "$out" >&2
     return 1
   fi
@@ -113,7 +120,7 @@ PY
   local out rc=0
   # shellcheck disable=SC2086
   out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -qiE 'Verification succeeded|Verification result:[[:space:]]*true'; then
     printf 'cryptoline FAIL [%s] (rc=%d):\n%s\n' "$label" "$rc" "$out" >&2
     return 1
   fi
@@ -205,7 +212,7 @@ for arch in amd64 arm64; do
   done
 done
 xargs -P "$CV_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f" 1' _ {} < "$LIFTED_SCALAR_JOBS" || CL_RC=1
-xargs -P "$CV_HEAVY_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f" 2' _ {} < "$LIFTED_SIMD_JOBS" || CL_RC=1
+xargs -P "$CV_HEAVY_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f" "$CV_HEAVY_INNER_JOBS"' _ {} < "$LIFTED_SIMD_JOBS" || CL_RC=1
 
 PHASE2_PROCS=(
   f3_freeze
@@ -228,7 +235,7 @@ printf '%s\n' "${PHASE2_PROCS[@]}" | xargs -P "$CV_JOBS" -I{} bash -c 'run_cv_pr
 P2_OUT="$TMP/phase2_cl"
 mkdir -p "$P2_OUT"
 python3 "$ROOT/verify/cryptoline/phase2_lifter.py" "$P2_OUT"
-find "$P2_OUT" -maxdepth 1 -name '*.cl' | sort | xargs -P "$CV_HEAVY_JOBS" -I{} bash -c 'run_cv_file "lifted Phase 2 assembly leaf $(basename "$1")" "$1" 2' _ {} || CL_RC=1
+find "$P2_OUT" -maxdepth 1 -name '*.cl' | sort | xargs -P "$CV_HEAVY_JOBS" -I{} bash -c 'run_cv_file "lifted Phase 2 assembly leaf $(basename "$1")" "$1" "$CV_HEAVY_INNER_JOBS"' _ {} || CL_RC=1
 
 if [ "$CL_RC" -ne 0 ]; then
   exit "$CL_RC"

@@ -18,7 +18,6 @@ type RepoPackages struct {
 	ConservativeObj  []string
 	ConservativeZero []string
 	ConservativeAll  []string
-	ExpBCE           []string
 	ExpFixedWidth    []string
 	ExpZeroize       []string
 	ExpAll           []string
@@ -27,7 +26,7 @@ type RepoPackages struct {
 var (
 	defaultRootCryptoPkgs = []string{
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
-		"./x448",
+		"./x448", "./ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 	}
@@ -35,7 +34,7 @@ var (
 		".",
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/cascade", "./internal/ed448",
 		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash",
-		"./x448",
+		"./x448", "./ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",
@@ -44,7 +43,7 @@ var (
 		".",
 		"./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/ed448",
 		"./internal/cascade", "./internal/boxaead",
-		"./x448",
+		"./x448", "./ed448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key",
@@ -109,7 +108,6 @@ func DefaultRepoPackages() RepoPackages {
 		ConservativeObj:  slices.Clone(defaultConsCryptoPkgs),
 		ConservativeZero: slices.Clone(defaultConsZeroizePkgs),
 		ConservativeAll:  slices.Clone(defaultConsAllPkgs),
-		ExpBCE:           slices.Clone(defaultExpCryptoPkgs),
 		ExpFixedWidth:    slices.Clone(defaultExpCryptoPkgs),
 		ExpZeroize:       slices.Clone(defaultExpZeroizePkgs),
 		ExpAll:           slices.Clone(defaultExpAllPkgs),

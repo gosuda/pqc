@@ -9,6 +9,19 @@ func assertHSFail(t *testing.T, label string, res pqsHandshakeStep, wantErr uint
 	}
 }
 
+type hsRejectExpect struct {
+	before  pqsHandshakeState
+	errCode uint8
+	zeroize bool
+}
+
+func assertHSRejectNonFatal(t *testing.T, label string, res pqsHandshakeStep, want hsRejectExpect) {
+	t.Helper()
+	if res.ErrCode != want.errCode || res.ZeroizeSecrets != want.zeroize || res.Next != want.before || res.CanSplit {
+		t.Fatalf("%s non-fatal rejection mismatch (want err=%d zeroize=%v): %+v", label, want.errCode, want.zeroize, res)
+	}
+}
+
 func assertTrReject(t *testing.T, label string, res pqsTransportStep, wantErr uint8) {
 	t.Helper()
 	if res.Accepted || !res.ZeroizeSecrets || res.ErrCode != wantErr {
@@ -29,11 +42,12 @@ func TestPQSHandshakeCoreCIK(t *testing.T) {
 	respSt := assertFlightOK(t, "resp", initHandshakeCore(patternCoreCIK, false), 0)
 
 	badSplit, badTr := stepHandshakeSplitCore(initSt)
-	assertHSFail(t, "premature_split", badSplit, errPQSNotFinished)
+	assertHSRejectNonFatal(t, "premature_split", badSplit, hsRejectExpect{before: initSt, errCode: errPQSNotFinished})
 	if !badTr.Failed {
 		t.Fatal("premature split transport state must be Failed")
 	}
-	assertHSFail(t, "wrong_dir", stepHandshakeFlightCore(initSt, false, true), errPQSFlightOrder)
+	assertHSRejectNonFatal(t, "wrong_dir", stepHandshakeFlightCore(initSt, false, true), hsRejectExpect{before: initSt, errCode: errPQSFlightOrder})
+	assertHSRejectNonFatal(t, "atomic_read_fail", stepHandshakeFlightCore(respSt, false, false), hsRejectExpect{before: respSt, errCode: errPQSCryptoFailed, zeroize: true})
 
 	i1 := assertFlightOK(t, "iF1", stepHandshakeFlightCore(initSt, true, true), 1)
 	r1 := assertFlightOK(t, "rF1", stepHandshakeFlightCore(respSt, false, true), 1)
@@ -48,7 +62,7 @@ func TestPQSHandshakeCoreCIK(t *testing.T) {
 		t.Fatalf("split failed: %+v / %+v", isplit, itr)
 	}
 	dupSplit, dupTr := stepHandshakeSplitCore(isplit.Next)
-	assertHSFail(t, "double_split", dupSplit, errPQSInvalidState)
+	assertHSRejectNonFatal(t, "double_split", dupSplit, hsRejectExpect{before: isplit.Next, errCode: errPQSInvalidState, zeroize: true})
 	if !dupTr.Failed {
 		t.Fatal("double split transport state must be Failed")
 	}
@@ -69,7 +83,7 @@ func TestPQSHandshakeCoreCXX(t *testing.T) {
 	}
 
 	assertHSFail(t, "invalid_pattern", initHandshakeCore(99, true), errPQSInvalidState)
-	assertHSFail(t, "crypto_fail", stepHandshakeFlightCore(initHandshakeCore(patternCoreCXX, true).Next, true, false), errPQSCryptoFailed)
+	assertHSFail(t, "outbound_write_crypto_fail", stepHandshakeFlightCore(initHandshakeCore(patternCoreCXX, true).Next, true, false), errPQSCryptoFailed)
 }
 
 func TestPQSTransportSealCore(t *testing.T) {
@@ -90,7 +104,7 @@ func TestPQSTransportSealCore(t *testing.T) {
 	}
 }
 
-func TestPQSTransportSymRekeyCore(t *testing.T) {
+func TestPQSTransportSymRekeySendCore(t *testing.T) {
 	rk := stepSymRekeySendCore(pqsTransportState{SendEpoch: 0, SendSeq: 2}, true)
 	if !rk.Accepted || !rk.ZeroizeSecrets {
 		t.Fatalf("sym rekey rejected: %+v", rk)
@@ -100,14 +114,26 @@ func TestPQSTransportSymRekeyCore(t *testing.T) {
 	}
 }
 
+func TestPQSTransportSymRekeyRecvCore(t *testing.T) {
+	rkr := stepSymRekeyRecvCore(pqsTransportState{RecvEpoch: 0, ReplayInitialized: true, ReplayHighest: 5})
+	if !rkr.Accepted || !rkr.ZeroizeSecrets || rkr.Next.RecvEpoch != 1 || rkr.Next.ReplayInitialized || rkr.Next.ReplayHighest != 0 {
+		t.Fatalf("sym rekey recv mismatch: %+v", rkr)
+	}
+	rkrOvf := stepSymRekeyRecvCore(pqsTransportState{RecvEpoch: maxTransportEpoch})
+	assertTrReject(t, "recv_epoch_overflow", rkrOvf, errPQSOverflow)
+	if !rkrOvf.Next.Failed {
+		t.Fatal("recv epoch overflow must fail transport state")
+	}
+}
+
 func TestPQSTransportReplayWindowCore(t *testing.T) {
 	var tr pqsTransportState
 	rw := newReplayWindow(DefaultReplayWindow)
 
 	badAEAD := stepTransportOpenCore(tr, pqsOpenInput{Epoch: 0, Seq: 200, AlreadySeen: !rw.check(200), AEADOK: false})
 	assertTrReject(t, "aead_fail", badAEAD, errPQSCryptoFailed)
-	if badAEAD.Next.ReplayInitialized {
-		t.Fatal("AEAD failure mutated replay window")
+	if badAEAD.Next.Failed || badAEAD.Next.ReplayInitialized {
+		t.Fatal("AEAD failure mutated session or replay window")
 	}
 
 	ok200 := stepTransportOpenCore(tr, pqsOpenInput{Epoch: 0, Seq: 200, AlreadySeen: !rw.check(200), AEADOK: true})
@@ -116,7 +142,11 @@ func TestPQSTransportReplayWindowCore(t *testing.T) {
 	}
 	rw.mark(200)
 
-	assertTrReject(t, "dup_200", stepTransportOpenCore(ok200.Next, pqsOpenInput{Epoch: 0, Seq: 200, AEADOK: true}), errPQSReplayReject)
+	dup200 := stepTransportOpenCore(ok200.Next, pqsOpenInput{Epoch: 0, Seq: 200, AEADOK: true})
+	assertTrReject(t, "dup_200", dup200, errPQSReplayReject)
+	if dup200.Next.Failed {
+		t.Fatal("replay rejection must be non-fatal")
+	}
 	assertTrReject(t, "stale_72", stepTransportOpenCore(ok200.Next, pqsOpenInput{Epoch: 0, Seq: 72, AEADOK: true}), errPQSReplayReject)
 
 	ok150 := stepTransportOpenCore(ok200.Next, pqsOpenInput{Epoch: 0, Seq: 150, AlreadySeen: !rw.check(150), AEADOK: true})
@@ -143,16 +173,19 @@ func assertRatchetCommitted(t *testing.T, res pqsTransportStep, wantEpochs [3]ui
 }
 
 func TestPQSTransportKEMRatchetCommitCore(t *testing.T) {
-	pending := pqsTransportState{
+	base := pqsTransportState{
 		SendEpoch:         2,
 		SendSeq:           9,
 		RecvEpoch:         1,
 		RatchetEpoch:      0,
-		RatchetPending:    true,
-		PendingRatchetID:  7,
 		ReplayInitialized: true,
 		ReplayHighest:     200,
 	}
+	initRes := stepKEMRatchetInitCore(base, 7)
+	if !initRes.Accepted || !initRes.Next.RatchetPending || initRes.Next.PendingRatchetID != 7 {
+		t.Fatalf("KEM ratchet init failed: %+v", initRes)
+	}
+	pending := initRes.Next
 
 	badRID := stepKEMRatchetCommitCore(pending, 8, true, true)
 	assertTrReject(t, "mismatched_ratchet_id", badRID, errPQSRatchetState)

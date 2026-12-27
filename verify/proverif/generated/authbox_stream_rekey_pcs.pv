@@ -62,11 +62,10 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-free pcs_rekey_ch : channel [private].
 free m_healed : bitstring [private].
 free aad : bitstring.
 
-const DOM_PCS, DOM_CHUNK_SIG, SEQ1, FT_DATA : bitstring.
+const DOM_PCS, DOM_AUTHSTREAM_PCS_REKEY, DOM_CHUNK_SIG, SEQ1, FT_DATA : bitstring.
 
 event SenderHealedSent(sig_pk, bitstring).
 event RecipientHealedAccepted(sig_pk, bitstring).
@@ -75,8 +74,9 @@ query attacker(m_healed).
 query vk : sig_pk, m : bitstring;
   event(RecipientHealedAccepted(vk, m)) ==> event(SenderHealedSent(vk, m)).
 
-let Sender(s_sk : sig_sk, k0 : key) =
-  in(pcs_rekey_ch, epk1 : kem_pk);
+let Sender(s_sk : sig_sk, r_sig_pk : sig_pk, k0 : key) =
+  in(c, (epk1 : kem_pk, sig_epk : bitstring));
+  if verify(sig_epk, (DOM_AUTHSTREAM_PCS_REKEY, epk1), r_sig_pk) = true then
   new r1 : kem_rand;
   let ct1 = kem_ct(epk1, r1) in
   let ss1 = kem_ss(epk1, r1) in
@@ -86,10 +86,10 @@ let Sender(s_sk : sig_sk, k0 : key) =
   let c1 = aead_enc(k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad), (sig1, m_healed)) in
   out(c, (ct1, c1)).
 
-let Recipient(s_vk : sig_pk, k0 : key) =
+let Recipient(s_vk : sig_pk, r_sig_sk : sig_sk, k0 : key) =
   new ep1 : kem_sk;
-  out(c, kem_pk_of(ep1));
-  out(pcs_rekey_ch, kem_pk_of(ep1));
+  let epk1 = kem_pk_of(ep1) in
+  out(c, (epk1, sign((DOM_AUTHSTREAM_PCS_REKEY, epk1), r_sig_sk)));
   in(c, (ct1 : bitstring, c1 : bitstring));
   let ss1 = kem_dec(ct1, ep1) in
   let k1 = derive_k(h3(DOM_PCS, key2bs(k0), ss1)) in
@@ -99,8 +99,9 @@ let Recipient(s_vk : sig_pk, k0 : key) =
 
 process
   new s_sk : sig_sk;
+  new r_sig_sk : sig_sk;
   new k0 : key;
-  out(c, spk(s_sk));
-  (* Initial stream key k0 is compromised in phase 0; PQ KEM rekey heals post-rekey secrecy *)
+  out(c, (spk(s_sk), spk(r_sig_sk)));
+  (* Initial stream key k0 is compromised in phase 0; signed public-channel PQ KEM rekey heals post-rekey secrecy *)
   out(c, k0);
-  (Sender(s_sk, k0) | Recipient(spk(s_sk), k0))
+  (Sender(s_sk, spk(r_sig_sk), k0) | Recipient(spk(s_sk), r_sig_sk, k0))

@@ -153,10 +153,25 @@ func writeFlatByteMemHelpers(buf *bytes.Buffer, wordBits int, bigEndian bool) {
 		wordBits, wordBits, wordBits, cur)
 }
 
+func resolveGF2Params(env *smtArrayEnv) (dstName, srcName string, dstLanes []string, err error) {
+	if len(env.params) != 2 || !env.params[0].isArray || !env.params[1].isArray {
+		return "", "", nil, fmt.Errorf("GF2 array SMT requires two positional array parameters")
+	}
+	dstName, srcName = env.params[0].name, env.params[1].name
+	if dstName == "" || srcName == "" || dstName == srcName {
+		return "", "", nil, fmt.Errorf("GF2 array SMT requires distinct named array parameters")
+	}
+	dstLanes = env.state[dstName]
+	if len(dstLanes) != 8 || len(env.state[srcName]) != 8 {
+		return "", "", nil, fmt.Errorf("GF2 array SMT requires 8-lane dst and src parameters")
+	}
+	return dstName, srcName, dstLanes, nil
+}
+
 func writeGF2SMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv, wordBits int) error {
-	dstLanes := env.state["dst"]
-	if len(dstLanes) != 8 || len(env.state["src"]) != 8 {
-		return fmt.Errorf("GF2 array SMT requires 8-lane dst and src parameters")
+	dstName, srcName, dstLanes, err := resolveGF2Params(env)
+	if err != nil {
+		return err
 	}
 	const (
 		dstBase = 0x1000
@@ -165,8 +180,8 @@ func writeGF2SMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv, wordB
 	// Unified flat byte-array memory mem0 modeling disjoint dst [0x1000..0x1040) and src [0x2000..0x2040).
 	fmt.Fprintf(buf, "(declare-const mem0 (Array (_ BitVec %d) (_ BitVec 8)))\n", wordBits)
 	for i := range 8 {
-		fmt.Fprintf(buf, "(define-fun dst_%d () (_ BitVec 64) (load_u64 mem0 (_ bv%d %d)))\n", i, dstBase+i*8, wordBits)
-		fmt.Fprintf(buf, "(define-fun src_%d () (_ BitVec 64) (load_u64 mem0 (_ bv%d %d)))\n", i, srcBase+i*8, wordBits)
+		fmt.Fprintf(buf, "(define-fun %s_%d () (_ BitVec 64) (load_u64 mem0 (_ bv%d %d)))\n", dstName, i, dstBase+i*8, wordBits)
+		fmt.Fprintf(buf, "(define-fun %s_%d () (_ BitVec 64) (load_u64 mem0 (_ bv%d %d)))\n", srcName, i, srcBase+i*8, wordBits)
 	}
 	for _, def := range env.defs {
 		buf.WriteString(def)
@@ -181,46 +196,65 @@ func writeGF2SMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv, wordB
 	}
 	var diffs []string
 	for i := range 8 {
-		diffs = append(diffs, fmt.Sprintf("(not (= (load_u64 %s (_ bv%d %d)) (%s dst_%d src_%d)))",
-			curMem, dstBase+i*8, wordBits, smtSpec, i, i))
-		diffs = append(diffs, fmt.Sprintf("(not (= (load_u64 %s (_ bv%d %d)) src_%d))",
-			curMem, srcBase+i*8, wordBits, i))
+		diffs = append(diffs, fmt.Sprintf("(not (= (load_u64 %s (_ bv%d %d)) (%s %s_%d %s_%d)))",
+			curMem, dstBase+i*8, wordBits, smtSpec, dstName, i, srcName, i))
+		diffs = append(diffs, fmt.Sprintf("(not (= (load_u64 %s (_ bv%d %d)) %s_%d))",
+			curMem, srcBase+i*8, wordBits, srcName, i))
 	}
 	fmt.Fprintf(buf, "(assert (or %s))\n(check-sat)\n", strings.Join(diffs, " "))
 	return nil
 }
 
+func resolveKeccakParams(env *smtArrayEnv) (stateName, rcSym string, aLanes []string, err error) {
+	if len(env.params) != 2 || !env.params[0].isArray || env.params[1].isArray {
+		return "", "", nil, fmt.Errorf("Keccak array SMT requires positional (state array, scalar rc) parameters")
+	}
+	stateName = env.params[0].name
+	rcSym = env.params[1].scalarSym
+	aLanes = env.state[stateName]
+	if len(aLanes) != 25 || rcSym == "" {
+		return "", "", nil, fmt.Errorf("Keccak array SMT requires 25-lane state parameter and scalar round constant")
+	}
+	return stateName, rcSym, aLanes, nil
+}
+
 func writeKeccakSMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv, wordBits int) error {
-	aLanes := env.state["a"]
-	if len(aLanes) != 25 {
-		return fmt.Errorf("Keccak array SMT requires 25-lane state parameter a")
+	stateName, rcSym, aLanes, err := resolveKeccakParams(env)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(buf, "(declare-const mem_a (Array (_ BitVec %d) (_ BitVec 8)))\n", wordBits)
+	fmt.Fprintf(buf, "(declare-const mem_%s (Array (_ BitVec %d) (_ BitVec 8)))\n", stateName, wordBits)
 	for i := range 25 {
-		fmt.Fprintf(buf, "(define-fun a_%d () (_ BitVec 64) (load_u64 mem_a (_ bv%d %d)))\n", i, i*8, wordBits)
+		fmt.Fprintf(buf, "(define-fun %s_%d () (_ BitVec 64) (load_u64 mem_%s (_ bv%d %d)))\n", stateName, i, stateName, i*8, wordBits)
 	}
-	buf.WriteString("(declare-const p_rc (_ BitVec 64))\n")
+	fmt.Fprintf(buf, "(declare-const %s (_ BitVec 64))\n", rcSym)
 	for _, def := range env.defs {
 		buf.WriteString(def)
 		buf.WriteByte('\n')
 	}
-	curMem := "mem_a"
+	curMem := "mem_" + stateName
 	for i, expr := range aLanes {
-		nextMem := fmt.Sprintf("mem_a_w%d", i)
+		nextMem := fmt.Sprintf("mem_%s_w%d", stateName, i)
 		fmt.Fprintf(buf, "(define-fun %s () (Array (_ BitVec %d) (_ BitVec 8)) (store_u64 %s (_ bv%d %d) %s))\n",
 			nextMem, wordBits, curMem, i*8, wordBits, expr)
 		curMem = nextMem
 	}
 	var args []string
 	for i := range 25 {
-		args = append(args, fmt.Sprintf("a_%d", i))
+		args = append(args, fmt.Sprintf("%s_%d", stateName, i))
 	}
-	args = append(args, "p_rc")
+	args = append(args, rcSym)
 	for i := range 25 {
 		args = append(args, fmt.Sprintf("(load_u64 %s (_ bv%d %d))", curMem, i*8, wordBits))
 	}
 	fmt.Fprintf(buf, "(assert (not (%s %s)))\n(check-sat)\n", smtSpec, strings.Join(args, " "))
 	return nil
+}
+
+type smtArrayParam struct {
+	name      string
+	scalarSym string
+	isArray   bool
 }
 
 type smtArrayPtr struct {
@@ -229,6 +263,7 @@ type smtArrayPtr struct {
 }
 
 type smtArrayEnv struct {
+	params []smtArrayParam
 	ptrs   map[ssa.Value]smtArrayPtr
 	state  map[string][]string
 	exprs  map[ssa.Value]string
@@ -238,15 +273,17 @@ type smtArrayEnv struct {
 
 func lowerU64ArrayKernelToSMT(fn *ssa.Function) (*smtArrayEnv, error) {
 	env := &smtArrayEnv{
-		ptrs:  make(map[ssa.Value]smtArrayPtr),
-		state: make(map[string][]string),
-		exprs: make(map[ssa.Value]string),
+		params: make([]smtArrayParam, 0, len(fn.Params)),
+		ptrs:   make(map[ssa.Value]smtArrayPtr),
+		state:  make(map[string][]string),
+		exprs:  make(map[ssa.Value]string),
 	}
 	for _, p := range fn.Params {
 		if arr, ok := derefArray(p.Type()); ok {
 			if !isUint64Type(arr.Elem()) {
 				return nil, fmt.Errorf("array SMT parameter %s requires uint64 elements", p.Name())
 			}
+			env.params = append(env.params, smtArrayParam{name: p.Name(), isArray: true})
 			env.ptrs[p] = smtArrayPtr{paramName: p.Name(), idx: 0}
 			slots := make([]string, arr.Len())
 			for i := range slots {
@@ -258,7 +295,9 @@ func lowerU64ArrayKernelToSMT(fn *ssa.Function) (*smtArrayEnv, error) {
 		if !isUint64Type(p.Type()) {
 			return nil, fmt.Errorf("array SMT scalar parameter %s must be uint64", p.Name())
 		}
-		env.exprs[p] = "p_" + p.Name()
+		sym := "p_" + p.Name()
+		env.params = append(env.params, smtArrayParam{name: p.Name(), scalarSym: sym})
+		env.exprs[p] = sym
 	}
 	for _, instr := range fn.Blocks[0].Instrs {
 		if err := env.lowerInstr(instr); err != nil {

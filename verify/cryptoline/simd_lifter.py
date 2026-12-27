@@ -598,6 +598,7 @@ def _vec_as_signed_bits(b: _SimdCLBuilder, vec: tuple[int, list[str]], target_bi
                     b.lin[hi_s] = b._lin_scale(px, (c_py * b.r_inv) % b.q)
                 elif c_px is not None:
                     b.lin[hi_s] = b._lin_scale(py, (c_px * b.r_inv) % b.q)
+                b.rng[hi_s] = (-(b.q - 1), b.q - 1)
                 out.extend([lo_s, hi_s])
             else:
                 uv, hi_u, lo_u, hi_s, lo_s = (b.fresh() for _ in range(5))
@@ -833,8 +834,8 @@ def lift_simd_amd64(elf: Elf64Image, symbol: str, insns: list) -> str:
                     m1 = mask[block * 2 + 2 * j + 1]
                     if (m0 & 0x80) and (m1 & 0x80):
                         out16.append(b.const_s(0, 16))
-                    elif (m0 & 1) == 0 and m1 == m0 + 1:
-                        out16.append(src16[block + (m0 // 2)])
+                    elif (m0 & 0x80) == 0 and (m1 & 0x80) == 0 and ((m0 & 0x0F) & 1) == 0 and (m1 & 0x0F) == (m0 & 0x0F) + 1:
+                        out16.append(src16[block + ((m0 & 0x0F) // 2)])
                     else:
                         raise ValueError(f"unaligned VPSHUFB mask pair ({m0}, {m1}) in {symbol}")
             write_vec(dst_r, (16, out16))

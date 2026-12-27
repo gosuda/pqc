@@ -1,31 +1,26 @@
 package mceliece
 
-import (
-	"testing"
-
-	"gosuda.org/pqc/conservative/internal/subtleext"
-)
+import "testing"
 
 //go:noinline
-func binsecMcElieceBenesSwap(aPtr, bPtr, condPtr *uint64) {
-	mask := uint64(0) - (*condPtr & 1)
-	diff := (*aPtr ^ *bPtr) & mask
-	*aPtr ^= diff
-	*bPtr ^= diff
+func binsecMcElieceBenesSwap(aPtr, bPtr *uint16, condPtr *uint8) {
+	mcelieceBenesSwapPair(aPtr, bPtr, *condPtr&1)
 }
 
 //go:noinline
-func binsecMcElieceBMStep(aPtr, bPtr *uint16) uint16 {
-	p12 := gfMul12(*aPtr, *bPtr)
-	p13 := gfMul13(*aPtr, *bPtr)
-	nz := subtleext.IsNonZeroU32(uint32(p12))
-	mask := uint16(0) - uint16(nz)
-	return (p12 & mask) | (p13 & ^mask)
+func binsecMcElieceBMStep(dPtr, bScalarPtr *uint16, lValPtr, stepPtr *uint32) uint16 {
+	p12 := gfMul12(*dPtr, *bScalarPtr)
+	p13 := gfMul13(*dPtr, *bScalarPtr)
+	updM16, nextL, nextB := mcelieceBMUpdateStep(*dPtr, *bScalarPtr, *lValPtr, *stepPtr)
+	*lValPtr = nextL
+	*bScalarPtr = nextB
+	return ((p12 ^ p13) & updM16) | (nextB & ^updM16)
 }
 
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {
-	var a64, b64, cond uint64
 	var a16, b16 uint16
-	binsecMcElieceBenesSwap(&a64, &b64, &cond)
-	_ = binsecMcElieceBMStep(&a16, &b16)
+	var cond uint8
+	var lVal, step uint32
+	binsecMcElieceBenesSwap(&a16, &b16, &cond)
+	_ = binsecMcElieceBMStep(&a16, &b16, &lVal, &step)
 }

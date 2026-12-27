@@ -78,10 +78,10 @@ requires acc(f) && forall i int :: 0 <= i && i < 256 ==> -16383 <= f[i] && f[i] 
 ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -3329 < f[i] && f[i] < 3329
 func MLKEMINTT(f *[256]int16)
 
-requires acc(dst) && acc(a, 1/4) && acc(b, 1/4)
+requires acc(dst) && acc(a, 1/32) && acc(b, 1/32)
 requires forall i int :: 0 <= i && i < 256 ==> -16383 <= dst[i] && dst[i] <= 16383
 requires forall i int :: 0 <= i && i < 256 ==> -4095 <= a[i] && a[i] <= 4095 && -3329 < b[i] && b[i] < 3329
-ensures  acc(dst) && acc(a, 1/4) && acc(b, 1/4)
+ensures  acc(dst) && acc(a, 1/32) && acc(b, 1/32)
 ensures  forall i int :: 0 <= i && i < 256 ==> -1664 <= dst[i] && dst[i] <= 1664
 func MLKEMBaseMulAccum(dst, a, b *[256]int16)
 
@@ -89,12 +89,12 @@ requires acc(f)
 ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -3329 < f[i] && f[i] < 3329
 func MLKEMToMont(f *[256]int16)
 
-requires acc(dst) && acc(a, 1/4)
-ensures  acc(dst) && acc(a, 1/4)
+requires acc(dst) && acc(a, 1/32)
+ensures  acc(dst) && acc(a, 1/32)
 func MLKEMPolyEncode12(dst *[384]byte, a *[256]int16)
 
-requires acc(dst) && acc(src, 1/4)
-ensures  acc(dst) && acc(src, 1/4) && (ok == 0 || ok == 1)
+requires acc(dst) && acc(src, 1/32)
+ensures  acc(dst) && acc(src, 1/32) && (ok == 0 || ok == 1)
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 4096
 ensures  ok == 1 ==> forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329
 func MLKEMPolyDecode12(dst *[256]int16, src *[384]byte) (ok uint8)
@@ -144,10 +144,10 @@ requires acc(f) && forall i int :: 0 <= i && i < 256 ==> -6283009 <= f[i] && f[i
 ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -8380417 < f[i] && f[i] < 8380417
 func MLDSAINTT(f *[256]int32)
 
-requires acc(dst) && acc(a, 1/4) && acc(b, 1/4)
+requires acc(dst) && acc(a, 1/32) && acc(b, 1/32)
 requires forall i int :: 0 <= i && i < 256 ==> -2139095040 <= dst[i] && dst[i] <= 2139095040
 requires forall i int :: 0 <= i && i < 256 ==> -75423753 <= a[i] && a[i] <= 75423753 && -75423753 <= b[i] && b[i] <= 75423753
-ensures  acc(dst) && acc(a, 1/4) && acc(b, 1/4)
+ensures  acc(dst) && acc(a, 1/32) && acc(b, 1/32)
 ensures  forall i int :: 0 <= i && i < 256 ==> old(dst[i]) - 8380417 < dst[i] && dst[i] < old(dst[i]) + 8380417
 func MLDSAPointwiseMontAccum(dst, a, b *[256]int32)
 

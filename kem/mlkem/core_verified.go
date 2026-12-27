@@ -182,8 +182,8 @@ type cbdVecOpts struct {
 }
 
 /*@
-requires acc(sigma, 1/2) && acc(out) && 2 <= opts.k && opts.k <= maxK && (opts.eta == 2 || opts.eta == 3)
-ensures  acc(sigma, 1/2) && acc(out)
+requires acc(sigma, 1/8) && acc(out) && 2 <= opts.k && opts.k <= maxK && (opts.eta == 2 || opts.eta == 3)
+ensures  acc(sigma, 1/8) && acc(out)
 ensures  forall i int, n int :: 0 <= i && i < int(opts.k) && 0 <= n && n < 256 ==> -1664 <= out[i][n] && out[i][n] <= 1664
 @*/
 
@@ -193,7 +193,7 @@ func sampleCBDVec(sigma *[32]byte, opts cbdVecOpts, out *[maxK]poly) uint8 {
 		return opts.nonce
 	}
 	nonce := opts.nonce
-	//@ invariant 0 <= i && i <= k && acc(sigma, 1/2) && acc(out)
+	//@ invariant 0 <= i && i <= k && acc(sigma, 1/8) && acc(out)
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -1664 <= out[r][n] && out[r][n] <= 1664
 	for i := 0; i < k; {
 		out[i] = prfCBD(sigma, nonce, int(opts.eta))
@@ -527,6 +527,40 @@ func ctDiffBytes(a, b []byte) uint8 {
 	return uint8(diff)
 }
 
+type decapsSeeds struct {
+	m      [32]byte
+	kPrime [32]byte
+	rPrime [32]byte
+}
+
+/*@
+requires validDKLayout(spec, len(dk)) && validPKESpec(spec) && (spec.eta1 == 2 || spec.eta1 == 3)
+requires spec.ctSize == 32*spec.du*spec.k+32*spec.dv && spec.ctSize <= MLKEM1024CiphertextSize
+requires len(dk) == spec.dkSize && len(ct) == spec.ctSize && acc(out)
+requires forall i int :: 0 <= i && i < len(dk) ==> acc(&dk[i], 1/4)
+requires forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/4)
+ensures  acc(out)
+ensures  forall i int :: 0 <= i && i < len(dk) ==> acc(&dk[i], 1/4)
+ensures  forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/4)
+@*/
+
+func (spec paramSpec) decapsRecover(dk, ct []byte, out *decapsSeeds) {
+	if !validDKLayout(spec, len(dk)) || len(ct) != spec.ctSize {
+		return
+	}
+	hOff := spec.dkPKELen + spec.pkSize
+	kpkeDecrypt(spec, sliceRange(dk, 0, spec.dkPKELen), ct, &out.m)
+
+	var gIn /*@ @ @*/ [64]byte
+	copy(gIn[:32], out.m[:] /*@, perm(1/4) @*/)
+	copy(gIn[32:], sliceRange(dk, hOff, hOff+32) /*@, perm(1/8) @*/)
+	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
+	copy(out.kPrime[:], gOut[:32] /*@, perm(1/4) @*/)
+	copy(out.rPrime[:], gOut[32:] /*@, perm(1/4) @*/)
+	subtleext.ClearBytes(gIn[:])
+	subtleext.ClearBytes(gOut[:])
+}
+
 /*@
 requires validDKLayout(spec, len(dk)) && validPKESpec(spec) && (spec.eta1 == 2 || spec.eta1 == 3)
 requires spec.ctSize == 32*spec.du*spec.k+32*spec.dv && spec.ctSize <= MLKEM1024CiphertextSize
@@ -539,47 +573,31 @@ ensures  forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/2)
 @*/
 
 func decapsInternal(spec paramSpec, dk, ct []byte, ssOut *[SharedKeySize]byte) {
-	if !validDKLayout(spec, len(dk)) || spec.ctSize < 0 || spec.ctSize > MLKEM1024CiphertextSize || len(ct) < spec.ctSize {
+	if !validDKLayout(spec, len(dk)) || spec.ctSize < 0 || spec.ctSize > MLKEM1024CiphertextSize || len(ct) != spec.ctSize {
 		return
 	}
 	hOff := spec.dkPKELen + spec.pkSize
-	dkPKEBuf := sliceRange(dk, 0, spec.dkPKELen)
-	ek := sliceRange(dk, spec.dkPKELen, hOff)
-	h := sliceRange(dk, hOff, hOff+32)
-	z := sliceRange(dk, hOff+32, len(dk))
 
-	var mPrime /*@ @ @*/ [32]byte
-	kpkeDecrypt(spec, dkPKEBuf, ct, &mPrime)
-
-	var gIn /*@ @ @*/ [64]byte
-	copy(gIn[:32], mPrime[:] /*@, perm(1/4) @*/)
-	copy(gIn[32:], h /*@, perm(1/4) @*/)
-	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
-
-	var kPrime /*@ @ @*/ [32]byte
-	var rPrime /*@ @ @*/ [32]byte
-	copy(kPrime[:], gOut[:32] /*@, perm(1/2) @*/)
-	copy(rPrime[:], gOut[32:] /*@, perm(1/2) @*/)
+	var seeds /*@ @ @*/ decapsSeeds
+	spec.decapsRecover(dk, ct, &seeds)
 
 	var kBar /*@ @ @*/ [32]byte
 	jXof /*@ @ @*/ := keccak.NewSHAKE256()
-	jXof.Write(z)
+	jXof.Write(sliceRange(dk, hOff+32, len(dk)))
 	jXof.Write(ct)
 	jXof.Read(kBar[:])
 	jXof.Zeroize()
 
 	var ctPrimeBuf /*@ @ @*/ [MLKEM1024CiphertextSize]byte
 	ctPrime := sliceRange(ctPrimeBuf[:], 0, spec.ctSize)
-	spec.kpkeEncrypt(ek, &mPrime, &rPrime, ctPrime)
+	spec.kpkeEncrypt(sliceRange(dk, spec.dkPKELen, hOff), &seeds.m, &seeds.rPrime, ctPrime)
 
-	eq := subtleext.IsZeroU8(ctDiffBytes(sliceRange(ct, 0, spec.ctSize), ctPrime))
-	copy(ssOut[:], kBar[:] /*@, perm(1/2) @*/)
-	subtleext.Copy32(eq, ssOut, &kPrime)
-	subtleext.Clear32(&mPrime)
-	subtleext.ClearBytes(gIn[:])
-	subtleext.ClearBytes(gOut[:])
-	subtleext.Clear32(&kPrime)
-	subtleext.Clear32(&rPrime)
+	eq := subtleext.IsZeroU8(ctDiffBytes(ct, ctPrime))
+	copy(ssOut[:], kBar[:] /*@, perm(1/4) @*/)
+	subtleext.Copy32(eq, ssOut, &seeds.kPrime)
+	subtleext.Clear32(&seeds.m)
+	subtleext.Clear32(&seeds.kPrime)
+	subtleext.Clear32(&seeds.rPrime)
 	subtleext.Clear32(&kBar)
 	subtleext.ClearBytes(ctPrimeBuf[:])
 }

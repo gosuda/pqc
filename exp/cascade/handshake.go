@@ -6,14 +6,6 @@ import (
 	"gosuda.org/pqc"
 )
 
-const (
-	stepInitReady uint8 = 1
-	stepF1Done    uint8 = 2
-	stepF2Done    uint8 = 3
-	stepF3Done    uint8 = 4
-	stepComplete  uint8 = 5
-)
-
 type stageKey struct {
 	key   [32]byte
 	nonce []byte
@@ -52,11 +44,7 @@ type Handshake struct {
 	// +checklocks:mu
 	suite Suite
 	// +checklocks:mu
-	pattern uint8
-	// +checklocks:mu
-	initiator bool
-	// +checklocks:mu
-	step uint8 // 0 = uninitialized zero value
+	core pqsHandshakeState // Pattern == 0 marks an uninitialized zero value
 	// +checklocks:mu
 	destroyed bool
 	// +checklocks:mu
@@ -79,6 +67,29 @@ type Handshake struct {
 	r2i [32]byte
 }
 
+type handshakeInit struct {
+	suite        Suite
+	pattern      uint8
+	initiator    bool
+	localStatic  *StaticKeyPair
+	remoteStatic *StaticPublicKey
+	prePKs       [][]byte
+}
+
+func newHandshake(cfg handshakeInit) (*Handshake, error) {
+	initStep := initHandshakeCore(cfg.pattern, cfg.initiator)
+	if initStep.ErrCode != errPQSOK {
+		return nil, pqc.ErrInvalidInput
+	}
+	return &Handshake{
+		suite:        cfg.suite.clone(),
+		core:         initStep.Next,
+		st:           initTranscript(cfg.pattern, uint16(cfg.suite.id), cfg.suite.stageNames(), cfg.prePKs...),
+		localStatic:  cfg.localStatic,
+		remoteStatic: cfg.remoteStatic,
+	}, nil
+}
+
 // NewInitiatorCIK initializes a 1-RTT 2-flight C-IK Initiator handshake with known remoteStatic.
 func NewInitiatorCIK(s Suite, localStatic *StaticKeyPair, remoteStatic *StaticPublicKey) (*Handshake, error) {
 	if !s.valid() {
@@ -96,15 +107,10 @@ func NewInitiatorCIK(s Suite, localStatic *StaticKeyPair, remoteStatic *StaticPu
 	prePKs := make([][]byte, 0, 1+len(s.stages))
 	prePKs = append(prePKs, remoteStatic.pk0)
 	prePKs = append(prePKs, remoteStatic.stagePKs...)
-	return &Handshake{
-		suite:        s.clone(),
-		pattern:      PatternCIK,
-		initiator:    true,
-		step:         stepInitReady,
-		st:           initTranscript(PatternCIK, uint16(s.id), s.stageNames(), prePKs...),
-		localStatic:  localStatic,
-		remoteStatic: remoteStatic,
-	}, nil
+	return newHandshake(handshakeInit{
+		suite: s, pattern: PatternCIK, initiator: true,
+		localStatic: localStatic, remoteStatic: remoteStatic, prePKs: prePKs,
+	})
 }
 
 // NewResponderCIK initializes a 1-RTT 2-flight C-IK Responder handshake.
@@ -121,14 +127,10 @@ func NewResponderCIK(s Suite, localStatic *StaticKeyPair) (*Handshake, error) {
 	prePKs := make([][]byte, 0, 1+len(s.stages))
 	prePKs = append(prePKs, localStatic.pub.pk0)
 	prePKs = append(prePKs, localStatic.pub.stagePKs...)
-	return &Handshake{
-		suite:       s.clone(),
-		pattern:     PatternCIK,
-		initiator:   false,
-		step:        stepInitReady,
-		st:          initTranscript(PatternCIK, uint16(s.id), s.stageNames(), prePKs...),
-		localStatic: localStatic,
-	}, nil
+	return newHandshake(handshakeInit{
+		suite: s, pattern: PatternCIK, initiator: false,
+		localStatic: localStatic, prePKs: prePKs,
+	})
 }
 
 // NewInitiatorCXX initializes a 2-RTT 4-flight C-XX Initiator handshake for pure-KEM PQ mutual auth.
@@ -142,14 +144,9 @@ func NewInitiatorCXX(s Suite, localStatic *StaticKeyPair) (*Handshake, error) {
 	if localStatic.suite.id != s.id {
 		return nil, pqc.ErrSuiteMismatch
 	}
-	return &Handshake{
-		suite:       s.clone(),
-		pattern:     PatternCXX,
-		initiator:   true,
-		step:        stepInitReady,
-		st:          initTranscript(PatternCXX, uint16(s.id), s.stageNames()),
-		localStatic: localStatic,
-	}, nil
+	return newHandshake(handshakeInit{
+		suite: s, pattern: PatternCXX, initiator: true, localStatic: localStatic,
+	})
 }
 
 // NewResponderCXX initializes a 2-RTT 4-flight C-XX Responder handshake for pure-KEM PQ mutual auth.
@@ -163,14 +160,9 @@ func NewResponderCXX(s Suite, localStatic *StaticKeyPair) (*Handshake, error) {
 	if localStatic.suite.id != s.id {
 		return nil, pqc.ErrSuiteMismatch
 	}
-	return &Handshake{
-		suite:       s.clone(),
-		pattern:     PatternCXX,
-		initiator:   false,
-		step:        stepInitReady,
-		st:          initTranscript(PatternCXX, uint16(s.id), s.stageNames()),
-		localStatic: localStatic,
-	}, nil
+	return newHandshake(handshakeInit{
+		suite: s, pattern: PatternCXX, initiator: false, localStatic: localStatic,
+	})
 }
 
 // Finished reports whether the handshake has completed all flights and is ready for Split.
@@ -180,7 +172,7 @@ func (hs *Handshake) Finished() bool {
 	}
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
-	return !hs.destroyed && hs.step == stepComplete
+	return !hs.destroyed && !hs.core.Failed && hs.core.Finished && !hs.core.SplitDone
 }
 
 // RemoteStaticPublicKey returns the authenticated peer StaticPublicKey once learned.
@@ -234,29 +226,60 @@ func (hs *Handshake) Split() (*Session, error) {
 	}
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
-	if hs.step == 0 {
-		return nil, pqc.ErrInvalidKey
+	if err := hs.checkActiveLocked(); err != nil {
+		return nil, err
 	}
-	if hs.destroyed {
+	res, tr := stepHandshakeSplitCore(hs.core)
+	hs.core = res.Next
+	if res.ErrCode != errPQSOK || tr.Failed {
+		if res.ZeroizeSecrets {
+			hs.destroyLocked()
+		}
+		if res.ErrCode == errPQSNotFinished {
+			return nil, pqc.ErrInvalidInput
+		}
 		return nil, pqc.ErrKeyDestroyed
 	}
-	if hs.step != stepComplete {
-		return nil, pqc.ErrInvalidInput
+	sess := newSession(sessionInit{
+		suite: hs.suite, initiator: hs.core.Initiator, i2r: hs.i2r, r2i: hs.r2i, core: tr,
+	})
+	if res.ZeroizeSecrets {
+		hs.destroyLocked()
 	}
-	sess := newSession(hs.suite, hs.initiator, hs.i2r, hs.r2i)
-	hs.destroyLocked()
 	return sess, nil
 }
 
 // +checklocks:hs.mu
 func (hs *Handshake) checkActiveLocked() error {
-	if hs.step == 0 {
+	if hs.core.Pattern == 0 {
 		return pqc.ErrInvalidKey
 	}
-	if hs.destroyed {
+	if hs.destroyed || hs.core.Failed || hs.core.SplitDone {
 		return pqc.ErrKeyDestroyed
 	}
 	return nil
+}
+
+// +checklocks:hs.mu
+func (hs *Handshake) finishFlightLocked(isWrite bool, out []byte, err error) ([]byte, error) {
+	res := stepHandshakeFlightCore(hs.core, isWrite, err == nil)
+	hs.core = res.Next
+	if res.ErrCode != errPQSOK {
+		if res.ZeroizeSecrets {
+			pqc.ClearBytes(out)
+			if res.Next.Failed {
+				hs.destroyLocked()
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, pqc.ErrInvalidInput
+	}
+	if res.CanSplit {
+		hs.i2r, hs.r2i = hs.st.splitTransport()
+	}
+	return out, nil
 }
 
 // WriteMessage emits the next outbound handshake flight.
@@ -269,48 +292,50 @@ func (hs *Handshake) WriteMessage(payload []byte) ([]byte, error) {
 	if err := hs.checkActiveLocked(); err != nil {
 		return nil, err
 	}
-	switch hs.pattern {
+	if hs.core.Finished || !isExpectedFlightDirection(hs.core.Pattern, hs.core.Initiator, hs.core.Flight, true) {
+		res := stepHandshakeFlightCore(hs.core, true, false)
+		hs.core = res.Next
+		return nil, pqc.ErrInvalidInput
+	}
+	out, err := hs.dispatchWriteLocked(payload)
+	if err != nil && hs.core.Pattern == PatternCXX && hs.core.Flight == 0 && len(payload) != 0 {
+		return nil, err
+	}
+	return hs.finishFlightLocked(true, out, err)
+}
+
+// +checklocks:hs.mu
+func (hs *Handshake) dispatchWriteLocked(payload []byte) ([]byte, error) {
+	switch hs.core.Pattern {
 	case PatternCIK:
-		return hs.writeCIKLocked(payload)
+		if hs.core.Flight == 0 {
+			return hs.writeCIKF1Locked(payload)
+		}
+		return hs.writeCIKF2Locked(payload)
 	case PatternCXX:
-		return hs.writeCXXLocked(payload)
+		return hs.dispatchWriteCXXLocked(payload)
 	default:
 		return nil, pqc.ErrInvalidKey
 	}
 }
 
 // +checklocks:hs.mu
-func (hs *Handshake) writeCIKLocked(payload []byte) ([]byte, error) {
-	if hs.initiator && hs.step == stepInitReady {
-		return hs.writeCIKF1Locked(payload)
-	}
-	if !hs.initiator && hs.step == stepF1Done {
-		return hs.writeCIKF2Locked(payload)
-	}
-	return nil, pqc.ErrInvalidInput
-}
-
-// +checklocks:hs.mu
-func (hs *Handshake) writeCXXLocked(payload []byte) ([]byte, error) {
-	if hs.initiator {
-		if hs.step == stepInitReady {
-			if len(payload) != 0 {
-				return nil, pqc.ErrInvalidInput
-			}
-			return hs.writeCXXF1Locked()
+func (hs *Handshake) dispatchWriteCXXLocked(payload []byte) ([]byte, error) {
+	switch hs.core.Flight {
+	case 0:
+		if len(payload) != 0 {
+			return nil, pqc.ErrInvalidInput
 		}
-		if hs.step == stepF2Done {
-			return hs.writeCXXF3Locked(payload)
-		}
+		return hs.writeCXXF1Locked()
+	case 1:
+		return hs.writeCXXF2Locked(payload)
+	case 2:
+		return hs.writeCXXF3Locked(payload)
+	case 3:
+		return hs.writeCXXF4Locked(payload)
+	default:
 		return nil, pqc.ErrInvalidInput
 	}
-	if hs.step == stepF1Done {
-		return hs.writeCXXF2Locked(payload)
-	}
-	if hs.step == stepF3Done {
-		return hs.writeCXXF4Locked(payload)
-	}
-	return nil, pqc.ErrInvalidInput
 }
 
 // ReadMessage processes the next inbound handshake flight and returns any decrypted flight payload.
@@ -323,37 +348,40 @@ func (hs *Handshake) ReadMessage(msg []byte) ([]byte, error) {
 	if err := hs.checkActiveLocked(); err != nil {
 		return nil, err
 	}
-	switch hs.pattern {
+	if hs.core.Finished || !isExpectedFlightDirection(hs.core.Pattern, hs.core.Initiator, hs.core.Flight, false) {
+		res := stepHandshakeFlightCore(hs.core, false, false)
+		hs.core = res.Next
+		return nil, pqc.ErrInvalidInput
+	}
+	pt, err := hs.dispatchReadLocked(msg)
+	return hs.finishFlightLocked(false, pt, err)
+}
+
+// +checklocks:hs.mu
+func (hs *Handshake) dispatchReadLocked(msg []byte) ([]byte, error) {
+	switch hs.core.Pattern {
 	case PatternCIK:
-		return hs.readCIKLocked(msg)
+		if hs.core.Flight == 0 {
+			return hs.readCIKF1Locked(msg)
+		}
+		return hs.readCIKF2Locked(msg)
 	case PatternCXX:
-		return hs.readCXXLocked(msg)
+		return hs.dispatchReadCXXLocked(msg)
 	default:
 		return nil, pqc.ErrInvalidKey
 	}
 }
 
 // +checklocks:hs.mu
-func (hs *Handshake) readCIKLocked(msg []byte) ([]byte, error) {
-	if !hs.initiator && hs.step == stepInitReady {
-		return hs.readCIKF1Locked(msg)
-	}
-	if hs.initiator && hs.step == stepF1Done {
-		return hs.readCIKF2Locked(msg)
-	}
-	return nil, pqc.ErrInvalidInput
-}
-
-// +checklocks:hs.mu
-func (hs *Handshake) readCXXLocked(msg []byte) ([]byte, error) {
-	switch {
-	case !hs.initiator && hs.step == stepInitReady:
+func (hs *Handshake) dispatchReadCXXLocked(msg []byte) ([]byte, error) {
+	switch hs.core.Flight {
+	case 0:
 		return hs.readCXXF1Locked(msg)
-	case hs.initiator && hs.step == stepF1Done:
+	case 1:
 		return hs.readCXXF2Locked(msg)
-	case !hs.initiator && hs.step == stepF2Done:
+	case 2:
 		return hs.readCXXF3Locked(msg)
-	case hs.initiator && hs.step == stepF3Done:
+	case 3:
 		return hs.readCXXF4Locked(msg)
 	default:
 		return nil, pqc.ErrInvalidInput

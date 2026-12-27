@@ -236,9 +236,12 @@ def run_solvers(
 
 def load_lean_keccak_spec() -> str:
     txt = SCALAR_SMT2.read_text(encoding="utf-8")
-    start = txt.index("(define-fun spec_keccak_chi")
+    start = txt.index("(define-fun spec_rotl64")
     end = txt.index("(= o24 (spec_keccak_chi b24 b20 b21)))))))", start)
-    return txt[start : end + len("(= o24 (spec_keccak_chi b24 b20 b21)))))))")]
+    spec = txt[start : end + len("(= o24 (spec_keccak_chi b24 b20 b21)))))))")]
+    if "(define-fun spec_rotl64" not in spec or "(define-fun spec_keccak_f1600_round_ok" not in spec:
+        raise RuntimeError("loaded Lean Keccak spec missing spec_rotl64 or spec_keccak_f1600_round_ok")
+    return spec
 
 
 # ---------------------------------------------------------------------------
@@ -249,18 +252,17 @@ def lift_aes_amd64(insns: list[tuple[int, str, str, str]], fn: str) -> tuple[dic
     """Symbolically lift amd64 aesRoundAsm / aegisUpdateAsm into QF_UF+BV expressions."""
     ptrs: dict[str, tuple[str, int]] = {}
     xregs: dict[int, str] = {}
-    mem_in: dict[tuple[str, int], str] = {}
-    mem_out: dict[tuple[str, int], str] = {}
+    mem: dict[tuple[str, int], str] = {}
 
     if fn == "aesRoundAsm":
         arg_map = {8: "out", 16: "st", 24: "rk"}
-        mem_in[("st", 0)] = "st0"
-        mem_in[("rk", 0)] = "rk0"
+        mem[("st", 0)] = "st0"
+        mem[("rk", 0)] = "rk0"
     elif fn == "aegisUpdateAsm":
         arg_map = {8: "s", 16: "m"}
         for i in range(6):
-            mem_in[("s", i * 16)] = f"s{i}"
-        mem_in[("m", 0)] = "m0"
+            mem[("s", i * 16)] = f"s{i}"
+        mem[("m", 0)] = "m0"
     else:
         raise RuntimeError(f"unknown AES function {fn}")
 
@@ -278,10 +280,10 @@ def lift_aes_amd64(insns: list[tuple[int, str, str, str]], fn: str) -> tuple[dic
             m0, m1 = parse_mem(ops[0]), parse_mem(ops[1])
             if m0 is not None:
                 base, boff = ptrs[m0[1]]
-                xregs[reg_idx(ops[1], ("X",))] = mem_in[(base, boff + m0[0])]
+                xregs[reg_idx(ops[1], ("X",))] = mem[(base, boff + m0[0])]
             elif m1 is not None:
                 base, boff = ptrs[m1[1]]
-                mem_out[(base, boff + m1[0])] = xregs[reg_idx(ops[0], ("X",))]
+                mem[(base, boff + m1[0])] = xregs[reg_idx(ops[0], ("X",))]
             else:
                 raise RuntimeError(f"unexpected MOVDQU in {fn}: {operands}")
         elif op in ("MOVDQA", "MOVO"):
@@ -300,7 +302,7 @@ def lift_aes_amd64(insns: list[tuple[int, str, str, str]], fn: str) -> tuple[dic
         else:
             raise RuntimeError(f"unsupported amd64 AES op {op} {operands} in {fn}")
 
-    return mem_out, xregs
+    return mem, xregs
 
 
 def lift_aes_arm64(
@@ -312,18 +314,17 @@ def lift_aes_arm64(
     vregs: dict[int, str] = {}
     aese_pending: dict[int, str] = {}
     aese_keys: list[str] = []
-    mem_in: dict[tuple[str, int], str] = {}
-    mem_out: dict[tuple[str, int], str] = {}
+    mem: dict[tuple[str, int], str] = {}
 
     if fn == "aesRoundAsm":
         arg_map = {8: "out", 16: "st", 24: "rk"}
-        mem_in[("st", 0)] = "st0"
-        mem_in[("rk", 0)] = "rk0"
+        mem[("st", 0)] = "st0"
+        mem[("rk", 0)] = "rk0"
     elif fn == "aegisUpdateAsm":
         arg_map = {8: "s", 16: "m"}
         for i in range(6):
-            mem_in[("s", i * 16)] = f"s{i}"
-        mem_in[("m", 0)] = "m0"
+            mem[("s", i * 16)] = f"s{i}"
+        mem[("m", 0)] = "m0"
     else:
         raise RuntimeError(f"unknown AES function {fn}")
 
@@ -347,7 +348,7 @@ def lift_aes_arm64(
                 raise RuntimeError(f"unexpected VLD1 in {fn}: {operands}")
             base, boff = ptrs[mref[1]]
             dst = reg_idx(ops[1], ("V",))
-            vregs[dst] = mem_in[(base, boff + mref[0])]
+            vregs[dst] = mem[(base, boff + mref[0])]
             aese_pending.pop(dst, None)
         elif op == "VST1":
             mref = parse_mem(ops[1])
@@ -357,7 +358,7 @@ def lift_aes_arm64(
             if src in aese_pending:
                 raise RuntimeError(f"VST1 of unmixed AESE register V{src} in {fn}")
             base, boff = ptrs[mref[1]]
-            mem_out[(base, boff + mref[0])] = vregs[src]
+            mem[(base, boff + mref[0])] = vregs[src]
         elif op in ("VMOV", "VORR"):
             if op == "VMOV":
                 src, dst = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",))
@@ -385,7 +386,10 @@ def lift_aes_arm64(
             if key_i in aese_pending or st_i in aese_pending:
                 raise RuntimeError(f"nested AESE without AESMC in {fn}")
             aese_keys.append(vregs[key_i])
-            aese_pending[st_i] = vregs[st_i]
+            st_val = vregs.pop(st_i, None)
+            if st_val is None:
+                raise RuntimeError(f"AESE read uninitialized or invalidated register V{st_i} in {fn}")
+            aese_pending[st_i] = st_val
         elif op == "AESMC":
             src_i, dst_i = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",))
             if src_i not in aese_pending:
@@ -398,7 +402,7 @@ def lift_aes_arm64(
 
     if aese_pending:
         raise RuntimeError(f"unconsumed AESE registers at RET in {fn}: {sorted(aese_pending)}")
-    return mem_out, vregs, aese_keys
+    return mem, vregs, aese_keys
 
 
 def build_aes_smt(
@@ -467,12 +471,14 @@ def verify_aes_suite(tmpdir: Path, solvers: list[tuple[str, list[str]]]) -> int:
             run_solvers(smt, f"aegis256.{fn} ({arch})", solvers, expect="unsat")
             queries += 1
 
-            # Negative mutation check on aegisUpdateAsm: swap two output blocks -> must be SAT.
-            if fn == "aegisUpdateAsm":
-                bad_out = dict(mem_out)
+            # Negative mutation check on every AES symbol -> must be SAT.
+            bad_out = dict(mem_out)
+            if fn == "aesRoundAsm":
+                bad_out[("out", 0)] = f"(bvxor {bad_out[('out', 0)]} #x00000000000000000000000000000001)"
+            else:
                 bad_out[("s", 0)], bad_out[("s", 16)] = bad_out[("s", 16)], bad_out[("s", 0)]
-                bad_smt = build_aes_smt(fn, arch, bad_out, regs, aese_keys)
-                run_solvers(bad_smt, f"NEGATIVE aegis256.{fn} ({arch})", solvers, expect="sat")
+            bad_smt = build_aes_smt(fn, arch, bad_out, regs, aese_keys)
+            run_solvers(bad_smt, f"NEGATIVE aegis256.{fn} ({arch})", solvers, expect="sat")
     return queries
 
 
@@ -498,6 +504,23 @@ def _ror64(expr: str, r: int) -> str:
     return f"(bvor (bvlshr {expr} {_bv64(r)}) (bvshl {expr} {_bv64(64 - r)}))"
 
 
+def _slice_reachable_lets(
+    lets: list[tuple[str, str]], roots: list[str]
+) -> list[tuple[str, str]]:
+    """Keep only let-bindings transitively referenced by roots, preserving topological order."""
+    needed: set[str] = set()
+    token_re = re.compile(r"\bt\d+\b")
+    for r in roots:
+        needed.update(token_re.findall(r))
+    kept: list[tuple[str, str]] = []
+    for nm, expr in reversed(lets):
+        if nm in needed:
+            kept.append((nm, expr))
+            needed.update(token_re.findall(expr))
+    kept.reverse()
+    return kept
+
+
 def verify_keccak_amd64(
     tmpdir: Path, lean_spec: str, solvers: list[tuple[str, list[str]]]
 ) -> int:
@@ -506,114 +529,130 @@ def verify_keccak_amd64(
     )
     insns = extract_insns(dump, "gosuda.org/pqc/internal/keccak.keccakF1600RoundX4AVX2", "amd64")
 
-    # Verify each of the 4 independent 64-bit lanes of the 256-bit YMM registers.
+    # Symbolically execute the 256-bit AVX2 permutation across all 4 64-bit lanes simultaneously.
+    lets: list[tuple[str, str]] = []
+    uid = 0
+
+    def bind(expr: str) -> str:
+        nonlocal uid
+        uid += 1
+        nm = f"t{uid}"
+        lets.append((nm, expr))
+        return nm
+
+    def load4(mem: dict[int, str], off: int) -> tuple[str, str, str, str]:
+        return (mem[off], mem[off + 8], mem[off + 16], mem[off + 24])
+
+    def store4(mem: dict[int, str], off: int, vals: tuple[str, str, str, str]) -> None:
+        for l_idx in range(4):
+            mem[off + l_idx * 8] = vals[l_idx]
+
+    ptrs: dict[str, str] = {}
+    yregs: dict[int, tuple[str, str, str, str]] = {}
+    state_mem: dict[int, str] = {
+        i * 32 + l_idx * 8: f"a{i}_l{l_idx}" for i in range(25) for l_idx in range(4)
+    }
+    tmp_mem: dict[int, str] = {}
+    saw_vzeroupper = False
+
+    for _pc, _hex, op, operands in insns:
+        if op == "RET":
+            break
+        ops = split_ops(operands)
+        if op == "MOVQ":
+            mref = parse_mem(ops[0])
+            if mref == (8, "SP"):
+                ptrs[ops[1]] = "state"
+            elif mref == (16, "SP"):
+                ptrs[ops[1]] = "tmp"
+            else:
+                raise RuntimeError(f"unexpected MOVQ in keccakF1600RoundX4AVX2: {operands}")
+        elif op == "VPBROADCASTQ":
+            mref = parse_mem(ops[0])
+            if mref != (24, "SP"):
+                raise RuntimeError(f"unexpected VPBROADCASTQ: {operands}")
+            yregs[reg_idx(ops[1], ("Y",))] = ("rc", "rc", "rc", "rc")
+        elif op == "VMOVDQU":
+            m0, m1 = parse_mem(ops[0]), parse_mem(ops[1])
+            if m0 is not None:
+                buf = ptrs[m0[1]]
+                mem = state_mem if buf == "state" else tmp_mem
+                yregs[reg_idx(ops[1], ("Y",))] = load4(mem, m0[0])
+            elif m1 is not None:
+                buf = ptrs[m1[1]]
+                mem = state_mem if buf == "state" else tmp_mem
+                store4(mem, m1[0], yregs[reg_idx(ops[0], ("Y",))])
+            else:
+                raise RuntimeError(f"unexpected VMOVDQU: {operands}")
+        elif op == "VPXOR":
+            m0 = parse_mem(ops[0])
+            s1 = reg_idx(ops[1], ("Y",))
+            dst = reg_idx(ops[2], ("Y",))
+            if m0 is not None:
+                buf = ptrs[m0[1]]
+                v0 = load4(state_mem if buf == "state" else tmp_mem, m0[0])
+                v1 = yregs[s1]
+                yregs[dst] = tuple(bind(f"(bvxor {v1[l_idx]} {v0[l_idx]})") for l_idx in range(4))  # type: ignore[assignment]
+            else:
+                s0 = reg_idx(ops[0], ("Y",))
+                if s0 == s1:
+                    yregs[dst] = (ZERO64, ZERO64, ZERO64, ZERO64)
+                else:
+                    v0, v1 = yregs[s0], yregs[s1]
+                    yregs[dst] = tuple(bind(f"(bvxor {v1[l_idx]} {v0[l_idx]})") for l_idx in range(4))  # type: ignore[assignment]
+        elif op == "VPOR":
+            s0, s1, dst = reg_idx(ops[0], ("Y",)), reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
+            v0, v1 = yregs[s0], yregs[s1]
+            yregs[dst] = tuple(bind(f"(bvor {v1[l_idx]} {v0[l_idx]})") for l_idx in range(4))  # type: ignore[assignment]
+        elif op == "VPANDN":
+            # Go/AT&T syntax: VPANDN src1, src2, dst => dst = (~src2) & src1
+            s0, s1, dst = reg_idx(ops[0], ("Y",)), reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
+            v0, v1 = yregs[s0], yregs[s1]
+            yregs[dst] = tuple(bind(f"(bvand (bvnot {v1[l_idx]}) {v0[l_idx]})") for l_idx in range(4))  # type: ignore[assignment]
+        elif op == "VPSLLQ":
+            imm = int(ops[0].lstrip("$"), 0)
+            s1, dst = reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
+            v1 = yregs[s1]
+            yregs[dst] = tuple(bind(f"(bvshl {v1[l_idx]} {_bv64(imm)})") for l_idx in range(4))  # type: ignore[assignment]
+        elif op == "VPSRLQ":
+            imm = int(ops[0].lstrip("$"), 0)
+            s1, dst = reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
+            v1 = yregs[s1]
+            yregs[dst] = tuple(bind(f"(bvlshr {v1[l_idx]} {_bv64(imm)})") for l_idx in range(4))  # type: ignore[assignment]
+        elif op == "VZEROUPPER":
+            saw_vzeroupper = True
+        else:
+            raise RuntimeError(f"unsupported AVX2 op {op} {operands}")
+
+    if not saw_vzeroupper:
+        raise RuntimeError("keccakF1600RoundX4AVX2 missing VZEROUPPER before RET")
+    zero4 = (ZERO64, ZERO64, ZERO64, ZERO64)
+    for r in range(16):
+        if yregs.get(r) != zero4:
+            raise RuntimeError(f"keccakF1600RoundX4AVX2 failed to wipe Y{r}")
+
+    # Declare all 100 lane input symbols so any cross-lane contamination is immediately detectable.
+    all_in_vars = [f"a{i}_l{l_idx}" for i in range(25) for l_idx in range(4)]
     queries = 0
     for lane in range(4):
-        lets: list[tuple[str, str]] = []
-        uid = 0
-
-        def bind(expr: str) -> str:
-            nonlocal uid
-            uid += 1
-            nm = f"t{uid}"
-            lets.append((nm, expr))
-            return nm
-
-        ptrs: dict[str, str] = {}
-        yregs: dict[int, str] = {}
-        state_mem: dict[int, str] = {i * 32: f"a{i}" for i in range(25)}
-        tmp_mem: dict[int, str] = {}
-        saw_vzeroupper = False
-
-        for _pc, _hex, op, operands in insns:
-            if op == "RET":
-                break
-            ops = split_ops(operands)
-            if op == "MOVQ":
-                mref = parse_mem(ops[0])
-                if mref == (8, "SP"):
-                    ptrs[ops[1]] = "state"
-                elif mref == (16, "SP"):
-                    ptrs[ops[1]] = "tmp"
-                else:
-                    raise RuntimeError(f"unexpected MOVQ in keccakF1600RoundX4AVX2: {operands}")
-            elif op == "VPBROADCASTQ":
-                mref = parse_mem(ops[0])
-                if mref != (24, "SP"):
-                    raise RuntimeError(f"unexpected VPBROADCASTQ: {operands}")
-                yregs[reg_idx(ops[1], ("Y",))] = "rc"
-            elif op == "VMOVDQU":
-                m0, m1 = parse_mem(ops[0]), parse_mem(ops[1])
-                if m0 is not None:
-                    buf = ptrs[m0[1]]
-                    val = state_mem[m0[0]] if buf == "state" else tmp_mem[m0[0]]
-                    yregs[reg_idx(ops[1], ("Y",))] = val
-                elif m1 is not None:
-                    buf = ptrs[m1[1]]
-                    val = yregs[reg_idx(ops[0], ("Y",))]
-                    if buf == "state":
-                        state_mem[m1[0]] = val
-                    else:
-                        tmp_mem[m1[0]] = val
-                else:
-                    raise RuntimeError(f"unexpected VMOVDQU: {operands}")
-            elif op == "VPXOR":
-                m0 = parse_mem(ops[0])
-                s1 = reg_idx(ops[1], ("Y",))
-                dst = reg_idx(ops[2], ("Y",))
-                if m0 is not None:
-                    buf = ptrs[m0[1]]
-                    v0 = state_mem[m0[0]] if buf == "state" else tmp_mem[m0[0]]
-                    yregs[dst] = bind(f"(bvxor {yregs[s1]} {v0})")
-                else:
-                    s0 = reg_idx(ops[0], ("Y",))
-                    if s0 == s1:
-                        yregs[dst] = ZERO64
-                    else:
-                        yregs[dst] = bind(f"(bvxor {yregs[s1]} {yregs[s0]})")
-            elif op == "VPOR":
-                s0, s1, dst = reg_idx(ops[0], ("Y",)), reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
-                yregs[dst] = bind(f"(bvor {yregs[s1]} {yregs[s0]})")
-            elif op == "VPANDN":
-                # Go/AT&T syntax: VPANDN src1, src2, dst => dst = (~src2) & src1
-                s0, s1, dst = reg_idx(ops[0], ("Y",)), reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
-                yregs[dst] = bind(f"(bvand (bvnot {yregs[s1]}) {yregs[s0]})")
-            elif op == "VPSLLQ":
-                imm = int(ops[0].lstrip("$"), 0)
-                s1, dst = reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
-                yregs[dst] = bind(f"(bvshl {yregs[s1]} {_bv64(imm)})")
-            elif op == "VPSRLQ":
-                imm = int(ops[0].lstrip("$"), 0)
-                s1, dst = reg_idx(ops[1], ("Y",)), reg_idx(ops[2], ("Y",))
-                yregs[dst] = bind(f"(bvlshr {yregs[s1]} {_bv64(imm)})")
-            elif op == "VZEROUPPER":
-                saw_vzeroupper = True
-            else:
-                raise RuntimeError(f"unsupported AVX2 op {op} {operands}")
-
-        if not saw_vzeroupper:
-            raise RuntimeError("keccakF1600RoundX4AVX2 missing VZEROUPPER before RET")
-        for r in range(16):
-            if yregs.get(r) != ZERO64:
-                raise RuntimeError(f"keccakF1600RoundX4AVX2 failed to wipe Y{r}")
-
+        lane_in = [f"a{i}_l{lane}" for i in range(25)]
+        lane_out = [state_mem[i * 32 + lane * 8] for i in range(25)]
+        lane_lets = _slice_reachable_lets(lets, lane_out)
         smt = build_keccak_round_smt(
-            lean_spec,
-            lets,
-            [f"a{i}" for i in range(25)],
-            "rc",
-            [state_mem[i * 32] for i in range(25)],
+            lean_spec, lane_lets, lane_in, "rc", lane_out, extra_decls=all_in_vars
         )
         run_solvers(smt, f"keccakF1600RoundX4AVX2 lane {lane} (amd64)", solvers, expect="unsat")
         queries += 1
 
         if lane == 0:
-            bad_out = [state_mem[i * 32] for i in range(25)]
-            bad_out[0] = f"(bvxor {bad_out[0]} {_bv64(1)})"
+            # Negative mutation: leak lane 1 word 0 into lane 0 output -> proves cross-lane non-interference.
+            bad_out = list(lane_out)
+            bad_out[0] = state_mem[0 * 32 + 1 * 8]
+            bad_lets = _slice_reachable_lets(lets, bad_out)
             bad_smt = build_keccak_round_smt(
-                lean_spec, lets, [f"a{i}" for i in range(25)], "rc", bad_out
+                lean_spec, bad_lets, lane_in, "rc", bad_out, extra_decls=all_in_vars
             )
-            run_solvers(bad_smt, "NEGATIVE keccakF1600RoundX4AVX2 (amd64)", solvers, expect="sat")
+            run_solvers(bad_smt, "NEGATIVE keccakF1600RoundX4AVX2 cross-lane (amd64)", solvers, expect="sat")
     return queries
 
 
@@ -623,9 +662,11 @@ def build_keccak_round_smt(
     in_vars: list[str],
     rc_expr: str,
     out_exprs: list[str],
+    extra_decls: list[str] | None = None,
 ) -> str:
     lines = ["(set-logic QF_BV)", lean_spec]
-    for v in in_vars:
+    decls = extra_decls if extra_decls is not None else in_vars
+    for v in decls:
         lines.append(f"(declare-const {v} (_ BitVec 64))")
     if rc_expr == "rc":
         lines.append("(declare-const rc (_ BitVec 64))")
@@ -659,6 +700,13 @@ def _resolve_arm64_adrp_add(insns: list[tuple[int, str, str, str]]) -> tuple[int
     raise RuntimeError("ADRP+ADD R1 round-constant table load not found")
 
 
+def _require_b16_operands(fn: str, op: str, ops: list[str]) -> None:
+    """Require full 128-bit .B16 vector arrangement on every operand (fail closed on .B8)."""
+    for tok in ops:
+        if not tok.strip().upper().endswith(".B16"):
+            raise RuntimeError(f"{fn}: expected .B16 128-bit lane suffix on {op}, got {tok!r}")
+
+
 def _verify_arm64_keccak_load_store_wipe(
     insns: list[tuple[int, str, str, str]], start_idx: int, lanes: int
 ) -> tuple[int, int]:
@@ -690,7 +738,7 @@ def _verify_arm64_keccak_load_store_wipe(
         idx += 1
         first_round = idx
 
-    # Walk backward from RET: expect 32 VEOR Vi, Vi, Vi wiping V0..V31.
+    # Walk backward from RET: expect 32 VEOR Vi.B16, Vi.B16, Vi.B16 wiping V0..V31.
     ret_idx = len(insns) - 1
     wipe_start = ret_idx - 32
     wiped: set[int] = set()
@@ -699,6 +747,7 @@ def _verify_arm64_keccak_load_store_wipe(
         ops = split_ops(operands)
         if op != "VEOR":
             raise RuntimeError(f"expected VEOR wipe before RET, got {op} {operands}")
+        _require_b16_operands("keccak epilogue", op, ops)
         s0, s1, dst = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",)), reg_idx(ops[2], ("V",))
         if s0 != s1 or s1 != dst:
             raise RuntimeError(f"non-zeroing VEOR in epilogue: {operands}")
@@ -810,14 +859,20 @@ def verify_keccak_arm64_symbol(
                 imm6 = int(ops[3], 0)
                 vregs[vd] = bind(_ror64(f"(bvxor {vregs[vn]} {vregs[vm]})", imm6))
             elif op == "VMOV":
+                if lanes == 2:
+                    _require_b16_operands(fn, op, ops)
                 src, dst = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",))
                 vregs[dst] = vregs[src]
             elif op == "VORR":
+                if lanes == 2:
+                    _require_b16_operands(fn, op, ops)
                 s0, s1, dst = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",)), reg_idx(ops[2], ("V",))
                 if s0 != s1:
                     raise RuntimeError(f"{fn}: unexpected non-move VORR {operands}")
                 vregs[dst] = vregs[s0]
             elif op == "VEOR":
+                if lanes == 2:
+                    _require_b16_operands(fn, op, ops)
                 s0, s1, dst = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",)), reg_idx(ops[2], ("V",))
                 vregs[dst] = bind(f"(bvxor {vregs[s1]} {vregs[s0]})")
             elif op == "VLD1R.P":
@@ -831,11 +886,12 @@ def verify_keccak_arm64_symbol(
         run_solvers(smt, f"{fn} round {r_idx} (arm64)", solvers, expect="unsat")
         queries += 1
 
-        if r_idx == 0 and fn == "keccakF1600x1SHA3_12":
+        if r_idx == 0:
+            wrong_rc = FIPS202_RC[0] if rc_start_idx != 0 else FIPS202_RC[1]
             bad_smt = build_keccak_round_smt(
-                lean_spec, lets, [f"a{k}" for k in range(25)], _bv64(FIPS202_RC[0]), [vregs[k] for k in range(25)]
+                lean_spec, lets, [f"a{k}" for k in range(25)], _bv64(wrong_rc), [vregs[k] for k in range(25)]
             )
-            run_solvers(bad_smt, f"NEGATIVE {fn} wrong RC offset (arm64)", solvers, expect="sat")
+            run_solvers(bad_smt, f"NEGATIVE {fn} wrong RC (arm64)", solvers, expect="sat")
 
     return queries
 
@@ -886,11 +942,18 @@ def main() -> None:
         aes_q = verify_aes_suite(tmpdir, solvers)
         keccak_q = verify_keccak_suite(tmpdir, solvers)
 
-    solver_desc = "+".join(name for name, _ in solvers) if solvers else "structural-only (no bitwuzla/z3 in PATH)"
-    print(
-        f"smt_asm PASS: verified 4 .s files / 8 ELF symbols "
-        f"({aes_q} AES QF_UFBV + {keccak_q} Keccak QF_BV queries + negative mutations) via {solver_desc}"
-    )
+    if solvers:
+        solver_desc = "+".join(name for name, _ in solvers)
+        print(
+            f"smt_asm PASS: verified 4 .s files / 8 ELF symbols "
+            f"({aes_q} AES QF_UFBV + {keccak_q} Keccak QF_BV queries + 8 negative mutations) via {solver_desc}"
+        )
+    else:
+        print(
+            f"smt_asm STRUCTURAL_ONLY: lifted 4 .s files / 8 ELF symbols "
+            f"({aes_q} AES + {keccak_q} Keccak SMT-LIB2 obligations generated; "
+            f"solvers not in PATH; SMT queries and negative mutations skipped)"
+        )
 
 
 if __name__ == "__main__":

@@ -128,7 +128,6 @@ func (hs *Handshake) writeCIKF1Locked(payload []byte) ([]byte, error) {
 	out = append(out, ie0.pk...)
 	out = append(out, env0...)
 	out = append(out, encP1...)
-	hs.step = stepF1Done
 	return out, nil
 }
 
@@ -300,7 +299,6 @@ func (hs *Handshake) readCIKF1Locked(msg []byte) ([]byte, error) {
 	hs.remoteEph0 = append([]byte(nil), ie0...)
 	hs.remoteEphPQ = remEphPQ
 	hs.remoteStatic = remoteStatic
-	hs.step = stepF1Done
 	return pt1, nil
 }
 
@@ -401,9 +399,6 @@ func (hs *Handshake) writeCIKF2Locked(payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	hs.i2r, hs.r2i = hs.st.splitTransport()
-	hs.step = stepComplete
 
 	out := make([]byte, 0, HandshakeHeaderSize+len(re0.pk)+len(env0))
 	out = append(out, hdr[:]...)
@@ -565,7 +560,5 @@ func (hs *Handshake) readCIKF2Locked(msg []byte) ([]byte, error) {
 	committed = true
 	hs.localEph0.destroy()
 	hs.clearLocalEphPQLocked()
-	hs.i2r, hs.r2i = hs.st.splitTransport()
-	hs.step = stepComplete
 	return pt2, nil
 }

@@ -1,10 +1,6 @@
 package hqc
 
-import (
-	"testing"
-
-	"gosuda.org/pqc/conservative/internal/subtleext"
-)
+import "testing"
 
 //go:noinline
 func binsecHQCRMDecodeStep(w *[128]int16) uint8 {
@@ -15,8 +11,7 @@ func binsecHQCRMDecodeStep(w *[128]int16) uint8 {
 
 //go:noinline
 func binsecHQCFOSelect(dst, a, b *[SharedKeySize]byte, okPtr *uint8) {
-	*dst = *a
-	subtleext.Copy32(*okPtr&1, dst, b)
+	hqcFOSelect(dst, a, b, *okPtr&1)
 }
 
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {

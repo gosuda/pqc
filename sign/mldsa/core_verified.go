@@ -83,13 +83,13 @@ func polyReduce32(p *poly) {
 
 // polyCheckNormMask returns 0xFFFFFFFF if any |p[i]| >= bound, and 0 otherwise, without secret branches.
 /*@
-requires acc(p, 1/2) && 0 < bound && bound < 8380417
-ensures  acc(p, 1/2)
+requires acc(p, 1/16) && 0 < bound && bound < 8380417
+ensures  acc(p, 1/16)
 @*/
 
 func polyCheckNormMask(p *poly, bound int32) uint32 {
 	var bad int32
-	//@ invariant 0 <= i && i <= 256 && acc(p, 1/2)
+	//@ invariant 0 <= i && i <= 256 && acc(p, 1/16)
 	for i := 0; i < 256; {
 		x := p[i]
 		mask := x >> 31
@@ -101,8 +101,8 @@ func polyCheckNormMask(p *poly, bound int32) uint32 {
 }
 
 /*@
-requires acc(p, 1/2) && 0 < bound && bound < 8380417
-ensures  acc(p, 1/2)
+requires acc(p, 1/16) && 0 < bound && bound < 8380417
+ensures  acc(p, 1/16)
 @*/
 
 func polyCheckNorm(p *poly, bound int32) bool {
@@ -135,15 +135,15 @@ func useHintCoeff(hint uint8, r uint32, gamma2 int32) (r1 uint32) {
 }
 
 /*@
-requires acc(hOut) && acc(z, 1/2) && acc(r, 1/2) && (gamma2 == 95232 || gamma2 == 261888)
+requires acc(hOut) && acc(z, 1/16) && acc(r, 1/16) && (gamma2 == 95232 || gamma2 == 261888)
 requires forall i int :: 0 <= i && i < 256 ==> r[i] <= 2143289343 && r[i]+z[i] <= 2143289343
-ensures  acc(hOut) && acc(z, 1/2) && acc(r, 1/2) && 0 <= count && count <= 256
+ensures  acc(hOut) && acc(z, 1/16) && acc(r, 1/16) && 0 <= count && count <= 256
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= hOut[i] && hOut[i] <= 1
 @*/
 
 func makePolyHints(hOut *[256]uint8, z, r *poly, gamma2 int32) (count int) {
 	count = 0
-	//@ invariant 0 <= i && i <= 256 && 0 <= count && count <= i && acc(hOut) && acc(z, 1/2) && acc(r, 1/2)
+	//@ invariant 0 <= i && i <= 256 && 0 <= count && count <= i && acc(hOut) && acc(z, 1/16) && acc(r, 1/16)
 	//@ invariant forall k int :: 0 <= k && k < 256 ==> r[k] <= 2143289343 && r[k]+z[k] <= 2143289343
 	//@ invariant forall k int :: 0 <= k && k < i ==> 0 <= hOut[k] && hOut[k] <= 1
 	for i := 0; i < 256; {
@@ -160,8 +160,8 @@ func makePolyHints(hOut *[256]uint8, z, r *poly, gamma2 int32) (count int) {
 }
 
 /*@
-requires acc(rho, 1/2) && acc(out) && (l == 4 || l == 5 || l == 7)
-ensures  acc(rho, 1/2) && acc(out)
+requires acc(rho, 1/8) && acc(out) && (l == 4 || l == 5 || l == 7)
+ensures  acc(rho, 1/8) && acc(out)
 ensures  forall j int, n int :: 0 <= j && j < l && 0 <= n && n < 256 ==> 0 <= out[j][n] && out[j][n] < 8380417
 @*/
 
@@ -297,8 +297,8 @@ func keyGenInternal(spec paramSpec, xi *[SeedSize]byte, pkOut, skOut []byte) {
 
 /*@
 requires (spec.k == 4 || spec.k == 6 || spec.k == 8) && len(pkOut) == 32+spec.k*polyT1Bytes
-requires acc(rho, 1/2) && acc(t1, 1/2) && forall i int :: 0 <= i && i < len(pkOut) ==> acc(&pkOut[i])
-ensures  acc(rho, 1/2) && acc(t1, 1/2) && forall i int :: 0 <= i && i < len(pkOut) ==> acc(&pkOut[i])
+requires acc(rho, 1/4) && acc(t1, 1/4) && forall i int :: 0 <= i && i < len(pkOut) ==> acc(&pkOut[i])
+ensures  acc(rho, 1/4) && acc(t1, 1/4) && forall i int :: 0 <= i && i < len(pkOut) ==> acc(&pkOut[i])
 @*/
 
 func encodePK(spec paramSpec, pkOut []byte, rho *[32]byte, t1 *[maxK]poly) {
@@ -306,8 +306,8 @@ func encodePK(spec paramSpec, pkOut []byte, rho *[32]byte, t1 *[maxK]poly) {
 	if k < 4 || k > maxK || len(pkOut) < 32 {
 		return
 	}
-	copy(pkOut[:32], rho[:] /*@, perm(1/2) @*/)
-	//@ invariant 0 <= i && i <= k && acc(t1, 1/2) && forall idx int :: 0 <= idx && idx < len(pkOut) ==> acc(&pkOut[idx])
+	copy(pkOut[:32], rho[:] /*@, perm(1/8) @*/)
+	//@ invariant 0 <= i && i <= k && acc(t1, 1/4) && forall idx int :: 0 <= idx && idx < len(pkOut) ==> acc(&pkOut[idx])
 	for i := 0; i < k; {
 		packT1(sliceRange(pkOut, 32+i*polyT1Bytes, 32+(i+1)*polyT1Bytes), &t1[i])
 		i++
@@ -315,11 +315,11 @@ func encodePK(spec paramSpec, pkOut []byte, rho *[32]byte, t1 *[maxK]poly) {
 }
 
 /*@
-requires acc(sk, 1/2) && (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
+requires acc(sk, 1/4) && (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
 requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
 requires len(skOut) == 128+(spec.l+spec.k)*spec.polyEtaBytes+spec.k*polyT0Bytes
 requires forall i int :: 0 <= i && i < len(skOut) ==> acc(&skOut[i])
-ensures  acc(sk, 1/2) && forall i int :: 0 <= i && i < len(skOut) ==> acc(&skOut[i])
+ensures  acc(sk, 1/4) && forall i int :: 0 <= i && i < len(skOut) ==> acc(&skOut[i])
 @*/
 
 func (sk *expandedSK) encode(spec paramSpec, skOut []byte) {
@@ -327,13 +327,13 @@ func (sk *expandedSK) encode(spec paramSpec, skOut []byte) {
 	if k < 0 || k > maxK || l < 0 || l > maxL || len(skOut) < 128 {
 		return
 	}
-	//@ invariant 0 <= idx && idx <= 32 && acc(sk, 1/2) && forall m int :: 0 <= m && m < len(skOut) ==> acc(&skOut[m])
+	//@ invariant 0 <= idx && idx <= 32 && acc(sk, 1/4) && forall m int :: 0 <= m && m < len(skOut) ==> acc(&skOut[m])
 	for idx := 0; idx < 32; {
 		skOut[idx] = sk.rho[idx]
 		skOut[32+idx] = sk.key[idx]
 		idx++
 	}
-	//@ invariant 0 <= idx && idx <= 64 && acc(sk, 1/2) && forall m int :: 0 <= m && m < len(skOut) ==> acc(&skOut[m])
+	//@ invariant 0 <= idx && idx <= 64 && acc(sk, 1/4) && forall m int :: 0 <= m && m < len(skOut) ==> acc(&skOut[m])
 	for idx := 0; idx < 64; {
 		skOut[64+idx] = sk.tr[idx]
 		idx++
@@ -342,7 +342,7 @@ func (sk *expandedSK) encode(spec paramSpec, skOut []byte) {
 	t0Base := s2Base + k*etaB
 	spec.packEtaL(skOut, 128, &sk.s1)
 	spec.packEtaK(skOut, s2Base, &sk.s2)
-	//@ invariant 0 <= i && i <= k && acc(sk, 1/2) && forall idx int :: 0 <= idx && idx < len(skOut) ==> acc(&skOut[idx])
+	//@ invariant 0 <= i && i <= k && acc(sk, 1/4) && forall idx int :: 0 <= idx && idx < len(skOut) ==> acc(&skOut[idx])
 	for i := 0; i < k; {
 		packT0(sliceRange(skOut, t0Base+i*polyT0Bytes, t0Base+(i+1)*polyT0Bytes), &sk.t0[i])
 		i++
@@ -353,8 +353,8 @@ func (sk *expandedSK) encode(spec paramSpec, skOut []byte) {
 requires (spec.l == 4 || spec.l == 5 || spec.l == 7)
 requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
 requires 0 <= base && base+spec.l*spec.polyEtaBytes <= len(dst)
-requires acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
-ensures  acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
+requires acc(vec, 1/8) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
+ensures  acc(vec, 1/8) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
 @*/
 
 func (spec paramSpec) packEtaL(dst []byte, base int, vec *[maxL]poly) {
@@ -363,7 +363,7 @@ func (spec paramSpec) packEtaL(dst []byte, base int, vec *[maxL]poly) {
 		return
 	}
 	etaB := spec.polyEtaBytes
-	//@ invariant 0 <= i && i <= l && acc(vec, 1/2)
+	//@ invariant 0 <= i && i <= l && acc(vec, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 	for i := 0; i < l; {
 		packEta(sliceRange(dst, base+i*etaB, base+(i+1)*etaB), &vec[i], spec.eta)
@@ -375,8 +375,8 @@ func (spec paramSpec) packEtaL(dst []byte, base int, vec *[maxL]poly) {
 requires (spec.k == 4 || spec.k == 6 || spec.k == 8)
 requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
 requires 0 <= base && base+spec.k*spec.polyEtaBytes <= len(dst)
-requires acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
-ensures  acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
+requires acc(vec, 1/8) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
+ensures  acc(vec, 1/8) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
 @*/
 
 func (spec paramSpec) packEtaK(dst []byte, base int, vec *[maxK]poly) {
@@ -385,7 +385,7 @@ func (spec paramSpec) packEtaK(dst []byte, base int, vec *[maxK]poly) {
 		return
 	}
 	etaB := spec.polyEtaBytes
-	//@ invariant 0 <= i && i <= k && acc(vec, 1/2)
+	//@ invariant 0 <= i && i <= k && acc(vec, 1/8)
 	//@ invariant forall m int :: 0 <= m && m < len(dst) ==> acc(&dst[m])
 	for i := 0; i < k; {
 		packEta(sliceRange(dst, base+i*etaB, base+(i+1)*etaB), &vec[i], spec.eta)

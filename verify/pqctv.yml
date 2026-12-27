@@ -205,6 +205,7 @@ kernels:
     go_func: KeccakF1600Round
     c_symbol: keccak_c_f1600_round
     smt_spec: spec_keccak_f1600_round_ok
+    array_kind: keccak_round
     secret_args: [a]
     public_args: [rc]
     preconds: []
@@ -214,6 +215,7 @@ kernels:
     go_func: GF2XorBlock8PureGo
     c_symbol: gf2_c_xor_block8
     smt_spec: spec_gf2_xor_lane
+    array_kind: gf2_xor8
     secret_args: [dst, src]
     public_args: []
     disjoint_ptrs: [["dst", "src"]]
@@ -223,6 +225,7 @@ kernels:
     go_func: GF2XorBlock8
     c_symbol: gf2_c_xor_block8
     smt_spec: spec_gf2_xor_lane
+    array_kind: gf2_xor8
     secret_args: [dst, src]
     public_args: []
     disjoint_ptrs: [["dst", "src"]]

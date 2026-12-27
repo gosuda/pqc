@@ -49,8 +49,9 @@ done
 
 GO_EXTRA_FLAGS=()
 if [ -n "${GO_BUILD_FLAGS:-}" ]; then
-	# shellcheck disable=SC2206
-	GO_EXTRA_FLAGS=(${GO_BUILD_FLAGS})
+	while IFS= read -r -d '' tok; do
+		GO_EXTRA_FLAGS+=("$tok")
+	done < <(python3 -c 'import os, shlex, sys; sys.stdout.write("\0".join(shlex.split(os.environ["GO_BUILD_FLAGS"])) + "\0")')
 fi
 
 MODULES=("." "conservative" "exp")
@@ -73,14 +74,17 @@ has_unique_mod_pkg() {
 discover_module_targets() {
 	local mod="$1"
 	local mod_path="$REPO_ROOT/$mod"
-	local line pkg dir fn
+	local pkg_list fn_list line pkg dir fn
 
+	pkg_list="$(cd "$mod_path" && CGO_ENABLED=0 go list -f '{{.ImportPath}} {{.Dir}}' ./...)"
 	while IFS= read -r line; do
+		[ -n "$line" ] || continue
 		pkg="${line%% *}"
 		dir="${line#* }"
 		if ! grep -qE '^func[[:space:]]+Fuzz[A-Z0-9_]' "$dir"/*_test.go 2>/dev/null; then
 			continue
 		fi
+		fn_list="$(cd "$mod_path" && CGO_ENABLED=0 go test ${GO_EXTRA_FLAGS[@]+"${GO_EXTRA_FLAGS[@]}"} -list='^Fuzz' "$pkg")"
 		while IFS= read -r fn; do
 			case "$fn" in
 				Fuzz*)
@@ -92,8 +96,8 @@ discover_module_targets() {
 					fi
 					;;
 			esac
-		done < <(cd "$mod_path" && CGO_ENABLED=0 go test ${GO_EXTRA_FLAGS[@]+"${GO_EXTRA_FLAGS[@]}"} -list='^Fuzz' "$pkg")
-	done < <(cd "$mod_path" && CGO_ENABLED=0 go list -f '{{.ImportPath}} {{.Dir}}' ./...)
+		done <<< "$fn_list"
+	done <<< "$pkg_list"
 }
 
 for mod in "${MODULES[@]}"; do
@@ -153,5 +157,13 @@ if [ "$FUZZTIME" != "0" ] && [ -n "$FUZZTIME" ]; then
 	done
 	printf "[fuzz] PASS: fuzzed %d targets with fuzztime=%s\n" "$FUZZ_COUNT" "$FUZZTIME"
 else
-	printf "[fuzz] PASS: replayed corpus for %d targets across %d packages\n" "$TOTAL_TARGETS" "$REPLAY_COUNT"
+	MATCHED_TARGETS=0
+	idx=0
+	while [ "$idx" -lt "$TOTAL_TARGETS" ]; do
+		if matches_filter "${DISCOVERED_PKGS[$idx]}"; then
+			MATCHED_TARGETS=$((MATCHED_TARGETS + 1))
+		fi
+		idx=$((idx + 1))
+	done
+	printf "[fuzz] PASS: replayed corpus for %d targets across %d packages\n" "$MATCHED_TARGETS" "$REPLAY_COUNT"
 fi

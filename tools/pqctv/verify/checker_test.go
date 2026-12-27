@@ -26,25 +26,11 @@ func TestVerifyRepoMVP(t *testing.T) {
 }
 
 func TestArrayKindDispatchAndValidation(t *testing.T) {
-	_, fnCustomGF2 := loadFixturePkgAndFunc(t,
-		"package negfix\nfunc CustomXor8(dst, src *[8]uint64) { dst[0]^=src[0]; dst[1]^=src[1]; dst[2]^=src[2]; dst[3]^=src[3]; dst[4]^=src[4]; dst[5]^=src[5]; dst[6]^=src[6]; dst[7]^=src[7] }",
-		"CustomXor8", "amd64")
-	ks := verify.KernelSpec{
-		Name:      "CustomXor8",
-		ArrayKind: "gf2_xor8",
-		SMTSpec:   "spec_gf2_xor_lane",
-	}
-	if err := verify.VerifyGoSSAFunctionalSemantics(fnCustomGF2, ks); err != nil {
-		t.Fatalf("VerifyGoSSAFunctionalSemantics(CustomXor8 with array_kind=gf2_xor8): %v", err)
-	}
 	specRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "generated", "scalar_mvp.smt2"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := verify.EmitKernelSMT(fnCustomGF2, ks, specRaw)
-	if err != nil || !strings.Contains(q, "(set-logic QF_ABV)") {
-		t.Fatalf("EmitKernelSMT(CustomXor8 with array_kind=gf2_xor8) failed: err=%v", err)
-	}
+	checkRenamedArrayKernelDispatch(t, specRaw)
 
 	tmp := filepath.Join(t.TempDir(), "bad_array_kind.yml")
 	badManifest := "version: 1\nkernels:\n  - name: BadArr\n    go_pkg: example.com/x\n    go_func: BadArr\n    array_kind: unknown_shape\n"
@@ -53,6 +39,30 @@ func TestArrayKindDispatchAndValidation(t *testing.T) {
 	}
 	if _, err := verify.ParseManifest(tmp); err == nil {
 		t.Fatal("ParseManifest unexpectedly accepted unknown array_kind")
+	}
+}
+
+func checkRenamedArrayKernelDispatch(t *testing.T, specRaw []byte) {
+	t.Helper()
+	_, fnCustomGF2 := loadFixturePkgAndFunc(t,
+		"package negfix\nfunc CustomXor8(out, in *[8]uint64) { out[0]^=in[0]; out[1]^=in[1]; out[2]^=in[2]; out[3]^=in[3]; out[4]^=in[4]; out[5]^=in[5]; out[6]^=in[6]; out[7]^=in[7] }",
+		"CustomXor8", "amd64")
+	ks := verify.KernelSpec{Name: "CustomXor8", ArrayKind: "gf2_xor8", SMTSpec: "spec_gf2_xor_lane"}
+	if err := verify.VerifyGoSSAFunctionalSemantics(fnCustomGF2, ks); err != nil {
+		t.Fatalf("VerifyGoSSAFunctionalSemantics(CustomXor8): %v", err)
+	}
+	q, err := verify.EmitKernelSMT(fnCustomGF2, ks, specRaw)
+	if err != nil || !strings.Contains(q, "(set-logic QF_ABV)") || !strings.Contains(q, "out_0") || !strings.Contains(q, "in_0") {
+		t.Fatalf("EmitKernelSMT(CustomXor8) failed: err=%v\n%s", err, q)
+	}
+
+	_, fnCustomKeccak := loadFixturePkgAndFunc(t,
+		"package negfix\nfunc CustomKeccak(st *[25]uint64, k uint64) { st[0] ^= k }",
+		"CustomKeccak", "amd64")
+	ksK := verify.KernelSpec{Name: "CustomKeccak", ArrayKind: "keccak_round", SMTSpec: "spec_keccak_f1600_round_ok"}
+	qK, err := verify.EmitKernelSMT(fnCustomKeccak, ksK, specRaw)
+	if err != nil || !strings.Contains(qK, "(declare-const p_k (_ BitVec 64))") || !strings.Contains(qK, "st_0") {
+		t.Fatalf("EmitKernelSMT(CustomKeccak) failed: err=%v\n%s", err, qK)
 	}
 }
 

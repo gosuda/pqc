@@ -598,6 +598,16 @@ type frodoDecapFinalizeIn struct {
 	sKey    *[32]byte
 }
 
+//go:noinline
+func frodoFOSelect(dst, kRej, kOK []byte, eq uint8) {
+	n := min(len(dst), len(kRej), len(kOK))
+	d, r, k := dst[:n], kRej[:n], kOK[:n]
+	for i := range d {
+		d[i] = r[i]
+	}
+	subtleext.CopySlice(eq, d, k)
+}
+
 func (sk *PrivateKey) decapsFinalize(in frodoDecapFinalizeIn) {
 	p := sk.params
 	lenSE, lenSS, lenPKH := p.lenSeedSE, p.lenSS, p.lenPKH
@@ -618,8 +628,8 @@ func (sk *PrivateKey) decapsFinalize(in frodoDecapFinalizeIn) {
 	sk.pub.pkeEncrypt(&bpCheck, &cCheck, in.muPrime, sePart)
 
 	eq := ctEqualMatrices(ctMatPair{in.bp, &bpCheck, in.cMat, &cCheck}, p.n)
-	kBar := *in.sKey
-	subtleext.CopySlice(eq, kBar[:lenSS], kPart)
+	var kBar [32]byte
+	frodoFOSelect(kBar[:lenSS], in.sKey[:lenSS], kPart, eq)
 	frodoShake(p, ssOut, in.ct, kBar[:lenSS])
 
 	clear(bpCheck[:])

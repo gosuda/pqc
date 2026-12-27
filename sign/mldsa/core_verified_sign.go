@@ -166,7 +166,7 @@ func power2RoundPoly(sum, s2, t1Out, t0Out *poly) {
 
 /*@
 requires acc(aRow, 1/8) && acc(yHat, 1/8) && acc(wOut) && acc(w1Out)
-requires (spec.l == 4 || spec.l == 5 || spec.l == 7) && (spec.gamma2 == 95232 || spec.gamma2 == 261888)
+requires 4 <= spec.l && spec.l <= maxL && (spec.gamma2 == 95232 || spec.gamma2 == 261888)
 requires forall c int, n int :: 0 <= c && c < spec.l && 0 <= n && n < 256 ==> -75423753 <= aRow[c][n] && aRow[c][n] <= 75423753 && -75423753 <= yHat[c][n] && yHat[c][n] <= 75423753
 ensures  acc(aRow, 1/8) && acc(yHat, 1/8) && acc(wOut) && acc(w1Out)
 ensures  forall n int :: 0 <= n && n < 256 ==> -8380416 <= wOut[n] && wOut[n] <= 8380416

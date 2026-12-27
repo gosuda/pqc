@@ -35,25 +35,55 @@ type asmPtrBound struct {
 }
 
 var (
-	asmGlobRe    = regexp.MustCompile(`^GLOBL\s+·([A-Za-z0-9_<>]+)\(SB\)\s*,\s*([^,]+)\s*,\s*\$(\d+)`)
-	asmTextRe    = regexp.MustCompile(`^TEXT\s+·([A-Za-z0-9_]+)\(SB\)\s*,\s*([^,]+)\s*,\s*\$(\d+)-(\d+)`)
-	asmFPRe      = regexp.MustCompile(`^([A-Za-z0-9_]+)\+(\d+)\(FP\)$`)
-	asmMemRe     = regexp.MustCompile(`^(-?\d+)?\(([A-Z0-9]+)\)$`)
-	asmSBRefRe   = regexp.MustCompile(`^\$?·([A-Za-z0-9_<>]+)(?:\+(\d+))?\(SB\)$`)
-	asmImmRe     = regexp.MustCompile(`^\$(-?(?:0x[0-9a-fA-F]+|\d+))$`)
-	asmVRegAmdRe = regexp.MustCompile(`^[XY](\d+)$`)
-	asmVRegArmRe = regexp.MustCompile(`^[VF](\d+)(?:\.[A-Z0-9\[\]]+)?$`)
-	asmBranchOps = map[string]bool{
+	asmGlobRe      = regexp.MustCompile(`^GLOBL\s+·([A-Za-z0-9_<>]+)\(SB\)\s*,\s*([^,]+)\s*,\s*\$(\d+)`)
+	asmTextStartRe = regexp.MustCompile(`^TEXT\b`)
+	asmTextRe      = regexp.MustCompile(`^TEXT\s+·([A-Za-z0-9_]+)\(SB\)\s*,\s*([^,]+)\s*,\s*\$(\d+)-(\d+)$`)
+	asmFPRe        = regexp.MustCompile(`^([A-Za-z0-9_]+)\+(\d+)\(FP\)$`)
+	asmMemRe       = regexp.MustCompile(`^(-?\d+)?\(([A-Z0-9]+)\)$`)
+	asmSBRefRe     = regexp.MustCompile(`^\$?·([A-Za-z0-9_<>]+)(?:\+(\d+))?\(SB\)$`)
+	asmImmRe       = regexp.MustCompile(`^\$(-?(?:0x[0-9a-fA-F]+|\d+))$`)
+	asmVRegAmdRe   = regexp.MustCompile(`^[XY](\d+)$`)
+	asmVRegArmRe   = regexp.MustCompile(`^[VF](\d+)(?:\.[A-Z0-9\[\]]+)?$`)
+	asmBranchOps   = map[string]bool{
 		"JMP": true, "JE": true, "JNE": true, "JEQ": true, "JLT": true, "JLE": true,
 		"JGT": true, "JGE": true, "JB": true, "JBE": true, "JA": true, "JAE": true,
 		"JC": true, "JNC": true, "JS": true, "JNS": true, "JZ": true, "JNZ": true,
+		"JCS": true, "JCC": true, "JHI": true, "JLS": true, "JMI": true, "JPL": true,
+		"JO": true, "JNO": true, "JP": true, "JNP": true, "JPS": true, "JPC": true,
+		"JVS": true, "JVC": true, "JCXZ": true, "JECXZ": true, "JRCXZ": true,
+		"LOOP": true, "LOOPE": true, "LOOPNE": true,
 		"CALL": true, "B": true, "BL": true, "BLR": true, "BR": true,
-		"CBZ": true, "CBNZ": true, "TBZ": true, "TBNZ": true,
+		"CBZ": true, "CBNZ": true, "CBZW": true, "CBNZW": true, "TBZ": true, "TBNZ": true,
 	}
 	asmDivOps = map[string]bool{
 		"DIVB": true, "DIVW": true, "DIVL": true, "DIVQ": true,
 		"IDIVB": true, "IDIVW": true, "IDIVL": true, "IDIVQ": true,
 		"SDIV": true, "UDIV": true, "SDIVW": true, "UDIVW": true,
+	}
+	asmRawDataOps = map[string]bool{
+		"BYTE": true, "WORD": true, "LONG": true, "QUAD": true,
+	}
+	asmAllowedOpsAMD64 = map[string]bool{
+		"ADCQ": true, "ADDQ": true, "AESENC": true, "ANDQ": true, "LEAQ": true,
+		"MOVO": true, "MOVOU": true, "MOVQ": true, "MOVWLSX": true, "MULQ": true,
+		"ORQ": true, "PXOR": true, "RET": true, "SHLQ": true, "SHRQ": true,
+		"VEXTRACTI128": true, "VMOVD": true, "VMOVDQA": true, "VMOVDQU": true, "VMOVQ": true,
+		"VPADDD": true, "VPADDW": true, "VPANDN": true, "VPBLENDD": true, "VPBLENDW": true,
+		"VPBROADCASTD": true, "VPBROADCASTQ": true, "VPBROADCASTW": true,
+		"VPMOVSXWD": true, "VPMULDQ": true, "VPMULHW": true, "VPMULLD": true, "VPMULLW": true,
+		"VPOR": true, "VPSHUFB": true, "VPSLLQ": true, "VPSRAW": true, "VPSRLQ": true,
+		"VPSUBD": true, "VPSUBQ": true, "VPSUBW": true, "VPXOR": true,
+		"VZEROUPPER": true, "XORQ": true,
+	}
+	asmAllowedOpsARM64 = map[string]bool{
+		"ADC": true, "ADD": true, "ADDS": true, "AESE": true, "AESMC": true,
+		"AND": true, "FMOVD": true, "LSL": true, "LSR": true, "MOVD": true,
+		"MOVH": true, "MUL": true, "ORR": true, "RET": true, "UMULH": true,
+		"VADD": true, "VBCAX": true, "VDUP": true, "VEOR": true, "VEOR3": true,
+		"VLD1": true, "VLD1.P": true, "VLD1R": true, "VLD1R.P": true, "VLD2": true,
+		"VMOV": true, "VMUL": true, "VORR": true, "VRAX1": true, "VSHRN": true,
+		"VSHRN2": true, "VSMULL": true, "VSMULL2": true, "VSSHLL": true, "VSSHLL2": true,
+		"VST1": true, "VST1.P": true, "VST2": true, "VSUB": true, "VXAR": true,
 	}
 )
 
@@ -285,16 +315,33 @@ func collectAsmRodata(lines []string) map[string]int {
 	return rodata
 }
 
-func isIgnoredAsmLine(s string) bool {
-	return s == "" || strings.HasPrefix(s, "#") || strings.HasPrefix(s, "DATA ") || strings.HasPrefix(s, "GLOBL ")
+func isDataOrGloblLine(s string) bool {
+	return strings.HasPrefix(s, "DATA ") || strings.HasPrefix(s, "DATA\t") ||
+		strings.HasPrefix(s, "GLOBL ") || strings.HasPrefix(s, "GLOBL\t")
 }
 
 func (a *asmFileAuditor) processLine(lineNo int, line string) error {
 	s := stripAsmLine(line)
-	if isIgnoredAsmLine(s) {
+	if s == "" {
 		return nil
 	}
-	if m := asmTextRe.FindStringSubmatch(s); m != nil {
+	if strings.Contains(s, ";") {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d contains forbidden ';' statement separator: %s", a.rel, lineNo, s)
+	}
+	if strings.HasPrefix(s, "#") {
+		if s != `#include "textflag.h"` {
+			return fmt.Errorf("ctaudit asm-safety: %s:%d contains forbidden preprocessor directive: %s", a.rel, lineNo, s)
+		}
+		return nil
+	}
+	if isDataOrGloblLine(s) {
+		return nil
+	}
+	if asmTextStartRe.MatchString(s) {
+		m := asmTextRe.FindStringSubmatch(s)
+		if m == nil {
+			return fmt.Errorf("ctaudit asm-safety: %s:%d malformed or disallowed TEXT header: %s", a.rel, lineNo, s)
+		}
 		return a.startFunc(lineNo, m)
 	}
 	if a.cur == nil {
@@ -394,22 +441,61 @@ type asmFuncVerifier struct {
 	dirtyX15    bool
 }
 
-func (v *asmFuncVerifier) step(lineNo int, line string) error {
-	if strings.HasSuffix(line, ":") {
-		return fmt.Errorf("ctaudit asm-safety: %s:%d %s contains branch label %q (straight-line required)", v.rel, lineNo, v.name, line)
+func (v *asmFuncVerifier) isAllowedOp(op string) bool {
+	if v.arch == "amd64" {
+		return asmAllowedOpsAMD64[op]
 	}
-	op, rest := splitAsmOp(line)
+	return asmAllowedOpsARM64[op]
+}
+
+func (v *asmFuncVerifier) validateOpcode(lineNo int, op string) error {
 	if asmBranchOps[op] || strings.HasPrefix(op, "B.") {
 		return fmt.Errorf("ctaudit asm-safety: %s:%d %s contains forbidden branch/call %s", v.rel, lineNo, v.name, op)
 	}
 	if asmDivOps[op] {
 		return fmt.Errorf("ctaudit asm-safety: %s:%d %s contains forbidden division %s", v.rel, lineNo, v.name, op)
 	}
+	if asmRawDataOps[op] {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d %s contains forbidden raw machine-code directive %s", v.rel, lineNo, v.name, op)
+	}
+	if !v.isAllowedOp(op) {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d %s contains unallowed %s opcode %s", v.rel, lineNo, v.name, v.arch, op)
+	}
+	return nil
+}
+
+func (v *asmFuncVerifier) handleRet(lineNo int, rest string) error {
+	if rest != "" {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d %s RET must not have operands: %s", v.rel, lineNo, v.name, rest)
+	}
+	if err := v.checkAMD64RetState(); err != nil {
+		return err
+	}
+	if err := v.checkDirtyRegs(); err != nil {
+		return err
+	}
+	v.sawRet = true
+	return nil
+}
+
+func (v *asmFuncVerifier) step(lineNo int, line string) error {
+	if v.sawRet {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d %s contains unreachable instruction after RET: %s", v.rel, lineNo, v.name, line)
+	}
+	if strings.Contains(line, ":") {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d %s contains branch label %q (straight-line required)", v.rel, lineNo, v.name, line)
+	}
+	op, rest := splitAsmOp(line)
+	if err := v.validateOpcode(lineNo, op); err != nil {
+		return err
+	}
 	if op == "RET" {
-		v.sawRet = true
-		return nil
+		return v.handleRet(lineNo, rest)
 	}
 	if op == "VZEROUPPER" {
+		if rest != "" {
+			return fmt.Errorf("ctaudit asm-safety: %s:%d %s VZEROUPPER must not have operands: %s", v.rel, lineNo, v.name, rest)
+		}
 		v.sawVZero = true
 		return nil
 	}
@@ -428,10 +514,7 @@ func (v *asmFuncVerifier) finalize() error {
 	if !v.sawRet {
 		return fmt.Errorf("ctaudit asm-safety: %s %s missing RET", v.rel, v.name)
 	}
-	if err := v.checkAMD64RetState(); err != nil {
-		return err
-	}
-	return v.checkDirtyRegs()
+	return nil
 }
 
 func (v *asmFuncVerifier) checkAMD64RetState() error {

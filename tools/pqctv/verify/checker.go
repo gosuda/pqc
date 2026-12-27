@@ -69,8 +69,8 @@ type repoManifestEntry struct {
 func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Report, error) {
 	manifests := []repoManifestEntry{
 		{file: filepath.Join("verify", "pqctv.yml"), driver: cHarnessDriverSrc, required: true},
-		{file: filepath.Join("verify", "pqctv_phase2.yml"), driver: phase2CHarnessDriverSrc},
-		{file: filepath.Join("verify", "pqctv_phase3.yml"), driver: phase3CHarnessDriverSrc},
+		{file: filepath.Join("verify", "pqctv_phase2.yml"), driver: phase2CHarnessDriverSrc, required: true},
+		{file: filepath.Join("verify", "pqctv_phase3.yml"), driver: phase3CHarnessDriverSrc, required: true},
 	}
 	var total Report
 	total.CheckedTargets = len(StandardTargets)

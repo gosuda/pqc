@@ -24,6 +24,7 @@ func initCascadeState(suiteID uint16, pkHash [32]byte, epk0 []byte, params Heade
 
 type sealStage0Ctx struct {
 	st       *State
+	sm       *cascadeStageState
 	h0       [32]byte
 	k0       *[32]byte
 	n0       []byte
@@ -34,6 +35,11 @@ func sealStages(pub *PublicKey, s0 sealStage0Ctx) (env0 []byte, finalKey [32]byt
 	prof := pub.Profile
 	ss1, ct1, err := prof.Stages[0].Encapsulate(pub.StagePKs[0])
 	if err != nil {
+		tr := stepCascadeStage1(*s0.sm, false, false)
+		*s0.sm = tr.Next
+		if tr.ZeroizeSecrets {
+			subtleext.ClearBytes(ss1)
+		}
 		return nil, [32]byte{}, nil, err
 	}
 	defer subtleext.ClearBytes(ss1)
@@ -43,15 +49,27 @@ func sealStages(pub *PublicKey, s0 sealStage0Ctx) (env0 []byte, finalKey [32]byt
 		env0, err = boxaead.SealSingle(boxaead.Op{
 			AEADID: prof.AEAD, Key: s0.k0, Nonce: s0.n0, AAD: s0.h0[:],
 		}, nil, ct1)
-		if err != nil {
-			subtleext.Clear32(&k1)
-			subtleext.ClearBytes(n1)
-			return nil, [32]byte{}, nil, err
+		tr := stepCascadeStage1(*s0.sm, true, err == nil)
+		*s0.sm = tr.Next
+		if tr.ErrCode != errCascadeOK {
+			if tr.ZeroizeSecrets {
+				subtleext.Clear32(&k1)
+				subtleext.ClearBytes(n1)
+			}
+			if err != nil {
+				return nil, [32]byte{}, nil, err
+			}
+			return nil, [32]byte{}, nil, pqc.ErrInvalidInput
 		}
 		return env0, k1, n1, nil
 	}
 	defer subtleext.Clear32(&k1)
 	defer subtleext.ClearBytes(n1)
+	tr := stepCascadeStage1(*s0.sm, true, true)
+	*s0.sm = tr.Next
+	if tr.ErrCode != errCascadeOK {
+		return nil, [32]byte{}, nil, pqc.ErrInvalidInput
+	}
 	return sealStage2(pub, s0, stage1Material{ct1: ct1, k1: &k1, n1: n1})
 }
 
@@ -66,6 +84,11 @@ func sealStage2(pub *PublicKey, s0 sealStage0Ctx, s1 stage1Material) (env0 []byt
 	h1 := s0.st.TranscriptHash()
 	ss2, ct2, err := prof.Stages[1].Encapsulate(pub.StagePKs[1])
 	if err != nil {
+		tr := stepCascadeStage2(*s0.sm, false, false)
+		*s0.sm = tr.Next
+		if tr.ZeroizeSecrets {
+			subtleext.ClearBytes(ss2)
+		}
 		return nil, [32]byte{}, nil, err
 	}
 	defer subtleext.ClearBytes(ss2)
@@ -75,8 +98,12 @@ func sealStage2(pub *PublicKey, s0 sealStage0Ctx, s1 stage1Material) (env0 []byt
 		AEADID: prof.AEAD, Key: s1.k1, Nonce: s1.n1, AAD: h1[:],
 	}, nil, ct2)
 	if err != nil {
-		subtleext.Clear32(&k2)
-		subtleext.ClearBytes(n2)
+		tr := stepCascadeStage2(*s0.sm, true, false)
+		*s0.sm = tr.Next
+		if tr.ZeroizeSecrets {
+			subtleext.Clear32(&k2)
+			subtleext.ClearBytes(n2)
+		}
 		return nil, [32]byte{}, nil, err
 	}
 	inner0 := make([]byte, 0, len(s1.ct1)+len(env1))
@@ -87,12 +114,47 @@ func sealStage2(pub *PublicKey, s0 sealStage0Ctx, s1 stage1Material) (env0 []byt
 	}, nil, inner0)
 	subtleext.ClearBytes(inner0)
 	subtleext.ClearBytes(env1)
-	if err != nil {
-		subtleext.Clear32(&k2)
-		subtleext.ClearBytes(n2)
-		return nil, [32]byte{}, nil, err
+	tr := stepCascadeStage2(*s0.sm, true, err == nil)
+	*s0.sm = tr.Next
+	if tr.ErrCode != errCascadeOK {
+		if tr.ZeroizeSecrets {
+			subtleext.Clear32(&k2)
+			subtleext.ClearBytes(n2)
+		}
+		if err != nil {
+			return nil, [32]byte{}, nil, err
+		}
+		return nil, [32]byte{}, nil, pqc.ErrInvalidInput
 	}
 	return env0, k2, n2, nil
+}
+
+type cascadeFinalizeCtx struct {
+	sm         *cascadeStageState
+	st         *State
+	finalKey   *[32]byte
+	finalNonce *[]byte
+	params     HeaderParams
+	nonceLen   int
+}
+
+func finalizeCascadeHeader(ctx cascadeFinalizeCtx) bool {
+	if len(ctx.params.PSK) > 0 {
+		subtleext.Clear32(ctx.finalKey)
+		subtleext.ClearBytes(*ctx.finalNonce)
+		*ctx.finalKey, *ctx.finalNonce = ctx.st.MixPSKFinal(ctx.params.PSK, ctx.params.PSKID, ctx.nonceLen)
+	}
+	trFin := stepCascadeFinalize(*ctx.sm, len(ctx.params.PSK) > 0)
+	*ctx.sm = trFin.Next
+	if trFin.ErrCode != errCascadeOK || !canUseCascadeDEM(*ctx.sm) {
+		if trFin.ZeroizeSecrets || !canUseCascadeDEM(*ctx.sm) {
+			subtleext.Clear32(ctx.finalKey)
+			subtleext.ClearBytes(*ctx.finalNonce)
+			ctx.st.Destroy()
+		}
+		return false
+	}
+	return true
 }
 
 // SealHeader executes the 2-stage or 3-stage serial cascaded header envelope.
@@ -105,9 +167,18 @@ func SealHeader(pub *PublicKey, params HeaderParams) (SealResult, error) {
 	if err != nil {
 		return SealResult{}, err
 	}
+	sm := initCascadeStageState(len(prof.Stages) == 2, len(params.PSK) > 0)
 	epk0, ss0, err := stage0Encap(pub)
-	if err != nil {
-		return SealResult{}, err
+	tr0 := stepCascadeStage0(sm, err == nil, true)
+	sm = tr0.Next
+	if tr0.ErrCode != errCascadeOK {
+		if tr0.ZeroizeSecrets {
+			subtleext.ClearBytes(ss0)
+		}
+		if err != nil {
+			return SealResult{}, err
+		}
+		return SealResult{}, pqc.ErrInvalidInput
 	}
 	defer subtleext.ClearBytes(ss0)
 
@@ -118,16 +189,16 @@ func SealHeader(pub *PublicKey, params HeaderParams) (SealResult, error) {
 	defer subtleext.ClearBytes(n0)
 
 	env0, finalKey, finalNonce, err := sealStages(pub, sealStage0Ctx{
-		st: &st, h0: h0, k0: &k0, n0: n0, nonceLen: nonceLen,
+		st: &st, sm: &sm, h0: h0, k0: &k0, n0: n0, nonceLen: nonceLen,
 	})
 	if err != nil {
 		st.Destroy()
 		return SealResult{}, err
 	}
-	if len(params.PSK) > 0 {
-		subtleext.Clear32(&finalKey)
-		subtleext.ClearBytes(finalNonce)
-		finalKey, finalNonce = st.MixPSKFinal(params.PSK, params.PSKID, nonceLen)
+	if !finalizeCascadeHeader(cascadeFinalizeCtx{
+		sm: &sm, st: &st, finalKey: &finalKey, finalNonce: &finalNonce, params: params, nonceLen: nonceLen,
+	}) {
+		return SealResult{}, pqc.ErrInvalidInput
 	}
 	enc := make([]byte, 0, prof.Spec.EncOrSaltSize)
 	enc = append(enc, epk0...)
@@ -143,57 +214,98 @@ func SealHeader(pub *PublicKey, params HeaderParams) (SealResult, error) {
 	}, nil
 }
 
-func openTwoStage(sk *PrivateKey, st *State, inner0 []byte, nonceLen int) ([32]byte, []byte, error) {
-	if len(inner0) != sk.Profile.Stages[0].CiphertextSize {
+type openStageCtx struct {
+	sk       *PrivateKey
+	st       *State
+	sm       *cascadeStageState
+	nonceLen int
+}
+
+func openTwoStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
+	if len(inner0) != ctx.sk.Profile.Stages[0].CiphertextSize {
+		tr := stepCascadeStage1(*ctx.sm, false, false)
+		*ctx.sm = tr.Next
+		if tr.ZeroizeSecrets {
+			ctx.st.Destroy()
+		}
 		return [32]byte{}, nil, pqc.ErrOpenFailed
 	}
-	ss1, err := sk.Profile.Stages[0].Decapsulate(sk.stageSKs[0], inner0)
-	if err != nil {
+	ss1, err := ctx.sk.Profile.Stages[0].Decapsulate(ctx.sk.stageSKs[0], inner0)
+	tr := stepCascadeStage1(*ctx.sm, err == nil, true)
+	*ctx.sm = tr.Next
+	if tr.ErrCode != errCascadeOK {
+		if tr.ZeroizeSecrets {
+			subtleext.ClearBytes(ss1)
+			ctx.st.Destroy()
+		}
 		return [32]byte{}, nil, pqc.ErrOpenFailed
 	}
 	defer subtleext.ClearBytes(ss1)
-	k, n := st.AdvanceStage(inner0, ss1, nonceLen)
+	k, n := ctx.st.AdvanceStage(inner0, ss1, ctx.nonceLen)
 	return k, n, nil
 }
 
-func openThreeStage(sk *PrivateKey, st *State, inner0 []byte, nonceLen int) ([32]byte, []byte, error) {
-	prof := sk.Profile
+func openThreeStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
+	prof := ctx.sk.Profile
 	ct1Len := prof.Stages[0].CiphertextSize
 	ct2Len := prof.Stages[1].CiphertextSize
 	if len(inner0) != ct1Len+ct2Len+prof.Spec.TagSize {
+		tr := stepCascadeStage1(*ctx.sm, false, false)
+		*ctx.sm = tr.Next
+		if tr.ZeroizeSecrets {
+			ctx.st.Destroy()
+		}
 		return [32]byte{}, nil, pqc.ErrOpenFailed
 	}
 	ct1 := inner0[:ct1Len]
 	env1 := inner0[ct1Len:]
 
-	ss1, err := prof.Stages[0].Decapsulate(sk.stageSKs[0], ct1)
+	ss1, err := prof.Stages[0].Decapsulate(ctx.sk.stageSKs[0], ct1)
 	if err != nil {
+		tr := stepCascadeStage1(*ctx.sm, false, false)
+		*ctx.sm = tr.Next
+		if tr.ZeroizeSecrets {
+			subtleext.ClearBytes(ss1)
+			ctx.st.Destroy()
+		}
 		return [32]byte{}, nil, pqc.ErrOpenFailed
 	}
 	defer subtleext.ClearBytes(ss1)
 
-	k1, n1 := st.AdvanceStage(ct1, ss1, nonceLen)
+	k1, n1 := ctx.st.AdvanceStage(ct1, ss1, ctx.nonceLen)
 	defer subtleext.Clear32(&k1)
 	defer subtleext.ClearBytes(n1)
-	h1 := st.TranscriptHash()
+	h1 := ctx.st.TranscriptHash()
 
 	ct2, err := boxaead.OpenSingle(boxaead.Op{
 		AEADID: prof.AEAD, Key: &k1, Nonce: n1, AAD: h1[:],
 	}, nil, env1)
-	if err != nil {
+	tr1 := stepCascadeStage1(*ctx.sm, true, err == nil && len(ct2) == ct2Len)
+	*ctx.sm = tr1.Next
+	if tr1.ErrCode != errCascadeOK {
+		if tr1.ZeroizeSecrets {
+			subtleext.ClearBytes(ct2)
+			ctx.st.Destroy()
+		}
 		return [32]byte{}, nil, pqc.ErrOpenFailed
 	}
 	defer subtleext.ClearBytes(ct2)
-	if len(ct2) != ct2Len {
-		return [32]byte{}, nil, pqc.ErrOpenFailed
-	}
+	return openThreeStage2(ctx, ct2)
+}
 
-	ss2, err := prof.Stages[1].Decapsulate(sk.stageSKs[1], ct2)
-	if err != nil {
+func openThreeStage2(ctx openStageCtx, ct2 []byte) ([32]byte, []byte, error) {
+	ss2, err := ctx.sk.Profile.Stages[1].Decapsulate(ctx.sk.stageSKs[1], ct2)
+	tr2 := stepCascadeStage2(*ctx.sm, err == nil, true)
+	*ctx.sm = tr2.Next
+	if tr2.ErrCode != errCascadeOK {
+		if tr2.ZeroizeSecrets {
+			subtleext.ClearBytes(ss2)
+			ctx.st.Destroy()
+		}
 		return [32]byte{}, nil, pqc.ErrOpenFailed
 	}
 	defer subtleext.ClearBytes(ss2)
-	k, n := st.AdvanceStage(ct2, ss2, nonceLen)
+	k, n := ctx.st.AdvanceStage(ct2, ss2, ctx.nonceLen)
 	return k, n, nil
 }
 
@@ -219,10 +331,15 @@ func OpenHeader(sk *PrivateKey, enc []byte, params HeaderParams) (OpenResult, er
 		return OpenResult{}, err
 	}
 	prof := sk.Profile
+	sm := initCascadeStageState(len(prof.Stages) == 2, len(params.PSK) > 0)
 	pk0Len := prof.Classical.PublicKeySize()
 	epk0, env0 := enc[:pk0Len], enc[pk0Len:]
 	ss0, err := stage0Decap(sk, epk0)
 	if err != nil {
+		tr0 := stepCascadeStage0(sm, false, false)
+		if tr0.ZeroizeSecrets {
+			subtleext.ClearBytes(ss0)
+		}
 		return OpenResult{}, pqc.ErrOpenFailed
 	}
 	defer subtleext.ClearBytes(ss0)
@@ -236,27 +353,33 @@ func OpenHeader(sk *PrivateKey, enc []byte, params HeaderParams) (OpenResult, er
 	inner0, err := boxaead.OpenSingle(boxaead.Op{
 		AEADID: prof.AEAD, Key: &k0, Nonce: n0, AAD: h0[:],
 	}, nil, env0)
-	if err != nil {
-		st.Destroy()
+	tr0 := stepCascadeStage0(sm, true, err == nil)
+	sm = tr0.Next
+	if tr0.ErrCode != errCascadeOK {
+		if tr0.ZeroizeSecrets {
+			subtleext.ClearBytes(inner0)
+			st.Destroy()
+		}
 		return OpenResult{}, pqc.ErrOpenFailed
 	}
 	defer subtleext.ClearBytes(inner0)
 
+	ctx := openStageCtx{sk: sk, st: &st, sm: &sm, nonceLen: nonceLen}
 	var finalKey [32]byte
 	var finalNonce []byte
 	if len(prof.Stages) == 1 {
-		finalKey, finalNonce, err = openTwoStage(sk, &st, inner0, nonceLen)
+		finalKey, finalNonce, err = openTwoStage(ctx, inner0)
 	} else {
-		finalKey, finalNonce, err = openThreeStage(sk, &st, inner0, nonceLen)
+		finalKey, finalNonce, err = openThreeStage(ctx, inner0)
 	}
 	if err != nil {
 		st.Destroy()
 		return OpenResult{}, pqc.ErrOpenFailed
 	}
-	if len(params.PSK) > 0 {
-		subtleext.Clear32(&finalKey)
-		subtleext.ClearBytes(finalNonce)
-		finalKey, finalNonce = st.MixPSKFinal(params.PSK, params.PSKID, nonceLen)
+	if !finalizeCascadeHeader(cascadeFinalizeCtx{
+		sm: &sm, st: &st, finalKey: &finalKey, finalNonce: &finalNonce, params: params, nonceLen: nonceLen,
+	}) {
+		return OpenResult{}, pqc.ErrOpenFailed
 	}
 	return OpenResult{
 		State: st, DEMKey: finalKey, DEMNonce: finalNonce, TranscriptHash: st.TranscriptHash(),

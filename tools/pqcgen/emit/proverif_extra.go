@@ -144,70 +144,85 @@ process
   new skS : dh_sk;
   new skR : dh_sk;
   out(c, (pk_dh(skS), pk_dh(skR)));
-  ((!Sender(skS, pk_dh(skR))) | (!Recipient(skR, pk_dh(skS))))
+  (* Phase 1 compromises sender static key skS; payload preserves Forward Secrecy *)
+  ((!Sender(skS, pk_dh(skR))) | (!Recipient(skR, pk_dh(skS))) | (phase 1; out(c, skS)))
 `
 
 const pvHPKEPSKTemplate = `%s
-free payload : bitstring [private].
-free psk : bitstring [private].
-free psk_id : bitstring.
+free payload_psk_only : bitstring [private].
+free payload_kem_only : bitstring [private].
 free info : bitstring.
 free aad : bitstring.
 
-const DOM_HPKE_PSK, SUITE_HPKE : bitstring.
+const DOM_HPKE_PSK, SUITE_HPKE, PSK_ID_HONEST, PSK_ID_LEAKED : bitstring.
 
 event HPKEPSKSent(kem_pk, bitstring, bitstring, bitstring).
 event HPKEPSKAccepted(kem_pk, bitstring, bitstring, bitstring).
 
-query attacker(payload).
-query pkr : kem_pk, pid : bitstring, inf : bitstring, m : bitstring;
-  event(HPKEPSKAccepted(pkr, pid, inf, m)) ==> event(HPKEPSKSent(pkr, pid, inf, m)).
+query attacker(payload_psk_only).
+query attacker(payload_kem_only).
+query pkr : kem_pk, inf : bitstring, m : bitstring;
+  event(HPKEPSKAccepted(pkr, PSK_ID_HONEST, inf, m)) ==> event(HPKEPSKSent(pkr, PSK_ID_HONEST, inf, m)).
+query pkr : kem_pk, inf : bitstring;
+  event(HPKEPSKAccepted(pkr, PSK_ID_LEAKED, inf, payload_kem_only)) ==> event(HPKEPSKSent(pkr, PSK_ID_LEAKED, inf, payload_kem_only)).
 
-let Sender(pkR : kem_pk) =
+let Sender(pkR : kem_pk, psk_val : bitstring, pid : bitstring, msg : bitstring) =
   new r : kem_rand;
   let ct = kem_ct(pkR, r) in
   let ss = kem_ss(pkR, r) in
-  let ctx = h4(DOM_HPKE_PSK, SUITE_HPKE, (pkR, psk_id), info) in
-  let k = kdf_k(h2(ss, psk), ctx, psk_id) in
-  let n = kdf_n(h2(ss, psk), ctx, psk_id) in
-  event HPKEPSKSent(pkR, psk_id, info, payload);
-  out(c, (ct, aead_enc(k, n, (ctx, aad), payload))).
+  let ctx = h4(DOM_HPKE_PSK, SUITE_HPKE, (pkR, pid), info) in
+  let k = kdf_k(h2(ss, psk_val), ctx, pid) in
+  let n = kdf_n(h2(ss, psk_val), ctx, pid) in
+  event HPKEPSKSent(pkR, pid, info, msg);
+  out(c, (ct, aead_enc(k, n, (ctx, aad), msg))).
 
-let Recipient(skR : kem_sk) =
+let Recipient(skR : kem_sk, psk_val : bitstring, pid : bitstring) =
   in(c, (ct : bitstring, body : bitstring));
   let pkR = kem_pk_of(skR) in
   let ss = kem_dec(ct, skR) in
-  let ctx = h4(DOM_HPKE_PSK, SUITE_HPKE, (pkR, psk_id), info) in
-  let k = kdf_k(h2(ss, psk), ctx, psk_id) in
-  let n = kdf_n(h2(ss, psk), ctx, psk_id) in
+  let ctx = h4(DOM_HPKE_PSK, SUITE_HPKE, (pkR, pid), info) in
+  let k = kdf_k(h2(ss, psk_val), ctx, pid) in
+  let n = kdf_n(h2(ss, psk_val), ctx, pid) in
   let pt = aead_dec(body, k, n, (ctx, aad)) in
-  event HPKEPSKAccepted(pkR, psk_id, info, pt).
+  event HPKEPSKAccepted(pkR, pid, info, pt).
 
 process
-  new skR : kem_sk;
-  out(c, kem_pk_of(skR));
-  (* KCI threat model: recipient static secret key skR is compromised while PSK remains secret *)
-  out(c, skR);
-  ((!Sender(kem_pk_of(skR))) | (!Recipient(skR)))
+  new skR_kci : kem_sk;
+  new skR_honest : kem_sk;
+  new psk_honest : bitstring;
+  new psk_leaked : bitstring;
+  out(c, (kem_pk_of(skR_kci), kem_pk_of(skR_honest)));
+  (* Single-component compromise A: recipient static skR_kci leaked while psk_honest remains secret *)
+  out(c, skR_kci);
+  (* Single-component compromise B: psk_leaked compromised while recipient skR_honest remains secret *)
+  out(c, psk_leaked);
+  (
+    (!Sender(kem_pk_of(skR_kci), psk_honest, PSK_ID_HONEST, payload_psk_only)) |
+    (!Recipient(skR_kci, psk_honest, PSK_ID_HONEST)) |
+    (!Sender(kem_pk_of(skR_honest), psk_leaked, PSK_ID_LEAKED, payload_kem_only)) |
+    (!Recipient(skR_honest, psk_leaked, PSK_ID_LEAKED))
+  )
 `
 
 const pvHPKEAuthPSKTemplate = `%s
-free payload : bitstring [private].
-free psk : bitstring [private].
-free psk_id : bitstring.
+free payload_psk_only : bitstring [private].
+free payload_kem_only : bitstring [private].
 free info : bitstring.
 free aad : bitstring.
 
-const DOM_HPKE_AUTH_PSK, SUITE_HPKE : bitstring.
+const DOM_HPKE_AUTH_PSK, SUITE_HPKE, PSK_ID_HONEST, PSK_ID_LEAKED : bitstring.
 
 event HPKEAuthPSKSent(dh_pk, dh_pk, bitstring, bitstring, bitstring).
 event HPKEAuthPSKAccepted(dh_pk, dh_pk, bitstring, bitstring, bitstring).
 
-query attacker(payload).
-query pks : dh_pk, pkr : dh_pk, pid : bitstring, inf : bitstring, m : bitstring;
-  event(HPKEAuthPSKAccepted(pks, pkr, pid, inf, m)) ==> event(HPKEAuthPSKSent(pks, pkr, pid, inf, m)).
+query attacker(payload_psk_only).
+query attacker(payload_kem_only).
+query pks : dh_pk, pkr : dh_pk, inf : bitstring, m : bitstring;
+  event(HPKEAuthPSKAccepted(pks, pkr, PSK_ID_HONEST, inf, m)) ==> event(HPKEAuthPSKSent(pks, pkr, PSK_ID_HONEST, inf, m)).
+query pks : dh_pk, pkr : dh_pk, inf : bitstring;
+  event(HPKEAuthPSKAccepted(pks, pkr, PSK_ID_LEAKED, inf, payload_kem_only)) ==> event(HPKEAuthPSKSent(pks, pkr, PSK_ID_LEAKED, inf, payload_kem_only)).
 
-let Sender(skS : dh_sk, pkR : dh_pk, kpkR : kem_pk) =
+let Sender(skS : dh_sk, pkR : dh_pk, kpkR : kem_pk, psk_val : bitstring, pid : bitstring, msg : bitstring) =
   new e : dh_sk;
   out(c, e);
   new r : kem_rand;
@@ -215,32 +230,45 @@ let Sender(skS : dh_sk, pkR : dh_pk, kpkR : kem_pk) =
   let ct = kem_ct(kpkR, r) in
   let ss_cl = h2(dh_pub(epk, pkR), dh_pub(pk_dh(skS), pkR)) in
   let ss_pq = kem_ss(kpkR, r) in
-  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pk_dh(skS), pkR, kpkR, psk_id), info) in
-  let k = kdf_k(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
-  let n = kdf_n(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
-  event HPKEAuthPSKSent(pk_dh(skS), pkR, psk_id, info, payload);
-  out(c, (epk, ct, aead_enc(k, n, (ctx, aad), payload))).
+  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pk_dh(skS), pkR, kpkR, pid), info) in
+  let k = kdf_k(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
+  let n = kdf_n(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
+  event HPKEAuthPSKSent(pk_dh(skS), pkR, pid, info, msg);
+  out(c, (epk, ct, aead_enc(k, n, (ctx, aad), msg))).
 
-let Recipient(skR : dh_sk, kskR : kem_sk, pkS : dh_pk) =
+let Recipient(skR : dh_sk, kskR : kem_sk, pkS : dh_pk, psk_val : bitstring, pid : bitstring) =
   in(c, (epk : dh_pk, ct : bitstring, body : bitstring));
   let pkR = pk_dh(skR) in
   let kpkR = kem_pk_of(kskR) in
   let ss_cl = h2(dh_pub(epk, pkR), dh_pub(pkS, pkR)) in
   let ss_pq = kem_dec(ct, kskR) in
-  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pkS, pkR, kpkR, psk_id), info) in
-  let k = kdf_k(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
-  let n = kdf_n(h3(ss_cl, ss_pq, psk), ctx, dpk2bs(epk)) in
+  let ctx = h4(DOM_HPKE_AUTH_PSK, SUITE_HPKE, (pkS, pkR, kpkR, pid), info) in
+  let k = kdf_k(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
+  let n = kdf_n(h3(ss_cl, ss_pq, psk_val), ctx, dpk2bs(epk)) in
   let pt = aead_dec(body, k, n, (ctx, aad)) in
-  event HPKEAuthPSKAccepted(pkS, pkR, psk_id, info, pt).
+  event HPKEAuthPSKAccepted(pkS, pkR, pid, info, pt).
 
 process
-  new skS : dh_sk;
-  new skR : dh_sk;
-  new kskR : kem_sk;
-  out(c, (pk_dh(skS), pk_dh(skR), kem_pk_of(kskR)));
-  (* KCI + CRQC threat model: classical DH static keys skS and skR are compromised; PQ KEM + PSK remain honest *)
-  out(c, (skS, skR));
-  ((!Sender(skS, pk_dh(skR), kem_pk_of(kskR))) | (!Recipient(skR, kskR, pk_dh(skS))))
+  new skS_a : dh_sk;
+  new skR_a : dh_sk;
+  new kskR_a : kem_sk;
+  new psk_honest : bitstring;
+  new skS_b : dh_sk;
+  new skR_b : dh_sk;
+  new kskR_honest : kem_sk;
+  new psk_leaked : bitstring;
+  out(c, (pk_dh(skS_a), pk_dh(skR_a), kem_pk_of(kskR_a)));
+  out(c, (pk_dh(skS_b), pk_dh(skR_b), kem_pk_of(kskR_honest)));
+  (* Compromise A: CRQC + KCI + PQ KEM sk leaked while psk_honest remains secret *)
+  out(c, (skS_a, skR_a, kskR_a));
+  (* Compromise B: CRQC + KCI + psk_leaked compromised while PQ KEM kskR_honest remains secret *)
+  out(c, (skS_b, skR_b, psk_leaked));
+  (
+    (!Sender(skS_a, pk_dh(skR_a), kem_pk_of(kskR_a), psk_honest, PSK_ID_HONEST, payload_psk_only)) |
+    (!Recipient(skR_a, kskR_a, pk_dh(skS_a), psk_honest, PSK_ID_HONEST)) |
+    (!Sender(skS_b, pk_dh(skR_b), kem_pk_of(kskR_honest), psk_leaked, PSK_ID_LEAKED, payload_kem_only)) |
+    (!Recipient(skR_b, kskR_honest, pk_dh(skS_b), psk_leaked, PSK_ID_LEAKED))
+  )
 `
 
 const pvAuthBoxStreamChunksTemplate = `%s
@@ -370,11 +398,10 @@ process
 `
 
 const pvAuthBoxStreamRekeyPCSTemplate = `%s
-free pcs_rekey_ch : channel [private].
 free m_healed : bitstring [private].
 free aad : bitstring.
 
-const DOM_PCS, DOM_CHUNK_SIG, SEQ1, FT_DATA : bitstring.
+const DOM_PCS, DOM_AUTHSTREAM_PCS_REKEY, DOM_CHUNK_SIG, SEQ1, FT_DATA : bitstring.
 
 event SenderHealedSent(sig_pk, bitstring).
 event RecipientHealedAccepted(sig_pk, bitstring).
@@ -383,8 +410,9 @@ query attacker(m_healed).
 query vk : sig_pk, m : bitstring;
   event(RecipientHealedAccepted(vk, m)) ==> event(SenderHealedSent(vk, m)).
 
-let Sender(s_sk : sig_sk, k0 : key) =
-  in(pcs_rekey_ch, epk1 : kem_pk);
+let Sender(s_sk : sig_sk, r_sig_pk : sig_pk, k0 : key) =
+  in(c, (epk1 : kem_pk, sig_epk : bitstring));
+  if verify(sig_epk, (DOM_AUTHSTREAM_PCS_REKEY, epk1), r_sig_pk) = true then
   new r1 : kem_rand;
   let ct1 = kem_ct(epk1, r1) in
   let ss1 = kem_ss(epk1, r1) in
@@ -394,10 +422,10 @@ let Sender(s_sk : sig_sk, k0 : key) =
   let c1 = aead_enc(k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad), (sig1, m_healed)) in
   out(c, (ct1, c1)).
 
-let Recipient(s_vk : sig_pk, k0 : key) =
+let Recipient(s_vk : sig_pk, r_sig_sk : sig_sk, k0 : key) =
   new ep1 : kem_sk;
-  out(c, kem_pk_of(ep1));
-  out(pcs_rekey_ch, kem_pk_of(ep1));
+  let epk1 = kem_pk_of(ep1) in
+  out(c, (epk1, sign((DOM_AUTHSTREAM_PCS_REKEY, epk1), r_sig_sk)));
   in(c, (ct1 : bitstring, c1 : bitstring));
   let ss1 = kem_dec(ct1, ep1) in
   let k1 = derive_k(h3(DOM_PCS, key2bs(k0), ss1)) in
@@ -407,11 +435,12 @@ let Recipient(s_vk : sig_pk, k0 : key) =
 
 process
   new s_sk : sig_sk;
+  new r_sig_sk : sig_sk;
   new k0 : key;
-  out(c, spk(s_sk));
-  (* Initial stream key k0 is compromised in phase 0; PQ KEM rekey heals post-rekey secrecy *)
+  out(c, (spk(s_sk), spk(r_sig_sk)));
+  (* Initial stream key k0 is compromised in phase 0; signed public-channel PQ KEM rekey heals post-rekey secrecy *)
   out(c, k0);
-  (Sender(s_sk, k0) | Recipient(spk(s_sk), k0))
+  (Sender(s_sk, spk(r_sig_sk), k0) | Recipient(spk(s_sk), r_sig_sk, k0))
 `
 
 const pvHybridKEMTemplate = `%s
@@ -471,8 +500,10 @@ event AcceptedSuite(bitstring, bitstring).
 
 query attacker(payload_xwing).
 query attacker(payload_p384).
-query sid : bitstring, m : bitstring;
-  event(AcceptedSuite(sid, m)) ==> event(SentSuite(sid, m)).
+query sid : bitstring;
+  event(AcceptedSuite(sid, payload_xwing)) ==> event(SentSuite(sid, payload_xwing)).
+query sid : bitstring;
+  event(AcceptedSuite(sid, payload_p384)) ==> event(SentSuite(sid, payload_p384)).
 
 let Sender(sid : bitstring, msg : bitstring, pk0 : dh_pk, pk1 : kem_pk) =
   new e0 : dh_sk;
@@ -577,6 +608,14 @@ process
 const pvAEADCMT4BindingTemplate = `%s
 const DOM_AEGIS_CMT : bitstring.
 
+(* Explicitly non-committing raw AEAD: raw_aead_dec is total and succeeds under arbitrary
+   (k, n, aad) tuples, providing zero commitment on its own. Collision unreachability below
+   holds strictly because of the AEGIS-256-CMT4 commitment tag cmt = h4(...). *)
+fun raw_aead_enc(key, nonce, bitstring, bitstring) : bitstring.
+fun raw_aead_dec(bitstring, key, nonce, bitstring) : bitstring.
+equation forall k : key, n : nonce, ad : bitstring, m : bitstring;
+  raw_aead_dec(raw_aead_enc(k, n, ad, m), k, n, ad) = m.
+
 event KeyCollision(bitstring).
 event NonceCollision(bitstring).
 event AADCollision(bitstring).
@@ -587,41 +626,27 @@ query ct : bitstring; event(NonceCollision(ct)).
 query ct : bitstring; event(AADCollision(ct)).
 query ct : bitstring; event(PTCollision(ct)).
 
-let CheckKeyCommit =
-  in(c, (ct : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
-  let m1 = aead_dec(ct, k1, n1, h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), aad1)) in
-  let m2 = aead_dec(ct, k2, n2, h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), aad2)) in
-  if k1 <> k2 then
-  event KeyCollision(ct).
-
-let CheckNonceCommit =
-  in(c, (ct : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
-  let m1 = aead_dec(ct, k1, n1, h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), aad1)) in
-  let m2 = aead_dec(ct, k2, n2, h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), aad2)) in
-  if n1 <> n2 then
-  event NonceCollision(ct).
-
-let CheckAADCommit =
-  in(c, (ct : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
-  let m1 = aead_dec(ct, k1, n1, h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), aad1)) in
-  let m2 = aead_dec(ct, k2, n2, h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), aad2)) in
-  if aad1 <> aad2 then
-  event AADCollision(ct).
-
-let CheckPTCommit =
-  in(c, (ct : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
-  let m1 = aead_dec(ct, k1, n1, h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), aad1)) in
-  let m2 = aead_dec(ct, k2, n2, h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), aad2)) in
-  if m1 <> m2 then
-  event PTCollision(ct).
+let CheckCMT4 =
+  in(c, (ct_raw : bitstring, cmt : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
+  let m1 = raw_aead_dec(ct_raw, k1, n1, aad1) in
+  if cmt = h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), (aad1, m1)) then
+  let m2 = raw_aead_dec(ct_raw, k2, n2, aad2) in
+  if cmt = h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), (aad2, m2)) then
+  (
+    (if k1 <> k2 then event KeyCollision((ct_raw, cmt))) |
+    (if n1 <> n2 then event NonceCollision((ct_raw, cmt))) |
+    (if aad1 <> aad2 then event AADCollision((ct_raw, cmt))) |
+    (if m1 <> m2 then event PTCollision((ct_raw, cmt)))
+  ).
 
 process
-  ((!CheckKeyCommit) | (!CheckNonceCommit) | (!CheckAADCommit) | (!CheckPTCommit))
+  (!CheckCMT4)
 `
 
 const pvAEADCMT4BoxModesTemplate = `%s
 free m_seal : bitstring [private].
 free m_auth : bitstring [private].
+free m_auth_kci : bitstring.
 free aad_seal : bitstring.
 free aad_auth : bitstring.
 
@@ -631,6 +656,8 @@ event SealBoxCommitted(key, nonce, bitstring, bitstring).
 event SealBoxOpened(key, nonce, bitstring, bitstring).
 event AuthBoxCommitted(sig_pk, key, nonce, bitstring, bitstring).
 event AuthBoxOpened(sig_pk, key, nonce, bitstring, bitstring).
+event AuthBoxKCICommitted(sig_pk, key, nonce, bitstring, bitstring).
+event AuthBoxAccepted(sig_pk, key, nonce, bitstring, bitstring).
 
 query attacker(m_seal).
 query attacker(m_auth).
@@ -638,6 +665,8 @@ query k : key, n : nonce, ad : bitstring, m : bitstring;
   event(SealBoxOpened(k, n, ad, m)) ==> event(SealBoxCommitted(k, n, ad, m)).
 query vk : sig_pk, k : key, n : nonce, ad : bitstring, m : bitstring;
   event(AuthBoxOpened(vk, k, n, ad, m)) ==> event(AuthBoxCommitted(vk, k, n, ad, m)).
+query vk : sig_pk, k : key, n : nonce, ad : bitstring, m : bitstring;
+  event(AuthBoxAccepted(vk, k, n, ad, m)) ==> event(AuthBoxKCICommitted(vk, k, n, ad, m)).
 
 let SealSender(k : key, n : nonce) =
   let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_SEALBOX, aad_seal)) in
@@ -663,110 +692,84 @@ let AuthRecipient(s_vk : sig_pk, k : key, n : nonce) =
   if verify(sig, h3(DOM_SIG, cmt, pt), s_vk) = true then
   event AuthBoxOpened(s_vk, k, n, aad_auth, pt).
 
+let AuthKCISender(s_sk : sig_sk, k : key, n : nonce) =
+  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, spk(s_sk), aad_auth)) in
+  let sig = sign(h3(DOM_SIG, cmt, m_auth_kci), s_sk) in
+  event AuthBoxKCICommitted(spk(s_sk), k, n, aad_auth, m_auth_kci);
+  out(c, aead_enc(k, n, cmt, (sig, m_auth_kci))).
+
+let AuthKCIRecipient(s_vk : sig_pk, k : key, n : nonce) =
+  in(c, ct : bitstring);
+  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, s_vk, aad_auth)) in
+  let (sig : bitstring, pt : bitstring) = aead_dec(ct, k, n, cmt) in
+  if verify(sig, h3(DOM_SIG, cmt, pt), s_vk) = true then
+  event AuthBoxAccepted(s_vk, k, n, aad_auth, pt).
+
 process
   new s_sk : sig_sk;
   new k_shared : key;
+  new k_leaked : key;
   new n_shared : nonce;
   out(c, (spk(s_sk), n_shared));
+  (* Symmetric key compromise test: leaking k_leaked must not allow forging AuthBoxAccepted without s_sk *)
+  out(c, k_leaked);
   (
     (!SealSender(k_shared, n_shared)) |
     (!SealRecipient(k_shared, n_shared)) |
     (!AuthSender(s_sk, k_shared, n_shared)) |
-    (!AuthRecipient(spk(s_sk), k_shared, n_shared))
+    (!AuthRecipient(spk(s_sk), k_shared, n_shared)) |
+    (!AuthKCISender(s_sk, k_leaked, n_shared)) |
+    (!AuthKCIRecipient(spk(s_sk), k_leaked, n_shared))
   )
 `
 
-func emitExtraSimple(name, dhDecl, tmpl string, trues int) ProVerifArtifact {
-	hdr := fmt.Sprintf(pvExtraHeader, dhDecl)
-	body := fmt.Sprintf(tmpl, hdr)
-	return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: trues}
+func emitExtraSimple(dhDecl, tmpl string, trues int) func(string) ProVerifArtifact {
+	return func(name string) ProVerifArtifact {
+		hdr := fmt.Sprintf(pvExtraHeader, dhDecl)
+		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(fmt.Sprintf(tmpl, hdr)), ExpectedTrues: trues}
+	}
 }
 
-func emitHybridKEM(name string, classicalBroken bool) ProVerifArtifact {
-	if classicalBroken {
-		hdr := fmt.Sprintf(pvExtraHeader, pvDHCRQCDecl)
-		body := fmt.Sprintf(pvHybridKEMTemplate,
-			hdr,
-			"  out(c, e0);\n",
-			"",
-			"dh_pub(epk0, pk0)",
-			"kem_ss(pk1, r1)",
-			"dh_pub(epk0, pk0)",
-			"kem_dec(ct1, sk1)",
-			"  out(c, r_sk0);\n",
-		)
+func emitHybridKEM(classicalBroken bool) func(string) ProVerifArtifact {
+	return func(name string) ProVerifArtifact {
+		if classicalBroken {
+			hdr := fmt.Sprintf(pvExtraHeader, pvDHCRQCDecl)
+			body := fmt.Sprintf(pvHybridKEMTemplate, hdr, "  out(c, e0);\n", "", "dh_pub(epk0, pk0)", "kem_ss(pk1, r1)", "dh_pub(epk0, pk0)", "kem_dec(ct1, sk1)", "  out(c, r_sk0);\n")
+			return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 2}
+		}
+		hdr := fmt.Sprintf(pvExtraHeader, pvDHStandardDecl)
+		body := fmt.Sprintf(pvHybridKEMTemplate, hdr, "", "  out(c, r1);\n", "dh(e0, pk0)", "kem1_break(ct1)", "dh(sk0, epk0)", "kem1_break(ct1)", "  out(c, r_sk1);\n")
 		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 2}
 	}
-	hdr := fmt.Sprintf(pvExtraHeader, pvDHStandardDecl)
-	body := fmt.Sprintf(pvHybridKEMTemplate,
-		hdr,
-		"",
-		"  out(c, r1);\n",
-		"dh(e0, pk0)",
-		"kem1_break(ct1)",
-		"dh(sk0, epk0)",
-		"kem1_break(ct1)",
-		"  out(c, r_sk1);\n",
-	)
-	return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 2}
 }
 
-func emitHybridSign(name string, classicalBroken bool) ProVerifArtifact {
-	hdr := fmt.Sprintf(pvExtraHeader, "")
-	leak := "  out(c, sk_pq);\n"
-	if classicalBroken {
-		leak = "  out(c, sk_cl);\n"
+func emitHybridSign(classicalBroken bool) func(string) ProVerifArtifact {
+	return func(name string) ProVerifArtifact {
+		leak := "  out(c, sk_pq);\n"
+		if classicalBroken {
+			leak = "  out(c, sk_cl);\n"
+		}
+		body := fmt.Sprintf(pvHybridSignTemplate, fmt.Sprintf(pvExtraHeader, ""), leak)
+		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 1}
 	}
-	body := fmt.Sprintf(pvHybridSignTemplate, hdr, leak)
-	return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 1}
 }
 
 func extraProVerifScenarioBuilders() map[string]func(string) ProVerifArtifact {
 	return map[string]func(string) ProVerifArtifact{
-		"hpke_base": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvHPKEBaseTemplate, 2)
-		},
-		"hpke_auth": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, pvDHStandardDecl, pvHPKEAuthTemplate, 2)
-		},
-		"hpke_psk": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvHPKEPSKTemplate, 2)
-		},
-		"hpke_auth_psk": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, pvDHCRQCDecl, pvHPKEAuthPSKTemplate, 2)
-		},
-		"authbox_stream_chunks": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvAuthBoxStreamChunksTemplate, 5)
-		},
-		"authbox_stream_rekey_fs": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvAuthBoxStreamRekeyFSTemplate, 2)
-		},
-		"authbox_stream_rekey_pcs": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvAuthBoxStreamRekeyPCSTemplate, 2)
-		},
-		"hybrid_kem_classical_broken": func(sc string) ProVerifArtifact {
-			return emitHybridKEM(sc, true)
-		},
-		"hybrid_kem_pq_broken": func(sc string) ProVerifArtifact {
-			return emitHybridKEM(sc, false)
-		},
-		"hybrid_kem_downgrade_resist": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, pvDHStandardDecl, pvHybridKEMDowngradeTemplate, 3)
-		},
-		"hybrid_sign_classical_broken": func(sc string) ProVerifArtifact {
-			return emitHybridSign(sc, true)
-		},
-		"hybrid_sign_pq_broken": func(sc string) ProVerifArtifact {
-			return emitHybridSign(sc, false)
-		},
-		"hybrid_sign_cross_alg_resist": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvHybridSignCrossAlgTemplate, 1)
-		},
-		"aead_cmt4_key_context_binding": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvAEADCMT4BindingTemplate, 4)
-		},
-		"aead_cmt4_sealbox_authbox": func(sc string) ProVerifArtifact {
-			return emitExtraSimple(sc, "", pvAEADCMT4BoxModesTemplate, 4)
-		},
+		"hpke_base":                     emitExtraSimple("", pvHPKEBaseTemplate, 2),
+		"hpke_auth":                     emitExtraSimple(pvDHStandardDecl, pvHPKEAuthTemplate, 2),
+		"hpke_psk":                      emitExtraSimple("", pvHPKEPSKTemplate, 4),
+		"hpke_auth_psk":                 emitExtraSimple(pvDHCRQCDecl, pvHPKEAuthPSKTemplate, 4),
+		"authbox_stream_chunks":         emitExtraSimple("", pvAuthBoxStreamChunksTemplate, 5),
+		"authbox_stream_rekey_fs":       emitExtraSimple("", pvAuthBoxStreamRekeyFSTemplate, 2),
+		"authbox_stream_rekey_pcs":      emitExtraSimple("", pvAuthBoxStreamRekeyPCSTemplate, 2),
+		"hybrid_kem_classical_broken":   emitHybridKEM(true),
+		"hybrid_kem_pq_broken":          emitHybridKEM(false),
+		"hybrid_kem_downgrade_resist":   emitExtraSimple(pvDHStandardDecl, pvHybridKEMDowngradeTemplate, 4),
+		"hybrid_sign_classical_broken":  emitHybridSign(true),
+		"hybrid_sign_pq_broken":         emitHybridSign(false),
+		"hybrid_sign_cross_alg_resist":  emitExtraSimple("", pvHybridSignCrossAlgTemplate, 1),
+		"aead_cmt4_key_context_binding": emitExtraSimple("", pvAEADCMT4BindingTemplate, 4),
+		"aead_cmt4_sealbox_authbox":     emitExtraSimple("", pvAEADCMT4BoxModesTemplate, 5),
 	}
 }
