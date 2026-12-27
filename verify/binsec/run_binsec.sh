@@ -291,7 +291,7 @@ PY
     if [ "$HAS_BINSEC" -eq 1 ]; then
       echo "binsec: checking $sym on linux/$arch ($addr)"
       local out rc=0
-      out="$(binsec -sse -checkct -sse-script "$script" "$elf" 2>&1)" || rc=$?
+      out="$(binsec -sse -checkct -sse-depth 50000000 -sse-script "$script" "$elf" 2>&1)" || rc=$?
       printf '%s\n' "$out"
       if [ "$rc" -ne 0 ]; then
         echo "binsec FAIL: $sym on linux/$arch exited with status $rc" >&2

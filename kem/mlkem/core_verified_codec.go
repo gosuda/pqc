@@ -332,7 +332,7 @@ func validatePolyVec12Canonical(k int, src []byte) bool {
 			subtleext.ClearBytes(blk[:])
 			return false
 		}
-		copy(blk[:], src[off:off+384])
+		copy(blk[:], src[off:off+384] /*@, 1/2 @*/)
 		ok &= kernels.MLKEMPolyDecode12((*[256]int16)(&tmp), &blk)
 		i++
 	}
@@ -368,7 +368,7 @@ func encodePolyVec12(dst []byte, v *[maxK]poly, k int) {
 	//@ invariant forall j int :: 0 <= j && j < 384*k ==> acc(&dst[j])
 	for i := 0; i < k; {
 		kernels.MLKEMPolyEncode12(&blk, (*[256]int16)(&v[i]))
-		copy(sliceRange(dst, 384*i, 384*i+384), blk[:])
+		copy(sliceRange(dst, 384*i, 384*i+384), blk[:] /*@, 1/2 @*/)
 		i++
 	}
 	subtleext.ClearBytes(blk[:])
@@ -390,7 +390,7 @@ func decodePolyVec12(dst *[maxK]poly, src []byte, k int) {
 	//@ invariant forall j int :: 0 <= j && j < 384*k ==> acc(&src[j], 1/2)
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> 0 <= dst[r][n] && dst[r][n] < 4096
 	for i := 0; i < k; {
-		copy(blk[:], sliceRange(src, 384*i, 384*i+384))
+		copy(blk[:], sliceRange(src, 384*i, 384*i+384) /*@, 1/2 @*/)
 		kernels.MLKEMPolyDecode12((*[256]int16)(&dst[i]), &blk)
 		i++
 	}

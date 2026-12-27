@@ -47,11 +47,30 @@ run_cv_proc() {
   local spec="$1"
   local proc="$2"
   echo "cryptoline: verifying spec proc $proc"
+  local tmp_cl
+  tmp_cl="$(mktemp /tmp/pqc-cl-XXXXXX.cl)"
+  trap 'rm -f "$tmp_cl"' RETURN
+  python3 - "$spec" "$proc" "$tmp_cl" <<'PY'
+import re, sys
+from pathlib import Path
+spec_path, proc_name, out_path = sys.argv[1:]
+txt = Path(spec_path).read_text(encoding="utf-8")
+parts = re.split(r'(?m)^(?=proc\s+)', txt)
+chosen = None
+for part in parts:
+    m = re.match(r'^proc\s+([A-Za-z0-9_]+)\s*\(', part)
+    if m and m.group(1) == proc_name:
+        chosen = re.sub(r'^proc\s+' + re.escape(proc_name) + r'\b', 'proc main', part, count=1)
+        break
+if chosen is None:
+    raise SystemExit(f"proc {proc_name} not found in {spec_path}")
+Path(out_path).write_text(chosen, encoding="utf-8")
+PY
   if [ -n "${CV_SOLVER_STR:-}" ]; then
     # shellcheck disable=SC2086
-    cv -v $CV_SOLVER_STR -f "$proc" "$spec"
+    cv -v $CV_SOLVER_STR "$tmp_cl"
   else
-    cv -v -f "$proc" "$spec"
+    cv -v "$tmp_cl"
   fi
 }
 

@@ -7,7 +7,7 @@ const (
 	polyT0Bytes = 416
 )
 
-type poly [256]int32
+type poly = [256]int32
 
 // nopanic:allow-internal-bce
 func packT1(dst []byte, a *poly) {

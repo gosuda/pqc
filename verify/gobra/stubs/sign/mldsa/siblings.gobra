@@ -9,7 +9,7 @@ const (
 	polyT0Bytes = 416
 )
 
-type poly [256]int32
+type poly = [256]int32
 
 type paramSpec struct {
 	name         string

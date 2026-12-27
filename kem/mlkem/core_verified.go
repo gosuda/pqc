@@ -11,7 +11,7 @@ import (
 
 const maxK = 4
 
-type poly [256]int16
+type poly = [256]int16
 
 /*@
 requires acc(dst) && acc(a, 1/2) && acc(b, 1/2)
@@ -136,6 +136,7 @@ func sliceRange(b []byte, lo, hi int) (res []byte) {
 pure
 decreases
 @*/
+
 func validDKLayout(spec paramSpec, dkLen int) bool {
 	return spec.k >= 2 && spec.k <= maxK && spec.dkPKELen == 384*spec.k && spec.pkSize == 384*spec.k+32 && dkLen >= spec.dkPKELen+spec.pkSize+64
 }
@@ -144,6 +145,7 @@ func validDKLayout(spec paramSpec, dkLen int) bool {
 pure
 decreases
 @*/
+
 func validPKESpec(spec paramSpec) bool {
 	return spec.k >= 2 && spec.k <= maxK && (spec.du == 10 || spec.du == 11) && (spec.dv == 4 || spec.dv == 5)
 }
@@ -168,7 +170,7 @@ func validateExpandedDK(spec paramSpec, dk []byte) bool {
 	}
 	gotH /*@ @ @*/ := keccak.SumSHA3256(ek)
 	var wantH /*@ @ @*/ [32]byte
-	copy(wantH[:], sliceRange(dk, hOff, hOff+32))
+	copy(wantH[:], sliceRange(dk, hOff, hOff+32) /*@, 1/2 @*/)
 	return subtleext.Equal32(&gotH, &wantH) == 1
 }
 
@@ -255,13 +257,13 @@ func kpkeKeyGen(spec paramSpec, d *[32]byte, ekOut, dkPKEOut []byte) {
 		return
 	}
 	var gIn /*@ @ @*/ [33]byte
-	copy(gIn[:32], d[:])
+	copy(gIn[:32], d[:] /*@, 1/2 @*/)
 	gIn[32] = byte(k)
 	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
 	var rho /*@ @ @*/ [32]byte
 	var sigma /*@ @ @*/ [32]byte
-	copy(rho[:], gOut[:32])
-	copy(sigma[:], gOut[32:])
+	copy(rho[:], gOut[:32] /*@, 1/2 @*/)
+	copy(sigma[:], gOut[32:] /*@, 1/2 @*/)
 
 	var matA /*@ @ @*/ [maxK][maxK]poly
 	sampleMatrixA(&rho, k, false, &matA)
@@ -275,7 +277,7 @@ func kpkeKeyGen(spec paramSpec, d *[32]byte, ekOut, dkPKEOut []byte) {
 
 	encodePolyVec12(ekOut, &tHat, k)
 	encodePolyVec12(dkPKEOut, &s, k)
-	copy(sliceRange(ekOut, 384*k, 384*k+32), rho[:])
+	copy(sliceRange(ekOut, 384*k, 384*k+32), rho[:] /*@, 1/2 @*/)
 
 	clearPolyVec(&s)
 	clearPolyVec(&e)
@@ -329,7 +331,7 @@ func (spec paramSpec) kpkeEncrypt(ek []byte, m, r *[32]byte, ctOut []byte) {
 	var e1 /*@ @ @*/ [maxK]poly
 	decodePolyVec12(&tHat, ek, k)
 	var rho /*@ @ @*/ [32]byte
-	copy(rho[:], sliceRange(ek, 384*k, 384*k+32))
+	copy(rho[:], sliceRange(ek, 384*k, 384*k+32) /*@, 1/2 @*/)
 
 	var matAT /*@ @ @*/ [maxK][maxK]poly
 	sampleMatrixA(&rho, k, true, &matAT)
@@ -443,12 +445,12 @@ func keyGenInternal(spec paramSpec, seed *[SeedSize]byte, ekOut, dkOut []byte) {
 	}
 	hOff := spec.dkPKELen + spec.pkSize
 	var d /*@ @ @*/ [32]byte
-	copy(d[:], seed[:32])
+	copy(d[:], seed[:32] /*@, 1/2 @*/)
 	kpkeKeyGen(spec, &d, ekOut, sliceRange(dkOut, 0, spec.dkPKELen))
-	copy(sliceRange(dkOut, spec.dkPKELen, hOff), ekOut)
+	copy(sliceRange(dkOut, spec.dkPKELen, hOff), ekOut /*@, 1/2 @*/)
 	h /*@ @ @*/ := keccak.SumSHA3256(ekOut)
-	copy(sliceRange(dkOut, hOff, hOff+32), h[:])
-	copy(sliceRange(dkOut, hOff+32, len(dkOut)), seed[32:])
+	copy(sliceRange(dkOut, hOff, hOff+32), h[:] /*@, 1/2 @*/)
+	copy(sliceRange(dkOut, hOff+32, len(dkOut)), seed[32:] /*@, 1/2 @*/)
 	subtleext.Clear32(&d)
 }
 
@@ -466,12 +468,12 @@ ensures  forall i int :: 0 <= i && i < len(ctOut) ==> acc(&ctOut[i])
 func (spec paramSpec) encapsInternal(ek []byte, m *[32]byte, ssOut *[SharedKeySize]byte, ctOut []byte) {
 	h /*@ @ @*/ := keccak.SumSHA3256(ek)
 	var gIn /*@ @ @*/ [64]byte
-	copy(gIn[:32], m[:])
-	copy(gIn[32:], h[:])
+	copy(gIn[:32], m[:] /*@, 1/2 @*/)
+	copy(gIn[32:], h[:] /*@, 1/2 @*/)
 	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
-	copy(ssOut[:], gOut[:32])
+	copy(ssOut[:], gOut[:32] /*@, 1/2 @*/)
 	var r /*@ @ @*/ [32]byte
-	copy(r[:], gOut[32:])
+	copy(r[:], gOut[32:] /*@, 1/2 @*/)
 	spec.kpkeEncrypt(ek, m, &r, ctOut)
 	subtleext.ClearBytes(gIn[:])
 	subtleext.ClearBytes(gOut[:])
@@ -525,14 +527,14 @@ func decapsInternal(spec paramSpec, dk, ct []byte, ssOut *[SharedKeySize]byte) {
 	kpkeDecrypt(spec, dkPKEBuf, ct, &mPrime)
 
 	var gIn /*@ @ @*/ [64]byte
-	copy(gIn[:32], mPrime[:])
-	copy(gIn[32:], h)
+	copy(gIn[:32], mPrime[:] /*@, 1/2 @*/)
+	copy(gIn[32:], h /*@, 1/2 @*/)
 	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
 
 	var kPrime /*@ @ @*/ [32]byte
 	var rPrime /*@ @ @*/ [32]byte
-	copy(kPrime[:], gOut[:32])
-	copy(rPrime[:], gOut[32:])
+	copy(kPrime[:], gOut[:32] /*@, 1/2 @*/)
+	copy(rPrime[:], gOut[32:] /*@, 1/2 @*/)
 
 	var kBar /*@ @ @*/ [32]byte
 	jXof /*@ @ @*/ := keccak.NewSHAKE256()
@@ -546,7 +548,7 @@ func decapsInternal(spec paramSpec, dk, ct []byte, ssOut *[SharedKeySize]byte) {
 	spec.kpkeEncrypt(ek, &mPrime, &rPrime, ctPrime)
 
 	eq := subtleext.IsZeroU8(ctDiffBytes(sliceRange(ct, 0, spec.ctSize), ctPrime))
-	copy(ssOut[:], kBar[:])
+	copy(ssOut[:], kBar[:] /*@, 1/2 @*/)
 	subtleext.Copy32(eq, ssOut, &kPrime)
 	subtleext.Clear32(&mPrime)
 	subtleext.ClearBytes(gIn[:])
