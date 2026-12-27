@@ -383,7 +383,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/pqctv_phase3.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/pqctv_phase3.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'tools/pqctv/**') }}
 
       - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -474,6 +474,16 @@ jobs:
               echo "lean4: found axiom in spec/lean4/Spec" >&2
               exit 1
             fi
+            python3 - <<'PY'
+            import re, sys
+            from pathlib import Path
+            bad = re.compile(r'\b(native_decide|unsafe|implemented_by|extern)\b')
+            for p in sorted(Path("spec/lean4/Spec").rglob("*.lean")):
+                for ln, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                    code = line.split("--", 1)[0]
+                    if bad.search(code):
+                        sys.exit(f"lean4: forbidden escape hatch at {p}:{ln}: {line.strip()}")
+            PY
             (cd spec/lean4 && lake build && lake exe export_artifacts)
           else
             make lean4-ci
@@ -594,7 +604,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-verified
-          key: gobra-proofs-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.mod', 'conservative/go.mod', 'exp/go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportPhase2.lean', 'internal/keccak/keccak.go', 'internal/keccak/shake4x.go', 'internal/cascade/**', 'internal/slicealias/**', 'exp/cascade/**', 'kem/mlkem/**', 'sign/mldsa/**', 'authbox/**', 'conservative/sign/stateful/internal/statecore/**') }}
+          key: gobra-proofs-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'conservative/go.mod', 'exp/go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportPhase2.lean', 'internal/keccak/keccak.go', 'internal/keccak/shake4x.go', 'internal/cascade/**', 'internal/slicealias/**', 'conservative/internal/slicealias/**', 'exp/internal/slicealias/**', 'exp/cascade/**', 'kem/mlkem/**', 'sign/mldsa/**', 'authbox/**', 'conservative/sign/stateful/internal/statecore/**') }}
 
       - name: Run live Layer 1 Gobra verifier (gobra-ci)
         run: |
@@ -687,7 +697,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoline-verified
-          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
+          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
 
       - name: Run live Layer 3 CryptoLine verifier (cryptoline-ci)
         run: |
@@ -753,7 +763,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-verified
-          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'ed448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/kemtest/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/**') }}
+          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'ed448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/slicealias/**', 'conservative/internal/kemtest/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/**') }}
 
       - name: Run live Binsec/Rel verifier (binsec-ci)
         run: |

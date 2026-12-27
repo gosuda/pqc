@@ -39,6 +39,15 @@ var (
 		"VLD1": true, "VLD1.P": true, "VST1": true, "VST1.P": true,
 		"VLD2": true, "VLD2.P": true, "VST2": true, "VST2.P": true,
 	}
+	amd64ReservedDst = map[string]bool{
+		"R14": true, "R14L": true, "R14W": true, "R14B": true,
+		"BP": true, "BPL": true, "BPW": true, "BPB": true,
+		"SP": true, "SPL": true, "SPW": true, "SPB": true,
+	}
+	arm64ReservedDst = map[string]bool{
+		"R18": true, "R27": true, "R28": true, "R29": true, "R30": true,
+		"RSP": true, "g": true, "LR": true,
+	}
 )
 
 func (v *asmFuncVerifier) checkReservedDst(inst asmInst) error {
@@ -51,13 +60,12 @@ func (v *asmFuncVerifier) checkReservedDst(inst asmInst) error {
 		return nil
 	}
 	if v.arch == "amd64" {
-		if dst == "R14" || dst == "BP" {
+		if amd64ReservedDst[dst] {
 			return fmt.Errorf("ctaudit asm-safety: %s:%d %s clobbers reserved amd64 register %s", v.rel, inst.lineNo, v.name, dst)
 		}
 		return nil
 	}
-	switch dst {
-	case "R18", "R27", "R28", "R29", "R30":
+	if arm64ReservedDst[dst] {
 		return fmt.Errorf("ctaudit asm-safety: %s:%d %s clobbers reserved arm64 register %s", v.rel, inst.lineNo, v.name, dst)
 	}
 	return nil
@@ -226,21 +234,43 @@ func (v *asmFuncVerifier) handleFPLoad(inst asmInst, m []string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s FP load +%d(FP) does not match any Go parameter offset", v.rel, inst.lineNo, v.name, off)
 	}
+	if p.bufBytes > 0 {
+		return v.handlePtrFPLoad(inst, p, width)
+	}
+	if off+width > p.fpOff+p.argBytes {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s scalar FP load +%d(FP) width %d exceeds parameter %s size %d", v.rel, inst.lineNo, v.name, off, width, p.name, p.argBytes)
+	}
 	if !isGPReg(v.arch, dst) {
 		return false, nil
-	}
-	if p.bufBytes > 0 && len(inst.ops) == 2 {
-		v.ptrs[dst] = asmPtrBound{kind: p.name, baseOff: 0, limit: p.bufBytes}
-		delete(v.dirtySecGPs, dst)
-		return true, nil
 	}
 	v.dirtySecGPs[dst] = true
 	return false, nil
 }
 
+func (v *asmFuncVerifier) handlePtrFPLoad(inst asmInst, p asmStubParam, width int) (bool, error) {
+	dst := inst.ops[len(inst.ops)-1]
+	wantOp := "MOVQ"
+	if v.arch == "arm64" {
+		wantOp = "MOVD"
+	}
+	if inst.op != wantOp || width != p.argBytes || len(inst.ops) != 2 || !isGPReg(v.arch, dst) {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s pointer FP load +%d(FP) requires full-width %s into GP register, got %s (width %d)", v.rel, inst.lineNo, v.name, p.fpOff, wantOp, inst.op, width)
+	}
+	v.ptrs[dst] = asmPtrBound{kind: p.name, baseOff: 0, limit: p.bufBytes}
+	delete(v.dirtySecGPs, dst)
+	return true, nil
+}
+
 func (v *asmFuncVerifier) handleSBAddrLoad(inst asmInst, sym string, off, lim int) (bool, error) {
 	if off < 0 || off > lim {
 		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s RODATA base %s+%d out of size %d", v.rel, inst.lineNo, v.name, sym, off, lim)
+	}
+	wantOp := "LEAQ"
+	if v.arch == "arm64" {
+		wantOp = "MOVD"
+	}
+	if inst.op != wantOp {
+		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s RODATA address load requires %s, got %s", v.rel, inst.lineNo, v.name, wantOp, inst.op)
 	}
 	dst := inst.ops[len(inst.ops)-1]
 	if len(inst.ops) != 2 || !isGPReg(v.arch, dst) {
@@ -290,6 +320,9 @@ func (v *asmFuncVerifier) verifyAMD64Stack(acc asmMemAccess) error {
 }
 
 func (v *asmFuncVerifier) verifyARM64Stack(acc asmMemAccess) error {
+	if acc.isPostInc {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d %s post-increment %s mutates reserved stack pointer RSP", v.rel, acc.lineNo, v.name, acc.op)
+	}
 	if v.frameSize == 0 || acc.off < 8 || acc.off+acc.width > v.frameSize+8 {
 		return fmt.Errorf("ctaudit asm-safety: %s:%d %s arm64 stack access %d(RSP) width %d out of local frame [8,%d) (0(RSP) is saved LR)", v.rel, acc.lineNo, v.name, acc.off, acc.width, v.frameSize+8)
 	}
@@ -512,7 +545,7 @@ func (v *asmFuncVerifier) markDirtyGPFromSrcs(dst string, srcs []string) {
 	if _, isPtr := v.ptrs[dst]; isPtr {
 		return
 	}
-	if srcHasSecret(srcs, v.dirtySecGPs) {
+	if v.srcHasSecret(srcs) {
 		v.dirtySecGPs[dst] = true
 	}
 }
@@ -527,16 +560,29 @@ func markArm64VListDirty(operand string, dirty map[int]bool) {
 	}
 }
 
-func srcHasSecret(srcs []string, dirtySecGPs map[string]bool) bool {
+func (v *asmFuncVerifier) srcHasSecret(srcs []string) bool {
 	for _, s := range srcs {
-		if dirtySecGPs[s] {
+		if v.dirtySecGPs[s] || asmMemRe.MatchString(s) {
 			return true
 		}
-		if asmMemRe.MatchString(s) {
+		if idx, ok := v.vecRegIdx(s); ok && v.dirtyVRegs[idx] {
 			return true
 		}
 	}
 	return false
+}
+
+func (v *asmFuncVerifier) vecRegIdx(tok string) (int, bool) {
+	re := asmVRegArmRe
+	if v.arch == "amd64" {
+		re = asmVRegAmdRe
+	}
+	m := re.FindStringSubmatch(tok)
+	if m == nil {
+		return 0, false
+	}
+	idx, err := strconv.Atoi(m[1])
+	return idx, err == nil
 }
 
 func isGPReg(arch, tok string) bool {

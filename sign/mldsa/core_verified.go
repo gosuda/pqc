@@ -242,6 +242,32 @@ func (spec paramSpec) computeRowAS1(rho *[32]byte, row uint8, s1Hat *[maxL]poly,
 
 /*@
 requires (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
+requires (spec.eta == 2 || spec.eta == 4)
+requires acc(&sk.rho, 1/2) && acc(&sk.s2, 1/2) && acc(&sk.t0) && acc(s1Hat, 1/2) && acc(t1)
+requires forall j int, m int :: 0 <= j && j < spec.l && 0 <= m && m < 256 ==> -75423753 <= s1Hat[j][m] && s1Hat[j][m] <= 75423753
+requires forall r int, m int :: 0 <= r && r < spec.k && 0 <= m && m < 256 ==> -spec.eta <= sk.s2[r][m] && sk.s2[r][m] <= spec.eta
+ensures  acc(&sk.rho, 1/2) && acc(&sk.s2, 1/2) && acc(&sk.t0) && acc(s1Hat, 1/2) && acc(t1)
+@*/
+
+func keyGenComputeT(spec paramSpec, sk *expandedSK, s1Hat *[maxL]poly, t1 *[maxK]poly) {
+	k, l := spec.k, spec.l
+	if k > maxK || l > maxL {
+		return
+	}
+	var sum /*@ @ @*/ poly
+	//@ invariant 0 <= i && i <= k && acc(&sk.rho, 1/2) && acc(&sk.s2, 1/2) && acc(&sk.t0) && acc(s1Hat, 1/2) && acc(t1) && acc(&sum)
+	//@ invariant forall j int, m int :: 0 <= j && j < l && 0 <= m && m < 256 ==> -75423753 <= s1Hat[j][m] && s1Hat[j][m] <= 75423753
+	//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -spec.eta <= sk.s2[r][m] && sk.s2[r][m] <= spec.eta
+	for i := 0; i < k; {
+		spec.computeRowAS1(&sk.rho, uint8(i), s1Hat, &sum)
+		power2RoundPoly(&sum, &sk.s2[i], &t1[i], &sk.t0[i])
+		i++
+	}
+	clearPoly(&sum)
+}
+
+/*@
+requires (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
 requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
 requires spec.pkSize == 32+spec.k*polyT1Bytes && spec.skSize == 128+(spec.l+spec.k)*spec.polyEtaBytes+spec.k*polyT0Bytes
 requires acc(xi, 1/2) && len(pkOut) == spec.pkSize && len(skOut) == spec.skSize
@@ -274,20 +300,11 @@ func keyGenInternal(spec paramSpec, xi *[SeedSize]byte, pkOut, skOut []byte) {
 	sampleKeyPolys(spec, &rhop, &sk, &s1Hat)
 
 	var t1 /*@ @ @*/ [maxK]poly
-	var sum /*@ @ @*/ poly
-	//@ invariant 0 <= i && i <= k && acc(&sk.rho, 1/2) && acc(&sk.s2, 1/2) && acc(&sk.t0) && acc(&s1Hat, 1/2) && acc(&t1) && acc(&sum)
-	//@ invariant forall j int, m int :: 0 <= j && j < l && 0 <= m && m < 256 ==> -75423753 <= s1Hat[j][m] && s1Hat[j][m] <= 75423753
-	//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -spec.eta <= sk.s2[r][m] && sk.s2[r][m] <= spec.eta
-	for i := 0; i < k; {
-		spec.computeRowAS1(&sk.rho, uint8(i), &s1Hat, &sum)
-		power2RoundPoly(&sum, &sk.s2[i], &t1[i], &sk.t0[i])
-		i++
-	}
+	keyGenComputeT(spec, &sk, &s1Hat, &t1)
 
 	encodePK(spec, pkOut, &sk.rho, &t1)
-	keccak.SumSHAKE256(sk.tr[:], sliceRange(pkOut, 0, spec.pkSize))
+	keccak.SumSHAKE256(sk.tr[:], pkOut)
 	sk.encode(spec, skOut)
-	clearPoly(&sum)
 	clearPolyL(&s1Hat)
 	subtleext.ClearBytes(hIn[:])
 	subtleext.ClearBytes(hOut[:])

@@ -99,7 +99,8 @@ ED448_TARGETS=(
   "gosuda.org/pqc/internal/ed448.binsecEd448FeCMov|S:64,S:64,S:1"
   "gosuda.org/pqc/internal/ed448.binsecEd448PointCMov|S:192,S:192,S:1"
   "gosuda.org/pqc/internal/ed448.binsecEd448WindowLookup|P:192,S:3072,S:1"
-  "gosuda.org/pqc/internal/ed448.binsecEd448CombLookup|P:192,C:1,S:1,S:1"
+  "gosuda.org/pqc/internal/ed448.binsecEd448CombLookup|P:192,P:1,S:1,S:1"
+  "gosuda.org/pqc/internal/ed448.binsecEd448RecodeMLSB|P:64,S:56"
 )
 X448_TARGETS=(
   "gosuda.org/pqc/x448.binsecX448CSwap|S:1,S:64,S:64"
@@ -140,6 +141,7 @@ PHASE2_PTR_KERNELS=(
 
 SNTRUP_TARGETS=(
   "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPRecipCheck|S:4"
+  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPJumpDivStep|S:1928,S:4"
 )
 
 HAS_BINSEC=0

@@ -37,6 +37,25 @@ if [ "$COUNT" -lt 33 ]; then
   exit 1
 fi
 
+python3 - "$GEN_DIR" "$MANIFEST" <<'PY'
+import re, sys
+from pathlib import Path
+
+gen_dir, manifest = Path(sys.argv[1]), Path(sys.argv[2])
+ev_re = re.compile(
+    r"^event\s+([A-Za-z0-9_]*(?:Accepted|Verified|Opened|Confirmed|Done|Recv)[A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\.",
+    re.MULTILINE,
+)
+for raw in manifest.read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        continue
+    fname = line.split()[0]
+    text = (gen_dir / fname).read_text(encoding="utf-8")
+    if not ev_re.findall(text):
+        raise SystemExit(f"proverif FAIL ({fname}): declares 0 reachability acceptance events (fail closed)")
+PY
+
 if ! command -v proverif >/dev/null 2>&1; then
   if [ "$REQUIRE_TOOLS" -eq 1 ]; then
     echo "proverif FAIL: proverif not found in PATH (--require-tools)" >&2
@@ -119,35 +138,37 @@ Path(dst_path).write_text(out_text, encoding="utf-8")
 print(len(queries))
 PY
 )"
-  if [ "$reach_expected" -gt 0 ]; then
-    local rout
-    if command -v timeout >/dev/null 2>&1; then
-      rout="$(timeout 120 proverif "$tmp_reach" 2>&1)" || {
-        echo "proverif FAIL ($fname reachability): non-zero exit or timeout" >&2
-        printf '%s\n' "$rout" | tail -n 80 >&2
-        return 1
-      }
-    else
-      rout="$(proverif "$tmp_reach" 2>&1)" || {
-        echo "proverif FAIL ($fname reachability): non-zero exit" >&2
-        printf '%s\n' "$rout" | tail -n 80 >&2
-        return 1
-      }
-    fi
-    if printf '%s\n' "$rout" | grep -qE "is true\.|cannot be proved\.|^Error:|Syntax error"; then
-      echo "proverif FAIL ($fname reachability): vacuous or unproved acceptance event" >&2
-      printf '%s\n' "$rout" | tail -n 80 >&2
-      return 1
-    fi
-    local falses
-    falses="$(printf '%s\n' "$rout" | grep -cE '^RESULT not event\(.*\) is false\.$' || true)"
-    if [ "$falses" -lt "$reach_expected" ]; then
-      echo "proverif FAIL ($fname reachability): got $falses reachable events, expected $reach_expected" >&2
-      printf '%s\n' "$rout" | tail -n 80 >&2
-      return 1
-    fi
-    echo "proverif REACHABLE: $fname ($falses/$reach_expected acceptance events reachable)"
+  if [ "$reach_expected" -le 0 ]; then
+    echo "proverif FAIL ($fname reachability): model declares 0 acceptance events (fail closed)" >&2
+    return 1
   fi
+  local rout
+  if command -v timeout >/dev/null 2>&1; then
+    rout="$(timeout 120 proverif "$tmp_reach" 2>&1)" || {
+      echo "proverif FAIL ($fname reachability): non-zero exit or timeout" >&2
+      printf '%s\n' "$rout" | tail -n 80 >&2
+      return 1
+    }
+  else
+    rout="$(proverif "$tmp_reach" 2>&1)" || {
+      echo "proverif FAIL ($fname reachability): non-zero exit" >&2
+      printf '%s\n' "$rout" | tail -n 80 >&2
+      return 1
+    }
+  fi
+  if printf '%s\n' "$rout" | grep -qE "is true\.|cannot be proved\.|^Error:|Syntax error"; then
+    echo "proverif FAIL ($fname reachability): vacuous or unproved acceptance event" >&2
+    printf '%s\n' "$rout" | tail -n 80 >&2
+    return 1
+  fi
+  local falses
+  falses="$(printf '%s\n' "$rout" | grep -cE '^RESULT not event\(.*\) is false\.$' || true)"
+  if [ "$falses" -lt "$reach_expected" ]; then
+    echo "proverif FAIL ($fname reachability): got $falses reachable events, expected $reach_expected" >&2
+    printf '%s\n' "$rout" | tail -n 80 >&2
+    return 1
+  fi
+  echo "proverif REACHABLE: $fname ($falses/$reach_expected acceptance events reachable)"
 }
 export -f verify_one
 export GEN_DIR

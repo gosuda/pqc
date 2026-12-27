@@ -62,6 +62,13 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
+(* Prospective bidirectional signed-KEM rekey design model:
+   models an interactive recipient-signed ephemeral PQ KEM rekey exchange that heals
+   post-rekey secrecy (PCS) after initial stream key k0 compromise.
+   This is distinct from authbox.StreamWriter.Rekey, which implements unidirectional
+   symmetric forward-secrecy rekeying (verified in authbox_stream_rekey_fs.pv) and
+   does not provide PCS. *)
+
 free m_healed : bitstring [private].
 free aad : bitstring.
 

@@ -346,6 +346,10 @@ def lift_aes_arm64(
             mref = parse_mem(ops[0])
             if mref is None:
                 raise RuntimeError(f"unexpected VLD1 in {fn}: {operands}")
+            vtok = ops[1].strip()
+            if not (vtok.startswith("[") and vtok.endswith("]")) or "," in vtok:
+                raise RuntimeError(f"unexpected VLD1 register list in {fn}: {operands}")
+            _require_b16_operands(fn, op, [vtok[1:-1]])
             base, boff = ptrs[mref[1]]
             dst = reg_idx(ops[1], ("V",))
             vregs[dst] = mem[(base, boff + mref[0])]
@@ -354,12 +358,17 @@ def lift_aes_arm64(
             mref = parse_mem(ops[1])
             if mref is None:
                 raise RuntimeError(f"unexpected VST1 in {fn}: {operands}")
+            vtok = ops[0].strip()
+            if not (vtok.startswith("[") and vtok.endswith("]")) or "," in vtok:
+                raise RuntimeError(f"unexpected VST1 register list in {fn}: {operands}")
+            _require_b16_operands(fn, op, [vtok[1:-1]])
             src = reg_idx(ops[0], ("V",))
             if src in aese_pending:
                 raise RuntimeError(f"VST1 of unmixed AESE register V{src} in {fn}")
             base, boff = ptrs[mref[1]]
             mem[(base, boff + mref[0])] = vregs[src]
         elif op in ("VMOV", "VORR"):
+            _require_b16_operands(fn, op, ops)
             if op == "VMOV":
                 src, dst = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",))
             else:
@@ -372,6 +381,7 @@ def lift_aes_arm64(
             vregs[dst] = vregs[src]
             aese_pending.pop(dst, None)
         elif op == "VEOR":
+            _require_b16_operands(fn, op, ops)
             s0, s1, dst = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",)), reg_idx(ops[2], ("V",))
             if s0 in aese_pending or s1 in aese_pending:
                 raise RuntimeError(f"VEOR on unmixed AESE register in {fn}: {operands}")
@@ -381,6 +391,7 @@ def lift_aes_arm64(
                 vregs[dst] = f"(bvxor {vregs[s1]} {vregs[s0]})"
             aese_pending.pop(dst, None)
         elif op == "AESE":
+            _require_b16_operands(fn, op, ops)
             # Go arm64 syntax: AESE Vkey.B16, Vst.B16 -> Vst = SubBytes(ShiftRows(Vst ^ Vkey))
             key_i, st_i = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",))
             if key_i in aese_pending or st_i in aese_pending:
@@ -391,6 +402,7 @@ def lift_aes_arm64(
                 raise RuntimeError(f"AESE read uninitialized or invalidated register V{st_i} in {fn}")
             aese_pending[st_i] = st_val
         elif op == "AESMC":
+            _require_b16_operands(fn, op, ops)
             src_i, dst_i = reg_idx(ops[0], ("V",)), reg_idx(ops[1], ("V",))
             if src_i not in aese_pending:
                 raise RuntimeError(f"AESMC without preceding AESE in {fn}: {operands}")
@@ -559,6 +571,8 @@ def verify_keccak_amd64(
         if op == "RET":
             break
         ops = split_ops(operands)
+        if op in ("VPBROADCASTQ", "VMOVDQU", "VPXOR", "VPOR", "VPANDN", "VPSLLQ", "VPSRLQ"):
+            saw_vzeroupper = False
         if op == "MOVQ":
             mref = parse_mem(ops[0])
             if mref == (8, "SP"):

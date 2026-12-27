@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Single-command external audit reproduction script for gosuda.org/pqc.
 # Reproduces Lean 4 proofs/artifacts, tools/pqctv, Gobra, CryptoLine, Binsec/Rel,
-# tools/ctaudit, and two-path reproducible privacy-flagged builds across tools and
+# tools/ctaudit, and two-path deterministic reproducible builds across tools and
 # all three cryptographic library modules (root, conservative, exp).
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -105,18 +105,34 @@ sha256_file() {
 }
 
 check_lean4() {
-	# Always confirm committed Lean 4 specs contain zero sorry or unauthorized axiom declarations,
-	# and that committed exported artifacts exist and are non-empty.
-	if grep -rnw 'sorry' "$REPO_ROOT/spec/lean4/Spec" >/dev/null 2>&1; then
-		echo "reproduce_audit: found forbidden sorry in spec/lean4/Spec" >&2
-		return 1
-	fi
-	if grep -rnE '^[[:space:]]*axiom[[:space:]]' "$REPO_ROOT/spec/lean4/Spec" >/dev/null 2>&1; then
-		echo "reproduce_audit: found forbidden axiom declaration in spec/lean4/Spec" >&2
-		return 1
-	fi
-	if grep -rnE '\b(native_decide|unsafe)\b|@\[(implemented_by|extern)\b' "$REPO_ROOT/spec/lean4/Spec" >/dev/null 2>&1; then
-		echo "reproduce_audit: found forbidden Lean escape hatch (native_decide/unsafe/implemented_by/extern) in spec/lean4/Spec" >&2
+	# Always confirm committed Lean 4 specs contain zero sorry, unauthorized axiom declarations,
+	# or escape hatches, and that committed exported artifacts exist and are non-empty.
+	if ! find "$REPO_ROOT/spec/lean4/Spec" -type f -name '*.lean' -print0 | xargs -0 awk '
+		{
+			line = $0
+			sub(/--.*/, "", line)
+			if (line ~ /(^|[^A-Za-z0-9_])sorry([^A-Za-z0-9_]|$)/) {
+				print FILENAME ":" FNR ":" $0 > "/dev/stderr"
+				bad = 1
+			}
+			if (line ~ /^[[:space:]]*(@\[[^]]*\][[:space:]]*)*((private|protected|scoped|local)[[:space:]]+)*axiom([^A-Za-z0-9_]|$)/) {
+				print FILENAME ":" FNR ":" $0 > "/dev/stderr"
+				bad = 1
+			}
+			if (line ~ /(^|[^A-Za-z0-9_])(native_decide|unsafe|implemented_by|extern)([^A-Za-z0-9_]|$)/) {
+				print FILENAME ":" FNR ":" $0 > "/dev/stderr"
+				bad = 1
+			}
+		}
+		END {
+			if (NR == 0) {
+				print "reproduce_audit: no .lean files found under spec/lean4/Spec" > "/dev/stderr"
+				exit 1
+			}
+			exit bad
+		}
+	'; then
+		echo "reproduce_audit: found forbidden sorry/axiom/native_decide/unsafe/implemented_by/extern in spec/lean4/Spec" >&2
 		return 1
 	fi
 	for req in \
@@ -193,7 +209,7 @@ check_proverif() {
 	fi
 }
 
-verify_binary_privacy_and_repro() {
+verify_reproducible_binary() {
 	local label="$1"
 	local bin_a="$2"
 	local bin_b="$3"
@@ -229,21 +245,42 @@ verify_binary_privacy_and_repro() {
 	fi
 
 	if strings "$bin_a" | grep -F "${patterns[@]}" >/dev/null 2>&1; then
-		echo "reproduce_audit: privacy violation: embedded local path or build ID found in $label" >&2
+		echo "reproduce_audit: deterministic build check failed: embedded source path or build ID found in $label" >&2
 		return 1
 	fi
 	local bid
 	bid="$(go tool buildid "$bin_a" 2>/dev/null || true)"
 	if [ -n "$bid" ]; then
-		echo "reproduce_audit: privacy violation: non-empty Go buildid in $label: $bid" >&2
+		echo "reproduce_audit: deterministic build check failed: non-empty Go buildid in $label: $bid" >&2
 		return 1
 	fi
-	printf "reproducible privacy build verified [%s]: sha256=%s (0 local paths, 0 build IDs)\n" "$label" "$sha_a"
+	printf "deterministic reproducible build verified [%s]: sha256=%s (0 embedded source paths, 0 build IDs)\n" "$label" "$sha_a"
+}
+
+read_gomod_ver() {
+	local gomod="$1"
+	local mod="$2"
+	awk -v m="$mod" '
+		{
+			sub(/\/\/.*/, "")
+			if ($1 == "require" && $2 == "(") { in_req = 1; next }
+			if ($1 == "require" && $2 == m && $3 != "") { print $3; exit }
+			if (in_req && $1 == ")") { in_req = 0; next }
+			if (in_req && $1 == m && $2 != "") { print $2; exit }
+		}
+	' "$gomod"
 }
 
 write_pqc_repro_harness() {
 	local harness_dir="$1"
 	local src_dir="$2"
+	local xcrypto_ver xsys_ver
+	xcrypto_ver="$(read_gomod_ver "$src_dir/go.mod" "golang.org/x/crypto")"
+	xsys_ver="$(read_gomod_ver "$src_dir/go.mod" "golang.org/x/sys")"
+	if [ -z "$xcrypto_ver" ] || [ -z "$xsys_ver" ]; then
+		echo "reproduce_audit: failed to derive golang.org/x/crypto or golang.org/x/sys version from $src_dir/go.mod" >&2
+		return 1
+	fi
 	mkdir -p "$harness_dir"
 	cat > "$harness_dir/go.mod" <<EOF
 module reproharness
@@ -257,8 +294,8 @@ require (
 )
 
 require (
-	golang.org/x/crypto v0.62.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/crypto $xcrypto_ver // indirect
+	golang.org/x/sys $xsys_ver // indirect
 )
 
 replace (
@@ -293,7 +330,7 @@ func main() {
 EOF
 }
 
-check_reproducible_privacy_build() {
+check_reproducible_build() {
 	local dir_a="$WORK_TMP/path-alpha/src"
 	local dir_b="$WORK_TMP/path-beta-longer-dir/src"
 	mkdir -p "$dir_a" "$dir_b" || return 1
@@ -305,12 +342,12 @@ check_reproducible_privacy_build() {
 	# 1. tools/ctaudit binary
 	(cd "$dir_a/tools/ctaudit" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/ctaudit-a" .) || return 1
 	(cd "$dir_b/tools/ctaudit" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/ctaudit-b" .) || return 1
-	verify_binary_privacy_and_repro "tools/ctaudit" "$WORK_TMP/ctaudit-a" "$WORK_TMP/ctaudit-b" || return 1
+	verify_reproducible_binary "tools/ctaudit" "$WORK_TMP/ctaudit-a" "$WORK_TMP/ctaudit-b" || return 1
 
 	# 2. tools/pqctv binary
 	(cd "$dir_a/tools/pqctv" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqctv-a" .) || return 1
 	(cd "$dir_b/tools/pqctv" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqctv-b" .) || return 1
-	verify_binary_privacy_and_repro "tools/pqctv" "$WORK_TMP/pqctv-a" "$WORK_TMP/pqctv-b" || return 1
+	verify_reproducible_binary "tools/pqctv" "$WORK_TMP/pqctv-a" "$WORK_TMP/pqctv-b" || return 1
 
 	# 3. Multi-module PQC library binary linking root + conservative + exp packages
 	local h_a="$WORK_TMP/path-alpha/harness"
@@ -319,7 +356,7 @@ check_reproducible_privacy_build() {
 	write_pqc_repro_harness "$h_b" "$dir_b" || return 1
 	(cd "$h_a" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqc-app-a" .) || return 1
 	(cd "$h_b" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqc-app-b" .) || return 1
-	verify_binary_privacy_and_repro "pqc-all-modules" "$WORK_TMP/pqc-app-a" "$WORK_TMP/pqc-app-b" || return 1
+	verify_reproducible_binary "pqc-all-modules" "$WORK_TMP/pqc-app-a" "$WORK_TMP/pqc-app-b" || return 1
 }
 
 layer_mode() {
@@ -386,7 +423,7 @@ run_layer "cryptoline" "Layer 3 CryptoLine" "$(layer_mode cv)" check_cryptoline
 run_layer "binsec" "Binsec/Rel ABIInternal" "$(layer_mode binsec)" check_binsec
 run_layer "proverif" "Layer 4 ProVerif" "$(layer_mode proverif)" check_proverif
 run_layer "ctaudit" "tools/ctaudit all" "LIVE_PROVED" check_ctaudit
-run_layer "reproducible_builds" "Two-path reproducible privacy builds" "LIVE_PROVED" check_reproducible_privacy_build
+run_layer "reproducible_builds" "Two-path deterministic reproducible builds" "LIVE_PROVED" check_reproducible_build
 
 OVERALL_STATUS="LIVE_PROVED"
 for st in "${LAYER_STATUSES[@]}"; do

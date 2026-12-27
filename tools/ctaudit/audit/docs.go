@@ -15,6 +15,7 @@ var (
 	tier1PublicPkgs = []string{
 		".",
 		"./x448",
+		"./ed448",
 		"./kem/mlkem",
 		"./kem/hybrid/xwing",
 		"./kem/hybrid/mlkemecdh",

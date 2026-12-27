@@ -6,6 +6,8 @@ const pvSealBox2StageTemplate = `%s
 free payload : bitstring [private].
 free aad : bitstring.
 
+event SealBoxAccepted(bitstring).
+
 query attacker(payload).
 
 let Sender(pk0 : dh_pk, pk1 : kem_pk) =
@@ -43,7 +45,7 @@ let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   let k1 = kdf_k(ck1, h1, ss1) in
   let n1 = kdf_n(ck1, h1, ss1) in
   let pt = aead_dec(dem, k1, n1, h1) in
-  0.
+  event SealBoxAccepted(pt).
 
 process
   new r_sk0 : dh_sk;
@@ -55,6 +57,8 @@ process
 const pvSealBox3StageTemplate = `%s
 free payload : bitstring [private].
 free aad : bitstring.
+
+event SealBoxAccepted(bitstring).
 
 query attacker(payload).
 
@@ -109,7 +113,7 @@ let Recipient(sk0 : dh_sk, sk1 : kem_sk, sk2 : kem_sk) =
   let k2 = kdf_k(ck2, h2v, ss2) in
   let n2 = kdf_n(ck2, h2v, ss2) in
   let pt = aead_dec(dem, k2, n2, h2v) in
-  0.
+  event SealBoxAccepted(pt).
 
 process
   new r_sk0 : dh_sk;

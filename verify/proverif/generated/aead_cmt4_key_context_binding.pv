@@ -63,6 +63,8 @@ nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
 const DOM_AEGIS_CMT : bitstring.
+free aad_honest : bitstring.
+free msg_honest : bitstring.
 
 (* Explicitly non-committing raw AEAD: raw_aead_dec is total and succeeds under arbitrary
    (k, n, aad) tuples, providing zero commitment on its own. Collision unreachability below
@@ -72,6 +74,7 @@ fun raw_aead_dec(bitstring, key, nonce, bitstring) : bitstring.
 equation forall k : key, n : nonce, ad : bitstring, m : bitstring;
   raw_aead_dec(raw_aead_enc(k, n, ad, m), k, n, ad) = m.
 
+event CMT4ValidOpened(bitstring).
 event KeyCollision(bitstring).
 event NonceCollision(bitstring).
 event AADCollision(bitstring).
@@ -82,12 +85,20 @@ query ct : bitstring; event(NonceCollision(ct)).
 query ct : bitstring; event(AADCollision(ct)).
 query ct : bitstring; event(PTCollision(ct)).
 
+let HonestCMT4 =
+  new k : key;
+  new n : nonce;
+  let ct_raw = raw_aead_enc(k, n, aad_honest, msg_honest) in
+  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (aad_honest, msg_honest)) in
+  out(c, (ct_raw, cmt, k, n, aad_honest)).
+
 let CheckCMT4 =
   in(c, (ct_raw : bitstring, cmt : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
   let m1 = raw_aead_dec(ct_raw, k1, n1, aad1) in
   if cmt = h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), (aad1, m1)) then
   let m2 = raw_aead_dec(ct_raw, k2, n2, aad2) in
   if cmt = h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), (aad2, m2)) then
+  event CMT4ValidOpened((ct_raw, cmt));
   (
     (if k1 <> k2 then event KeyCollision((ct_raw, cmt))) |
     (if n1 <> n2 then event NonceCollision((ct_raw, cmt))) |
@@ -96,4 +107,4 @@ let CheckCMT4 =
   ).
 
 process
-  (!CheckCMT4)
+  (HonestCMT4 | (!CheckCMT4))

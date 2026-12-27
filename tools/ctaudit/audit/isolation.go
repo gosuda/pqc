@@ -147,7 +147,6 @@ func checkRootXCryptoImports(ctx context.Context, repoRoot string) error {
 func checkListFieldPrefix(ctx context.Context, modDir, tmpl, forbiddenPrefix string) error {
 	cmd := exec.CommandContext(ctx, "go", "list", "-f", tmpl, "./...") //nolint:gosec // fixed internal go list template
 	cmd.Dir = modDir
-	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("isolation go list in %s: %w\n%s", modDir, err, string(out))
@@ -166,8 +165,66 @@ func checkListFieldPrefix(ctx context.Context, modDir, tmpl, forbiddenPrefix str
 	return nil
 }
 
+func readGoModVersion(goModPath, modPath string) (string, error) {
+	raw, err := os.ReadFile(goModPath) //nolint:gosec // repo root go.mod
+	if err != nil {
+		return "", err
+	}
+	inBlock := false
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if ver, ok := matchGoModRequireLine(line, modPath, &inBlock); ok {
+			return ver, nil
+		}
+	}
+	return "", fmt.Errorf("isolation: module %s version not found in %s", modPath, goModPath)
+}
+
+func matchGoModRequireLine(line, modPath string, inBlock *bool) (string, bool) {
+	if code, _, ok := strings.Cut(line, "//"); ok {
+		line = code
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return "", false
+	}
+	if fields[0] == "require" {
+		return parseRequireDirective(fields, modPath, inBlock)
+	}
+	if !*inBlock {
+		return "", false
+	}
+	if fields[0] == ")" {
+		*inBlock = false
+		return "", false
+	}
+	if len(fields) >= 2 && fields[0] == modPath {
+		return fields[1], true
+	}
+	return "", false
+}
+
+func parseRequireDirective(fields []string, modPath string, inBlock *bool) (string, bool) {
+	if len(fields) >= 2 && fields[1] == "(" {
+		*inBlock = true
+		return "", false
+	}
+	if len(fields) >= 3 && fields[1] == modPath {
+		return fields[2], true
+	}
+	return "", false
+}
+
 func writeXWingIsoProject(tmpDir, absRoot string) error {
-	goMod := fmt.Sprintf("module iso\ngo 1.26.0\nrequire (\n\tgolang.org/x/crypto v0.62.0\n\tgolang.org/x/sys v0.51.0\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", filepath.ToSlash(absRoot))
+	rootGoMod := filepath.Join(absRoot, "go.mod")
+	xCryptoVer, err := readGoModVersion(rootGoMod, "golang.org/x/crypto")
+	if err != nil {
+		return err
+	}
+	xSysVer, err := readGoModVersion(rootGoMod, "golang.org/x/sys")
+	if err != nil {
+		return err
+	}
+	goMod := fmt.Sprintf("module iso\ngo 1.26.0\nrequire (\n\tgolang.org/x/crypto %s\n\tgolang.org/x/sys %s\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", xCryptoVer, xSysVer, filepath.ToSlash(absRoot))
 	const mainGo = `package main
 import (
 	"fmt"

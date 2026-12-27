@@ -35,16 +35,18 @@ type asmPtrBound struct {
 }
 
 var (
-	asmGlobRe      = regexp.MustCompile(`^GLOBL\s+·([A-Za-z0-9_<>]+)\(SB\)\s*,\s*([^,]+)\s*,\s*\$(\d+)`)
-	asmTextStartRe = regexp.MustCompile(`^TEXT\b`)
-	asmTextRe      = regexp.MustCompile(`^TEXT\s+·([A-Za-z0-9_]+)\(SB\)\s*,\s*([^,]+)\s*,\s*\$(\d+)-(\d+)$`)
-	asmFPRe        = regexp.MustCompile(`^([A-Za-z0-9_]+)\+(\d+)\(FP\)$`)
-	asmMemRe       = regexp.MustCompile(`^(-?\d+)?\(([A-Z0-9]+)\)$`)
-	asmSBRefRe     = regexp.MustCompile(`^\$?·([A-Za-z0-9_<>]+)(?:\+(\d+))?\(SB\)$`)
-	asmImmRe       = regexp.MustCompile(`^\$(-?(?:0x[0-9a-fA-F]+|\d+))$`)
-	asmVRegAmdRe   = regexp.MustCompile(`^[XY](\d+)$`)
-	asmVRegArmRe   = regexp.MustCompile(`^[VF](\d+)(?:\.[A-Z0-9\[\]]+)?$`)
-	asmBranchOps   = map[string]bool{
+	asmDataOrGloblStartRe = regexp.MustCompile(`^(?:DATA|GLOBL)\b`)
+	asmDataRe             = regexp.MustCompile(`^DATA\s+·[A-Za-z0-9_<>]+(?:\+\d+)?\(SB\)/[1248]\s*,\s*\$(?:-?(?:0x[0-9a-fA-F]+|\d+))$`)
+	asmGlobRe             = regexp.MustCompile(`^GLOBL\s+·([A-Za-z0-9_<>]+)\(SB\)\s*,\s*([A-Z0-9_|]+(?:\s*\|\s*[A-Z0-9_]+)*)\s*,\s*\$(\d+)$`)
+	asmTextStartRe        = regexp.MustCompile(`^TEXT\b`)
+	asmTextRe             = regexp.MustCompile(`^TEXT\s+·([A-Za-z0-9_]+)\(SB\)\s*,\s*([^,]+)\s*,\s*\$(\d+)-(\d+)$`)
+	asmFPRe               = regexp.MustCompile(`^([A-Za-z0-9_]+)\+(\d+)\(FP\)$`)
+	asmMemRe              = regexp.MustCompile(`^(-?\d+)?\(([A-Z0-9]+)\)$`)
+	asmSBRefRe            = regexp.MustCompile(`^\$?·([A-Za-z0-9_<>]+)(?:\+(\d+))?\(SB\)$`)
+	asmImmRe              = regexp.MustCompile(`^\$(-?(?:0x[0-9a-fA-F]+|\d+))$`)
+	asmVRegAmdRe          = regexp.MustCompile(`^[XY](\d+)$`)
+	asmVRegArmRe          = regexp.MustCompile(`^[VFQ](\d+)(?:\.[A-Z0-9\[\]]+)?$`)
+	asmBranchOps          = map[string]bool{
 		"JMP": true, "JE": true, "JNE": true, "JEQ": true, "JLT": true, "JLE": true,
 		"JGT": true, "JGE": true, "JB": true, "JBE": true, "JA": true, "JAE": true,
 		"JC": true, "JNC": true, "JS": true, "JNS": true, "JZ": true, "JNZ": true,
@@ -316,11 +318,17 @@ func collectAsmRodata(lines []string) map[string]int {
 }
 
 func isDataOrGloblLine(s string) bool {
-	return strings.HasPrefix(s, "DATA ") || strings.HasPrefix(s, "DATA\t") ||
-		strings.HasPrefix(s, "GLOBL ") || strings.HasPrefix(s, "GLOBL\t")
+	if asmDataRe.MatchString(s) {
+		return true
+	}
+	m := asmGlobRe.FindStringSubmatch(s)
+	return m != nil && strings.Contains(m[2], "RODATA")
 }
 
 func (a *asmFileAuditor) processLine(lineNo int, line string) error {
+	if strings.Contains(line, "/*") || strings.Contains(line, "*/") {
+		return fmt.Errorf("ctaudit asm-safety: %s:%d contains forbidden C block comment delimiter", a.rel, lineNo)
+	}
 	s := stripAsmLine(line)
 	if s == "" {
 		return nil
@@ -328,26 +336,36 @@ func (a *asmFileAuditor) processLine(lineNo int, line string) error {
 	if strings.Contains(s, ";") {
 		return fmt.Errorf("ctaudit asm-safety: %s:%d contains forbidden ';' statement separator: %s", a.rel, lineNo, s)
 	}
-	if strings.HasPrefix(s, "#") {
-		if s != `#include "textflag.h"` {
-			return fmt.Errorf("ctaudit asm-safety: %s:%d contains forbidden preprocessor directive: %s", a.rel, lineNo, s)
-		}
-		return nil
-	}
-	if isDataOrGloblLine(s) {
-		return nil
-	}
-	if asmTextStartRe.MatchString(s) {
-		m := asmTextRe.FindStringSubmatch(s)
-		if m == nil {
-			return fmt.Errorf("ctaudit asm-safety: %s:%d malformed or disallowed TEXT header: %s", a.rel, lineNo, s)
-		}
-		return a.startFunc(lineNo, m)
+	if handled, err := a.checkDirectiveLine(lineNo, s); handled || err != nil {
+		return err
 	}
 	if a.cur == nil {
 		return fmt.Errorf("ctaudit asm-safety: %s:%d instruction outside TEXT: %s", a.rel, lineNo, s)
 	}
 	return a.cur.step(lineNo, s)
+}
+
+func (a *asmFileAuditor) checkDirectiveLine(lineNo int, s string) (bool, error) {
+	if strings.HasPrefix(s, "#") {
+		if s != `#include "textflag.h"` {
+			return true, fmt.Errorf("ctaudit asm-safety: %s:%d contains forbidden preprocessor directive: %s", a.rel, lineNo, s)
+		}
+		return true, nil
+	}
+	if isDataOrGloblLine(s) {
+		return true, nil
+	}
+	if asmDataOrGloblStartRe.MatchString(s) {
+		return true, fmt.Errorf("ctaudit asm-safety: %s:%d malformed or disallowed DATA/GLOBL directive: %s", a.rel, lineNo, s)
+	}
+	if asmTextStartRe.MatchString(s) {
+		m := asmTextRe.FindStringSubmatch(s)
+		if m == nil {
+			return true, fmt.Errorf("ctaudit asm-safety: %s:%d malformed or disallowed TEXT header: %s", a.rel, lineNo, s)
+		}
+		return true, a.startFunc(lineNo, m)
+	}
+	return false, nil
 }
 
 func (a *asmFileAuditor) startFunc(lineNo int, m []string) error {

@@ -398,6 +398,13 @@ process
 `
 
 const pvAuthBoxStreamRekeyPCSTemplate = `%s
+(* Prospective bidirectional signed-KEM rekey design model:
+   models an interactive recipient-signed ephemeral PQ KEM rekey exchange that heals
+   post-rekey secrecy (PCS) after initial stream key k0 compromise.
+   This is distinct from authbox.StreamWriter.Rekey, which implements unidirectional
+   symmetric forward-secrecy rekeying (verified in authbox_stream_rekey_fs.pv) and
+   does not provide PCS. *)
+
 free m_healed : bitstring [private].
 free aad : bitstring.
 
@@ -607,6 +614,8 @@ process
 
 const pvAEADCMT4BindingTemplate = `%s
 const DOM_AEGIS_CMT : bitstring.
+free aad_honest : bitstring.
+free msg_honest : bitstring.
 
 (* Explicitly non-committing raw AEAD: raw_aead_dec is total and succeeds under arbitrary
    (k, n, aad) tuples, providing zero commitment on its own. Collision unreachability below
@@ -616,6 +625,7 @@ fun raw_aead_dec(bitstring, key, nonce, bitstring) : bitstring.
 equation forall k : key, n : nonce, ad : bitstring, m : bitstring;
   raw_aead_dec(raw_aead_enc(k, n, ad, m), k, n, ad) = m.
 
+event CMT4ValidOpened(bitstring).
 event KeyCollision(bitstring).
 event NonceCollision(bitstring).
 event AADCollision(bitstring).
@@ -626,12 +636,20 @@ query ct : bitstring; event(NonceCollision(ct)).
 query ct : bitstring; event(AADCollision(ct)).
 query ct : bitstring; event(PTCollision(ct)).
 
+let HonestCMT4 =
+  new k : key;
+  new n : nonce;
+  let ct_raw = raw_aead_enc(k, n, aad_honest, msg_honest) in
+  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (aad_honest, msg_honest)) in
+  out(c, (ct_raw, cmt, k, n, aad_honest)).
+
 let CheckCMT4 =
   in(c, (ct_raw : bitstring, cmt : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
   let m1 = raw_aead_dec(ct_raw, k1, n1, aad1) in
   if cmt = h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), (aad1, m1)) then
   let m2 = raw_aead_dec(ct_raw, k2, n2, aad2) in
   if cmt = h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), (aad2, m2)) then
+  event CMT4ValidOpened((ct_raw, cmt));
   (
     (if k1 <> k2 then event KeyCollision((ct_raw, cmt))) |
     (if n1 <> n2 then event NonceCollision((ct_raw, cmt))) |
@@ -640,7 +658,7 @@ let CheckCMT4 =
   ).
 
 process
-  (!CheckCMT4)
+  (HonestCMT4 | (!CheckCMT4))
 `
 
 const pvAEADCMT4BoxModesTemplate = `%s

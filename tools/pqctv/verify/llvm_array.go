@@ -303,22 +303,9 @@ func finishLLVMArraySMT(buf *bytes.Buffer, ks KernelSpec, ctx *llvmArrSMTCtx) (s
 		buf.WriteString(d)
 		buf.WriteByte('\n')
 	}
-	var failConds []string
-	switch ks.ResolvedArrayKind() {
-	case "gf2_xor8":
-		for i, expr := range ctx.state[0] {
-			failConds = append(failConds, fmt.Sprintf("(not (= %s (%s cp0_%d cp1_%d)))", expr, ks.SMTSpec, i, i))
-		}
-	case "keccak_round":
-		var args []string
-		for i := range 25 {
-			args = append(args, fmt.Sprintf("cp0_%d", i))
-		}
-		args = append(args, "cp_1")
-		args = append(args, ctx.state[0]...)
-		failConds = append(failConds, fmt.Sprintf("(not (%s %s))", ks.SMTSpec, strings.Join(args, " ")))
-	default:
-		return "", fmt.Errorf("no LLVM array SMT obligation for %s", ks.Name)
+	failConds, err := llvmArrayFailConds(ks, ctx)
+	if err != nil {
+		return "", err
 	}
 	failConds = append(failConds, ctx.ubs...)
 	if len(failConds) == 1 {
@@ -327,6 +314,41 @@ func finishLLVMArraySMT(buf *bytes.Buffer, ks KernelSpec, ctx *llvmArrSMTCtx) (s
 		fmt.Fprintf(buf, "(assert (or %s))\n(check-sat)\n", strings.Join(failConds, " "))
 	}
 	return buf.String(), nil
+}
+
+func llvmArrayFailConds(ks KernelSpec, ctx *llvmArrSMTCtx) ([]string, error) {
+	switch ks.ResolvedArrayKind() {
+	case "gf2_xor8":
+		return llvmGF2FailConds(ks, ctx)
+	case "keccak_round":
+		return llvmKeccakFailConds(ks, ctx), nil
+	default:
+		return nil, fmt.Errorf("no LLVM array SMT obligation for %s", ks.Name)
+	}
+}
+
+func llvmGF2FailConds(ks KernelSpec, ctx *llvmArrSMTCtx) ([]string, error) {
+	if len(ctx.state[0]) != 8 || len(ctx.state[1]) != 8 {
+		return nil, fmt.Errorf("LLVM gf2_xor8 requires 8-lane dst and src parameters in %s", ks.Name)
+	}
+	failConds := make([]string, 0, 16)
+	for i, expr := range ctx.state[0] {
+		failConds = append(failConds, fmt.Sprintf("(not (= %s (%s cp0_%d cp1_%d)))", expr, ks.SMTSpec, i, i))
+	}
+	for i, expr := range ctx.state[1] {
+		failConds = append(failConds, fmt.Sprintf("(not (= %s cp1_%d))", expr, i))
+	}
+	return failConds, nil
+}
+
+func llvmKeccakFailConds(ks KernelSpec, ctx *llvmArrSMTCtx) []string {
+	args := make([]string, 0, 51)
+	for i := range 25 {
+		args = append(args, fmt.Sprintf("cp0_%d", i))
+	}
+	args = append(args, "cp_1")
+	args = append(args, ctx.state[0]...)
+	return []string{fmt.Sprintf("(not (%s %s))", ks.SMTSpec, strings.Join(args, " "))}
 }
 
 // VerifyLLVMArraySemantics concretely executes lifted -O0 LLVM IR for gf2_c_xor_block8
@@ -349,11 +371,12 @@ func VerifyLLVMArraySemantics(fn *LLVMFunc, ks KernelSpec) error {
 func evalLLVMGF2Xor8(fn *LLVMFunc) error {
 	dst := [8]uint64{1, 2, 3, 4, 5, 6, 7, 8}
 	src := [8]uint64{0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87}
+	srcOrig := src
 	if err := execLLVMArrayConcrete(fn, map[int][]uint64{0: dst[:], 1: src[:]}, nil); err != nil {
 		return err
 	}
 	for i := range 8 {
-		if dst[i] != uint64(i+1)^src[i] {
+		if dst[i] != uint64(i+1)^srcOrig[i] || src[i] != srcOrig[i] {
 			return fmt.Errorf("LLVM @%s lane %d mismatch", fn.Name, i)
 		}
 	}

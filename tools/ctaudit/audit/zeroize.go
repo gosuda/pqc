@@ -100,7 +100,7 @@ type zeroizePkgPlan struct {
 	impPath       string
 	destructors   map[string]*destructorSpec
 	clearCallSyms map[string]bool // non-destructor symbols that must preserve ClearBytes/Clear* calls
-	leafClearSyms map[string]bool // standalone clear*/Clear* leaf wipers in internal crypto packages
+	leafClearSyms map[string]bool // standalone clear*/wipe* leaf helpers -> true if declared //go:noinline
 }
 
 func (p *zeroizePkgPlan) empty() bool {
@@ -148,15 +148,19 @@ func isDestructorFunc(fn *ast.FuncDecl) bool {
 	return fn.Recv != nil && len(fn.Recv.List) > 0 && destructorMethodNames[fn.Name.Name]
 }
 
-func isStandaloneLeafClearFunc(impPath string, fn *ast.FuncDecl) bool {
+func isStandaloneLeafClearFunc(fn *ast.FuncDecl) bool {
 	if fn.Recv != nil || fn.Body == nil {
 		return false
 	}
-	if !strings.Contains(impPath, "/internal/") {
-		return false
-	}
 	name := fn.Name.Name
-	return strings.HasPrefix(name, "Clear") || strings.HasPrefix(name, "clear")
+	return strings.HasPrefix(name, "Clear") || strings.HasPrefix(name, "clear") ||
+		strings.HasPrefix(name, "Wipe") || strings.HasPrefix(name, "wipe")
+}
+
+type zeroizePlanner struct {
+	pkgAST     *parsedPkgAST
+	plan       *zeroizePkgPlan
+	isCodecPkg bool
 }
 
 func buildZeroizePkgPlan(info pkgCompiledInfo) (*zeroizePkgPlan, error) {
@@ -164,30 +168,44 @@ func buildZeroizePkgPlan(info pkgCompiledInfo) (*zeroizePkgPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	plan := &zeroizePkgPlan{
-		impPath:       info.impPath,
-		destructors:   make(map[string]*destructorSpec),
-		clearCallSyms: make(map[string]bool),
-		leafClearSyms: make(map[string]bool),
+	planner := zeroizePlanner{
+		pkgAST: pkgAST,
+		plan: &zeroizePkgPlan{
+			impPath:       info.impPath,
+			destructors:   make(map[string]*destructorSpec),
+			clearCallSyms: make(map[string]bool),
+			leafClearSyms: make(map[string]bool),
+		},
+		isCodecPkg: strings.HasSuffix(info.impPath, "/x509key"),
 	}
-	isCodecPkg := strings.HasSuffix(info.impPath, "/x509key")
 	for sym, fn := range pkgAST.funcs {
-		if fn.Body == nil {
-			continue
-		}
-		if isDestructorFunc(fn) {
-			spec, err := auditDestructorAST(pkgAST, sym, fn)
-			if err != nil {
-				return nil, err
-			}
-			plan.destructors[sym] = spec
-		} else if isCodecPkg && funcCallsSubtleextClear(fn.Body) {
-			plan.clearCallSyms[sym] = true
-		} else if isStandaloneLeafClearFunc(info.impPath, fn) {
-			plan.leafClearSyms[sym] = true
+		if err := planner.classifyFunc(sym, fn); err != nil {
+			return nil, err
 		}
 	}
-	return plan, nil
+	return planner.plan, nil
+}
+
+func (p *zeroizePlanner) classifyFunc(sym string, fn *ast.FuncDecl) error {
+	if fn.Body == nil {
+		return nil
+	}
+	if isDestructorFunc(fn) {
+		spec, err := auditDestructorAST(p.pkgAST, sym, fn)
+		if err != nil {
+			return err
+		}
+		p.plan.destructors[sym] = spec
+		return nil
+	}
+	if p.isCodecPkg && funcCallsSubtleextClear(fn.Body) {
+		p.plan.clearCallSyms[sym] = true
+		return nil
+	}
+	if isStandaloneLeafClearFunc(fn) {
+		p.plan.leafClearSyms[sym] = fn.Doc != nil && hasNoInlineDirective(fn.Doc)
+	}
+	return nil
 }
 
 func funcCallsSubtleextClear(body *ast.BlockStmt) bool {
@@ -219,13 +237,30 @@ type zeroizeBuildCfg struct {
 	tgt      bceTarget
 }
 
+type zeroizeObjdumpCtx struct {
+	plan           *zeroizePkgPlan
+	blocksBySym    map[string][]string
+	verifiedLeaves map[string]bool
+	goarch         string
+}
+
 func auditZeroizePkgArchive(ctx context.Context, cfg zeroizeBuildCfg, plan *zeroizePkgPlan) error {
 	blocksBySym, err := disassembleZeroizeArchive(ctx, cfg, plan.impPath)
 	if err != nil {
 		return err
 	}
+	verifiedLeaves, err := auditZeroizeLeafSymbols(plan, blocksBySym, cfg.tgt.goarch)
+	if err != nil {
+		return err
+	}
+	zctx := zeroizeObjdumpCtx{
+		plan:           plan,
+		blocksBySym:    blocksBySym,
+		verifiedLeaves: verifiedLeaves,
+		goarch:         cfg.tgt.goarch,
+	}
 	for sym, spec := range plan.destructors {
-		if err := verifyDestructorObjdump(sym, spec, blocksBySym, cfg.tgt.goarch); err != nil {
+		if err := zctx.verifyDestructorObjdump(sym, spec); err != nil {
 			return err
 		}
 	}
@@ -234,35 +269,75 @@ func auditZeroizePkgArchive(ctx context.Context, cfg zeroizeBuildCfg, plan *zero
 			return err
 		}
 	}
-	return auditZeroizeLeafSymbols(plan, blocksBySym, cfg.tgt.goarch)
-}
-
-func auditZeroizeLeafSymbols(plan *zeroizePkgPlan, blocksBySym map[string][]string, goarch string) error {
-	observedLeaves := 0
-	for sym := range plan.leafClearSyms {
-		observed, err := verifyLeafClearSymbol(sym, blocksBySym, goarch)
-		if err != nil {
-			return err
-		}
-		if observed {
-			observedLeaves++
-		}
-	}
-	if len(plan.destructors) == 0 && len(plan.clearCallSyms) == 0 && observedLeaves == 0 {
-		return fmt.Errorf("verified 0 destructors, 0 codec clear callers, and 0 leaf wipers in disassembly (add //go:noinline)")
-	}
 	return nil
 }
 
-func verifyLeafClearSymbol(sym string, blocksBySym map[string][]string, goarch string) (bool, error) {
-	lines, ok := blocksBySym[sym]
-	if !ok {
-		return false, nil // inlined private helper; covered via caller destructors or public Clear* leaves
+func auditZeroizeLeafSymbols(plan *zeroizePkgPlan, blocksBySym map[string][]string, goarch string) (map[string]bool, error) {
+	verified := computeVerifiedLeafClearSyms(plan, blocksBySym, goarch)
+	observedLeaves := 0
+	for _, sym := range sortedStringKeys(plan.leafClearSyms) {
+		isNoInline := plan.leafClearSyms[sym]
+		if _, ok := blocksBySym[sym]; !ok {
+			if isNoInline {
+				return nil, fmt.Errorf("declared //go:noinline clearing leaf %s missing from disassembly", sym)
+			}
+			continue
+		}
+		observedLeaves++
+		if !verified[sym] {
+			return nil, fmt.Errorf("clearing leaf %s has no verified zero memory store in disassembly", sym)
+		}
 	}
-	if blockCallsClearLeaf(sym, lines) || hasZeroMemoryStore(lines, goarch) {
-		return true, nil
+	if len(plan.destructors) == 0 && len(plan.clearCallSyms) == 0 && observedLeaves == 0 {
+		return nil, fmt.Errorf("verified 0 destructors, 0 codec clear callers, and 0 leaf wipers in disassembly (add //go:noinline)")
 	}
-	return true, fmt.Errorf("clearing leaf %s has no verified zero memory store in disassembly", sym)
+	return verified, nil
+}
+
+func computeVerifiedLeafClearSyms(plan *zeroizePkgPlan, blocksBySym map[string][]string, goarch string) map[string]bool {
+	verified := make(map[string]bool, len(plan.leafClearSyms))
+	for sym := range plan.leafClearSyms {
+		lines, ok := blocksBySym[sym]
+		if ok && (blockCallsClearLeaf(sym, lines) || hasZeroMemoryStore(lines, goarch)) {
+			verified[sym] = true
+		}
+	}
+	for propagateVerifiedLeafSyms(plan, blocksBySym, verified) {
+	}
+	return verified
+}
+
+func propagateVerifiedLeafSyms(plan *zeroizePkgPlan, blocksBySym map[string][]string, verified map[string]bool) bool {
+	changed := false
+	for sym := range plan.leafClearSyms {
+		if verified[sym] {
+			continue
+		}
+		if lines, ok := blocksBySym[sym]; ok && blockCallsVerifiedSym(sym, lines, verified) {
+			verified[sym] = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+func blockCallsVerifiedSym(bSym string, lines []string, verified map[string]bool) bool {
+	morestackPCs := findMorestackLandingPCs(lines)
+	pkgPath := symbolPkgPath(bSym)
+	for _, line := range lines {
+		if isSelfTargetOrMorestack(bSym, line, morestackPCs) {
+			continue
+		}
+		operand := extractCallOrJumpOperand(line)
+		if operand == "" {
+			continue
+		}
+		callee := stripCalleeDecorators(extractCallCallee(line, operand))
+		if callee != "" && verified[normalizeArchiveSym(pkgPath, callee)] {
+			return true
+		}
+	}
+	return false
 }
 
 func disassembleZeroizeArchive(ctx context.Context, cfg zeroizeBuildCfg, impPath string) (map[string][]string, error) {
@@ -349,33 +424,62 @@ func blocksHaveIndirectCall(blocks []symBlock, goarch string) bool {
 	return false
 }
 
-func verifyDestructorObjdump(sym string, spec *destructorSpec, blocksBySym map[string][]string, goarch string) error {
-	lines, ok := blocksBySym[sym]
+func (z zeroizeObjdumpCtx) verifyDestructorObjdump(sym string, spec *destructorSpec) error {
+	lines, ok := z.blocksBySym[sym]
 	if !ok {
 		return fmt.Errorf("destructor symbol %s missing from disassembly", sym)
 	}
-	blocks := collectDestructorBlocks(sym, lines, spec.oneHopHelpers, blocksBySym)
-	if spec.needsCallback {
-		if !blocksHaveIndirectCall(blocks, goarch) {
-			return fmt.Errorf("callback-destroy destructor %s missing indirect CALL in disassembly", sym)
-		}
-		if !spec.hasDirectSecretFields {
-			return nil
-		}
+	blocks := collectDestructorBlocks(sym, lines, spec.oneHopHelpers, z.blocksBySym)
+	if spec.needsCallback && !blocksHaveIndirectCall(blocks, z.goarch) {
+		return fmt.Errorf("callback-destroy destructor %s missing indirect CALL in disassembly", sym)
 	}
-	for _, b := range blocks {
-		if blockVerifiesDestructor(sym, b, goarch) {
-			return nil
-		}
+	if err := z.verifyDestructorHelpers(sym, spec.oneHopHelpers); err != nil {
+		return err
 	}
-	return fmt.Errorf("destructor %s has no verified clearing leaf or destructor delegation in disassembly", sym)
+	if spec.needsCallback && !spec.hasDirectSecretFields {
+		return nil
+	}
+	if !z.anyBlockVerifiesDestructor(sym, blocks) {
+		return fmt.Errorf("destructor %s has no verified clearing leaf or destructor delegation in disassembly", sym)
+	}
+	return nil
 }
 
-func blockVerifiesDestructor(sym string, b symBlock, goarch string) bool {
-	if blockCallsClearLeaf(b.sym, b.lines) || blockDelegatesDestroy(b.sym, b.lines) {
+func (z zeroizeObjdumpCtx) anyBlockVerifiesDestructor(sym string, blocks []symBlock) bool {
+	verified := false
+	for _, b := range blocks {
+		if z.blockVerifiesDestructor(sym, b) {
+			verified = true
+		}
+	}
+	return verified
+}
+
+func (z zeroizeObjdumpCtx) verifyDestructorHelpers(sym string, helpers []string) error {
+	for _, hSym := range helpers {
+		isNoInline, isLeaf := z.plan.leafClearSyms[hSym]
+		if !isLeaf {
+			continue
+		}
+		if _, present := z.blocksBySym[hSym]; !present {
+			if isNoInline {
+				return fmt.Errorf("destructor %s //go:noinline leaf helper %s missing from disassembly", sym, hSym)
+			}
+			continue
+		}
+		if !z.verifiedLeaves[hSym] {
+			return fmt.Errorf("destructor %s leaf helper %s has no verified zero memory store in disassembly", sym, hSym)
+		}
+	}
+	return nil
+}
+
+func (z zeroizeObjdumpCtx) blockVerifiesDestructor(sym string, b symBlock) bool {
+	if blockCallsClearLeaf(b.sym, b.lines) || blockDelegatesDestroy(b.sym, b.lines) ||
+		blockCallsVerifiedSym(b.sym, b.lines, z.verifiedLeaves) {
 		return true
 	}
-	return isRawClearExempt(sym) && hasZeroMemoryStore(b.lines, goarch)
+	return isRawClearExempt(sym) && hasZeroMemoryStore(b.lines, z.goarch)
 }
 
 func blockDelegatesDestroy(bSym string, lines []string) bool {

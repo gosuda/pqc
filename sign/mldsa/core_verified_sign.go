@@ -196,30 +196,35 @@ func (spec paramSpec) computeWRow(aRow, yHat *[maxL]poly, wOut *poly, w1Out *[25
 }
 
 /*@
-requires acc(&sc.spec, 1/4) && acc(&sc.aHat, 1/4) && acc(&sc.w) && acc(yHat, 1/4) && acc(w1Packed) && validSigSpec(sc.spec)
+requires acc(&sc.spec, 1/4) && acc(&sc.aHat, 1/4) && acc(&sc.w) && acc(yHat, 1/4) && validSigSpec(sc.spec)
 requires (sc.spec.gamma2 == 95232 && sc.spec.polyW1Bytes == 192) || (sc.spec.gamma2 == 261888 && sc.spec.polyW1Bytes == 128)
+requires len(w1Packed) == sc.spec.k*sc.spec.polyW1Bytes
+requires forall idx int :: 0 <= idx && idx < len(w1Packed) ==> acc(&w1Packed[idx])
 requires forall i int, j int, n int :: 0 <= i && i < sc.spec.k && 0 <= j && j < sc.spec.l && 0 <= n && n < 256 ==> -75423753 <= sc.aHat[i][j][n] && sc.aHat[i][j][n] <= 75423753
 requires forall j int, n int :: 0 <= j && j < sc.spec.l && 0 <= n && n < 256 ==> -75423753 <= yHat[j][n] && yHat[j][n] <= 75423753
-ensures  acc(&sc.spec, 1/4) && acc(&sc.aHat, 1/4) && acc(&sc.w) && acc(yHat, 1/4) && acc(w1Packed)
-ensures  validSigSpec(sc.spec)
+ensures  acc(&sc.spec, 1/4) && acc(&sc.aHat, 1/4) && acc(&sc.w) && acc(yHat, 1/4)
+ensures  validSigSpec(sc.spec) && sc.spec == old(sc.spec)
+ensures  forall idx int :: 0 <= idx && idx < len(w1Packed) ==> acc(&w1Packed[idx])
 ensures  forall i int, n int :: 0 <= i && i < sc.spec.k && 0 <= n && n < 256 ==> -8380416 <= sc.w[i][n] && sc.w[i][n] <= 8380416
 @*/
 
-func (sc *signScratch) computeWAndPack(yHat *[maxL]poly, w1Packed *[maxK * 192]byte) {
+func (sc *signScratch) computeWAndPack(yHat *[maxL]poly, w1Packed []byte) {
 	spec := sc.spec
 	k, l := spec.k, spec.l
 	if k > maxK || l > maxL {
 		return
 	}
 	var w1 /*@ @ @*/ [256]uint32
-	//@ invariant 0 <= i && i <= k && acc(&sc.spec, 1/4) && acc(&sc.aHat, 1/4) && acc(&sc.w) && acc(yHat, 1/4) && acc(w1Packed) && acc(&w1)
-	//@ invariant sc.spec == spec
+	//@ invariant 0 <= i && i <= k && acc(&sc.spec, 1/4) && acc(&sc.aHat, 1/4) && acc(&sc.w) && acc(yHat, 1/4) && acc(&w1)
+	//@ invariant sc.spec == spec && validSigSpec(spec) && len(w1Packed) == k*spec.polyW1Bytes
+	//@ invariant (spec.gamma2 == 95232 && spec.polyW1Bytes == 192) || (spec.gamma2 == 261888 && spec.polyW1Bytes == 128)
+	//@ invariant forall idx int :: 0 <= idx && idx < len(w1Packed) ==> acc(&w1Packed[idx])
 	//@ invariant forall r int, c int, n int :: 0 <= r && r < k && 0 <= c && c < l && 0 <= n && n < 256 ==> -75423753 <= sc.aHat[r][c][n] && sc.aHat[r][c][n] <= 75423753
 	//@ invariant forall c int, n int :: 0 <= c && c < l && 0 <= n && n < 256 ==> -75423753 <= yHat[c][n] && yHat[c][n] <= 75423753
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -8380416 <= sc.w[r][n] && sc.w[r][n] <= 8380416
 	for i := 0; i < k; {
 		spec.computeWRow(&sc.aHat[i], yHat, &sc.w[i], &w1)
-		packW1(sliceRange(w1Packed[:], i*spec.polyW1Bytes, (i+1)*spec.polyW1Bytes), &w1, spec.gamma2)
+		packW1(sliceRange(w1Packed, i*spec.polyW1Bytes, (i+1)*spec.polyW1Bytes), &w1, spec.gamma2)
 		i++
 	}
 	clearW1(&w1)
@@ -313,15 +318,16 @@ func (sc *signScratch) tryAttempt(kappa uint16, sigOut []byte) bool {
 		j++
 	}
 	var w1Packed /*@ @ @*/ [maxK * 192]byte
-	sc.computeWAndPack(&yHat, &w1Packed)
+	w1Slice := sliceRange(w1Packed[:], 0, spec.k*spec.polyW1Bytes)
+	sc.computeWAndPack(&yHat, w1Slice)
 	clearPolyL(&yHat)
 
 	xof /*@ @ @*/ := keccak.NewSHAKE256()
 	xof.Write(sc.mu[:])
-	xof.Write(sliceRange(w1Packed[:], 0, spec.k*spec.polyW1Bytes))
+	xof.Write(w1Slice)
 	xof.Read(sliceRange(sc.ctilde[:], 0, spec.ctildeBytes))
 	xof.Zeroize()
-	subtleext.ClearBytes(w1Packed[:])
+	subtleext.ClearBytes(w1Slice)
 
 	sc.c = sampleInBall(sliceRange(sc.ctilde[:], 0, spec.ctildeBytes), spec.tau)
 	kernels.MLDSANTT((*[256]int32)(&sc.c))
@@ -335,7 +341,7 @@ func (sc *signScratch) tryAttempt(kappa uint16, sigOut []byte) bool {
 }
 
 /*@
-requires acc(sc, 1/4) && validSigSpec(sc.spec)
+requires acc(&sc.spec, 1/4) && acc(&sc.c, 1/4) && acc(&sc.w, 1/4) && acc(&sc.s2Hat, 1/4) && acc(&sc.t0Hat, 1/4) && acc(&sc.z, 1/4) && acc(&sc.ctilde, 1/4) && validSigSpec(sc.spec)
 requires (sc.spec.k == 4 || sc.spec.k == 6 || sc.spec.k == 8) && (sc.spec.l == 4 || sc.spec.l == 5 || sc.spec.l == 7)
 requires (sc.spec.gamma1 == 131072 && sc.spec.polyZBytes == 576) || (sc.spec.gamma1 == 524288 && sc.spec.polyZBytes == 640)
 requires (sc.spec.gamma2 == 95232 || sc.spec.gamma2 == 261888) && 0 <= sc.spec.beta && sc.spec.beta < sc.spec.gamma2
@@ -343,7 +349,7 @@ requires sc.spec.sigSize == sc.spec.ctildeBytes+sc.spec.l*sc.spec.polyZBytes+sc.
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= sc.c[n] && sc.c[n] <= 75423753
 requires forall i int, n int :: 0 <= i && i < sc.spec.k && 0 <= n && n < 256 ==> -8380416 <= sc.w[i][n] && sc.w[i][n] <= 8380416 && -75423753 <= sc.s2Hat[i][n] && sc.s2Hat[i][n] <= 75423753 && -75423753 <= sc.t0Hat[i][n] && sc.t0Hat[i][n] <= 75423753
 requires forall i int :: 0 <= i && i < len(sigOut) ==> acc(&sigOut[i])
-ensures  acc(sc, 1/4)
+ensures  acc(&sc.spec, 1/4) && acc(&sc.c, 1/4) && acc(&sc.w, 1/4) && acc(&sc.s2Hat, 1/4) && acc(&sc.t0Hat, 1/4) && acc(&sc.z, 1/4) && acc(&sc.ctilde, 1/4)
 ensures  forall i int :: 0 <= i && i < len(sigOut) ==> acc(&sigOut[i])
 @*/
 
@@ -369,11 +375,11 @@ func (sc *signScratch) finishAttempt(sigOut []byte) bool {
 }
 
 /*@
-requires acc(sc, 1/8) && acc(hints, 1/4) && validSigSpec(sc.spec)
+requires acc(&sc.spec, 1/8) && acc(&sc.ctilde, 1/8) && acc(&sc.z, 1/8) && acc(hints, 1/4) && validSigSpec(sc.spec)
 requires (sc.spec.gamma1 == 131072 && sc.spec.polyZBytes == 576) || (sc.spec.gamma1 == 524288 && sc.spec.polyZBytes == 640)
 requires len(sigOut) == sc.spec.ctildeBytes+sc.spec.l*sc.spec.polyZBytes+sc.spec.omega+sc.spec.k
 requires forall i int :: 0 <= i && i < len(sigOut) ==> acc(&sigOut[i])
-ensures  acc(sc, 1/8) && acc(hints, 1/4)
+ensures  acc(&sc.spec, 1/8) && acc(&sc.ctilde, 1/8) && acc(&sc.z, 1/8) && acc(hints, 1/4)
 ensures  forall i int :: 0 <= i && i < len(sigOut) ==> acc(&sigOut[i])
 @*/
 
@@ -384,7 +390,7 @@ func (sc *signScratch) encodeSignature(sigOut []byte, hints *[maxK][256]uint8) {
 		return
 	}
 	copy(sliceRange(sigOut, 0, spec.ctildeBytes), sliceRange(sc.ctilde[:], 0, spec.ctildeBytes) /*@, perm(1/16) @*/)
-	//@ invariant 0 <= j && j <= l && acc(sc, 1/8)
+	//@ invariant 0 <= j && j <= l && acc(&sc.z, 1/8)
 	//@ invariant forall idx int :: 0 <= idx && idx < len(sigOut) ==> acc(&sigOut[idx])
 	for j := 0; j < l; {
 		off := spec.ctildeBytes + j*spec.polyZBytes
@@ -425,11 +431,11 @@ func (spec paramSpec) computeR0Row(c, s2Row, wRow, rOut *poly) uint32 {
 }
 
 /*@
-requires acc(sc, 1/8) && acc(rMinusCS2) && validSigSpec(sc.spec)
+requires acc(&sc.spec, 1/8) && acc(&sc.c, 1/8) && acc(&sc.w, 1/8) && acc(&sc.s2Hat, 1/8) && acc(rMinusCS2) && validSigSpec(sc.spec)
 requires (sc.spec.gamma2 == 95232 || sc.spec.gamma2 == 261888) && 0 <= sc.spec.beta && sc.spec.beta < sc.spec.gamma2
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= sc.c[n] && sc.c[n] <= 75423753
 requires forall i int, n int :: 0 <= i && i < sc.spec.k && 0 <= n && n < 256 ==> -8380416 <= sc.w[i][n] && sc.w[i][n] <= 8380416 && -75423753 <= sc.s2Hat[i][n] && sc.s2Hat[i][n] <= 75423753
-ensures  acc(sc, 1/8) && acc(rMinusCS2) && validSigSpec(sc.spec) && sc.spec == old(sc.spec)
+ensures  acc(&sc.spec, 1/8) && acc(&sc.c, 1/8) && acc(&sc.w, 1/8) && acc(&sc.s2Hat, 1/8) && acc(rMinusCS2) && validSigSpec(sc.spec) && sc.spec == old(sc.spec)
 ensures  forall i int, n int :: 0 <= i && i < sc.spec.k && 0 <= n && n < 256 ==> -6283009 <= rMinusCS2[i][n] && rMinusCS2[i][n] <= 6283008
 @*/
 
@@ -440,7 +446,7 @@ func (sc *signScratch) computeR0BadMask(rMinusCS2 *[maxK]poly) uint32 {
 		return 1
 	}
 	var badMask uint32
-	//@ invariant 0 <= i && i <= k && acc(sc, 1/8) && acc(rMinusCS2)
+	//@ invariant 0 <= i && i <= k && acc(&sc.spec, 1/8) && acc(&sc.c, 1/8) && acc(&sc.w, 1/8) && acc(&sc.s2Hat, 1/8) && acc(rMinusCS2)
 	//@ invariant sc.spec == spec && forall m int :: 0 <= m && m < 256 ==> -75423753 <= sc.c[m] && sc.c[m] <= 75423753
 	//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -8380416 <= sc.w[r][m] && sc.w[r][m] <= 8380416 && -75423753 <= sc.s2Hat[r][m] && sc.s2Hat[r][m] <= 75423753
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -6283009 <= rMinusCS2[r][n] && rMinusCS2[r][n] <= 6283008
@@ -485,11 +491,11 @@ func (spec paramSpec) computeHintsRow(c, t0Row, rRow *poly, hOut *[256]uint8) (u
 }
 
 /*@
-requires acc(sc, 1/8) && acc(rMinusCS2, 1/4) && acc(hints) && validSigSpec(sc.spec)
+requires acc(&sc.spec, 1/8) && acc(&sc.c, 1/8) && acc(&sc.t0Hat, 1/8) && acc(rMinusCS2, 1/4) && acc(hints) && validSigSpec(sc.spec)
 requires sc.spec.gamma2 == 95232 || sc.spec.gamma2 == 261888
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= sc.c[n] && sc.c[n] <= 75423753
 requires forall i int, n int :: 0 <= i && i < sc.spec.k && 0 <= n && n < 256 ==> -75423753 <= sc.t0Hat[i][n] && sc.t0Hat[i][n] <= 75423753 && -6283009 <= rMinusCS2[i][n] && rMinusCS2[i][n] <= 6283008
-ensures  acc(sc, 1/8) && acc(rMinusCS2, 1/4) && acc(hints) && validSigSpec(sc.spec) && sc.spec == old(sc.spec)
+ensures  acc(&sc.spec, 1/8) && acc(&sc.c, 1/8) && acc(&sc.t0Hat, 1/8) && acc(rMinusCS2, 1/4) && acc(hints) && validSigSpec(sc.spec) && sc.spec == old(sc.spec)
 ensures  forall i int, n int :: 0 <= i && i < sc.spec.k && 0 <= n && n < 256 ==> 0 <= hints[i][n] && hints[i][n] <= 1
 @*/
 
@@ -501,7 +507,7 @@ func (sc *signScratch) computeHintsBadMask(rMinusCS2 *[maxK]poly, hints *[maxK][
 	}
 	var ct0BadMask uint32
 	hintCount := 0
-	//@ invariant 0 <= i && i <= k && acc(sc, 1/8) && acc(rMinusCS2, 1/4) && acc(hints)
+	//@ invariant 0 <= i && i <= k && acc(&sc.spec, 1/8) && acc(&sc.c, 1/8) && acc(&sc.t0Hat, 1/8) && acc(rMinusCS2, 1/4) && acc(hints)
 	//@ invariant sc.spec == spec && forall m int :: 0 <= m && m < 256 ==> -75423753 <= sc.c[m] && sc.c[m] <= 75423753
 	//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -75423753 <= sc.t0Hat[r][m] && sc.t0Hat[r][m] <= 75423753 && -6283009 <= rMinusCS2[r][m] && rMinusCS2[r][m] <= 6283008
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> 0 <= hints[r][n] && hints[r][n] <= 1
