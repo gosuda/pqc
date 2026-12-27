@@ -225,7 +225,7 @@ make test-race
 make ctaudit
 ```
 
-The proof targets (`make lean4`, `make pqctv`, `make gobra`, `make cryptoline`, `make binsec`, `make proverif`) verify committed proof artifacts when external solvers aren't installed locally. Run `./scripts/reproduce_audit.sh --require-external-tools` in an environment with the external provers installed to require live proofs across every layer.
+The proof targets (`make lean4`, `make pqctv`, `make smt-asm`, `make gobra`, `make cryptoline`, `make binsec`, `make proverif`) verify committed proof artifacts when external solvers aren't installed locally, and `./scripts/fuzz_parsers.sh` runs parser corpus replay and optional bounded fuzzing across all three modules. Run `./scripts/reproduce_audit.sh --require-external-tools` in an environment with the external provers installed to require live proofs across every layer.
 
 ### Contributing
 

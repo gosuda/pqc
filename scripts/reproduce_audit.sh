@@ -9,11 +9,16 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REQUIRE_EXTERNAL=0
 OUT_DIR=""
+JSON_OUTPUT=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--require-external-tools)
 			REQUIRE_EXTERNAL=1
+			shift
+			;;
+		--json)
+			JSON_OUTPUT=1
 			shift
 			;;
 		--out)
@@ -25,7 +30,7 @@ while [ "$#" -gt 0 ]; do
 			shift 2
 			;;
 		*)
-			echo "usage: $0 [--require-external-tools] [--out <dir>]" >&2
+			echo "usage: $0 [--require-external-tools] [--out <dir>] [--json]" >&2
 			exit 2
 			;;
 	esac
@@ -39,10 +44,46 @@ trap 'rm -rf "$WORK_TMP"' EXIT
 
 SUMMARY_FILE="$WORK_TMP/audit-summary.txt"
 : > "$SUMMARY_FILE"
+LAYER_IDS=()
+LAYER_LABELS=()
+LAYER_STATUSES=()
+LAYER_RESULTS=()
 
 log_step() {
-	printf "[audit] %s\n" "$1"
+	if [ "$JSON_OUTPUT" -eq 1 ]; then
+		printf "[audit] %s\n" "$1" >&2
+	else
+		printf "[audit] %s\n" "$1"
+	fi
 	printf "%s\n" "$1" >> "$SUMMARY_FILE"
+}
+
+emit_receipt_json() {
+	local overall_status="$1"
+	local commit_sha go_ver ts_utc
+	commit_sha="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || printf "unknown")"
+	go_ver="$(go env GOVERSION 2>/dev/null || printf "unknown")"
+	ts_utc="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+	printf '{\n'
+	printf '  "commit_sha": "%s",\n' "$commit_sha"
+	printf '  "go_version": "%s",\n' "$go_ver"
+	printf '  "timestamp_utc": "%s",\n' "$ts_utc"
+	printf '  "status": "%s",\n' "$overall_status"
+	printf '  "layers": [\n'
+	local i=0
+	local n="${#LAYER_IDS[@]}"
+	while [ "$i" -lt "$n" ]; do
+		local comma=","
+		if [ "$i" -eq $((n - 1)) ]; then
+			comma=""
+		fi
+		printf '    {"layer": "%s", "label": "%s", "status": "%s", "result": "%s"}%s\n' \
+			"${LAYER_IDS[$i]}" "${LAYER_LABELS[$i]}" "${LAYER_STATUSES[$i]}" "${LAYER_RESULTS[$i]}" "$comma"
+		i=$((i + 1))
+	done
+	printf '  ]\n'
+	printf '}\n'
 }
 
 run_or_fail() {
@@ -290,37 +331,77 @@ layer_mode() {
 }
 
 run_layer() {
-	local label="$1"
-	local mode="$2"
-	shift 2
+	local layer_id="$1"
+	local label="$2"
+	local mode="$3"
+	shift 3
 	log_step "START: $label [$mode]"
-	if "$@"; then
+	local rc=0
+	if [ "$JSON_OUTPUT" -eq 1 ]; then
+		"$@" >&2 || rc=$?
+	else
+		"$@" || rc=$?
+	fi
+	LAYER_IDS+=("$layer_id")
+	LAYER_LABELS+=("$label")
+	LAYER_STATUSES+=("$mode")
+	if [ "$rc" -eq 0 ]; then
+		LAYER_RESULTS+=("PASS")
 		log_step "PASS:  $label [$mode]"
 	else
+		LAYER_RESULTS+=("FAIL")
 		log_step "FAIL:  $label [$mode]"
+		if [ -n "$OUT_DIR" ]; then
+			mkdir -p "$OUT_DIR"
+			cp "$SUMMARY_FILE" "$OUT_DIR/audit-summary.txt"
+			emit_receipt_json "FAIL" > "$OUT_DIR/audit-receipt.json"
+		fi
+		if [ "$JSON_OUTPUT" -eq 1 ]; then
+			emit_receipt_json "FAIL"
+		fi
 		exit 1
 	fi
 }
 
-run_layer "Layer 0 Lean 4" "$(layer_mode lake)" check_lean4
-run_layer "Layer 2 tools/pqctv" "$(layer_mode bitwuzla z3 clang)" check_pqctv
-run_layer "Layer 1 Gobra" "$(layer_mode gobra)" check_gobra
-run_layer "Layer 3 CryptoLine" "$(layer_mode cv)" check_cryptoline
-run_layer "Binsec/Rel ABIInternal" "$(layer_mode binsec)" check_binsec
-run_layer "Layer 4 ProVerif" "$(layer_mode proverif)" check_proverif
-run_layer "tools/ctaudit all" "LIVE_PROVED" check_ctaudit
-run_layer "Two-path reproducible privacy builds" "LIVE_PROVED" check_reproducible_privacy_build
+run_layer "lean4" "Layer 0 Lean 4" "$(layer_mode lake)" check_lean4
+run_layer "pqctv" "Layer 2 tools/pqctv" "$(layer_mode bitwuzla z3 clang)" check_pqctv
+run_layer "gobra" "Layer 1 Gobra" "$(layer_mode gobra)" check_gobra
+run_layer "cryptoline" "Layer 3 CryptoLine" "$(layer_mode cv)" check_cryptoline
+run_layer "binsec" "Binsec/Rel ABIInternal" "$(layer_mode binsec)" check_binsec
+run_layer "proverif" "Layer 4 ProVerif" "$(layer_mode proverif)" check_proverif
+run_layer "ctaudit" "tools/ctaudit all" "LIVE_PROVED" check_ctaudit
+run_layer "reproducible_builds" "Two-path reproducible privacy builds" "LIVE_PROVED" check_reproducible_privacy_build
+
+OVERALL_STATUS="LIVE_PROVED"
+for st in "${LAYER_STATUSES[@]}"; do
+	if [ "$st" != "LIVE_PROVED" ]; then
+		OVERALL_STATUS="ARTIFACT_CHECK_ONLY"
+		break
+	fi
+done
+
+RECEIPT_FILE="$WORK_TMP/audit-receipt.json"
+emit_receipt_json "$OVERALL_STATUS" > "$RECEIPT_FILE"
 
 if [ -n "$OUT_DIR" ]; then
 	mkdir -p "$OUT_DIR"
 	cp "$SUMMARY_FILE" "$OUT_DIR/audit-summary.txt"
+	cp "$RECEIPT_FILE" "$OUT_DIR/audit-receipt.json"
 	(
 		cd "$REPO_ROOT"
 		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name 'manifest.txt' -o -name '*.ir.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort | while IFS= read -r f; do
 			printf "%s  %s\n" "$(sha256_file "$f")" "$f"
 		done
 	) > "$OUT_DIR/artifacts.sha256"
-	printf "wrote audit bundle manifest to %s\n" "$OUT_DIR"
+	if [ "$JSON_OUTPUT" -eq 1 ]; then
+		printf "wrote audit bundle manifest to %s\n" "$OUT_DIR" >&2
+	else
+		printf "wrote audit bundle manifest to %s\n" "$OUT_DIR"
+	fi
 fi
 
-echo "AUDIT REPRODUCTION PASS: all checks succeeded"
+if [ "$JSON_OUTPUT" -eq 1 ]; then
+	cat "$RECEIPT_FILE"
+else
+	echo "AUDIT REPRODUCTION PASS: all checks succeeded"
+fi

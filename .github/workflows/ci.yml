@@ -175,6 +175,26 @@ jobs:
           done
           (cd exp && PQC_CASCADE_FUZZ_ITERS=8192 go test -race -count=1 -run TestConcurrentRaceFuzz ./cascade)
 
+  fuzz-parsers:
+    name: Parser Fuzzing (Corpus Replay + Bounded Fuzz)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+            exp/go.sum
+
+      - name: Run deterministic parser corpus replay and bounded fuzzing across all 3 modules
+        run: |
+          ./scripts/fuzz_parsers.sh --fuzztime=2s
+
   test-linux-arm64:
     name: Test Linux arm64 (native)
     runs-on: depot-ubuntu-24.04-arm-8
@@ -352,7 +372,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/aes_*_gen.s', 'internal/keccak/perm4x_*_gen.s', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/pqctv_phase3.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/aes_*_gen.s', 'internal/keccak/perm4x_*_gen.s', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
 
       - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -561,7 +581,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-verified
-          key: gobra-proofs-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.mod', 'conservative/go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportPhase2.lean', 'internal/keccak/keccak.go', 'internal/keccak/shake4x.go', 'kem/mlkem/**', 'sign/mldsa/**', 'authbox/**', 'conservative/sign/stateful/internal/statecore/**') }}
+          key: gobra-proofs-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.mod', 'conservative/go.mod', 'exp/go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportPhase2.lean', 'internal/keccak/keccak.go', 'internal/keccak/shake4x.go', 'internal/cascade/**', 'internal/slicealias/**', 'exp/cascade/**', 'kem/mlkem/**', 'sign/mldsa/**', 'authbox/**', 'conservative/sign/stateful/internal/statecore/**') }}
 
       - name: Run live Layer 1 Gobra verifier (gobra-ci)
         run: |
@@ -661,7 +681,8 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.local/pqc-cryptoline:$PATH"
           export CV_FLAGS="-qfbv_solver bitwuzla"
-          export CRYPTOLINE_JOBS=8
+          export CRYPTOLINE_JOBS=4
+          export CRYPTOLINE_HEAVY_JOBS=2
           cv -help | head -n 20
           if [ "${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoline-verified/report.txt" ]; then
             echo "CryptoLine cache hit: specs, lifters, and kernels unchanged; reusing verified proof report"
