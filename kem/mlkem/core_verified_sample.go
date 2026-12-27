@@ -191,9 +191,9 @@ func (mb *matBatch) flush4(rho *[32]byte, mat *[maxK][maxK]poly) {
 	//@ invariant forall l int, n int :: 0 <= l && l < 4 && 0 <= n && n < 256 ==> 0 <= batch[l][n] && batch[l][n] < 3329
 	//@ invariant forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 	for lane := 0; lane < 4; {
-		rr := mb.outR[lane]
-		cc := mb.outC[lane]
-		if rr < maxK && cc < maxK {
+		rr := int(mb.outR[lane])
+		cc := int(mb.outC[lane])
+		if rr >= 0 && rr < maxK && cc >= 0 && cc < maxK {
 			mat[rr][cc] = batch[lane]
 		}
 		lane++
