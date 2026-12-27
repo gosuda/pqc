@@ -12,7 +12,7 @@ for arg in "$@"; do
   esac
 done
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d /tmp/pqc-binsec-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
 SCALAR_KERNELS=(
@@ -243,20 +243,22 @@ if pkg in ("./sign/mldsa", "./conservative/kem/sntrup"):
     if not declass_addr:
         raise SystemExit(f"binsec FAIL: missing DeclassifyBool address for {pkg}")
     # Model each DeclassifyBool invocation with relational declassification: draw an independent
-    # public symbolic bit d_bit from a 16-byte public stream at 0x61000000 (indexed by counter
-    # @[0x61001000, 8]), assume the incoming secret bool argument equals d_bit (constraining
+    # public symbolic bit d_bit from a 64-byte public stream at 0x61000000 (indexed by counter
+    # @[0x61001000, 8]), fail closed with assert (d_idx <u 64<64>) instead of silently wrapping,
+    # assume the incoming secret bool argument equals d_bit (constraining
     # trace1_cond == d_bit == trace2_cond while exploring both 0 and 1 across all call sites),
     # and return d_bit using standard Binsec DBA concatenation (0<56> :: d_bit).
     hook_lines.append("@[0x61001000, 8] := 0<64>")
     pub_declass_names = []
-    for slot in range(16):
+    for slot in range(64):
         vname = f"pub_declass_{slot}"
         hook_lines.append(f"@[{0x61000000 + slot:#x}, 1] := nondet as {vname}")
         pub_declass_names.append(vname)
     hook_lines.append("public global " + ", ".join(pub_declass_names))
     hook_lines.append(f"replace {declass_addr} by")
     hook_lines.append("  d_idx<64> := @[0x61001000, 8]")
-    hook_lines.append("  d_bit<8> := @[0x61000000 + (d_idx & 15<64>), 1] & 1<8>")
+    hook_lines.append("  assert (d_idx <u 64<64>)")
+    hook_lines.append("  d_bit<8> := @[0x61000000 + d_idx, 1] & 1<8>")
     hook_lines.append("  @[0x61001000, 8] := d_idx + 1<64>")
     if arch == "amd64":
         hook_lines.append("  assume ((rax & 1<64>) = (0<56> :: d_bit))")
@@ -300,6 +302,14 @@ PY
       printf '%s\n' "$out"
       if ! printf '%s\n' "$out" | grep -q 'Program status is : secure'; then
         echo "binsec FAIL: $sym on linux/$arch did not report 'Program status is : secure'" >&2
+        exit 1
+      fi
+      if printf '%s\n' "$out" | grep -qiE 'assert.*failed|program status is : (insecure|unknown)|uninterpreted|cut paths[[:space:]]*:[[:space:]]*[1-9]|unknown[[:space:]]*:[[:space:]]*[1-9]'; then
+        echo "binsec FAIL: $sym on linux/$arch reported failed assert, cut/unknown paths, or uninterpreted instruction" >&2
+        exit 1
+      fi
+      if printf '%s\n' "$out" | grep -qiE 'completed paths[[:space:]]*:[[:space:]]*0([^0-9]|$)'; then
+        echo "binsec FAIL: $sym on linux/$arch reported 0 completed paths (vacuous)" >&2
         exit 1
       fi
     fi

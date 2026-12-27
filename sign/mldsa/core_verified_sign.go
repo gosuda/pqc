@@ -135,7 +135,7 @@ func (sc *signScratch) computeWAndPack(yHat *[maxL]poly, w1Packed *[maxK * 192]b
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -8380416 <= sc.w[r][n] && sc.w[r][n] <= 8380416
 	for i := 0; i < k; {
 		sc.w[i] = poly{}
-		//@ invariant 0 <= j && j <= l && acc(sc) && acc(yHat, 1/2)
+		//@ invariant 0 <= j && j <= l && acc(sc) && acc(yHat, 1/2) && acc(w1Packed) && acc(&w1)
 		//@ invariant sc.spec == old(sc.spec) && sc.aHat == old(sc.aHat) && sc.s1Hat == old(sc.s1Hat) && sc.s2Hat == old(sc.s2Hat) && sc.t0Hat == old(sc.t0Hat) && sc.mu == old(sc.mu) && sc.rhopp == old(sc.rhopp)
 		//@ invariant forall r int, c int, n int :: 0 <= r && r < k && 0 <= c && c < l && 0 <= n && n < 256 ==> -75423753 <= sc.aHat[r][c][n] && sc.aHat[r][c][n] <= 75423753
 		//@ invariant forall c int, n int :: 0 <= c && c < l && 0 <= n && n < 256 ==> -75423753 <= yHat[c][n] && yHat[c][n] <= 75423753
@@ -147,9 +147,10 @@ func (sc *signScratch) computeWAndPack(yHat *[maxL]poly, w1Packed *[maxK * 192]b
 		}
 		polyReduce32(&sc.w[i])
 		kernels.MLDSAINTT((*[256]int32)(&sc.w[i]))
-		//@ invariant 0 <= n && n <= 256 && acc(sc) && acc(&w1)
+		//@ invariant 0 <= n && n <= 256 && acc(sc) && acc(yHat, 1/2) && acc(w1Packed) && acc(&w1)
 		//@ invariant sc.spec == old(sc.spec) && sc.aHat == old(sc.aHat) && sc.s1Hat == old(sc.s1Hat) && sc.s2Hat == old(sc.s2Hat) && sc.t0Hat == old(sc.t0Hat) && sc.mu == old(sc.mu) && sc.rhopp == old(sc.rhopp)
 		//@ invariant forall r int, c int, m int :: 0 <= r && r < k && 0 <= c && c < l && 0 <= m && m < 256 ==> -75423753 <= sc.aHat[r][c][m] && sc.aHat[r][c][m] <= 75423753
+		//@ invariant forall c int, m int :: 0 <= c && c < l && 0 <= m && m < 256 ==> -75423753 <= yHat[c][m] && yHat[c][m] <= 75423753
 		//@ invariant forall r int, m int :: 0 <= r && r <= i && 0 <= m && m < 256 ==> -8380416 <= sc.w[r][m] && sc.w[r][m] <= 8380416
 		for n := 0; n < 256; {
 			w1[n], _ = decomposeCoeff(kernels.MLDSAFreeze(sc.w[i][n]), spec.gamma2)

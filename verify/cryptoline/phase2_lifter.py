@@ -602,9 +602,13 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
 
     for idx, (op, ops_s) in enumerate(insns):
         ops = _split_ops(ops_s)
-        if op in ("STP", "LDP", "RET", "NOP"):
+        if op in ("RET", "NOP"):
             continue
-        if op == "SUB" and (ops[1] == "RSP" or ops[-1] in ("RSP", "R29", "R20")):
+        if op in ("STP", "LDP"):
+            if "R29" not in ops_s or "R30" not in ops_s or ("RSP" not in ops_s and "R20" not in ops_s):
+                raise RuntimeError(f"unexpected non-frame {op} in x448 arm64 leaf at insn {idx}: {ops_s}")
+            continue
+        if op == "SUB" and (ops[-1] in ("RSP", "R29") or (len(ops) >= 2 and ops[1] == "RSP" and ops[-1] == "R20")):
             continue
         if op == "ADD" and ops[-1] in ("RSP", "R29"):
             continue

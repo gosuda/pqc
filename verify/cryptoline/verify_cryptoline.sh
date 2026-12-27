@@ -28,6 +28,46 @@ if ! command -v cv >/dev/null 2>&1; then
   exit 0
 fi
 
+CV_SOLVER_ARGS=()
+if [ -n "${CV_FLAGS:-}" ]; then
+  read -r -a CV_SOLVER_ARGS <<< "$CV_FLAGS"
+elif ! command -v boolector >/dev/null 2>&1; then
+  if command -v bitwuzla >/dev/null 2>&1 && cv -help 2>&1 | grep -q -- '-qfbv_solver'; then
+    CV_SOLVER_ARGS=(-qfbv_solver bitwuzla)
+  elif command -v z3 >/dev/null 2>&1 && cv -help 2>&1 | grep -q -- '-qfbv_solver'; then
+    CV_SOLVER_ARGS=(-qfbv_solver z3)
+  fi
+fi
+
+CV_JOBS="${CRYPTOLINE_JOBS:-4}"
+CV_SOLVER_STR="${CV_SOLVER_ARGS[*]:-}"
+export CV_SOLVER_STR
+
+run_cv_proc() {
+  local spec="$1"
+  local proc="$2"
+  echo "cryptoline: verifying spec proc $proc"
+  if [ -n "${CV_SOLVER_STR:-}" ]; then
+    # shellcheck disable=SC2086
+    cv -v $CV_SOLVER_STR -proc "$proc" "$spec"
+  else
+    cv -v -proc "$proc" "$spec"
+  fi
+}
+
+run_cv_file() {
+  local label="$1"
+  local file="$2"
+  echo "cryptoline: verifying $label"
+  if [ -n "${CV_SOLVER_STR:-}" ]; then
+    # shellcheck disable=SC2086
+    cv -v $CV_SOLVER_STR "$file"
+  else
+    cv -v "$file"
+  fi
+}
+export -f run_cv_proc run_cv_file
+
 PROCS=(
   montgomery_reduce
   barrett_reduce
@@ -53,10 +93,7 @@ PROCS=(
   mldsa_usehint261888
 )
 
-for proc in "${PROCS[@]}"; do
-  echo "cryptoline: verifying spec proc $proc"
-  cv -v -proc "$proc" "$CL_SPEC"
-done
+printf '%s\n' "${PROCS[@]}" | xargs -P "$CV_JOBS" -I{} bash -c 'run_cv_proc "$1" "$2"' _ "$CL_SPEC" {}
 
 SCALAR_SYMS=(
   MontgomeryReduce
@@ -94,6 +131,8 @@ SIMD_SYMS=(
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+LIFTED_JOBS="$TMP/lifted_jobs.txt"
+: > "$LIFTED_JOBS"
 for arch in amd64 arm64; do
   ELF="$TMP/harness_${arch}"
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags=cryptoline_harness -o "$ELF" ./verify/cryptoline/harness)
@@ -101,16 +140,15 @@ for arch in amd64 arm64; do
   for sym in "${SCALAR_SYMS[@]}"; do
     CL_FILE="$TMP/${sym}_${arch}.cl"
     python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
-    echo "cryptoline: verifying lifted linux/${arch} scalar $sym"
-    cv -v "$CL_FILE"
+    printf 'lifted linux/%s scalar %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_JOBS"
   done
   for sym in "${SIMD_SYMS[@]}"; do
     CL_FILE="$TMP/${sym}_${arch}.cl"
     python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$ELF" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
-    echo "cryptoline: verifying lifted linux/${arch} Tier C SIMD $sym"
-    cv -v "$CL_FILE"
+    printf 'lifted linux/%s Tier C SIMD %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_JOBS"
   done
 done
+xargs -P "$CV_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f"' _ {} < "$LIFTED_JOBS"
 
 PHASE2_PROCS=(
   f3_freeze
@@ -128,17 +166,11 @@ PHASE2_PROCS=(
   x448_carry_step
 )
 
-for proc in "${PHASE2_PROCS[@]}"; do
-  echo "cryptoline: verifying phase2 spec proc $proc"
-  cv -v -proc "$proc" "$CL_SPEC_P2"
-done
+printf '%s\n' "${PHASE2_PROCS[@]}" | xargs -P "$CV_JOBS" -I{} bash -c 'run_cv_proc "$1" "$2"' _ "$CL_SPEC_P2" {}
 
 P2_OUT="$TMP/phase2_cl"
 mkdir -p "$P2_OUT"
 python3 "$ROOT/verify/cryptoline/phase2_lifter.py" "$P2_OUT"
-for cl in "$P2_OUT"/*.cl; do
-  echo "cryptoline: verifying lifted Phase 2 assembly leaf $(basename "$cl")"
-  cv -v "$cl"
-done
+find "$P2_OUT" -maxdepth 1 -name '*.cl' | sort | xargs -P "$CV_JOBS" -I{} bash -c 'run_cv_file "lifted Phase 2 assembly leaf $(basename "$1")" "$1"' _ {}
 
 echo "cryptoline PASS"

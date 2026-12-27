@@ -305,7 +305,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - id: setup-go
+        uses: actions/setup-go@v5
         with:
           go-version: "1.27.x"
           cache: true
@@ -327,7 +328,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pqc-solvers
-          key: pqc-solvers-linux-x86_64-bitwuzla-0.11.1-z3-5.4.0
+          key: pqc-solvers-linux-x86_64-bitwuzla-0.11.1-z3-5.4.0-sha256
 
       - name: Install Bitwuzla 0.11.1 and Z3 5.4.0 binaries
         if: steps.cache-solvers.outputs.cache-hit != 'true'
@@ -337,10 +338,12 @@ jobs:
           trap 'rm -rf "$TMPD"' EXIT
           curl -fsSL -o "$TMPD/bitwuzla.zip" \
             https://github.com/bitwuzla/bitwuzla/releases/download/0.11.1/Bitwuzla-Linux-x86_64-static.zip
+          printf "d826fd0ea337f30f988657b44ce3e4867fc81f093f54c8b92178093fad3b4cbb  %s/bitwuzla.zip\n" "$TMPD" | sha256sum -c -
           unzip -q "$TMPD/bitwuzla.zip" -d "$TMPD/bw"
           find "$TMPD/bw" -type f -name bitwuzla -exec install -m 0755 {} "$HOME/.local/pqc-solvers/bitwuzla" \;
           curl -fsSL -o "$TMPD/z3.zip" \
             https://github.com/Z3Prover/z3/releases/download/z3-5.4.0/z3-5.4.0-x64-glibc-2.39.zip
+          printf "708d4c296e01aab4554dd567e46f803efd229140fb646fb51aabb8e2388a2929  %s/z3.zip\n" "$TMPD" | sha256sum -c -
           unzip -q "$TMPD/z3.zip" -d "$TMPD/z3"
           find "$TMPD/z3" -type f -path '*/bin/z3' -exec install -m 0755 {} "$HOME/.local/pqc-solvers/z3" \;
 
@@ -349,7 +352,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-bw0.11.1-z3-5.4.0-${{ hashFiles('verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/c_harness/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/c_harness/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
 
       - name: Run live Layer 2 tools/pqctv-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -375,12 +378,26 @@ jobs:
           ./scripts/reproduce_audit.sh --out audit-bundle
           cat audit-bundle/audit-summary.txt
 
+      - name: Emit pqctv LIVE_PROVED receipt
+        run: |
+          mkdir -p receipts
+          cat > receipts/audit-receipt-pqctv.json <<EOF
+          {"layer":"pqctv","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"bitwuzla-0.11.1+z3-5.4.0+clang","cache_hit":"${{ steps.cache-pqctv-proofs.outputs.cache-hit }}"}
+          EOF
+
       - name: Upload audit bundle manifest
         uses: actions/upload-artifact@v4
         with:
           name: audit-bundle
           path: audit-bundle/
           retention-days: 14
+
+      - name: Upload pqctv proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-pqctv
+          path: receipts/audit-receipt-pqctv.json
+          retention-days: 7
 
   formal-lean4:
     name: Formal Verification (Lean 4 Live Proofs)
@@ -431,6 +448,18 @@ jobs:
             make lean4-ci
           fi
           git diff --exit-code spec/generated/ verify/gobra/stubs/
+          mkdir -p receipts
+          TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
+          cat > receipts/audit-receipt-lean4.json <<EOF
+          {"layer":"lean4","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","cache_hit":"${{ steps.cache-lean4-build.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload lean4 proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-lean4
+          path: receipts/audit-receipt-lean4.json
+          retention-days: 7
 
   formal-proverif:
     name: Formal Verification (ProVerif Live Symbolic Proofs)
@@ -482,6 +511,7 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.local/pqc-proverif:$PATH"
           proverif -help | head -n 5
+          proverif -help 2>&1 | grep -q "2\.05"
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
           git diff --exit-code internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/
           if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
@@ -494,3 +524,271 @@ jobs:
             mkdir -p "$HOME/.cache/pqc-proverif-verified"
             mv "$TMP_REPORT" "$HOME/.cache/pqc-proverif-verified/report.txt"
           fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-proverif.json <<EOF
+          {"layer":"proverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"proverif-2.05","cache_hit":"${{ steps.cache-proverif-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload proverif proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-proverif
+          path: receipts/audit-receipt-proverif.json
+          retention-days: 7
+
+  formal-gobra:
+    name: Formal Verification (Gobra Live Separation Logic)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 30
+    env:
+      GOBRA_IMAGE: ghcr.io/viperproject/gobra@sha256:5e96431b06c2e6209aa767df9153bb4cf8b2620598598f1d7d3f3a74c09c14f9
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull pinned Gobra v26.09 image and install CLI shim
+        run: |
+          docker pull "$GOBRA_IMAGE"
+          mkdir -p "$HOME/.local/pqc-gobra"
+          cat > "$HOME/.local/pqc-gobra/gobra" <<SH
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm -v "\$PWD:\$PWD" -w "\$PWD" "$GOBRA_IMAGE" "\$@"
+          SH
+          chmod 0755 "$HOME/.local/pqc-gobra/gobra"
+
+      - name: Cache Gobra verification results
+        id: cache-gobra-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-gobra-verified
+          key: gobra-proofs-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.mod', 'conservative/go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportPhase2.lean', 'internal/keccak/keccak.go', 'internal/keccak/shake4x.go', 'kem/mlkem/**', 'sign/mldsa/**', 'authbox/**', 'conservative/sign/stateful/internal/statecore/**') }}
+
+      - name: Run live Layer 1 Gobra verifier (gobra-ci)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-gobra:$PATH"
+          gobra --version || gobra --help | head -n 10
+          if [ "${{ steps.cache-gobra-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-verified/report.txt" ]; then
+            echo "Gobra cache hit: verified files and stubs unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-gobra-verified/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            make gobra-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-gobra-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-verified/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-gobra.json <<EOF
+          {"layer":"gobra","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload gobra proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-gobra
+          path: receipts/audit-receipt-gobra.json
+          retention-days: 7
+
+  formal-cryptoline:
+    name: Formal Verification (CryptoLine Live Assembly/Algebra)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 40
+    env:
+      CRYPTOLINE_COMMIT: 4e56a0bdb1933838533d333fedc48a45d22d8455
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+
+      - name: Install Singular, Z3, and shared runtime libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends singular z3 bc unzip libgmp-dev libmpfr-dev libppl-dev libglpk-dev libflint-dev libreadline-dev
+
+      - name: Cache CryptoLine (cv + Bitwuzla 0.11.1)
+        id: cache-cryptoline
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pqc-cryptoline
+          key: pqc-cryptoline-4e56a0bd-bw0.11.1-linux-x86_64-ubuntu24.04
+
+      - name: Build pinned CryptoLine (cv) and install Bitwuzla 0.11.1
+        if: steps.cache-cryptoline.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/pqc-cryptoline"
+          sudo apt-get install -y --no-install-recommends build-essential cmake git m4 opam pkg-config bubblewrap
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"' EXIT
+          curl -fsSL -o "$TMPD/bitwuzla.zip" \
+            https://github.com/bitwuzla/bitwuzla/releases/download/0.11.1/Bitwuzla-Linux-x86_64-static.zip
+          printf "d826fd0ea337f30f988657b44ce3e4867fc81f093f54c8b92178093fad3b4cbb  %s/bitwuzla.zip\n" "$TMPD" | sha256sum -c -
+          unzip -q "$TMPD/bitwuzla.zip" -d "$TMPD/bw"
+          find "$TMPD/bw" -type f -name bitwuzla -exec install -m 0755 {} "$HOME/.local/pqc-cryptoline/bitwuzla" \;
+          git init "$TMPD/cryptoline"
+          git -C "$TMPD/cryptoline" remote add origin https://github.com/fmlab-iis/cryptoline.git
+          git -C "$TMPD/cryptoline" fetch --depth 1 origin "$CRYPTOLINE_COMMIT"
+          git -C "$TMPD/cryptoline" checkout FETCH_HEAD
+          opam init -y --disable-sandboxing --bare
+          opam option --global depext=false
+          opam switch create cl 5.2.1 -y
+          eval "$(opam env --switch=cl)"
+          opam install -y --assume-depexts dune ocamlfind lwt lwt_ppx num zarith ppx_optcomp domainslib apron
+          (cd "$TMPD/cryptoline" && dune build)
+          install -m 0755 "$TMPD/cryptoline/_build/default/cv.exe" "$HOME/.local/pqc-cryptoline/cv"
+          if [ -f "$TMPD/cryptoline/_build/default/cv_cec.exe" ]; then
+            install -m 0755 "$TMPD/cryptoline/_build/default/cv_cec.exe" "$HOME/.local/pqc-cryptoline/cv_cec"
+          fi
+
+      - name: Cache CryptoLine verification results
+        id: cache-cryptoline-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-cryptoline-verified
+          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
+
+      - name: Run live Layer 3 CryptoLine verifier (cryptoline-ci)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-cryptoline:$PATH"
+          export CV_FLAGS="-qfbv_solver bitwuzla"
+          export CRYPTOLINE_JOBS=8
+          cv -help | head -n 20
+          if [ "${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoline-verified/report.txt" ]; then
+            echo "CryptoLine cache hit: specs, lifters, and kernels unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-cryptoline-verified/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            make cryptoline-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-cryptoline-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-cryptoline-verified/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-cryptoline.json <<EOF
+          {"layer":"cryptoline","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"cryptoline-${CRYPTOLINE_COMMIT}+bitwuzla-0.11.1+singular","cache_hit":"${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload cryptoline proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-cryptoline
+          path: receipts/audit-receipt-cryptoline.json
+          retention-days: 7
+
+  formal-binsec:
+    name: Formal Verification (Binsec/Rel Live Binary CT)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 30
+    env:
+      BINSEC_IMAGE: binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            conservative/go.sum
+
+      - name: Pull pinned Binsec container image and install CLI shim
+        run: |
+          docker pull "$BINSEC_IMAGE"
+          mkdir -p "$HOME/.local/pqc-binsec"
+          cat > "$HOME/.local/pqc-binsec/binsec" <<SH
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm -v "\$PWD:\$PWD" -v /tmp:/tmp -w "\$PWD" "$BINSEC_IMAGE" binsec "\$@"
+          SH
+          chmod 0755 "$HOME/.local/pqc-binsec/binsec"
+
+      - name: Cache Binsec verification results
+        id: cache-binsec-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-binsec-verified
+          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/kem/sntrup/**') }}
+
+      - name: Run live Binsec/Rel verifier (binsec-ci)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-binsec:$PATH"
+          binsec -version
+          if [ "${{ steps.cache-binsec-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-verified/report.txt" ]; then
+            echo "Binsec cache hit: harnesses and target packages unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-binsec-verified/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            make binsec-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-binsec-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-binsec-verified/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-binsec.json <<EOF
+          {"layer":"binsec","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload binsec proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-binsec
+          path: receipts/audit-receipt-binsec.json
+          retention-days: 7
+
+  audit-gate:
+    name: Formal Audit Gate (All 6 Layers LIVE_PROVED)
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 5
+    needs:
+      - formal-lean4
+      - formal-gobra
+      - formal-pqctv-and-audit
+      - formal-cryptoline
+      - formal-binsec
+      - formal-proverif
+    steps:
+      - name: Download all formal layer proof receipts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: audit-receipt-*
+          path: receipts
+          merge-multiple: true
+
+      - name: Validate all 6 formal layers reported LIVE_PROVED for this commit
+        run: |
+          python3 - "${{ github.sha }}" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          want_sha = sys.argv[1]
+          required = ("lean4", "gobra", "pqctv", "cryptoline", "binsec", "proverif")
+          base = Path("receipts")
+          summary = []
+          for layer in required:
+              p = base / f"audit-receipt-{layer}.json"
+              if not p.is_file():
+                  raise SystemExit(f"audit-gate FAIL: missing receipt {p}")
+              data = json.loads(p.read_text(encoding="utf-8"))
+              if data.get("layer") != layer:
+                  raise SystemExit(f"audit-gate FAIL: mismatched layer in {p}: {data}")
+              if data.get("status") != "LIVE_PROVED":
+                  raise SystemExit(f"audit-gate FAIL: layer {layer} is not LIVE_PROVED: {data}")
+              if data.get("commit_sha") != want_sha:
+                  raise SystemExit(f"audit-gate FAIL: commit_sha mismatch in {p}: {data.get('commit_sha')} != {want_sha}")
+              summary.append(data)
+          print("AUDIT-GATE PASS: all 6 formal layers LIVE_PROVED:")
+          for item in summary:
+              print(f"  - {item['layer']}: {item['status']} ({item['tool']}, cache_hit={item.get('cache_hit')})")
+          PY
