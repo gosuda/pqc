@@ -82,12 +82,23 @@ PY
 run_cv_file() {
   local label="$1"
   local file="$2"
+  local tmp_cl
+  tmp_cl="$(mktemp /tmp/pqc-cl-file-XXXXXX.cl)"
+  trap 'rm -f "$tmp_cl"' RETURN
+  python3 - "$file" "$tmp_cl" <<'PY'
+import re, sys
+from pathlib import Path
+src, dst = sys.argv[1:]
+txt = Path(src).read_text(encoding="utf-8")
+txt = re.sub(r'(?m)^proc\s+[A-Za-z0-9_]+\s*\(', 'proc main (', txt, count=1)
+Path(dst).write_text(txt, encoding="utf-8")
+PY
   local out rc=0
   if [ -n "${CV_SOLVER_STR:-}" ]; then
     # shellcheck disable=SC2086
-    out="$(cv -v $CV_SOLVER_STR "$file" 2>&1)" || rc=$?
+    out="$(cv -v $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
   else
-    out="$(cv -v "$file" 2>&1)" || rc=$?
+    out="$(cv -v "$tmp_cl" 2>&1)" || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
     printf 'cryptoline FAIL [%s] (rc=%d):\n%s\n' "$label" "$rc" "$out" >&2

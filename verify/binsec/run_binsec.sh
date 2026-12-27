@@ -127,7 +127,7 @@ run_one_binsec_job() {
     printf 'binsec FAIL [%s on linux/%s]: did not report Program status is : secure:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
     return 1
   fi
-  if printf '%s\n' "$out" | grep -qiE 'assert.*failed|program status is : (insecure|unknown)|uninterpreted|cut path|unknown[[:space:]]*:[[:space:]]*[1-9]'; then
+  if printf '%s\n' "$out" | grep -qE 'assert.*failed|Program status is : (insecure|unknown)|uninterpreted|Cut path|Threat to completeness|unknown[[:space:]]+[1-9]'; then
     printf 'binsec FAIL [%s on linux/%s]: failed assert, cut/unknown paths, or uninterpreted instruction:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
     return 1
   fi

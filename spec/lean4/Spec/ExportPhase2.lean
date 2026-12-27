@@ -144,7 +144,7 @@ private def clHQCBarrett (name : String) (n mult : Nat) : String :=
   "  mul qn@uint64 qh64 " ++ toString n ++ "@uint64;\n" ++
   "  sub r64@uint64 x64 qn;\n" ++
   "  vpc r32@uint32 r64;\n" ++
-  "  subs b@bit diff@uint32 r32 " ++ toString n ++ "@uint32;\n" ++
+  "  subb b@bit diff@uint32 r32 " ++ toString n ++ "@uint32;\n" ++
   "  cmov red@uint32 b r32 diff;\n" ++
   "  assert true && or [and [b = 0@bit, " ++ toString n ++ "@uint32 <=u r32, red = r32 - " ++ toString n ++ "@uint32], and [b = 1@bit, r32 <u " ++ toString n ++ "@uint32, red = r32]];\n" ++
   "  assume eqmod (red) (r32) (" ++ toString n ++ ") && true;\n" ++
@@ -228,76 +228,76 @@ def phase2ScalarCryptoLine : String :=
   "  vpc a16@uint16 a;\n" ++
   "  vpc b16@uint16 b;\n" ++
   "  and bt0@uint16 b16 1@uint16;\n" ++
-  "  subs bm0@bit mk0@uint16 0@uint16 bt0;\n" ++
+  "  subb bm0@bit mk0@uint16 0@uint16 bt0;\n" ++
   "  and p1@uint16 a16 mk0;\n" ++
-  "  shr bsh1@uint16 b16 1;\n" ++
+  "  shrs bsh1@uint16 bsh1_lo@uint1 b16 1;\n" ++
   "  and bt1@uint16 bsh1 1@uint16;\n" ++
-  "  subs bm1@bit mk1@uint16 0@uint16 bt1;\n" ++
+  "  subb bm1@bit mk1@uint16 0@uint16 bt1;\n" ++
   "  shl ash1@uint16 a16 1;\n" ++
   "  and tm1@uint16 ash1 mk1;\n" ++
   "  xor p2@uint16 p1 tm1;\n" ++
-  "  shr bsh2@uint16 b16 2;\n" ++
+  "  shrs bsh2@uint16 bsh2_lo@uint2 b16 2;\n" ++
   "  and bt2@uint16 bsh2 1@uint16;\n" ++
-  "  subs bm2@bit mk2@uint16 0@uint16 bt2;\n" ++
+  "  subb bm2@bit mk2@uint16 0@uint16 bt2;\n" ++
   "  shl ash2@uint16 a16 2;\n" ++
   "  and tm2@uint16 ash2 mk2;\n" ++
   "  xor p3@uint16 p2 tm2;\n" ++
-  "  shr bsh3@uint16 b16 3;\n" ++
+  "  shrs bsh3@uint16 bsh3_lo@uint3 b16 3;\n" ++
   "  and bt3@uint16 bsh3 1@uint16;\n" ++
-  "  subs bm3@bit mk3@uint16 0@uint16 bt3;\n" ++
+  "  subb bm3@bit mk3@uint16 0@uint16 bt3;\n" ++
   "  shl ash3@uint16 a16 3;\n" ++
   "  and tm3@uint16 ash3 mk3;\n" ++
   "  xor p4@uint16 p3 tm3;\n" ++
-  "  shr bsh4@uint16 b16 4;\n" ++
+  "  shrs bsh4@uint16 bsh4_lo@uint4 b16 4;\n" ++
   "  and bt4@uint16 bsh4 1@uint16;\n" ++
-  "  subs bm4@bit mk4@uint16 0@uint16 bt4;\n" ++
+  "  subb bm4@bit mk4@uint16 0@uint16 bt4;\n" ++
   "  shl ash4@uint16 a16 4;\n" ++
   "  and tm4@uint16 ash4 mk4;\n" ++
   "  xor p5@uint16 p4 tm4;\n" ++
-  "  shr bsh5@uint16 b16 5;\n" ++
+  "  shrs bsh5@uint16 bsh5_lo@uint5 b16 5;\n" ++
   "  and bt5@uint16 bsh5 1@uint16;\n" ++
-  "  subs bm5@bit mk5@uint16 0@uint16 bt5;\n" ++
+  "  subb bm5@bit mk5@uint16 0@uint16 bt5;\n" ++
   "  shl ash5@uint16 a16 5;\n" ++
   "  and tm5@uint16 ash5 mk5;\n" ++
   "  xor p6@uint16 p5 tm5;\n" ++
-  "  shr bsh6@uint16 b16 6;\n" ++
+  "  shrs bsh6@uint16 bsh6_lo@uint6 b16 6;\n" ++
   "  and bt6@uint16 bsh6 1@uint16;\n" ++
-  "  subs bm6@bit mk6@uint16 0@uint16 bt6;\n" ++
+  "  subb bm6@bit mk6@uint16 0@uint16 bt6;\n" ++
   "  shl ash6@uint16 a16 6;\n" ++
   "  and tm6@uint16 ash6 mk6;\n" ++
   "  xor p7@uint16 p6 tm6;\n" ++
-  "  shr bsh7@uint16 b16 7;\n" ++
+  "  shrs bsh7@uint16 bsh7_lo@uint7 b16 7;\n" ++
   "  and bt7@uint16 bsh7 1@uint16;\n" ++
-  "  subs bm7@bit mk7@uint16 0@uint16 bt7;\n" ++
+  "  subb bm7@bit mk7@uint16 0@uint16 bt7;\n" ++
   "  shl ash7@uint16 a16 7;\n" ++
   "  and tm7@uint16 ash7 mk7;\n" ++
   "  xor p8@uint16 p7 tm7;\n" ++
-  "  shr hb14@uint16 p8 14;\n" ++
-  "  subs br14@bit rm14@uint16 0@uint16 hb14;\n" ++
+  "  shrs hb14@uint16 hb14_lo@uint14 p8 14;\n" ++
+  "  subb br14@bit rm14@uint16 0@uint16 hb14;\n" ++
   "  and pm14@uint16 18112@uint16 rm14;\n" ++
   "  xor r14@uint16 p8 pm14;\n" ++
-  "  shr hb13@uint16 r14 13;\n" ++
-  "  subs br13@bit rm13@uint16 0@uint16 hb13;\n" ++
+  "  shrs hb13@uint16 hb13_lo@uint13 r14 13;\n" ++
+  "  subb br13@bit rm13@uint16 0@uint16 hb13;\n" ++
   "  and pm13@uint16 9056@uint16 rm13;\n" ++
   "  xor r13@uint16 r14 pm13;\n" ++
-  "  shr hb12@uint16 r13 12;\n" ++
-  "  subs br12@bit rm12@uint16 0@uint16 hb12;\n" ++
+  "  shrs hb12@uint16 hb12_lo@uint12 r13 12;\n" ++
+  "  subb br12@bit rm12@uint16 0@uint16 hb12;\n" ++
   "  and pm12@uint16 4528@uint16 rm12;\n" ++
   "  xor r12@uint16 r13 pm12;\n" ++
-  "  shr hb11@uint16 r12 11;\n" ++
-  "  subs br11@bit rm11@uint16 0@uint16 hb11;\n" ++
+  "  shrs hb11@uint16 hb11_lo@uint11 r12 11;\n" ++
+  "  subb br11@bit rm11@uint16 0@uint16 hb11;\n" ++
   "  and pm11@uint16 2264@uint16 rm11;\n" ++
   "  xor r11@uint16 r12 pm11;\n" ++
-  "  shr hb10@uint16 r11 10;\n" ++
-  "  subs br10@bit rm10@uint16 0@uint16 hb10;\n" ++
+  "  shrs hb10@uint16 hb10_lo@uint10 r11 10;\n" ++
+  "  subb br10@bit rm10@uint16 0@uint16 hb10;\n" ++
   "  and pm10@uint16 1132@uint16 rm10;\n" ++
   "  xor r10@uint16 r11 pm10;\n" ++
-  "  shr hb9@uint16 r10 9;\n" ++
-  "  subs br9@bit rm9@uint16 0@uint16 hb9;\n" ++
+  "  shrs hb9@uint16 hb9_lo@uint9 r10 9;\n" ++
+  "  subb br9@bit rm9@uint16 0@uint16 hb9;\n" ++
   "  and pm9@uint16 566@uint16 rm9;\n" ++
   "  xor r9@uint16 r10 pm9;\n" ++
-  "  shr hb8@uint16 r9 8;\n" ++
-  "  subs br8@bit rm8@uint16 0@uint16 hb8;\n" ++
+  "  shrs hb8@uint16 hb8_lo@uint8 r9 8;\n" ++
+  "  subb br8@bit rm8@uint16 0@uint16 hb8;\n" ++
   "  and pm8@uint16 283@uint16 rm8;\n" ++
   "  xor r8@uint16 r9 pm8;\n" ++
   "  spl rHi@uint8 res@uint8 r8 8;\n" ++
@@ -346,7 +346,7 @@ def phase2ScalarCryptoLine : String :=
   "  ]\n" ++
   "}\n" ++
   "  xor diff@uint32 cand existing;\n" ++
-  "  subs b0@bit negDiff@uint32 0@uint32 diff;\n" ++
+  "  subb b0@bit negDiff@uint32 0@uint32 diff;\n" ++
   "  or orVal@uint32 diff negDiff;\n" ++
   "  spl nz1@uint1 nzLo@uint31 orVal 31;\n" ++
   "  vpc nz@uint32 nz1;\n" ++

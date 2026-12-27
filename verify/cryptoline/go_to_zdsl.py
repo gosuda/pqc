@@ -89,7 +89,7 @@ def _compress_spec(name: str, proc: str, d: int, ret_ty: str) -> KernelSig:
             f"mul post_xs@uint64 post_x {two_d1}@uint64;",
             "add post_num@uint64 post_xs 3329@uint64;",
             "vpc post_r@uint64 r;",
-            f"subs post_nowrap@bit post_wdiff@uint64 post_num {wrap_lo}@uint64;",
+            f"subb post_nowrap@bit post_wdiff@uint64 post_num {wrap_lo}@uint64;",
             f"cmov post_q@uint64 post_nowrap post_r {two_d}@uint64;",
             f"assert true && or [and [post_nowrap = 1@bit, post_q = post_r], and [post_nowrap = 0@bit, post_r = 0@uint64, post_q = {two_d}@uint64]];",
             f"assume eqmod (post_q) (post_r) ({two_d}) && true;",
@@ -435,10 +435,8 @@ class _Lifter:
         return f"{prefix}_{self.tmp_id}"
 
     def decl(self, name: str, ty: str = "uint64") -> str:
-        if name not in self.declared:
-            self.declared.add(name)
-            return f"{name}@{ty}"
-        return name
+        self.declared.add(name)
+        return f"{name}@{ty}"
 
     def emit(self, stmt: str) -> None:
         self.stmts.append(f"  {stmt}")
@@ -452,7 +450,7 @@ class _Lifter:
             self.emit(f"adds {self.decl(cf, 'bit')} {self.decl(res, ty)} {lhs} {rhs};")
         elif kind == "sub":
             bf = self.fresh("bf")
-            self.emit(f"subs {self.decl(bf, 'bit')} {self.decl(res, ty)} {lhs} {rhs};")
+            self.emit(f"subb {self.decl(bf, 'bit')} {self.decl(res, ty)} {lhs} {rhs};")
         elif kind == "mul":
             hi = self.fresh("mh")
             self.emit(f"mull {self.decl(hi, ty)} {self.decl(res, ty)} {lhs} {rhs};")
@@ -606,7 +604,8 @@ class _Lifter:
             if op.startswith("SHL"):
                 self.emit(f"shl {self.decl(res, f'uint{bits}')} {val} {cnt};")
             elif op.startswith("SHR"):
-                self.emit(f"shr {self.decl(res, f'uint{bits}')} {val} {cnt};")
+                lo = self.fresh("srlo")
+                self.emit(f"shrs {self.decl(res, f'uint{bits}')} {self.decl(lo, f'uint{cnt}')} {val} {cnt};")
             else:
                 sv, out_s, disc = self.fresh(), self.fresh(), self.fresh()
                 self.emit(f"cast {self.decl(sv, f'sint{bits}')} {val};")
@@ -732,7 +731,8 @@ class _Lifter:
                 if kind == "shl":
                     self.emit(f"shl {self.decl(out, f'uint{bits}')} {reg} {cnt};")
                 elif kind == "shr":
-                    self.emit(f"shr {self.decl(out, f'uint{bits}')} {reg} {cnt};")
+                    lo = self.fresh("srlo")
+                    self.emit(f"shrs {self.decl(out, f'uint{bits}')} {self.decl(lo, f'uint{cnt}')} {reg} {cnt};")
                 else:
                     sv, os_, disc = self.fresh(), self.fresh(), self.fresh()
                     self.emit(f"cast {self.decl(sv, f'sint{bits}')} {reg};")
@@ -857,7 +857,8 @@ class _Lifter:
             if op.startswith("LSL"):
                 self.emit(f"shl {self.decl(res, f'uint{bits}')} {src} {cnt};")
             elif op.startswith("LSR"):
-                self.emit(f"shr {self.decl(res, f'uint{bits}')} {src} {cnt};")
+                lo = self.fresh("srlo")
+                self.emit(f"shrs {self.decl(res, f'uint{bits}')} {self.decl(lo, f'uint{cnt}')} {src} {cnt};")
             else:
                 sv, os_, disc = self.fresh(), self.fresh(), self.fresh()
                 self.emit(f"cast {self.decl(sv, f'sint{bits}')} {src};")
@@ -892,7 +893,8 @@ class _Lifter:
             dst = self._arm64_reg(parts[3])
             sh = self.fresh()
             if lsb > 0:
-                self.emit(f"shr {self.decl(sh, 'uint64')} {rn} {lsb};")
+                lo = self.fresh("srlo")
+                self.emit(f"shrs {self.decl(sh, 'uint64')} {self.decl(lo, f'uint{lsb}')} {rn} {lsb};")
             else:
                 self.emit(f"mov {self.decl(sh, 'uint64')} {rn};")
             hi, lo, sv, sext = self.fresh(), self.fresh(), self.fresh(), self.fresh()
@@ -909,7 +911,8 @@ class _Lifter:
             dst = self._arm64_reg(parts[3])
             sh = self.fresh()
             if lsb > 0:
-                self.emit(f"shr {self.decl(sh, 'uint64')} {rn} {lsb};")
+                lo = self.fresh("srlo")
+                self.emit(f"shrs {self.decl(sh, 'uint64')} {self.decl(lo, f'uint{lsb}')} {rn} {lsb};")
             else:
                 self.emit(f"mov {self.decl(sh, 'uint64')} {rn};")
             mask = (1 << width) - 1

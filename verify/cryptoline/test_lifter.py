@@ -390,14 +390,14 @@ def _eval_cl_env(
             _, b = read(toks[3])
             _, c = read(toks[4])
             store(toks[1], a + b + (c & 1), strict=True, ctx=stmt)
-        elif op == "subs":
+        elif op in ("subs", "subb"):
             _, a = read(toks[3])
             _, b = read(toks[4])
             _, ty = target_type(toks[2])
             bits = int(ty[4:])
             ua, ub = _u(a, bits), _u(b, bits)
-            borrow = 1 if ua < ub else 0
-            store(toks[1], borrow)
+            flag = (1 if ua < ub else 0) if op == "subb" else (1 if ua >= ub else 0)
+            store(toks[1], flag)
             store(toks[2], (ua - ub) & ((1 << bits) - 1))
         elif op == "mull":
             _, a = read(toks[3])
@@ -426,7 +426,16 @@ def _eval_cl_env(
             cnt = int(toks[3])
             bits = int(ty1[4:])
             ua = _u(a, bits)
+            if op == "shr" and (ua & ((1 << cnt) - 1)) != 0:
+                raise AssertionError(f"CryptoLine safety: non-zero low bits shifted out by shr in {stmt}")
             store(toks[1], (ua << cnt) if op == "shl" else (ua >> cnt))
+        elif op == "shrs":
+            ty1, a = read(toks[3])
+            cnt = int(toks[4])
+            bits = int(ty1[4:])
+            ua = _u(a, bits)
+            store(toks[1], ua >> cnt)
+            store(toks[2], ua & ((1 << cnt) - 1))
         elif op == "sars":
             ty1, a = read(toks[3])
             cnt = int(toks[4])

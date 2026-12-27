@@ -491,7 +491,7 @@ func ctDiffBytes(a, b []byte) uint8 {
 	if len(a) != len(b) {
 		return 1
 	}
-	var diff uint8
+	var diff byte
 	//@ invariant 0 <= i && i <= len(a) && len(a) == len(b)
 	//@ invariant forall k int :: 0 <= k && k < len(a) ==> acc(&a[k], 1/2)
 	//@ invariant forall k int :: 0 <= k && k < len(b) ==> acc(&b[k], 1/2)
@@ -499,7 +499,7 @@ func ctDiffBytes(a, b []byte) uint8 {
 		diff |= a[i] ^ b[i]
 		i++
 	}
-	return diff
+	return uint8(diff)
 }
 
 /*@

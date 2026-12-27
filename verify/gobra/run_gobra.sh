@@ -218,23 +218,54 @@ if ! command -v gobra >/dev/null 2>&1; then
   exit 0
 fi
 
-GOBRA_RC=0
-run_gobra_target() {
+TMPDIR_GOBRA="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_GOBRA"' EXIT
+
+PIDS=()
+LABELS=()
+LOGS=()
+
+launch_gobra_target() {
   local label="$1"
+  local safe="${label//\//_}"
+  local log="$TMPDIR_GOBRA/${safe}.log"
   shift
-  echo "=== gobra: verifying $label ==="
-  if gobra "$@"; then
-    echo "gobra PASS: $label"
-  else
-    echo "gobra FAIL: $label" >&2
-    GOBRA_RC=1
-  fi
+  LABELS+=("$label")
+  LOGS+=("$log")
+  (
+    local t0=$SECONDS
+    local rc=0
+    echo "=== gobra: verifying $label ==="
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 300 gobra "$@" || rc=$?
+    else
+      gobra "$@" || rc=$?
+    fi
+    echo "=== gobra: $label finished (rc=$rc, $((SECONDS - t0))s) ==="
+    exit "$rc"
+  ) >"$log" 2>&1 &
+  PIDS+=("$!")
 }
 
-run_gobra_target "kem/mlkem" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
-run_gobra_target "sign/mldsa" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
-run_gobra_target "authbox" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/authbox/statemachine_core.go"
-run_gobra_target "conservative/statecore" --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/internal/statecore/reservation_core.go"
+launch_gobra_target "authbox" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/authbox/statemachine_core.go"
+launch_gobra_target "conservative/statecore" --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/internal/statecore/reservation_core.go"
+launch_gobra_target "kem/mlkem" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
+launch_gobra_target "sign/mldsa" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
+
+GOBRA_RC=0
+for idx in "${!PIDS[@]}"; do
+  label="${LABELS[$idx]}"
+  log="${LOGS[$idx]}"
+  if wait "${PIDS[$idx]}"; then
+    cat "$log"
+    echo "gobra PASS: $label"
+  else
+    rc=$?
+    cat "$log" >&2
+    echo "gobra FAIL: $label (rc=$rc)" >&2
+    GOBRA_RC=1
+  fi
+done
 
 if [ "$GOBRA_RC" -ne 0 ]; then
   exit "$GOBRA_RC"

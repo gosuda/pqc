@@ -239,6 +239,10 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
                 else:
                     raise RuntimeError(f"non-zeroing VPXOR in sntrup leaf: {ops_s}")
                 saw_vzeroupper = False
+            elif op == "XORQ" and len(ops) == 2 and ops[0] == ops[1]:
+                sregs[ops[0]] = "0@sint32"
+            elif op == "XORL" and len(ops) == 2 and ops[0] == ops[1]:
+                sregs[ops[0]] = "0@sint32"
             elif op == "VZEROUPPER":
                 saw_vzeroupper = True
             elif op in ("RET", "NOP"):
@@ -256,6 +260,9 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
         for op, ops_s in insns:
             ops = _split_ops(ops_s)
             if op == "MOVD":
+                if ops[0] == "ZR":
+                    sregs[ops[1]] = "0@sint32"
+                    continue
                 m = _parse_mem_ref(ops[0])
                 if not m or m[1] != "RSP":
                     raise RuntimeError(f"unexpected arm64 MOVD in sntrup leaf: {ops_s}")
@@ -569,7 +576,8 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
                 regs[ops[1]] = hi8
             else:
                 res = st.fresh("sr")
-                st.emit(f"shr {res}@uint64 {dv} {sh};")
+                lo = st.fresh("srlo")
+                st.emit(f"shrs {res}@uint64 {lo}@uint{sh} {dv} {sh};")
                 regs[ops[1]] = res
             cf = None
         elif op == "SHLQ":
@@ -679,7 +687,8 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
                 regs[ops[2]] = hi8
             else:
                 res = st.fresh("sr")
-                st.emit(f"shr {res}@uint64 {rn} {sh};")
+                lo = st.fresh("srlo")
+                st.emit(f"shrs {res}@uint64 {lo}@uint{sh} {rn} {sh};")
                 regs[ops[2]] = res
         elif op == "LSL":
             sh = int(ops[0].lstrip("$"), 0)

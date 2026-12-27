@@ -103,14 +103,14 @@ def scalarCryptoLine : String :=
   "  shl s@uint32 x32 1;\n" ++
   "  add d@uint32 s 1665@uint32;\n" ++
   "  mul p@uint32 d 40317@uint32;\n" ++
-  "  shr q@uint32 p 27;\n" ++
+  "  shrs q@uint32 q_lo@uint27 p 27;\n" ++
   "  and masked@uint32 q 1@uint32;\n" ++
   "  vpc r@uint8 masked;\n" ++
   "  vpc post_x@uint64 x;\n" ++
   "  mul post_xs@uint64 post_x 4@uint64;\n" ++
   "  add post_num@uint64 post_xs 3329@uint64;\n" ++
   "  vpc post_r@uint64 r;\n" ++
-  "  subs post_nowrap@bit post_wdiff@uint64 post_num 13316@uint64;\n" ++
+  "  subb post_nowrap@bit post_wdiff@uint64 post_num 13316@uint64;\n" ++
   "  cmov post_q@uint64 post_nowrap post_r 2@uint64;\n" ++
   "  assert true && or [and [post_nowrap = 1@bit, post_q = post_r], and [post_nowrap = 0@bit, post_r = 0@uint64, post_q = 2@uint64]];\n" ++
   "  assume eqmod (post_q) (post_r) (2) && true;\n" ++
@@ -141,14 +141,14 @@ def scalarCryptoLine : String :=
   "  shl s@uint32 x32 4;\n" ++
   "  add d@uint32 s 1665@uint32;\n" ++
   "  mul p@uint32 d 40317@uint32;\n" ++
-  "  shr q@uint32 p 27;\n" ++
+  "  shrs q@uint32 q_lo@uint27 p 27;\n" ++
   "  and masked@uint32 q 15@uint32;\n" ++
   "  vpc r@uint8 masked;\n" ++
   "  vpc post_x@uint64 x;\n" ++
   "  mul post_xs@uint64 post_x 32@uint64;\n" ++
   "  add post_num@uint64 post_xs 3329@uint64;\n" ++
   "  vpc post_r@uint64 r;\n" ++
-  "  subs post_nowrap@bit post_wdiff@uint64 post_num 106528@uint64;\n" ++
+  "  subb post_nowrap@bit post_wdiff@uint64 post_num 106528@uint64;\n" ++
   "  cmov post_q@uint64 post_nowrap post_r 16@uint64;\n" ++
   "  assert true && or [and [post_nowrap = 1@bit, post_q = post_r], and [post_nowrap = 0@bit, post_r = 0@uint64, post_q = 16@uint64]];\n" ++
   "  assume eqmod (post_q) (post_r) (16) && true;\n" ++
@@ -183,14 +183,14 @@ def scalarCryptoLine : String :=
   "  shl s@uint64 x64 5;\n" ++
   "  add d@uint64 s 1665@uint64;\n" ++
   "  mul p@uint64 d 80635@uint64;\n" ++
-  "  shr q@uint64 p 28;\n" ++
+  "  shrs q@uint64 q_lo@uint28 p 28;\n" ++
   "  and masked@uint64 q 31@uint64;\n" ++
   "  vpc r@uint8 masked;\n" ++
   "  vpc post_x@uint64 x;\n" ++
   "  mul post_xs@uint64 post_x 64@uint64;\n" ++
   "  add post_num@uint64 post_xs 3329@uint64;\n" ++
   "  vpc post_r@uint64 r;\n" ++
-  "  subs post_nowrap@bit post_wdiff@uint64 post_num 213056@uint64;\n" ++
+  "  subb post_nowrap@bit post_wdiff@uint64 post_num 213056@uint64;\n" ++
   "  cmov post_q@uint64 post_nowrap post_r 32@uint64;\n" ++
   "  assert true && or [and [post_nowrap = 1@bit, post_q = post_r], and [post_nowrap = 0@bit, post_r = 0@uint64, post_q = 32@uint64]];\n" ++
   "  assume eqmod (post_q) (post_r) (32) && true;\n" ++
@@ -225,14 +225,14 @@ def scalarCryptoLine : String :=
   "  shl s@uint64 x64 10;\n" ++
   "  add d@uint64 s 1665@uint64;\n" ++
   "  mul p@uint64 d 1290167@uint64;\n" ++
-  "  shr q@uint64 p 32;\n" ++
+  "  shrs q@uint64 q_lo@uint32 p 32;\n" ++
   "  and masked@uint64 q 1023@uint64;\n" ++
   "  vpc r@uint16 masked;\n" ++
   "  vpc post_x@uint64 x;\n" ++
   "  mul post_xs@uint64 post_x 2048@uint64;\n" ++
   "  add post_num@uint64 post_xs 3329@uint64;\n" ++
   "  vpc post_r@uint64 r;\n" ++
-  "  subs post_nowrap@bit post_wdiff@uint64 post_num 6817792@uint64;\n" ++
+  "  subb post_nowrap@bit post_wdiff@uint64 post_num 6817792@uint64;\n" ++
   "  cmov post_q@uint64 post_nowrap post_r 1024@uint64;\n" ++
   "  assert true && or [and [post_nowrap = 1@bit, post_q = post_r], and [post_nowrap = 0@bit, post_r = 0@uint64, post_q = 1024@uint64]];\n" ++
   "  assume eqmod (post_q) (post_r) (1024) && true;\n" ++
@@ -267,14 +267,14 @@ def scalarCryptoLine : String :=
   "  shl s@uint64 x64 11;\n" ++
   "  add d@uint64 s 1665@uint64;\n" ++
   "  mul p@uint64 d 5160669@uint64;\n" ++
-  "  shr q@uint64 p 34;\n" ++
+  "  shrs q@uint64 q_lo@uint34 p 34;\n" ++
   "  and masked@uint64 q 2047@uint64;\n" ++
   "  vpc r@uint16 masked;\n" ++
   "  vpc post_x@uint64 x;\n" ++
   "  mul post_xs@uint64 post_x 4096@uint64;\n" ++
   "  add post_num@uint64 post_xs 3329@uint64;\n" ++
   "  vpc post_r@uint64 r;\n" ++
-  "  subs post_nowrap@bit post_wdiff@uint64 post_num 13635584@uint64;\n" ++
+  "  subb post_nowrap@bit post_wdiff@uint64 post_num 13635584@uint64;\n" ++
   "  cmov post_q@uint64 post_nowrap post_r 2048@uint64;\n" ++
   "  assert true && or [and [post_nowrap = 1@bit, post_q = post_r], and [post_nowrap = 0@bit, post_r = 0@uint64, post_q = 2048@uint64]];\n" ++
   "  assume eqmod (post_q) (post_r) (2048) && true;\n" ++
@@ -379,7 +379,7 @@ def scalarCryptoLine : String :=
   "  true && a <u 8380417@uint32\n" ++
   "}\n" ++
   "  add sum@uint32 a 4095@uint32;\n" ++
-  "  shr a1@uint32 sum 13;\n" ++
+  "  shrs a1@uint32 a1_lo@uint13 sum 13;\n" ++
   "  vpc a64@sint64 a;\n" ++
   "  vpc a1_64@sint64 a1;\n" ++
   "  mul a1_sh@sint64 a1_64 8192@sint64;\n" ++

@@ -182,7 +182,7 @@ func compressPolyV(dst []byte, p *poly, dv int) {
 	for i := 0; i < 128; {
 		c0 := kernels.Compress4(kernels.MLKEMCanonicalize(p[2*i]))
 		c1 := kernels.Compress4(kernels.MLKEMCanonicalize(p[2*i+1]))
-		dst[i] = c0 | (c1 << 4)
+		dst[i] = byte(c0 | (c1 << 4))
 		i++
 	}
 }
@@ -207,11 +207,11 @@ func compressPolyV5(dst []byte, p *poly) {
 			j++
 		}
 		off := 5 * i
-		dst[off] = c[0] | (c[1] << 5)
-		dst[off+1] = (c[1] >> 3) | (c[2] << 2) | (c[3] << 7)
-		dst[off+2] = (c[3] >> 1) | (c[4] << 4)
-		dst[off+3] = (c[4] >> 4) | (c[5] << 1) | (c[6] << 6)
-		dst[off+4] = (c[6] >> 2) | (c[7] << 3)
+		dst[off] = byte(c[0] | (c[1] << 5))
+		dst[off+1] = byte((c[1] >> 3) | (c[2] << 2) | (c[3] << 7))
+		dst[off+2] = byte((c[3] >> 1) | (c[4] << 4))
+		dst[off+3] = byte((c[4] >> 4) | (c[5] << 1) | (c[6] << 6))
+		dst[off+4] = byte((c[6] >> 2) | (c[7] << 3))
 		i++
 	}
 }
@@ -285,7 +285,7 @@ func encodeMsg(dst *[32]byte, p *poly) {
 			b |= bit << uint(j)
 			j++
 		}
-		dst[i] = b
+		dst[i] = byte(b)
 		i++
 	}
 }

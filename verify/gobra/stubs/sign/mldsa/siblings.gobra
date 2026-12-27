@@ -87,7 +87,7 @@ func packHints(dst []byte, hints *[maxK][256]uint8, k, omega int)
 requires 0 < k && k <= maxK && omega >= 0 && len(src) == omega+k
 requires acc(hints) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx], 1/2)
 ensures  acc(hints) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx], 1/2)
-ensures  ok ==> forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> hints[i][n] <= 1
+ensures  ok ==> forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> 0 <= hints[i][n] && hints[i][n] <= 1
 func unpackHints(hints *[maxK][256]uint8, src []byte, k, omega int) (ok bool)
 
 requires acc(rho, 1/2)

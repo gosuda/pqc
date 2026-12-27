@@ -110,9 +110,9 @@ func polyCheckNorm(p *poly, bound int32) bool {
 }
 
 /*@
-requires r < 8380417 && (gamma2 == 95232 || gamma2 == 261888)
-ensures  (gamma2 == 95232 ==> r1 < 44 && -95232 <= r0 && r0 <= 95232)
-ensures  (gamma2 == 261888 ==> r1 < 16 && -261888 <= r0 && r0 <= 261888)
+requires 0 <= r && r < 8380417 && (gamma2 == 95232 || gamma2 == 261888)
+ensures  (gamma2 == 95232 ==> 0 <= r1 && r1 < 44 && -95232 <= r0 && r0 <= 95232)
+ensures  (gamma2 == 261888 ==> 0 <= r1 && r1 < 16 && -261888 <= r0 && r0 <= 261888)
 @*/
 
 func decomposeCoeff(r uint32, gamma2 int32) (r1 uint32, r0 int32) {
@@ -123,8 +123,8 @@ func decomposeCoeff(r uint32, gamma2 int32) (r1 uint32, r0 int32) {
 }
 
 /*@
-requires hint <= 1 && r < 8380417 && (gamma2 == 95232 || gamma2 == 261888)
-ensures  (gamma2 == 95232 ==> r1 < 44) && (gamma2 == 261888 ==> r1 < 16)
+requires 0 <= hint && hint <= 1 && 0 <= r && r < 8380417 && (gamma2 == 95232 || gamma2 == 261888)
+ensures  (gamma2 == 95232 ==> 0 <= r1 && r1 < 44) && (gamma2 == 261888 ==> 0 <= r1 && r1 < 16)
 @*/
 
 func useHintCoeff(hint uint8, r uint32, gamma2 int32) (r1 uint32) {
@@ -138,14 +138,14 @@ func useHintCoeff(hint uint8, r uint32, gamma2 int32) (r1 uint32) {
 requires acc(hOut) && acc(z, 1/2) && acc(r, 1/2) && (gamma2 == 95232 || gamma2 == 261888)
 requires forall i int :: 0 <= i && i < 256 ==> r[i] <= 2143289343 && r[i]+z[i] <= 2143289343
 ensures  acc(hOut) && acc(z, 1/2) && acc(r, 1/2) && 0 <= count && count <= 256
-ensures  forall i int :: 0 <= i && i < 256 ==> hOut[i] <= 1
+ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= hOut[i] && hOut[i] <= 1
 @*/
 
 func makePolyHints(hOut *[256]uint8, z, r *poly, gamma2 int32) (count int) {
 	count = 0
 	//@ invariant 0 <= i && i <= 256 && 0 <= count && count <= i && acc(hOut) && acc(z, 1/2) && acc(r, 1/2)
 	//@ invariant forall k int :: 0 <= k && k < 256 ==> r[k] <= 2143289343 && r[k]+z[k] <= 2143289343
-	//@ invariant forall k int :: 0 <= k && k < i ==> hOut[k] <= 1
+	//@ invariant forall k int :: 0 <= k && k < i ==> 0 <= hOut[k] && hOut[k] <= 1
 	for i := 0; i < 256; {
 		rCanon := kernels.MLDSAFreeze(r[i])
 		rzCanon := kernels.MLDSAFreeze(r[i] + z[i])
@@ -336,13 +336,21 @@ func (sk *expandedSK) encode(spec paramSpec, skOut []byte) {
 	if k < 0 || k > maxK || l < 0 || l > maxL || len(skOut) < 128 {
 		return
 	}
-	copy(skOut[0:32], sk.rho[:] /*@, perm(1/2) @*/)
-	copy(skOut[32:64], sk.key[:] /*@, perm(1/2) @*/)
-	copy(skOut[64:128], sk.tr[:] /*@, perm(1/2) @*/)
+	//@ invariant 0 <= idx && idx <= 32 && acc(sk, 1/2) && forall m int :: 0 <= m && m < len(skOut) ==> acc(&skOut[m])
+	for idx := 0; idx < 32; {
+		skOut[idx] = sk.rho[idx]
+		skOut[32+idx] = sk.key[idx]
+		idx++
+	}
+	//@ invariant 0 <= idx && idx <= 64 && acc(sk, 1/2) && forall m int :: 0 <= m && m < len(skOut) ==> acc(&skOut[m])
+	for idx := 0; idx < 64; {
+		skOut[64+idx] = sk.tr[idx]
+		idx++
+	}
 	s2Base := 128 + l*etaB
 	t0Base := s2Base + k*etaB
-	spec.packEtaVec(skOut, 128, sk.s1[:l])
-	spec.packEtaVec(skOut, s2Base, sk.s2[:k])
+	spec.packEtaL(skOut, 128, &sk.s1)
+	spec.packEtaK(skOut, s2Base, &sk.s2)
 	//@ invariant 0 <= i && i <= k && acc(sk, 1/2) && forall idx int :: 0 <= idx && idx < len(skOut) ==> acc(&skOut[idx])
 	for i := 0; i < k; {
 		packT0(sliceRange(skOut, t0Base+i*polyT0Bytes, t0Base+(i+1)*polyT0Bytes), &sk.t0[i])
@@ -351,48 +359,125 @@ func (sk *expandedSK) encode(spec paramSpec, skOut []byte) {
 }
 
 /*@
+requires (spec.l == 4 || spec.l == 5 || spec.l == 7)
 requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
-requires 0 <= base && base+len(vec)*spec.polyEtaBytes <= len(dst)
-requires forall i int :: 0 <= i && i < len(vec) ==> acc(&vec[i], 1/2)
-requires forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
-ensures  forall i int :: 0 <= i && i < len(vec) ==> acc(&vec[i], 1/2)
-ensures  forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
+requires 0 <= base && base+spec.l*spec.polyEtaBytes <= len(dst)
+requires acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
+ensures  acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
 @*/
 
-func (spec paramSpec) packEtaVec(dst []byte, base int, vec []poly) {
+func (spec paramSpec) packEtaL(dst []byte, base int, vec *[maxL]poly) {
+	l := spec.l
+	if l < 0 || l > maxL {
+		return
+	}
 	etaB := spec.polyEtaBytes
-	//@ invariant 0 <= i && i <= len(vec)
-	//@ invariant forall k int :: 0 <= k && k < len(vec) ==> acc(&vec[k], 1/2)
+	//@ invariant 0 <= i && i <= l && acc(vec, 1/2)
 	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
-	for i := 0; i < len(vec); {
+	for i := 0; i < l; {
 		packEta(sliceRange(dst, base+i*etaB, base+(i+1)*etaB), &vec[i], spec.eta)
 		i++
 	}
 }
 
 /*@
+requires (spec.k == 4 || spec.k == 6 || spec.k == 8)
 requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
-requires 0 <= base && base+len(dst)*spec.polyEtaBytes <= len(src)
-requires forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
-requires forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
-ensures  forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
-ensures  forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
-ensures  ok ==> forall i int, n int :: 0 <= i && i < len(dst) && 0 <= n && n < 256 ==> -spec.eta <= dst[i][n] && dst[i][n] <= spec.eta
+requires 0 <= base && base+spec.k*spec.polyEtaBytes <= len(dst)
+requires acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
+ensures  acc(vec, 1/2) && forall i int :: 0 <= i && i < len(dst) ==> acc(&dst[i])
 @*/
 
-func (spec paramSpec) unpackEtaVec(dst []poly, src []byte, base int) (ok bool) {
+func (spec paramSpec) packEtaK(dst []byte, base int, vec *[maxK]poly) {
+	k := spec.k
+	if k < 0 || k > maxK {
+		return
+	}
 	etaB := spec.polyEtaBytes
-	//@ invariant 0 <= i && i <= len(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+	//@ invariant 0 <= i && i <= k && acc(vec, 1/2)
+	//@ invariant forall m int :: 0 <= m && m < len(dst) ==> acc(&dst[m])
+	for i := 0; i < k; {
+		packEta(sliceRange(dst, base+i*etaB, base+(i+1)*etaB), &vec[i], spec.eta)
+		i++
+	}
+}
+
+/*@
+requires (spec.l == 4 || spec.l == 5 || spec.l == 7)
+requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
+requires 0 <= base && base+spec.l*spec.polyEtaBytes <= len(src)
+requires acc(dst) && forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
+ensures  acc(dst) && forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
+ensures  ok ==> forall i int, n int :: 0 <= i && i < spec.l && 0 <= n && n < 256 ==> -spec.eta <= dst[i][n] && dst[i][n] <= spec.eta
+@*/
+
+func (spec paramSpec) unpackEtaL(dst *[maxL]poly, src []byte, base int) (ok bool) {
+	l := spec.l
+	if l < 0 || l > maxL {
+		return false
+	}
+	etaB := spec.polyEtaBytes
+	//@ invariant 0 <= i && i <= l && acc(dst)
 	//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -spec.eta <= dst[r][n] && dst[r][n] <= spec.eta
-	for i := 0; i < len(dst); {
+	for i := 0; i < l; {
 		if !unpackEta(&dst[i], sliceRange(src, base+i*etaB, base+(i+1)*etaB), spec.eta) {
 			return false
 		}
 		i++
 	}
 	return true
+}
+
+/*@
+requires (spec.k == 4 || spec.k == 6 || spec.k == 8)
+requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
+requires 0 <= base && base+spec.k*spec.polyEtaBytes <= len(src)
+requires acc(dst) && forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
+ensures  acc(dst) && forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
+ensures  ok ==> forall i int, n int :: 0 <= i && i < spec.k && 0 <= n && n < 256 ==> -spec.eta <= dst[i][n] && dst[i][n] <= spec.eta
+@*/
+
+func (spec paramSpec) unpackEtaK(dst *[maxK]poly, src []byte, base int) (ok bool) {
+	k := spec.k
+	if k < 0 || k > maxK {
+		return false
+	}
+	etaB := spec.polyEtaBytes
+	//@ invariant 0 <= i && i <= k && acc(dst)
+	//@ invariant forall m int :: 0 <= m && m < len(src) ==> acc(&src[m], 1/2)
+	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -spec.eta <= dst[r][n] && dst[r][n] <= spec.eta
+	for i := 0; i < k; {
+		if !unpackEta(&dst[i], sliceRange(src, base+i*etaB, base+(i+1)*etaB), spec.eta) {
+			return false
+		}
+		i++
+	}
+	return true
+}
+
+/*@
+requires acc(&out.rho) && acc(&out.key) && acc(&out.tr) && len(sk) >= 128
+requires forall i int :: 0 <= i && i < len(sk) ==> acc(&sk[i], 1/2)
+ensures  acc(&out.rho) && acc(&out.key) && acc(&out.tr)
+ensures  forall i int :: 0 <= i && i < len(sk) ==> acc(&sk[i], 1/2)
+@*/
+
+func copySKHeaderFrom(out *expandedSK, sk []byte) {
+	if len(sk) < 128 {
+		return
+	}
+	//@ invariant 0 <= idx && idx <= 32 && acc(&out.rho) && acc(&out.key) && forall m int :: 0 <= m && m < len(sk) ==> acc(&sk[m], 1/2)
+	for idx := 0; idx < 32; {
+		out.rho[idx] = sk[idx]
+		out.key[idx] = sk[32+idx]
+		idx++
+	}
+	//@ invariant 0 <= idx && idx <= 64 && acc(&out.tr) && forall m int :: 0 <= m && m < len(sk) ==> acc(&sk[m], 1/2)
+	for idx := 0; idx < 64; {
+		out.tr[idx] = sk[64+idx]
+		idx++
+	}
 }
 
 /*@
@@ -410,12 +495,10 @@ func decodeSK(spec paramSpec, sk []byte, out *expandedSK) (ok bool) {
 	if k < 0 || k > maxK || l < 0 || l > maxL || len(sk) != spec.skSize {
 		return false
 	}
-	copy(out.rho[:], sliceRange(sk, 0, 32) /*@, perm(1/2) @*/)
-	copy(out.key[:], sliceRange(sk, 32, 64) /*@, perm(1/2) @*/)
-	copy(out.tr[:], sliceRange(sk, 64, 128) /*@, perm(1/2) @*/)
+	copySKHeaderFrom(out, sk)
 	s2Base := 128 + l*etaB
 	t0Base := s2Base + k*etaB
-	if !spec.unpackEtaVec(out.s1[:l], sk, 128) || !spec.unpackEtaVec(out.s2[:k], sk, s2Base) {
+	if !spec.unpackEtaL(&out.s1, sk, 128) || !spec.unpackEtaK(&out.s2, sk, s2Base) {
 		return false
 	}
 	//@ invariant 0 <= i && i <= k && acc(out)
@@ -537,7 +620,7 @@ requires 0 <= spec.beta && spec.beta < spec.gamma1 && len(sig) == spec.ctildeByt
 requires acc(z) && acc(hints) && forall i int :: 0 <= i && i < len(sig) ==> acc(&sig[i], 1/2)
 ensures  acc(z) && acc(hints) && forall i int :: 0 <= i && i < len(sig) ==> acc(&sig[i], 1/2)
 ensures  ok ==> forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -75423753 <= z[j][n] && z[j][n] <= 75423753
-ensures  ok ==> forall i int, n int :: 0 <= i && i < spec.k && 0 <= n && n < 256 ==> hints[i][n] <= 1
+ensures  ok ==> forall i int, n int :: 0 <= i && i < spec.k && 0 <= n && n < 256 ==> 0 <= hints[i][n] && hints[i][n] <= 1
 @*/
 
 func decodeSigForVerify(spec paramSpec, sig []byte, z *[maxL]poly, hints *[maxK][256]uint8) (ok bool) {
@@ -572,10 +655,13 @@ requires (args.spec.gamma2 == 95232 && args.spec.polyW1Bytes == 192) || (args.sp
 requires len(args.pkBytes) == args.spec.pkSize && len(out) == args.spec.k*args.spec.polyW1Bytes
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753
 requires forall j int, n int :: 0 <= j && j < args.spec.l && 0 <= n && n < 256 ==> -75423753 <= args.z[j][n] && args.z[j][n] <= 75423753
-requires forall n int :: 0 <= n && n < 256 ==> args.hints[i][n] <= 1
+requires forall n int :: 0 <= n && n < 256 ==> 0 <= args.hints[i][n] && args.hints[i][n] <= 1
 requires forall k int :: 0 <= k && k < len(args.pkBytes) ==> acc(&args.pkBytes[k], 1/2)
 requires forall k int :: 0 <= k && k < len(out) ==> acc(&out[k])
 ensures  acc(args.c, 1/2) && acc(args.z, 1/2) && acc(args.hints, 1/2) && acc(rho, 1/2)
+ensures  forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753
+ensures  forall j int, n int :: 0 <= j && j < args.spec.l && 0 <= n && n < 256 ==> -75423753 <= args.z[j][n] && args.z[j][n] <= 75423753
+ensures  forall r int, n int :: 0 <= r && r < args.spec.k && 0 <= n && n < 256 ==> args.hints[r][n] == old(args.hints[r][n])
 ensures  forall k int :: 0 <= k && k < len(args.pkBytes) ==> acc(&args.pkBytes[k], 1/2)
 ensures  forall k int :: 0 <= k && k < len(out) ==> acc(&out[k])
 @*/
@@ -619,7 +705,7 @@ func recomputeW1Row(args w1RecomputeArgs, rho *[32]byte, i int, out []byte) {
 	kernels.MLDSAINTT((*[256]int32)(&az))
 	var w1 /*@ @ @*/ [256]uint32
 	//@ invariant 0 <= n && n <= 256 && acc(&az) && acc(&w1) && acc(args.hints, 1/2)
-	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380417 < az[m] && az[m] < 8380417 && args.hints[i][m] <= 1
+	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380417 < az[m] && az[m] < 8380417 && 0 <= args.hints[i][m] && args.hints[i][m] <= 1
 	for n := 0; n < 256; {
 		w1[n] = useHintCoeff(args.hints[i][n], kernels.MLDSAFreeze(az[n]), spec.gamma2)
 		n++
@@ -635,7 +721,7 @@ requires (args.spec.gamma2 == 95232 && args.spec.polyW1Bytes == 192) || (args.sp
 requires len(args.pkBytes) == args.spec.pkSize && len(out) == args.spec.k*args.spec.polyW1Bytes
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753
 requires forall j int, n int :: 0 <= j && j < args.spec.l && 0 <= n && n < 256 ==> -75423753 <= args.z[j][n] && args.z[j][n] <= 75423753
-requires forall i int, n int :: 0 <= i && i < args.spec.k && 0 <= n && n < 256 ==> args.hints[i][n] <= 1
+requires forall i int, n int :: 0 <= i && i < args.spec.k && 0 <= n && n < 256 ==> 0 <= args.hints[i][n] && args.hints[i][n] <= 1
 requires forall k int :: 0 <= k && k < len(args.pkBytes) ==> acc(&args.pkBytes[k], 1/2)
 requires forall k int :: 0 <= k && k < len(out) ==> acc(&out[k])
 ensures  acc(args.c, 1/2) && acc(args.z, 1/2) && acc(args.hints, 1/2)
@@ -655,7 +741,7 @@ func recomputeW1Packed(args w1RecomputeArgs, out []byte) {
 	//@ invariant acc(args.c, 1/2) && acc(args.z, 1/2) && acc(args.hints, 1/2) && acc(&rho)
 	//@ invariant forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753
 	//@ invariant forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -75423753 <= args.z[j][n] && args.z[j][n] <= 75423753
-	//@ invariant forall r int, n int :: 0 <= r && r < spec.k && 0 <= n && n < 256 ==> args.hints[r][n] <= 1
+	//@ invariant forall r int, n int :: 0 <= r && r < spec.k && 0 <= n && n < 256 ==> 0 <= args.hints[r][n] && args.hints[r][n] <= 1
 	//@ invariant forall idx int :: 0 <= idx && idx < len(args.pkBytes) ==> acc(&args.pkBytes[idx], 1/2)
 	//@ invariant forall idx int :: 0 <= idx && idx < len(out) ==> acc(&out[idx])
 	for i := 0; i < spec.k; {
