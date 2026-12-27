@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ProtocolStage describes one stage of a declarative serial cascade protocol spec.
@@ -30,16 +31,18 @@ type ProtocolSpec struct {
 }
 
 type protocolYAMLParser struct {
-	spec     ProtocolSpec
-	section  string
-	curStage *ProtocolStage
+	spec        ProtocolSpec
+	section     string
+	curStage    *ProtocolStage
+	seenTopKeys map[string]bool
 }
 
 // parseProtocolYAML parses the strict YAML subset used by spec/protocol/*.yml
 // without adding external module dependencies.
 func parseProtocolYAML(raw []byte) (ProtocolSpec, error) {
 	p := protocolYAMLParser{
-		spec: ProtocolSpec{Domains: make(map[string]string)},
+		spec:        ProtocolSpec{Domains: make(map[string]string)},
+		seenTopKeys: make(map[string]bool),
 	}
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	for lineNo, rawLine := range lines {
@@ -66,18 +69,172 @@ func (p *protocolYAMLParser) parseLine(lineNo int, rawLine string) error {
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 		return nil
 	}
+	if strings.HasPrefix(rawLine, "\t") {
+		return fmt.Errorf("line %d: tab indentation is not allowed in YAML", lineNo)
+	}
 	if !strings.HasPrefix(rawLine, " ") {
 		return p.parseTopLevel(lineNo, trimmed)
 	}
 	return p.parseIndented(lineNo, trimmed)
 }
 
-func cutYAMLKeyValue(line string) (string, string, bool) {
+func stripTrailingYAMLComment(rest string) error {
+	trimmed := strings.TrimSpace(rest)
+	if trimmed == "" {
+		return nil
+	}
+	// YAML 1.2 allows a comment after a closing quote only when preceded by whitespace.
+	if (rest[0] == ' ' || rest[0] == '\t') && trimmed[0] == '#' {
+		return nil
+	}
+	return fmt.Errorf("unexpected trailing characters %q after quoted YAML scalar", trimmed)
+}
+
+func unquoteSingleQuotedYAML(v string) (string, error) {
+	var b strings.Builder
+	for i := 1; i < len(v); i++ {
+		if v[i] != '\'' {
+			b.WriteByte(v[i])
+			continue
+		}
+		if i+1 < len(v) && v[i+1] == '\'' {
+			b.WriteByte('\'')
+			i++
+			continue
+		}
+		if err := stripTrailingYAMLComment(v[i+1:]); err != nil {
+			return "", err
+		}
+		return b.String(), nil
+	}
+	return "", fmt.Errorf("unterminated single-quoted YAML scalar %q", v)
+}
+
+func parseHexEscape(v string, start, digits int) (rune, error) {
+	if start+digits > len(v) {
+		return 0, fmt.Errorf("truncated hex escape in YAML scalar %q", v)
+	}
+	val, err := strconv.ParseInt(v[start:start+digits], 16, 32)
+	if err != nil {
+		return 0, fmt.Errorf("invalid hex escape %q in YAML scalar", v[start:start+digits])
+	}
+	r := rune(val)
+	if !utf8.ValidRune(r) {
+		return 0, fmt.Errorf("invalid unicode scalar U+%X in YAML scalar", val)
+	}
+	return r, nil
+}
+
+func simpleYAML12Escape(c byte) (byte, bool) {
+	table := map[byte]byte{
+		'0':  0x00,
+		'a':  '\a',
+		'b':  '\b',
+		't':  '\t',
+		'\t': '\t',
+		'n':  '\n',
+		'v':  '\v',
+		'f':  '\f',
+		'r':  '\r',
+		'e':  0x1b,
+		' ':  ' ',
+		'"':  '"',
+		'/':  '/',
+		'\\': '\\',
+	}
+	out, ok := table[c]
+	return out, ok
+}
+
+func hexEscapeDigitCount(c byte) (int, bool) {
+	switch c {
+	case 'x':
+		return 2, true
+	case 'u':
+		return 4, true
+	case 'U':
+		return 8, true
+	default:
+		return 0, false
+	}
+}
+
+func decodeYAML12Escape(v string, idx int, b *strings.Builder) (int, error) {
+	if idx >= len(v) {
+		return 0, fmt.Errorf("unterminated escape in YAML scalar %q", v)
+	}
+	if ch, ok := simpleYAML12Escape(v[idx]); ok {
+		b.WriteByte(ch)
+		return idx + 1, nil
+	}
+	digits, ok := hexEscapeDigitCount(v[idx])
+	if !ok {
+		return 0, fmt.Errorf("unsupported YAML 1.2 escape \\%c in %q", v[idx], v)
+	}
+	r, err := parseHexEscape(v, idx+1, digits)
+	if err != nil {
+		return 0, err
+	}
+	b.WriteRune(r)
+	return idx + 1 + digits, nil
+}
+
+func unquoteDoubleQuotedYAML(v string) (string, error) {
+	var b strings.Builder
+	for i := 1; i < len(v); {
+		switch v[i] {
+		case '"':
+			if err := stripTrailingYAMLComment(v[i+1:]); err != nil {
+				return "", err
+			}
+			return b.String(), nil
+		case '\\':
+			next, err := decodeYAML12Escape(v, i+1, &b)
+			if err != nil {
+				return "", err
+			}
+			i = next
+		default:
+			b.WriteByte(v[i])
+			i++
+		}
+	}
+	return "", fmt.Errorf("unterminated double-quoted YAML scalar %q", v)
+}
+
+func stripPlainInlineComment(v string) string {
+	for i := 0; i < len(v); i++ {
+		if v[i] == '#' && (i == 0 || v[i-1] == ' ' || v[i-1] == '\t') {
+			return strings.TrimSpace(v[:i])
+		}
+	}
+	return v
+}
+
+func unquoteYAMLScalar(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if len(v) == 0 {
+		return "", nil
+	}
+	if v[0] == '"' {
+		return unquoteDoubleQuotedYAML(v)
+	}
+	if v[0] == '\'' {
+		return unquoteSingleQuotedYAML(v)
+	}
+	return stripPlainInlineComment(v), nil
+}
+
+func cutYAMLKeyValue(line string) (string, string, bool, error) {
 	k, v, ok := strings.Cut(line, ":")
 	if !ok {
-		return "", "", false
+		return "", "", false, nil
 	}
-	return strings.TrimSpace(k), strings.Trim(strings.TrimSpace(v), `"'`), true
+	unquoted, err := unquoteYAMLScalar(v)
+	if err != nil {
+		return "", "", false, err
+	}
+	return strings.TrimSpace(k), unquoted, true, nil
 }
 
 func isProtocolSection(key string) bool {
@@ -94,12 +251,22 @@ func isProtocolSection(key string) bool {
 
 func (p *protocolYAMLParser) parseTopLevel(lineNo int, trimmed string) error {
 	p.flushStage()
-	k, v, ok := cutYAMLKeyValue(trimmed)
-	if !ok {
+	k, v, ok, err := cutYAMLKeyValue(trimmed)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", lineNo, err)
+	}
+	if !ok || k == "" {
 		return fmt.Errorf("line %d: expected key: value", lineNo)
 	}
+	if p.seenTopKeys[k] {
+		return fmt.Errorf("line %d: duplicate top-level key %q", lineNo, k)
+	}
+	p.seenTopKeys[k] = true
 	p.section = ""
 	if isProtocolSection(k) {
+		if v != "" {
+			return fmt.Errorf("line %d: section %q must not have inline value %q", lineNo, k, v)
+		}
 		p.section = k
 		return nil
 	}
@@ -153,9 +320,15 @@ func (p *protocolYAMLParser) parseIndented(lineNo int, trimmed string) error {
 }
 
 func (p *protocolYAMLParser) parseDomainLine(lineNo int, trimmed string) error {
-	k, v, ok := cutYAMLKeyValue(trimmed)
-	if !ok {
+	k, v, ok, err := cutYAMLKeyValue(trimmed)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", lineNo, err)
+	}
+	if !ok || k == "" {
 		return fmt.Errorf("line %d: expected domain key: value", lineNo)
+	}
+	if _, dup := p.spec.Domains[k]; dup {
+		return fmt.Errorf("line %d: duplicate domain key %q", lineNo, k)
 	}
 	p.spec.Domains[k] = v
 	return nil
@@ -170,8 +343,11 @@ func (p *protocolYAMLParser) parseStageLine(lineNo int, trimmed string) error {
 	if p.curStage == nil {
 		return fmt.Errorf("line %d: stage property before list item", lineNo)
 	}
-	k, v, ok := cutYAMLKeyValue(trimmed)
-	if !ok {
+	k, v, ok, err := cutYAMLKeyValue(trimmed)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", lineNo, err)
+	}
+	if !ok || k == "" {
 		return fmt.Errorf("line %d: expected stage key: value", lineNo)
 	}
 	return applyStageField(lineNo, p.curStage, k, v)
@@ -206,7 +382,11 @@ func parseListItem(lineNo int, section, trimmed string, dst *[]string) error {
 	if !ok {
 		return fmt.Errorf("line %d: expected list item in %s", lineNo, section)
 	}
-	*dst = append(*dst, strings.Trim(strings.TrimSpace(rest), `"'`))
+	v, err := unquoteYAMLScalar(rest)
+	if err != nil {
+		return fmt.Errorf("line %d: %w", lineNo, err)
+	}
+	*dst = append(*dst, v)
 	return nil
 }
 

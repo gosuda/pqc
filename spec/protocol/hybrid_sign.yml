@@ -7,6 +7,7 @@ domains:
   prefix: CompositeAlgorithmSignatures2025
   mldsa65_ed25519: COMPSIG-MLDSA65-Ed25519-SHA512
   mldsa87_ed448: COMPSIG-MLDSA87-Ed448-SHAKE256
+  skgen: gosuda.pqc.skgen.v1
 stages:
   - index: 0
     role: pq_mldsa

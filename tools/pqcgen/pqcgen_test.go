@@ -227,12 +227,15 @@ func verifyProtocolFreshness(t *testing.T, repoRoot string) {
 		t.Fatalf("loadAllProtocolSpecs: %v", err)
 	}
 
-	wantIES := mustEmit(t, "CascadeIESGo", func() ([]byte, error) { return emit.CascadeIESGo(loaded.iesSpec.Domains) })
-	wantPQS := mustEmit(t, "CascadePQSGo", func() ([]byte, error) { return emit.CascadePQSGo(loaded.pqsSpec.Domains) })
-	assertFileMatches(t, filepath.Join(repoRoot, "internal", "cascade", "cascade_gen.go"), wantIES)
-	assertFileMatches(t, filepath.Join(repoRoot, "exp", "cascade", "protocol_gen.go"), wantPQS)
+	goFiles, err := emitAllProtocolGoFiles(loaded)
+	if err != nil {
+		t.Fatalf("emitAllProtocolGoFiles: %v", err)
+	}
+	for _, f := range goFiles {
+		assertFileMatches(t, filepath.Join(repoRoot, f.relPath), f.data)
+	}
 
-	arts, err := emit.ProVerifModels(loaded.scenarios)
+	arts, err := emit.ProVerifModels(loaded.scenarios, loaded.domainSet())
 	if err != nil {
 		t.Fatalf("ProVerifModels: %v", err)
 	}

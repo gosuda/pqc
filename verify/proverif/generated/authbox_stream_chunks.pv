@@ -67,7 +67,8 @@ free m1 : bitstring [private].
 free m2 : bitstring [private].
 free aad : bitstring.
 
-const DOM_CHAIN, DOM_CHUNK_SIG, SEQ0, SEQ1, SEQ2, FT_DATA, FT_FINAL : bitstring.
+(* Domain constants encoded from spec/protocol/aead_commit.yml and spec/protocol/authbox_stream.yml *)
+const DOM_gosuda_2epqc_2estream_2einit_2ev1, DOM_gosuda_2epqc_2eauthstream_2ev1_2einit, DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate, DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate_2esig, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, SEQ0, SEQ1, SEQ2, FT_DELEGATE, FT_DATA, FT_FINAL : bitstring.
 
 event SenderChunk(sig_pk, bitstring, bitstring).
 event SenderFinal(sig_pk, bitstring, bitstring, bitstring).
@@ -88,52 +89,69 @@ let Sender(s_sk : sig_sk, pk1 : kem_pk) =
   new r1 : kem_rand;
   let ct1 = kem_ct(pk1, r1) in
   let ss1 = kem_ss(pk1, r1) in
-  let k_st = derive_k(h2(DOM_CHAIN, ss1)) in
-  let ch0 = h3(DOM_CHAIN, kpk2bs(pk1), (spk(s_sk), aad)) in
+  let k_st = derive_k(h2(DOM_gosuda_2epqc_2estream_2einit_2ev1, ss1)) in
+  let ch0 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2einit, kpk2bs(pk1), (spk(s_sk), aad)) in
 
-  let ch1 = h4(DOM_CHAIN, ch0, (SEQ0, FT_DATA), m0) in
-  let sig0 = sign(h2(DOM_CHUNK_SIG, ch1), s_sk) in
+  (* Ephemeral delegation frame (FrameDelegate = 0x03) *)
+  new eph_sk : sig_sk;
+  let d_dig = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate, ch0, (kpk2bs(pk1), spk(s_sk)), spk2bs(spk(eph_sk))) in
+  let sig_d = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate_2esig, d_dig), s_sk) in
+  let c_del = aead_enc(k_st, n_of((SEQ0, FT_DELEGATE)), (SEQ0, FT_DELEGATE, aad), (spk(eph_sk), sig_d)) in
+  let ch_d = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, ch0, (d_dig, sig_d)) in
+
+  let dig0 = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, ch_d, (SEQ0, FT_DATA), m0) in
+  let sig0 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, dig0), eph_sk) in
   event SenderChunk(spk(s_sk), SEQ0, m0);
   let c0 = aead_enc(k_st, n_of((SEQ0, FT_DATA)), (SEQ0, FT_DATA, aad), (sig0, m0)) in
+  let ch1 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, ch_d, sig0) in
 
-  let ch2 = h4(DOM_CHAIN, ch1, (SEQ1, FT_DATA), m1) in
-  let sig1 = sign(h2(DOM_CHUNK_SIG, ch2), s_sk) in
+  let dig1 = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, ch1, (SEQ1, FT_DATA), m1) in
+  let sig1 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, dig1), eph_sk) in
   event SenderChunk(spk(s_sk), SEQ1, m1);
   let c1 = aead_enc(k_st, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad), (sig1, m1)) in
+  let ch2 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, ch1, sig1) in
 
-  let ch3 = h4(DOM_CHAIN, ch2, (SEQ2, FT_FINAL), m2) in
-  let sig2 = sign(h2(DOM_CHUNK_SIG, ch3), s_sk) in
+  let dig2 = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, ch2, (SEQ2, FT_FINAL), m2) in
+  let sig2 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, dig2), eph_sk) in
   event SenderChunk(spk(s_sk), SEQ2, m2);
   event SenderFinal(spk(s_sk), m0, m1, m2);
   let c2 = aead_enc(k_st, n_of((SEQ2, FT_FINAL)), (SEQ2, FT_FINAL, aad), (sig2, m2)) in
-  out(c, (ct1, c0, c1, c2)).
+  out(c, (ct1, c_del, c0, c1, c2)).
 
 let Recipient(s_vk : sig_pk, sk1 : kem_sk) =
-  in(c, (ct1 : bitstring, c0 : bitstring, c1 : bitstring, c2 : bitstring));
+  in(c, (ct1 : bitstring, c_del : bitstring, c0 : bitstring, c1 : bitstring, c2 : bitstring));
   let pk1 = kem_pk_of(sk1) in
   let ss1 = kem_dec(ct1, sk1) in
-  let k_st = derive_k(h2(DOM_CHAIN, ss1)) in
-  let ch0 = h3(DOM_CHAIN, kpk2bs(pk1), (s_vk, aad)) in
+  let k_st = derive_k(h2(DOM_gosuda_2epqc_2estream_2einit_2ev1, ss1)) in
+  let ch0 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2einit, kpk2bs(pk1), (s_vk, aad)) in
+
+  (* AEAD-first verification for FrameDelegate *)
+  let (eph_vk : sig_pk, sig_d : bitstring) = aead_dec(c_del, k_st, n_of((SEQ0, FT_DELEGATE)), (SEQ0, FT_DELEGATE, aad)) in
+  let d_dig = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate, ch0, (kpk2bs(pk1), s_vk), spk2bs(eph_vk)) in
+  if verify(sig_d, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate_2esig, d_dig), s_vk) = true then
+  let ch_d = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, ch0, (d_dig, sig_d)) in
 
   (* AEAD-first verification for Chunk 0 *)
   let (sig0 : bitstring, pt0 : bitstring) = aead_dec(c0, k_st, n_of((SEQ0, FT_DATA)), (SEQ0, FT_DATA, aad)) in
   event RecipientAEADOK(SEQ0);
-  let ch1 = h4(DOM_CHAIN, ch0, (SEQ0, FT_DATA), pt0) in
-  if verify(sig0, h2(DOM_CHUNK_SIG, ch1), s_vk) = true then
+  let dig0 = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, ch_d, (SEQ0, FT_DATA), pt0) in
+  if verify(sig0, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, dig0), eph_vk) = true then
   event RecipientChunkAccepted(s_vk, SEQ0, pt0);
+  let ch1 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, ch_d, sig0) in
 
   (* AEAD-first verification for Chunk 1 *)
   let (sig1 : bitstring, pt1 : bitstring) = aead_dec(c1, k_st, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad)) in
   event RecipientAEADOK(SEQ1);
-  let ch2 = h4(DOM_CHAIN, ch1, (SEQ1, FT_DATA), pt1) in
-  if verify(sig1, h2(DOM_CHUNK_SIG, ch2), s_vk) = true then
+  let dig1 = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, ch1, (SEQ1, FT_DATA), pt1) in
+  if verify(sig1, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, dig1), eph_vk) = true then
   event RecipientChunkAccepted(s_vk, SEQ1, pt1);
+  let ch2 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, ch1, sig1) in
 
   (* AEAD-first verification for Final Chunk 2 *)
   let (sig2 : bitstring, pt2 : bitstring) = aead_dec(c2, k_st, n_of((SEQ2, FT_FINAL)), (SEQ2, FT_FINAL, aad)) in
   event RecipientAEADOK(SEQ2);
-  let ch3 = h4(DOM_CHAIN, ch2, (SEQ2, FT_FINAL), pt2) in
-  if verify(sig2, h2(DOM_CHUNK_SIG, ch3), s_vk) = true then
+  let dig2 = h4(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, ch2, (SEQ2, FT_FINAL), pt2) in
+  if verify(sig2, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, dig2), eph_vk) = true then
   event RecipientChunkAccepted(s_vk, SEQ2, pt2);
   event RecipientFinalAccepted(s_vk, pt0, pt1, pt2).
 

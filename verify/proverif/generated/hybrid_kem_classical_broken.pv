@@ -67,7 +67,8 @@ nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x
 free payload : bitstring [private].
 free aad : bitstring.
 
-const DOM_HYBRID_KEM, SUITE_HYBRID : bitstring.
+(* Domain constants encoded from spec/protocol/hybrid_kem.yml *)
+const DOM_gosuda_2eorg_2fpqc_2fkem_2fhybrid, DOM_MLKEM768_2dP256 : bitstring.
 
 event HybridKEMSent(bitstring, dh_pk, kem_pk, bitstring).
 event HybridKEMAccepted(bitstring, dh_pk, kem_pk, bitstring).
@@ -84,11 +85,11 @@ let Sender(pk0 : dh_pk, pk1 : kem_pk) =
   let ct1 = kem_ct(pk1, r1) in
   let ss0 = dh_pub(epk0, pk0) in
   let ss1 = kem_ss(pk1, r1) in
-  let ss = h4(DOM_HYBRID_KEM, SUITE_HYBRID, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
+  let ss = h4(DOM_gosuda_2eorg_2fpqc_2fkem_2fhybrid, DOM_MLKEM768_2dP256, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
   let k = derive_k(ss) in
-  let n = n_of((SUITE_HYBRID, epk0, ct1)) in
-  event HybridKEMSent(SUITE_HYBRID, pk0, pk1, payload);
-  out(c, (epk0, ct1, aead_enc(k, n, (SUITE_HYBRID, aad), payload))).
+  let n = n_of((DOM_MLKEM768_2dP256, epk0, ct1)) in
+  event HybridKEMSent(DOM_MLKEM768_2dP256, pk0, pk1, payload);
+  out(c, (epk0, ct1, aead_enc(k, n, (DOM_MLKEM768_2dP256, aad), payload))).
 
 let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   in(c, (epk0 : dh_pk, ct1 : bitstring, body : bitstring));
@@ -96,11 +97,11 @@ let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   let pk1 = kem_pk_of(sk1) in
   let ss0 = dh_pub(epk0, pk0) in
   let ss1 = kem_dec(ct1, sk1) in
-  let ss = h4(DOM_HYBRID_KEM, SUITE_HYBRID, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
+  let ss = h4(DOM_gosuda_2eorg_2fpqc_2fkem_2fhybrid, DOM_MLKEM768_2dP256, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
   let k = derive_k(ss) in
-  let n = n_of((SUITE_HYBRID, epk0, ct1)) in
-  let pt = aead_dec(body, k, n, (SUITE_HYBRID, aad)) in
-  event HybridKEMAccepted(SUITE_HYBRID, pk0, pk1, pt).
+  let n = n_of((DOM_MLKEM768_2dP256, epk0, ct1)) in
+  let pt = aead_dec(body, k, n, (DOM_MLKEM768_2dP256, aad)) in
+  event HybridKEMAccepted(DOM_MLKEM768_2dP256, pk0, pk1, pt).
 
 process
   new r_sk0 : dh_sk;

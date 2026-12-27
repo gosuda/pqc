@@ -65,53 +65,61 @@ nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
 free payload_xwing : bitstring [private].
+free payload_p256 : bitstring [private].
 free payload_p384 : bitstring [private].
 free aad : bitstring.
 
-const DOM_HYBRID_KEM, SUITE_XWING, SUITE_MLKEM_P384 : bitstring.
+(* Domain constants encoded from spec/protocol/hybrid_kem.yml;
+   ROLE_* are fixed logical suite roles so any YAML label collision falsifies correspondence. *)
+const ROLE_XWING, ROLE_MLKEM_P256, ROLE_MLKEM_P384, DOM_gosuda_2eorg_2fpqc_2fkem_2fhybrid, DOM__5c_2e_2f_2f_5e_5c, DOM_MLKEM768_2dP256, DOM_MLKEM1024_2dP384 : bitstring.
 
 event SentSuite(bitstring, bitstring).
 event AcceptedSuite(bitstring, bitstring).
 
 query attacker(payload_xwing).
+query attacker(payload_p256).
 query attacker(payload_p384).
-query sid : bitstring;
-  event(AcceptedSuite(sid, payload_xwing)) ==> event(SentSuite(sid, payload_xwing)).
-query sid : bitstring;
-  event(AcceptedSuite(sid, payload_p384)) ==> event(SentSuite(sid, payload_p384)).
+query role : bitstring;
+  event(AcceptedSuite(role, payload_xwing)) ==> event(SentSuite(role, payload_xwing)).
+query role : bitstring;
+  event(AcceptedSuite(role, payload_p256)) ==> event(SentSuite(role, payload_p256)).
+query role : bitstring;
+  event(AcceptedSuite(role, payload_p384)) ==> event(SentSuite(role, payload_p384)).
 
-let Sender(sid : bitstring, msg : bitstring, pk0 : dh_pk, pk1 : kem_pk) =
+let Sender(role : bitstring, suiteDom : bitstring, msg : bitstring, pk0 : dh_pk, pk1 : kem_pk) =
   new e0 : dh_sk;
   new r1 : kem_rand;
   let epk0 = pk_dh(e0) in
   let ct1 = kem_ct(pk1, r1) in
   let ss0 = dh(e0, pk0) in
   let ss1 = kem_ss(pk1, r1) in
-  let ss = h4(DOM_HYBRID_KEM, sid, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
+  let ss = h4(DOM_gosuda_2eorg_2fpqc_2fkem_2fhybrid, suiteDom, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
   let k = derive_k(ss) in
-  let n = n_of((sid, epk0, ct1)) in
-  event SentSuite(sid, msg);
-  out(c, (epk0, ct1, aead_enc(k, n, (sid, aad), msg))).
+  let n = n_of((suiteDom, epk0, ct1)) in
+  event SentSuite(role, msg);
+  out(c, (epk0, ct1, aead_enc(k, n, (suiteDom, aad), msg))).
 
-let Recipient(sid : bitstring, sk0 : dh_sk, sk1 : kem_sk) =
+let Recipient(role : bitstring, suiteDom : bitstring, sk0 : dh_sk, sk1 : kem_sk) =
   in(c, (epk0 : dh_pk, ct1 : bitstring, body : bitstring));
   let pk0 = pk_dh(sk0) in
   let pk1 = kem_pk_of(sk1) in
   let ss0 = dh(sk0, epk0) in
   let ss1 = kem_dec(ct1, sk1) in
-  let ss = h4(DOM_HYBRID_KEM, sid, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
+  let ss = h4(DOM_gosuda_2eorg_2fpqc_2fkem_2fhybrid, suiteDom, (ss1, ss0), (ct1, epk0, pk0, pk1)) in
   let k = derive_k(ss) in
-  let n = n_of((sid, epk0, ct1)) in
-  let pt = aead_dec(body, k, n, (sid, aad)) in
-  event AcceptedSuite(sid, pt).
+  let n = n_of((suiteDom, epk0, ct1)) in
+  let pt = aead_dec(body, k, n, (suiteDom, aad)) in
+  event AcceptedSuite(role, pt).
 
 process
   new r_sk0 : dh_sk;
   new r_sk1 : kem_sk;
   out(c, (pk_dh(r_sk0), kem_pk_of(r_sk1)));
   (
-    (!Sender(SUITE_XWING, payload_xwing, pk_dh(r_sk0), kem_pk_of(r_sk1))) |
-    (!Sender(SUITE_MLKEM_P384, payload_p384, pk_dh(r_sk0), kem_pk_of(r_sk1))) |
-    (!Recipient(SUITE_XWING, r_sk0, r_sk1)) |
-    (!Recipient(SUITE_MLKEM_P384, r_sk0, r_sk1))
+    (!Sender(ROLE_XWING, DOM__5c_2e_2f_2f_5e_5c, payload_xwing, pk_dh(r_sk0), kem_pk_of(r_sk1))) |
+    (!Sender(ROLE_MLKEM_P256, DOM_MLKEM768_2dP256, payload_p256, pk_dh(r_sk0), kem_pk_of(r_sk1))) |
+    (!Sender(ROLE_MLKEM_P384, DOM_MLKEM1024_2dP384, payload_p384, pk_dh(r_sk0), kem_pk_of(r_sk1))) |
+    (!Recipient(ROLE_XWING, DOM__5c_2e_2f_2f_5e_5c, r_sk0, r_sk1)) |
+    (!Recipient(ROLE_MLKEM_P256, DOM_MLKEM768_2dP256, r_sk0, r_sk1)) |
+    (!Recipient(ROLE_MLKEM_P384, DOM_MLKEM1024_2dP384, r_sk0, r_sk1))
   )

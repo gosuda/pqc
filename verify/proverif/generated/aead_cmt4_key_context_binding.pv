@@ -62,7 +62,9 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-const DOM_AEGIS_CMT : bitstring.
+(* Domain constants encoded from spec/protocol/aead_commit.yml;
+   ROLE_* are fixed logical mode tags so any domain collision falsifies CrossSuiteCTXCollision or CrossSuiteKDFCollision. *)
+const ROLE_AEGIS_CMT, ROLE_SB_XCHACHA, ROLE_SB_AESGCM, ROLE_SB_GCMSIV, ROLE_CTX_XCHACHA, ROLE_CTX_AESGCM, ROLE_CTX_GCMSIV, ROLE_STREAM_INIT, ROLE_STREAM_CTX, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1, DOM_gosuda_2epqc_2estream_2einit_2ev1, DOM_gosuda_2epqc_2estream_2ectx_2ev1, DOM_gosuda_2epqc_2estream_2erekey_2ev1 : bitstring.
 free aad_honest : bitstring.
 free msg_honest : bitstring.
 
@@ -79,25 +81,29 @@ event KeyCollision(bitstring).
 event NonceCollision(bitstring).
 event AADCollision(bitstring).
 event PTCollision(bitstring).
+event CrossSuiteCTXCollision(bitstring).
+event CrossSuiteKDFCollision(bitstring).
 
 query ct : bitstring; event(KeyCollision(ct)).
 query ct : bitstring; event(NonceCollision(ct)).
 query ct : bitstring; event(AADCollision(ct)).
 query ct : bitstring; event(PTCollision(ct)).
+query x : bitstring; event(CrossSuiteCTXCollision(x)).
+query x : bitstring; event(CrossSuiteKDFCollision(x)).
 
 let HonestCMT4 =
   new k : key;
   new n : nonce;
   let ct_raw = raw_aead_enc(k, n, aad_honest, msg_honest) in
-  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (aad_honest, msg_honest)) in
+  let cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k), non2bs(n), (aad_honest, msg_honest)) in
   out(c, (ct_raw, cmt, k, n, aad_honest)).
 
 let CheckCMT4 =
   in(c, (ct_raw : bitstring, cmt : bitstring, k1 : key, n1 : nonce, aad1 : bitstring, k2 : key, n2 : nonce, aad2 : bitstring));
   let m1 = raw_aead_dec(ct_raw, k1, n1, aad1) in
-  if cmt = h4(DOM_AEGIS_CMT, key2bs(k1), non2bs(n1), (aad1, m1)) then
+  if cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k1), non2bs(n1), (aad1, m1)) then
   let m2 = raw_aead_dec(ct_raw, k2, n2, aad2) in
-  if cmt = h4(DOM_AEGIS_CMT, key2bs(k2), non2bs(n2), (aad2, m2)) then
+  if cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k2), non2bs(n2), (aad2, m2)) then
   event CMT4ValidOpened((ct_raw, cmt));
   (
     (if k1 <> k2 then event KeyCollision((ct_raw, cmt))) |
@@ -106,5 +112,39 @@ let CheckCMT4 =
     (if m1 <> m2 then event PTCollision((ct_raw, cmt)))
   ).
 
+let CheckCTXSep(r1 : bitstring, d1 : bitstring, r2 : bitstring, d2 : bitstring) =
+  in(c, (k1 : key, n1 : nonce, ad1 : bitstring, t1 : bitstring, k2 : key, n2 : nonce, ad2 : bitstring, t2 : bitstring));
+  if r1 <> r2 then
+  if h4(d1, key2bs(k1), non2bs(n1), (ad1, t1)) = h4(d2, key2bs(k2), non2bs(n2), (ad2, t2)) then
+  event CrossSuiteCTXCollision((r1, r2)).
+
+let CheckKDFSep(r1 : bitstring, d1 : bitstring, r2 : bitstring, d2 : bitstring) =
+  in(c, (hdr1 : bitstring, k1 : key, salt1 : bitstring, hdr2 : bitstring, k2 : key, salt2 : bitstring));
+  if r1 <> r2 then
+  if h4(d1, hdr1, key2bs(k1), salt1) = h4(d2, hdr2, key2bs(k2), salt2) then
+  event CrossSuiteKDFCollision((r1, r2)).
+
 process
-  (HonestCMT4 | (!CheckCMT4))
+  (
+    HonestCMT4 | (!CheckCMT4) |
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1) |
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1) |
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1) |
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
+    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1) |
+    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1) |
+    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
+    CheckCTXSep(ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1) |
+    CheckCTXSep(ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
+    CheckCTXSep(ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
+    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1) |
+    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1) |
+    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1) |
+    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1) |
+    CheckKDFSep(ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1) |
+    CheckKDFSep(ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1) |
+    CheckKDFSep(ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1) |
+    CheckKDFSep(ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1, ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1) |
+    CheckKDFSep(ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1) |
+    CheckKDFSep(ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1)
+  )

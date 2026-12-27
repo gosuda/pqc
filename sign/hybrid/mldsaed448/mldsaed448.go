@@ -24,10 +24,7 @@ const (
 	// SignatureSize is ML-DSA-87 Sig (4627B) || Ed448 Sig (114B) = 4741B.
 	SignatureSize = mldsa.MLDSA87SignatureSize + ed448.SignatureSize
 
-	preHashSize     = 64
-	compositePrefix = "CompositeAlgorithmSignatures2025"
-	compositeLabel  = "COMPSIG-MLDSA87-Ed448-SHAKE256"
-	skgenDomain     = "gosuda.pqc.skgen.v1"
+	preHashSize = 64
 )
 
 func buildCompositeMessageRep(dst *[len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + preHashSize]byte, ctxStr string, msg []byte) []byte {

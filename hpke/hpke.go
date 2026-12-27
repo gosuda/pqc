@@ -22,12 +22,9 @@ const (
 	// ModePSK is RFC 9180 HPKE mode_psk (0x01).
 	ModePSK uint8 = 0x01
 
-	stdVersionLabel    = "HPKE-v1"
-	stdSuitePrefix     = "HPKE"
-	privateSuitePrefix = "GPQC-HPKE-v1"
-	privateKEMMinID    = uint16(0xFF00)
-	minPSKLength       = 32
-	maxExportLen       = 0xFFFF
+	privateKEMMinID = uint16(0xFF00)
+	minPSKLength    = 32
+	maxExportLen    = 0xFFFF
 )
 
 // PSK holds a pre-shared key (>= 32 bytes) and its non-empty identifier for ModePSK.

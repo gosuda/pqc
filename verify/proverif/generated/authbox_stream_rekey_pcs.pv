@@ -72,7 +72,8 @@ nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x
 free m_healed : bitstring [private].
 free aad : bitstring.
 
-const DOM_PCS, DOM_AUTHSTREAM_PCS_REKEY, DOM_CHUNK_SIG, SEQ1, FT_DATA : bitstring.
+(* Domain constants encoded from spec/protocol/authbox_stream.yml *)
+const TAG_PCS, TAG_AUTHSTREAM_PCS_REKEY, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, SEQ1, FT_DATA : bitstring.
 
 event SenderHealedSent(sig_pk, bitstring).
 event RecipientHealedAccepted(sig_pk, bitstring).
@@ -83,12 +84,12 @@ query vk : sig_pk, m : bitstring;
 
 let Sender(s_sk : sig_sk, r_sig_pk : sig_pk, k0 : key) =
   in(c, (epk1 : kem_pk, sig_epk : bitstring));
-  if verify(sig_epk, (DOM_AUTHSTREAM_PCS_REKEY, epk1), r_sig_pk) = true then
+  if verify(sig_epk, (TAG_AUTHSTREAM_PCS_REKEY, epk1), r_sig_pk) = true then
   new r1 : kem_rand;
   let ct1 = kem_ct(epk1, r1) in
   let ss1 = kem_ss(epk1, r1) in
-  let k1 = derive_k(h3(DOM_PCS, key2bs(k0), ss1)) in
-  let sig1 = sign(h3(DOM_CHUNK_SIG, SEQ1, m_healed), s_sk) in
+  let k1 = derive_k(h3(TAG_PCS, key2bs(k0), ss1)) in
+  let sig1 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ1, m_healed)), s_sk) in
   event SenderHealedSent(spk(s_sk), m_healed);
   let c1 = aead_enc(k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad), (sig1, m_healed)) in
   out(c, (ct1, c1)).
@@ -96,12 +97,12 @@ let Sender(s_sk : sig_sk, r_sig_pk : sig_pk, k0 : key) =
 let Recipient(s_vk : sig_pk, r_sig_sk : sig_sk, k0 : key) =
   new ep1 : kem_sk;
   let epk1 = kem_pk_of(ep1) in
-  out(c, (epk1, sign((DOM_AUTHSTREAM_PCS_REKEY, epk1), r_sig_sk)));
+  out(c, (epk1, sign((TAG_AUTHSTREAM_PCS_REKEY, epk1), r_sig_sk)));
   in(c, (ct1 : bitstring, c1 : bitstring));
   let ss1 = kem_dec(ct1, ep1) in
-  let k1 = derive_k(h3(DOM_PCS, key2bs(k0), ss1)) in
+  let k1 = derive_k(h3(TAG_PCS, key2bs(k0), ss1)) in
   let (sig1 : bitstring, pt1 : bitstring) = aead_dec(c1, k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad)) in
-  if verify(sig1, h3(DOM_CHUNK_SIG, SEQ1, pt1), s_vk) = true then
+  if verify(sig1, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ1, pt1)), s_vk) = true then
   event RecipientHealedAccepted(s_vk, pt1).
 
 process

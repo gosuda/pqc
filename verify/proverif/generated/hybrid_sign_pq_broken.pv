@@ -62,7 +62,12 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-const DOM_COMPOSITE, ALG_COMPOSITE : bitstring.
+(* Domain constants encoded from spec/protocol/hybrid_sign.yml *)
+const DOM_CompositeAlgorithmSignatures2025, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, DOM_gosuda_2epqc_2eskgen_2ev1 : bitstring.
+
+(* Domain-separated master seed expansion matching mldsaed25519/mldsaed448 NewPrivateKey *)
+fun skgen_pq(bitstring, bitstring, bitstring) : sig_sk.
+fun skgen_cl(bitstring, bitstring, bitstring) : sig_sk.
 
 event HybridSigSigned(bitstring, sig_pk, sig_pk, bitstring).
 event HybridSigVerified(bitstring, sig_pk, sig_pk, bitstring).
@@ -72,20 +77,21 @@ query alg : bitstring, vkpq : sig_pk, vkcl : sig_pk, m : bitstring;
 
 let Signer(sk_pq : sig_sk, sk_cl : sig_sk) =
   in(c, msg : bitstring);
-  let mrep = h3(DOM_COMPOSITE, ALG_COMPOSITE, msg) in
-  event HybridSigSigned(ALG_COMPOSITE, spk(sk_pq), spk(sk_cl), msg);
+  let mrep = h3(DOM_CompositeAlgorithmSignatures2025, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, msg) in
+  event HybridSigSigned(DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, spk(sk_pq), spk(sk_cl), msg);
   out(c, (sign(mrep, sk_pq), sign(mrep, sk_cl))).
 
 let Verifier(vk_pq : sig_pk, vk_cl : sig_pk) =
   in(c, (msg : bitstring, sig_pq : bitstring, sig_cl : bitstring));
-  let mrep = h3(DOM_COMPOSITE, ALG_COMPOSITE, msg) in
+  let mrep = h3(DOM_CompositeAlgorithmSignatures2025, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, msg) in
   if verify(sig_pq, mrep, vk_pq) = true then
   if verify(sig_cl, mrep, vk_cl) = true then
-  event HybridSigVerified(ALG_COMPOSITE, vk_pq, vk_cl, msg).
+  event HybridSigVerified(DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, vk_pq, vk_cl, msg).
 
 process
-  new sk_pq : sig_sk;
-  new sk_cl : sig_sk;
+  new root_seed : bitstring;
+  let sk_pq = skgen_pq(DOM_gosuda_2epqc_2eskgen_2ev1, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, root_seed) in
+  let sk_cl = skgen_cl(DOM_gosuda_2epqc_2eskgen_2ev1, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, root_seed) in
   out(c, (spk(sk_pq), spk(sk_cl)));
   out(c, sk_pq);
   ((!Signer(sk_pq, sk_cl)) | (!Verifier(spk(sk_pq), spk(sk_cl))))

@@ -62,40 +62,51 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-free payload : bitstring [private].
+free payload_std : bitstring [private].
+free payload_priv : bitstring [private].
 free info : bitstring.
 free aad : bitstring.
 
-const DOM_HPKE_BASE, SUITE_HPKE : bitstring.
+(* Domain constants encoded from spec/protocol/hpke.yml;
+   ROLE_HPKE_STD and ROLE_HPKE_PRIV are fixed logical roles so colliding suite_std and suite_private falsifies correspondence. *)
+const ROLE_HPKE_STD, ROLE_HPKE_PRIV, DOM_HPKE_2dv1, DOM_HPKE, DOM_GPQC_2dHPKE_2dv1 : bitstring.
 
-event HPKEBaseSent(kem_pk, bitstring, bitstring, bitstring).
-event HPKEBaseAccepted(kem_pk, bitstring, bitstring, bitstring).
+event HPKEBaseSent(bitstring, kem_pk, bitstring, bitstring, bitstring).
+event HPKEBaseAccepted(bitstring, kem_pk, bitstring, bitstring, bitstring).
 
-query attacker(payload).
-query pk : kem_pk, inf : bitstring, ad : bitstring;
-  event(HPKEBaseAccepted(pk, inf, ad, payload)) ==> event(HPKEBaseSent(pk, inf, ad, payload)).
+query attacker(payload_std).
+query attacker(payload_priv).
+query role : bitstring, pk : kem_pk, inf : bitstring, ad : bitstring;
+  event(HPKEBaseAccepted(role, pk, inf, ad, payload_std)) ==> event(HPKEBaseSent(role, pk, inf, ad, payload_std)).
+query role : bitstring, pk : kem_pk, inf : bitstring, ad : bitstring;
+  event(HPKEBaseAccepted(role, pk, inf, ad, payload_priv)) ==> event(HPKEBaseSent(role, pk, inf, ad, payload_priv)).
 
-let Sender(pkR : kem_pk) =
+let Sender(role : bitstring, suiteDom : bitstring, pkR : kem_pk, msg : bitstring) =
   new r : kem_rand;
   let ct = kem_ct(pkR, r) in
   let ss = kem_ss(pkR, r) in
-  let ctx = h4(DOM_HPKE_BASE, SUITE_HPKE, kpk2bs(pkR), info) in
-  let k = kdf_k(ss, ctx, DOM_HPKE_BASE) in
-  let n = kdf_n(ss, ctx, DOM_HPKE_BASE) in
-  event HPKEBaseSent(pkR, info, aad, payload);
-  out(c, (ct, aead_enc(k, n, (ctx, aad), payload))).
+  let ctx = h4(DOM_HPKE_2dv1, suiteDom, kpk2bs(pkR), info) in
+  let k = kdf_k(ss, ctx, DOM_HPKE_2dv1) in
+  let n = kdf_n(ss, ctx, DOM_HPKE_2dv1) in
+  event HPKEBaseSent(role, pkR, info, aad, msg);
+  out(c, (ct, aead_enc(k, n, (ctx, aad), msg))).
 
-let Recipient(skR : kem_sk) =
+let Recipient(role : bitstring, suiteDom : bitstring, skR : kem_sk) =
   in(c, (ct : bitstring, body : bitstring));
   let pkR = kem_pk_of(skR) in
   let ss = kem_dec(ct, skR) in
-  let ctx = h4(DOM_HPKE_BASE, SUITE_HPKE, kpk2bs(pkR), info) in
-  let k = kdf_k(ss, ctx, DOM_HPKE_BASE) in
-  let n = kdf_n(ss, ctx, DOM_HPKE_BASE) in
+  let ctx = h4(DOM_HPKE_2dv1, suiteDom, kpk2bs(pkR), info) in
+  let k = kdf_k(ss, ctx, DOM_HPKE_2dv1) in
+  let n = kdf_n(ss, ctx, DOM_HPKE_2dv1) in
   let pt = aead_dec(body, k, n, (ctx, aad)) in
-  event HPKEBaseAccepted(pkR, info, aad, pt).
+  event HPKEBaseAccepted(role, pkR, info, aad, pt).
 
 process
   new skR : kem_sk;
   out(c, kem_pk_of(skR));
-  ((!Sender(kem_pk_of(skR))) | (!Recipient(skR)))
+  (
+    (!Sender(ROLE_HPKE_STD, DOM_HPKE, kem_pk_of(skR), payload_std)) |
+    (!Sender(ROLE_HPKE_PRIV, DOM_GPQC_2dHPKE_2dv1, kem_pk_of(skR), payload_priv)) |
+    (!Recipient(ROLE_HPKE_STD, DOM_HPKE, skR)) |
+    (!Recipient(ROLE_HPKE_PRIV, DOM_GPQC_2dHPKE_2dv1, skR))
+  )

@@ -68,7 +68,8 @@ free payload : bitstring [private].
 free info : bitstring.
 free aad : bitstring.
 
-const DOM_HPKE_AUTH, SUITE_HPKE : bitstring.
+(* Domain constants encoded from spec/protocol/hpke.yml *)
+const DOM_HPKE_2dv1, DOM_HPKE : bitstring.
 
 event HPKEAuthSent(dh_pk, dh_pk, bitstring, bitstring).
 event HPKEAuthAccepted(dh_pk, dh_pk, bitstring, bitstring).
@@ -81,7 +82,7 @@ let Sender(skS : dh_sk, pkR : dh_pk) =
   new e : dh_sk;
   let epk = pk_dh(e) in
   let ss = h2(dh(e, pkR), dh(skS, pkR)) in
-  let ctx = h4(DOM_HPKE_AUTH, SUITE_HPKE, (pk_dh(skS), pkR), info) in
+  let ctx = h4(DOM_HPKE_2dv1, DOM_HPKE, (pk_dh(skS), pkR), info) in
   let k = kdf_k(ss, ctx, dpk2bs(epk)) in
   let n = kdf_n(ss, ctx, dpk2bs(epk)) in
   event HPKEAuthSent(pk_dh(skS), pkR, info, payload);
@@ -90,7 +91,7 @@ let Sender(skS : dh_sk, pkR : dh_pk) =
 let Recipient(skR : dh_sk, pkS : dh_pk) =
   in(c, (epk : dh_pk, body : bitstring));
   let ss = h2(dh(skR, epk), dh(skR, pkS)) in
-  let ctx = h4(DOM_HPKE_AUTH, SUITE_HPKE, (pkS, pk_dh(skR)), info) in
+  let ctx = h4(DOM_HPKE_2dv1, DOM_HPKE, (pkS, pk_dh(skR)), info) in
   let k = kdf_k(ss, ctx, dpk2bs(epk)) in
   let n = kdf_n(ss, ctx, dpk2bs(epk)) in
   let pt = aead_dec(body, k, n, (ctx, aad)) in

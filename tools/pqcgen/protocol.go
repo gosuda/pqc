@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,22 +24,135 @@ func loadProtocolSpec(specRoot *os.Root, filename string) (ProtocolSpec, error) 
 }
 
 type loadedProtocolSet struct {
-	iesSpec   ProtocolSpec
-	pqsSpec   ProtocolSpec
-	hasIES    bool
-	hasPQS    bool
-	scenarios []string
+	iesSpec           ProtocolSpec
+	pqsSpec           ProtocolSpec
+	hpkeSpec          ProtocolSpec
+	hybridKEMSpec     ProtocolSpec
+	hybridSignSpec    ProtocolSpec
+	aeadCommitSpec    ProtocolSpec
+	authBoxStreamSpec ProtocolSpec
+	present           map[string]bool
+	scenarios         []string
+}
+
+func expectedFamilyForSpecFile(name string) (string, bool) {
+	families := map[string]string{
+		"cascade_ies.yml":    "ies",
+		"cascade_pqs.yml":    "pqs",
+		"hpke.yml":           "hpke",
+		"hybrid_kem.yml":     "hybrid_kem",
+		"hybrid_sign.yml":    "hybrid_sign",
+		"aead_commit.yml":    "aead_commit",
+		"authbox_stream.yml": "authbox_stream",
+	}
+	fam, ok := families[name]
+	return fam, ok
+}
+
+func (s *loadedProtocolSet) specSlot(name string) *ProtocolSpec {
+	slots := map[string]*ProtocolSpec{
+		"cascade_ies.yml":    &s.iesSpec,
+		"cascade_pqs.yml":    &s.pqsSpec,
+		"hpke.yml":           &s.hpkeSpec,
+		"hybrid_kem.yml":     &s.hybridKEMSpec,
+		"hybrid_sign.yml":    &s.hybridSignSpec,
+		"aead_commit.yml":    &s.aeadCommitSpec,
+		"authbox_stream.yml": &s.authBoxStreamSpec,
+	}
+	return slots[name]
 }
 
 func (s *loadedProtocolSet) recordSpec(name string, spec ProtocolSpec, seen map[string]string) error {
-	if name == "cascade_ies.yml" {
-		s.iesSpec, s.hasIES = spec, true
-	} else if name == "cascade_pqs.yml" {
-		s.pqsSpec, s.hasPQS = spec, true
+	if s.present == nil {
+		s.present = make(map[string]bool)
+	}
+	if wantFamily, ok := expectedFamilyForSpecFile(name); ok && spec.Family != wantFamily {
+		return fmt.Errorf("%s declares family %q, want %q", name, spec.Family, wantFamily)
+	}
+	s.present[name] = true
+	if dst := s.specSlot(name); dst != nil {
+		*dst = spec
 	}
 	var err error
 	s.scenarios, err = appendUniqueScenarios(s.scenarios, seen, name, spec.SecurityScenarios)
 	return err
+}
+
+func (s loadedProtocolSet) domainSet() emit.ProtocolDomainSet {
+	return emit.ProtocolDomainSet{
+		IES:             s.iesSpec.Domains,
+		PQS:             s.pqsSpec.Domains,
+		HPKE:            s.hpkeSpec.Domains,
+		HybridKEM:       s.hybridKEMSpec.Domains,
+		HybridKEMPrefix: s.hybridKEMSpec.DomainPrefix,
+		HybridSign:      s.hybridSignSpec.Domains,
+		AEADCommit:      s.aeadCommitSpec.Domains,
+		AuthBoxStream:   s.authBoxStreamSpec.Domains,
+	}
+}
+
+func validateExactDomainKeys(file string, domains map[string]string, allowed ...string) error {
+	allowSet := make(map[string]bool, len(allowed))
+	for _, k := range allowed {
+		allowSet[k] = true
+		if domains[k] == "" {
+			return fmt.Errorf("%s missing required domain %q", file, k)
+		}
+	}
+	var extras []string
+	for k := range domains {
+		if !allowSet[k] {
+			extras = append(extras, k)
+		}
+	}
+	if len(extras) > 0 {
+		sort.Strings(extras)
+		return fmt.Errorf("%s contains unknown domain key(s): %s", file, strings.Join(extras, ", "))
+	}
+	return nil
+}
+
+func (s loadedProtocolSet) validateComplete(specDir string) error {
+	required := []string{
+		"cascade_ies.yml",
+		"cascade_pqs.yml",
+		"hpke.yml",
+		"hybrid_kem.yml",
+		"hybrid_sign.yml",
+		"aead_commit.yml",
+		"authbox_stream.yml",
+	}
+	for _, name := range required {
+		if !s.present[name] {
+			return fmt.Errorf("spec dir %s missing required %s", specDir, name)
+		}
+	}
+	domainChecks := []struct {
+		file    string
+		domains map[string]string
+		allowed []string
+	}{
+		{"hpke.yml", s.hpkeSpec.Domains, []string{"version", "suite_std", "suite_private"}},
+		{"hybrid_kem.yml", s.hybridKEMSpec.Domains, []string{"xwing_label", "mlkem_ecdh_p256", "mlkem_ecdh_p384"}},
+		{"hybrid_sign.yml", s.hybridSignSpec.Domains, []string{"prefix", "mldsa65_ed25519", "mldsa87_ed448", "skgen"}},
+		{"aead_commit.yml", s.aeadCommitSpec.Domains, []string{
+			"aegis256_cmt_ad", "sb_xchacha", "sb_aesgcm", "sb_gcmsiv",
+			"ctx_xchacha", "ctx_aesgcm", "ctx_gcmsiv",
+			"stream_init", "stream_ctx", "stream_rekey",
+		}},
+		{"authbox_stream.yml", s.authBoxStreamSpec.Domains, []string{
+			"init", "delegate", "delegate_sig", "chunk_msg", "chunk_sig", "chain",
+		}},
+	}
+	for _, dc := range domainChecks {
+		if err := validateExactDomainKeys(dc.file, dc.domains, dc.allowed...); err != nil {
+			return err
+		}
+	}
+	if s.hybridKEMSpec.DomainPrefix == "" {
+		return fmt.Errorf("hybrid_kem.yml missing required domain_prefix")
+	}
+	return nil
 }
 
 func discoverProtocolYAMLFiles(specDir string) ([]string, error) {
@@ -91,56 +205,87 @@ func loadAllProtocolSpecs(specDir string) (loadedProtocolSet, error) {
 			return loadedProtocolSet{}, err
 		}
 	}
-	if !out.hasIES || !out.hasPQS {
-		return loadedProtocolSet{}, fmt.Errorf("spec dir %s missing cascade_ies.yml or cascade_pqs.yml", specDir)
+	if err := out.validateComplete(specDir); err != nil {
+		return loadedProtocolSet{}, err
 	}
 	return out, nil
 }
 
-func writeProtocolGoFiles(cleanRoot string, iesSpec, pqsSpec ProtocolSpec) error {
-	iesGo, err := emit.CascadeIESGo(iesSpec.Domains)
-	if err != nil {
-		return fmt.Errorf("emit cascade_gen.go: %w", err)
-	}
-	pqsGo, err := emit.CascadePQSGo(pqsSpec.Domains)
-	if err != nil {
-		return fmt.Errorf("emit protocol_gen.go: %w", err)
-	}
-	targets := [2]struct {
-		dir  string
-		name string
-		data []byte
+type generatedFile struct {
+	relPath string
+	data    []byte
+}
+
+func emitAllProtocolGoFiles(loaded loadedProtocolSet) ([]generatedFile, error) {
+	emitters := []struct {
+		relPath string
+		fn      func() ([]byte, error)
 	}{
-		{filepath.Join(cleanRoot, "internal", "cascade"), "cascade_gen.go", iesGo},
-		{filepath.Join(cleanRoot, "exp", "cascade"), "protocol_gen.go", pqsGo},
+		{filepath.Join("internal", "cascade", "cascade_gen.go"), func() ([]byte, error) { return emit.CascadeIESGo(loaded.iesSpec.Domains) }},
+		{filepath.Join("exp", "cascade", "protocol_gen.go"), func() ([]byte, error) { return emit.CascadePQSGo(loaded.pqsSpec.Domains) }},
+		{filepath.Join("hpke", "domains_gen.go"), func() ([]byte, error) { return emit.HPKEDomainsGo(loaded.hpkeSpec.Domains) }},
+		{filepath.Join("kem", "hybrid", "xwing", "domains_gen.go"), func() ([]byte, error) { return emit.XWingDomainsGo(loaded.hybridKEMSpec.Domains) }},
+		{filepath.Join("kem", "hybrid", "mlkemecdh", "domains_gen.go"), func() ([]byte, error) { return emit.MLKEMECDHDomainsGo(loaded.hybridKEMSpec.Domains) }},
+		{filepath.Join("sign", "hybrid", "mldsaed25519", "domains_gen.go"), func() ([]byte, error) { return emit.MLDSAEd25519DomainsGo(loaded.hybridSignSpec.Domains) }},
+		{filepath.Join("sign", "hybrid", "mldsaed448", "domains_gen.go"), func() ([]byte, error) { return emit.MLDSAEd448DomainsGo(loaded.hybridSignSpec.Domains) }},
+		{filepath.Join("internal", "aegis256", "domains_gen.go"), func() ([]byte, error) { return emit.AEGIS256DomainsGo(loaded.aeadCommitSpec.Domains) }},
+		{filepath.Join("internal", "boxaead", "domains_gen.go"), func() ([]byte, error) { return emit.BoxAEADDomainsGo(loaded.aeadCommitSpec.Domains) }},
+		{filepath.Join("authbox", "domains_gen.go"), func() ([]byte, error) { return emit.AuthBoxDomainsGo(loaded.authBoxStreamSpec.Domains) }},
 	}
-	for _, t := range targets {
-		if err := os.MkdirAll(t.dir, 0o750); err != nil {
-			return fmt.Errorf("mkdir %s: %w", t.dir, err)
+	out := make([]generatedFile, 0, len(emitters))
+	for _, e := range emitters {
+		data, err := e.fn()
+		if err != nil {
+			return nil, fmt.Errorf("emit %s: %w", e.relPath, err)
 		}
-		if err := os.WriteFile(filepath.Join(t.dir, t.name), t.data, 0o600); err != nil {
-			return fmt.Errorf("write %s: %w", t.name, err)
+		out = append(out, generatedFile{relPath: e.relPath, data: data})
+	}
+	return out, nil
+}
+
+// writeFileIfChanged skips rewriting path when its existing bytes are already identical,
+// avoiding unnecessary mtime churn on untouched generated artifacts.
+func writeFileIfChanged(path string, data []byte) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) { //nolint:gosec // CLI generator target file
+		return nil
+	}
+	return os.WriteFile(path, data, 0o600) //nolint:gosec // CLI generator output
+}
+
+func writeProtocolGoFiles(cleanRoot string, loaded loadedProtocolSet) error {
+	files, err := emitAllProtocolGoFiles(loaded)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		fullPath := filepath.Join(cleanRoot, f.relPath)
+		dir := filepath.Dir(fullPath)
+		if err := os.MkdirAll(dir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+			return fmt.Errorf("mkdir %s: %w", dir, err)
+		}
+		if err := writeFileIfChanged(fullPath, f.data); err != nil {
+			return fmt.Errorf("write %s: %w", f.relPath, err)
 		}
 	}
 	return nil
 }
 
-func writeProVerifModels(cleanRoot string, scenarios []string) (int, error) {
+func writeProVerifModels(cleanRoot string, loaded loadedProtocolSet) (int, error) {
 	pvDir := filepath.Join(cleanRoot, "verify", "proverif", "generated")
 	if err := os.MkdirAll(pvDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
 		return 0, fmt.Errorf("mkdir %s: %w", pvDir, err)
 	}
-	arts, err := emit.ProVerifModels(scenarios)
+	arts, err := emit.ProVerifModels(loaded.scenarios, loaded.domainSet())
 	if err != nil {
 		return 0, fmt.Errorf("emit proverif models: %w", err)
 	}
 	for _, a := range arts {
-		if err := os.WriteFile(filepath.Join(pvDir, a.Filename), a.Content, 0o600); err != nil { //nolint:gosec // CLI generator output
+		if err := writeFileIfChanged(filepath.Join(pvDir, a.Filename), a.Content); err != nil {
 			return 0, fmt.Errorf("write %s: %w", a.Filename, err)
 		}
 	}
 	manifest := emit.ProVerifManifest(arts)
-	if err := os.WriteFile(filepath.Join(pvDir, "manifest.txt"), manifest, 0o600); err != nil { //nolint:gosec // CLI generator output
+	if err := writeFileIfChanged(filepath.Join(pvDir, "manifest.txt"), manifest); err != nil {
 		return 0, fmt.Errorf("write manifest.txt: %w", err)
 	}
 	return len(arts), nil
@@ -151,8 +296,8 @@ func generateProtocols(cleanRoot, specDir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := writeProtocolGoFiles(cleanRoot, loaded.iesSpec, loaded.pqsSpec); err != nil {
+	if err := writeProtocolGoFiles(cleanRoot, loaded); err != nil {
 		return 0, err
 	}
-	return writeProVerifModels(cleanRoot, loaded.scenarios)
+	return writeProVerifModels(cleanRoot, loaded)
 }

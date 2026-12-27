@@ -66,7 +66,8 @@ free m_epoch0 : bitstring [private].
 free m_epoch1 : bitstring [private].
 free aad : bitstring.
 
-const DOM_REKEY, DOM_CHUNK_SIG, SEQ0, SEQ1, FT_DATA, FT_REKEY : bitstring.
+(* Domain constants encoded from spec/protocol/aead_commit.yml and spec/protocol/authbox_stream.yml *)
+const DOM_gosuda_2epqc_2estream_2erekey_2ev1, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, SEQ0, SEQ1, FT_DATA, FT_REKEY, EMPTY_PAYLOAD : bitstring.
 
 event SenderEpoch1Sent(sig_pk, bitstring).
 event RecipientEpoch1Accepted(sig_pk, bitstring).
@@ -76,11 +77,11 @@ query vk : sig_pk, m : bitstring;
   event(RecipientEpoch1Accepted(vk, m)) ==> event(SenderEpoch1Sent(vk, m)).
 
 let Sender(s_sk : sig_sk, k0 : key) =
-  let sig0 = sign(h3(DOM_CHUNK_SIG, SEQ0, m_epoch0), s_sk) in
+  let sig0 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ0, m_epoch0)), s_sk) in
   let c0 = aead_enc(k0, n_of((SEQ0, FT_DATA)), (SEQ0, FT_DATA, aad), (sig0, m_epoch0)) in
-  let c_rk = aead_enc(k0, n_of((SEQ0, FT_REKEY)), (SEQ0, FT_REKEY, aad), DOM_REKEY) in
-  let k1 = kdf_rekey(k0) in
-  let sig1 = sign(h3(DOM_CHUNK_SIG, SEQ1, m_epoch1), s_sk) in
+  let c_rk = aead_enc(k0, n_of((SEQ0, FT_REKEY)), (SEQ0, FT_REKEY, aad), EMPTY_PAYLOAD) in
+  let k1 = derive_k(h2(DOM_gosuda_2epqc_2estream_2erekey_2ev1, key2bs(k0))) in
+  let sig1 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ1, m_epoch1)), s_sk) in
   event SenderEpoch1Sent(spk(s_sk), m_epoch1);
   let c1 = aead_enc(k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad), (sig1, m_epoch1)) in
   out(c, (c0, c_rk, c1)).
@@ -88,12 +89,12 @@ let Sender(s_sk : sig_sk, k0 : key) =
 let Recipient(s_vk : sig_pk, k0 : key) =
   in(c, (c0 : bitstring, c_rk : bitstring, c1 : bitstring));
   let (sig0 : bitstring, pt0 : bitstring) = aead_dec(c0, k0, n_of((SEQ0, FT_DATA)), (SEQ0, FT_DATA, aad)) in
-  if verify(sig0, h3(DOM_CHUNK_SIG, SEQ0, pt0), s_vk) = true then
-  let rk_tag = aead_dec(c_rk, k0, n_of((SEQ0, FT_REKEY)), (SEQ0, FT_REKEY, aad)) in
-  if rk_tag = DOM_REKEY then
-  let k1 = kdf_rekey(k0) in
+  if verify(sig0, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ0, pt0)), s_vk) = true then
+  let rk_pt = aead_dec(c_rk, k0, n_of((SEQ0, FT_REKEY)), (SEQ0, FT_REKEY, aad)) in
+  if rk_pt = EMPTY_PAYLOAD then
+  let k1 = derive_k(h2(DOM_gosuda_2epqc_2estream_2erekey_2ev1, key2bs(k0))) in
   let (sig1 : bitstring, pt1 : bitstring) = aead_dec(c1, k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad)) in
-  if verify(sig1, h3(DOM_CHUNK_SIG, SEQ1, pt1), s_vk) = true then
+  if verify(sig1, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ1, pt1)), s_vk) = true then
   event RecipientEpoch1Accepted(s_vk, pt1).
 
 process
@@ -101,4 +102,4 @@ process
   new k0 : key;
   out(c, spk(s_sk));
   (* Phase 1 compromises post-rekey key k1; pre-rekey chunk m_epoch0 preserves Forward Secrecy *)
-  (Sender(s_sk, k0) | Recipient(spk(s_sk), k0) | (phase 1; out(c, kdf_rekey(k0))))
+  (Sender(s_sk, k0) | Recipient(spk(s_sk), k0) | (phase 1; out(c, derive_k(h2(DOM_gosuda_2epqc_2estream_2erekey_2ev1, key2bs(k0))))))

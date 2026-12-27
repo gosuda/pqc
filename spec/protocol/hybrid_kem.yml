@@ -4,9 +4,9 @@ domain_prefix: gosuda.org/pqc/kem/hybrid
 kdf: SHA3-256
 hash: SHA3-256
 domains:
-  xwing_label: "\\./^\\"
-  mlkem_ecdh_p256: gosuda.pqc.mlkem768p256.v1
-  mlkem_ecdh_p384: gosuda.pqc.mlkem1024p384.v1
+  xwing_label: "\\.//^\\"
+  mlkem_ecdh_p256: MLKEM768-P256
+  mlkem_ecdh_p384: MLKEM1024-P384
 stages:
   - index: 0
     role: classical_ecdh

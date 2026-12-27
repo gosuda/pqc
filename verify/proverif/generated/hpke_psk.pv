@@ -67,7 +67,8 @@ free payload_kem_only : bitstring [private].
 free info : bitstring.
 free aad : bitstring.
 
-const DOM_HPKE_PSK, SUITE_HPKE, PSK_ID_HONEST, PSK_ID_LEAKED : bitstring.
+(* Domain constants encoded from spec/protocol/hpke.yml *)
+const DOM_HPKE_2dv1, DOM_HPKE, PSK_ID_HONEST, PSK_ID_LEAKED : bitstring.
 
 event HPKEPSKSent(kem_pk, bitstring, bitstring, bitstring).
 event HPKEPSKAccepted(kem_pk, bitstring, bitstring, bitstring).
@@ -83,7 +84,7 @@ let Sender(pkR : kem_pk, psk_val : bitstring, pid : bitstring, msg : bitstring) 
   new r : kem_rand;
   let ct = kem_ct(pkR, r) in
   let ss = kem_ss(pkR, r) in
-  let ctx = h4(DOM_HPKE_PSK, SUITE_HPKE, (pkR, pid), info) in
+  let ctx = h4(DOM_HPKE_2dv1, DOM_HPKE, (pkR, pid), info) in
   let k = kdf_k(h2(ss, psk_val), ctx, pid) in
   let n = kdf_n(h2(ss, psk_val), ctx, pid) in
   event HPKEPSKSent(pkR, pid, info, msg);
@@ -93,7 +94,7 @@ let Recipient(skR : kem_sk, psk_val : bitstring, pid : bitstring) =
   in(c, (ct : bitstring, body : bitstring));
   let pkR = kem_pk_of(skR) in
   let ss = kem_dec(ct, skR) in
-  let ctx = h4(DOM_HPKE_PSK, SUITE_HPKE, (pkR, pid), info) in
+  let ctx = h4(DOM_HPKE_2dv1, DOM_HPKE, (pkR, pid), info) in
   let k = kdf_k(h2(ss, psk_val), ctx, pid) in
   let n = kdf_n(h2(ss, psk_val), ctx, pid) in
   let pt = aead_dec(body, k, n, (ctx, aad)) in

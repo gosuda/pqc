@@ -24,10 +24,6 @@ const (
 	PublicKeySize = mldsa.MLDSA65PublicKeySize + ed25519.PublicKeySize
 	// SignatureSize is ML-DSA-65 Sig (3309B) || Ed25519 Sig (64B) = 3373B.
 	SignatureSize = mldsa.MLDSA65SignatureSize + ed25519.SignatureSize
-
-	compositePrefix = "CompositeAlgorithmSignatures2025"
-	compositeLabel  = "COMPSIG-MLDSA65-Ed25519-SHA512"
-	skgenDomain     = "gosuda.pqc.skgen.v1"
 )
 
 func buildCompositeMessageRep(dst *[len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + sha512.Size]byte, ctxStr string, msg []byte) []byte {

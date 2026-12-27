@@ -68,7 +68,10 @@ free m_auth_kci : bitstring.
 free aad_seal : bitstring.
 free aad_auth : bitstring.
 
-const DOM_AEGIS_CMT, DOM_SEALBOX, DOM_AUTHBOX, DOM_SIG : bitstring.
+(* Domain constants encoded from spec/protocol/aead_commit.yml and spec/protocol/cascade_ies.yml;
+   TAG_KIND_SEALBOX (0x03) and TAG_KIND_AUTHBOX (0x05) model GPQC Header9 Kind separation,
+   while authbox_ctx and authbox_sig bind the inside-bound signature per docs/wire-spec.md. *)
+const DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, TAG_KIND_SEALBOX, TAG_KIND_AUTHBOX, DOM_gosuda_2eorg_2fpqc_2fauthbox_2fv1, DOM_gosuda_2eorg_2fpqc_2fauthbox_2fsig_2fv1 : bitstring.
 
 event SealBoxCommitted(key, nonce, bitstring, bitstring).
 event SealBoxOpened(key, nonce, bitstring, bitstring).
@@ -87,40 +90,40 @@ query vk : sig_pk, k : key, n : nonce, ad : bitstring, m : bitstring;
   event(AuthBoxAccepted(vk, k, n, ad, m)) ==> event(AuthBoxKCICommitted(vk, k, n, ad, m)).
 
 let SealSender(k : key, n : nonce) =
-  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_SEALBOX, aad_seal)) in
+  let cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k), non2bs(n), (TAG_KIND_SEALBOX, aad_seal)) in
   event SealBoxCommitted(k, n, aad_seal, m_seal);
   out(c, aead_enc(k, n, cmt, m_seal)).
 
 let SealRecipient(k : key, n : nonce) =
   in(c, ct : bitstring);
-  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_SEALBOX, aad_seal)) in
+  let cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k), non2bs(n), (TAG_KIND_SEALBOX, aad_seal)) in
   let pt = aead_dec(ct, k, n, cmt) in
   event SealBoxOpened(k, n, aad_seal, pt).
 
 let AuthSender(s_sk : sig_sk, k : key, n : nonce) =
-  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, spk(s_sk), aad_auth)) in
-  let sig = sign(h3(DOM_SIG, cmt, m_auth), s_sk) in
+  let cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k), non2bs(n), (TAG_KIND_AUTHBOX, spk(s_sk), aad_auth)) in
+  let sig = sign(h4(DOM_gosuda_2eorg_2fpqc_2fauthbox_2fv1, DOM_gosuda_2eorg_2fpqc_2fauthbox_2fsig_2fv1, cmt, m_auth), s_sk) in
   event AuthBoxCommitted(spk(s_sk), k, n, aad_auth, m_auth);
   out(c, aead_enc(k, n, cmt, (sig, m_auth))).
 
 let AuthRecipient(s_vk : sig_pk, k : key, n : nonce) =
   in(c, ct : bitstring);
-  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, s_vk, aad_auth)) in
+  let cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k), non2bs(n), (TAG_KIND_AUTHBOX, s_vk, aad_auth)) in
   let (sig : bitstring, pt : bitstring) = aead_dec(ct, k, n, cmt) in
-  if verify(sig, h3(DOM_SIG, cmt, pt), s_vk) = true then
+  if verify(sig, h4(DOM_gosuda_2eorg_2fpqc_2fauthbox_2fv1, DOM_gosuda_2eorg_2fpqc_2fauthbox_2fsig_2fv1, cmt, pt), s_vk) = true then
   event AuthBoxOpened(s_vk, k, n, aad_auth, pt).
 
 let AuthKCISender(s_sk : sig_sk, k : key, n : nonce) =
-  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, spk(s_sk), aad_auth)) in
-  let sig = sign(h3(DOM_SIG, cmt, m_auth_kci), s_sk) in
+  let cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k), non2bs(n), (TAG_KIND_AUTHBOX, spk(s_sk), aad_auth)) in
+  let sig = sign(h4(DOM_gosuda_2eorg_2fpqc_2fauthbox_2fv1, DOM_gosuda_2eorg_2fpqc_2fauthbox_2fsig_2fv1, cmt, m_auth_kci), s_sk) in
   event AuthBoxKCICommitted(spk(s_sk), k, n, aad_auth, m_auth_kci);
   out(c, aead_enc(k, n, cmt, (sig, m_auth_kci))).
 
 let AuthKCIRecipient(s_vk : sig_pk, k : key, n : nonce) =
   in(c, ct : bitstring);
-  let cmt = h4(DOM_AEGIS_CMT, key2bs(k), non2bs(n), (DOM_AUTHBOX, s_vk, aad_auth)) in
+  let cmt = h4(DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, key2bs(k), non2bs(n), (TAG_KIND_AUTHBOX, s_vk, aad_auth)) in
   let (sig : bitstring, pt : bitstring) = aead_dec(ct, k, n, cmt) in
-  if verify(sig, h3(DOM_SIG, cmt, pt), s_vk) = true then
+  if verify(sig, h4(DOM_gosuda_2eorg_2fpqc_2fauthbox_2fv1, DOM_gosuda_2eorg_2fpqc_2fauthbox_2fsig_2fv1, cmt, pt), s_vk) = true then
   event AuthBoxAccepted(s_vk, k, n, aad_auth, pt).
 
 process

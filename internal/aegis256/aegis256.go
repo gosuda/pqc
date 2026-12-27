@@ -34,12 +34,6 @@ var (
 		0xdb, 0x3d, 0x18, 0x55, 0x6d, 0xc2, 0x2f, 0xf1,
 		0x20, 0x11, 0x31, 0x42, 0x73, 0xb5, 0x28, 0xdd,
 	}
-	cmtADPrefix = [26]byte{
-		'g', 'o', 's', 'u', 'd', 'a', '.', 'p', 'q', 'c', '.',
-		'a', 'e', 'g', 'i', 's', '2', '5', '6', 'c', 'm', 't',
-		'.', 'a', 'd', '.',
-	}
-	cmtADVersion = [2]byte{'v', '1'}
 )
 
 // Cipher holds a 256-bit AEGIS-256 key on the stack for zero-allocation Seal/Open calls.
@@ -374,9 +368,10 @@ func (c *Cipher) OpenRaw256(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag
 }
 
 func hashADForCMT(ad []byte) [64]byte {
+	var dom [len(domainAEGIS256CMTAD)]byte
+	copy(dom[:], domainAEGIS256CMTAD)
 	h := keccak.NewSHA3512()
-	h.Write(cmtADPrefix[:])
-	h.Write(cmtADVersion[:])
+	h.Write(dom[:])
 	h.Write(ad)
 	var digest [64]byte
 	h.Read(digest[:])

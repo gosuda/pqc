@@ -62,13 +62,13 @@ type paramSpec struct {
 
 var paramTable = [3]paramSpec{
 	param768P256: {
-		name: "MLKEM768-P256", label: "MLKEM768-P256",
+		name: "MLKEM768-P256", label: domainMLKEM768P256,
 		pqPKSize: mlkem.MLKEM768PublicKeySize, pqCTSize: mlkem.MLKEM768CiphertextSize,
 		ecdhSize: 32,
 		pkSize:   MLKEM768P256PublicKeySize, ctSize: MLKEM768P256CiphertextSize, encSeedSize: 64,
 	},
 	param1024P384: {
-		name: "MLKEM1024-P384", label: "MLKEM1024-P384",
+		name: "MLKEM1024-P384", label: domainMLKEM1024P384,
 		pqPKSize: mlkem.MLKEM1024PublicKeySize, pqCTSize: mlkem.MLKEM1024CiphertextSize,
 		ecdhSize: 48,
 		pkSize:   MLKEM1024P384PublicKeySize, ctSize: MLKEM1024P384CiphertextSize, encSeedSize: 80,

@@ -3,6 +3,8 @@ family: hpke
 domain_prefix: HPKE-v1
 kdf: HKDF-SHA384/SHAKE256
 hash: SHA-384/SHAKE256
+# Top-level HPKE version and suite prefixes (RFC 9180 internal KDF sub-labels such as
+# "secret", "key", "base_nonce", "exp", "sec", and "DeriveKeyPair" are fixed by RFC 9180).
 domains:
   version: HPKE-v1
   suite_std: HPKE

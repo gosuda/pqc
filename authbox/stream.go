@@ -14,17 +14,8 @@ import (
 	"gosuda.org/pqc/internal/wire"
 )
 
-const (
-	// DefaultChunkSize is the default 512 KiB plaintext chunk size for authstream.
-	DefaultChunkSize = 512 * 1024
-
-	domAuthStreamInit        = "gosuda.pqc.authstream.v1.init"
-	domAuthStreamDelegate    = "gosuda.pqc.authstream.v1.delegate"
-	domAuthStreamDelegateSig = "gosuda.pqc.authstream.v1.delegate.sig"
-	domAuthStreamChunkMsg    = "gosuda.pqc.authstream.v1.chunk.msg"
-	domAuthStreamChunkSig    = "gosuda.pqc.authstream.v1.chunk.sig"
-	domAuthStreamChain       = "gosuda.pqc.authstream.v1.chain"
-)
+// DefaultChunkSize is the default 512 KiB plaintext chunk size for authstream.
+const DefaultChunkSize = 512 * 1024
 
 // StreamOptions configures chunk sizing and ephemeral delegate signing for authstream.
 type StreamOptions struct {

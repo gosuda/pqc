@@ -5,8 +5,15 @@ kdf: SHAKE256
 hash: SHAKE256
 domains:
   aegis256_cmt_ad: gosuda.pqc.aegis256cmt.ad.v1
-  sealbox_ctx: gosuda.org/pqc/sealbox/v1
-  authbox_ctx: gosuda.org/pqc/authbox/v1
+  sb_xchacha: gosuda.pqc.sb.xchacha.v1
+  sb_aesgcm: gosuda.pqc.sb.aesgcm.v1
+  sb_gcmsiv: gosuda.pqc.sb.gcmsiv.v1
+  ctx_xchacha: gosuda.pqc.sb.xchacha.ctx.v1
+  ctx_aesgcm: gosuda.pqc.sb.aesgcm.ctx.v1
+  ctx_gcmsiv: gosuda.pqc.sb.gcmsiv.ctx.v1
+  stream_init: gosuda.pqc.stream.init.v1
+  stream_ctx: gosuda.pqc.stream.ctx.v1
+  stream_rekey: gosuda.pqc.stream.rekey.v1
 stages:
   - index: 0
     role: key_context_commit

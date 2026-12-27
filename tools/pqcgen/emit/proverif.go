@@ -5,7 +5,61 @@ import (
 	"fmt"
 	"maps"
 	"sort"
+	"strings"
 )
+
+// ProtocolDomainSet carries loaded YAML protocol domain maps (and domain_prefix
+// where modeled) so ProVerif models share the exact single source of truth as Go code.
+type ProtocolDomainSet struct {
+	IES             map[string]string
+	PQS             map[string]string
+	HPKE            map[string]string
+	HybridKEM       map[string]string
+	HybridKEMPrefix string
+	HybridSign      map[string]string
+	AEADCommit      map[string]string
+	AuthBoxStream   map[string]string
+}
+
+func isASCIIAlphaNum(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+// ProVerifDomainConst deterministically and injectively encodes a YAML domain string
+// into a valid ProVerif bitstring constant identifier matching ^DOM_[A-Za-z0-9_]+$.
+// The empty string maps to DOM__ (length 5); for non-empty strings, ASCII alphanumeric
+// bytes are emitted verbatim and all other bytes (including '_') are escaped as _xx
+// (length >= 7 if the first byte is non-alphanumeric), so distinct strings never collide.
+func ProVerifDomainConst(val string) string {
+	if val == "" {
+		return "DOM__"
+	}
+	var b strings.Builder
+	b.Grow(4 + len(val)*3)
+	b.WriteString("DOM_")
+	for i := range len(val) {
+		c := val[i]
+		if isASCIIAlphaNum(c) {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "_%02x", c)
+		}
+	}
+	return b.String()
+}
+
+func pvConstDecl(names ...string) string {
+	seen := make(map[string]bool, len(names))
+	uniq := make([]string, 0, len(names))
+	for _, n := range names {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		uniq = append(uniq, n)
+	}
+	return "const " + strings.Join(uniq, ", ") + " : bitstring."
+}
 
 // ProVerifArtifact represents one generated .pv model file and its exact required true query count.
 type ProVerifArtifact struct {
@@ -146,12 +200,17 @@ fun dh_pub(dh_pk, dh_pk) : bitstring.
 `
 
 // ProVerifModels emits all per-scenario ProVerif .pv files for the listed scenarios.
-func ProVerifModels(scenarios []string) ([]ProVerifArtifact, error) {
+func ProVerifModels(scenarios []string, doms ProtocolDomainSet) ([]ProVerifArtifact, error) {
 	sorted := append([]string(nil), scenarios...)
 	sort.Strings(sorted)
+	builders := proVerifScenarioBuilders(doms)
 	out := make([]ProVerifArtifact, 0, len(sorted))
 	for _, sc := range sorted {
-		art, err := buildProVerifScenario(sc)
+		builder, ok := builders[sc]
+		if !ok {
+			return nil, fmt.Errorf("unknown proverif scenario %q", sc)
+		}
+		art, err := builder(sc)
 		if err != nil {
 			return nil, err
 		}
@@ -171,35 +230,33 @@ func ProVerifManifest(arts []ProVerifArtifact) []byte {
 	return buf.Bytes()
 }
 
-func proVerifScenarioBuilders() map[string]func(string) ProVerifArtifact {
-	builders := map[string]func(string) ProVerifArtifact{
-		"sealbox_2stage_normal":               func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, false, false) },
-		"sealbox_2stage_crqc_stage0":          func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, true, false) },
-		"sealbox_2stage_pq1_broken":           func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, false, true) },
-		"sealbox_3stage_crqc_and_pq1":         emitSealBox3Stage,
-		"authbox_2stage_normal":               func(sc string) ProVerifArtifact { return emitAuthBox2Stage(sc, false) },
-		"authbox_2stage_crqc_stage0":          func(sc string) ProVerifArtifact { return emitAuthBox2Stage(sc, true) },
-		"authbox_3stage_crqc_and_pq1":         emitAuthBox3Stage,
-		"psk_2stage_normal":                   func(sc string) ProVerifArtifact { return emitPSK2Stage(sc, false) },
-		"psk_2stage_crqc_stage0":              func(sc string) ProVerifArtifact { return emitPSK2Stage(sc, true) },
-		"cascade_pqs_cik_normal_fs":           func(sc string) ProVerifArtifact { return emitCascadeCIK(sc, false) },
-		"cascade_pqs_cik_crqc_stage0":         func(sc string) ProVerifArtifact { return emitCascadeCIK(sc, true) },
-		"cascade_pqs_cxx_normal_fs":           func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxNormalFS) },
-		"cascade_pqs_cxx_normal_auth":         func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxNormalAuth) },
-		"cascade_pqs_cxx_crqc_stage0":         func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxCRQCAll) },
-		"cascade_pqs_cxx_pq1_broken":          func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxPQ1BrokenFS) },
-		"cascade_pqs_cxx_pq1_broken_auth":     func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxPQ1BrokenAuth) },
-		"cascade_pqs_cxx_3stage_crqc_and_pq1": emitCascadeCXX3Stage,
-		"cascade_pqs_pcs_2epoch":              emitCascadePCS2Epoch,
+func wrapStaticBuilder(fn func(string) ProVerifArtifact) func(string) (ProVerifArtifact, error) {
+	return func(sc string) (ProVerifArtifact, error) {
+		return fn(sc), nil
 	}
-	maps.Copy(builders, extraProVerifScenarioBuilders())
-	return builders
 }
 
-func buildProVerifScenario(sc string) (ProVerifArtifact, error) {
-	builder, ok := proVerifScenarioBuilders()[sc]
-	if !ok {
-		return ProVerifArtifact{}, fmt.Errorf("unknown proverif scenario %q", sc)
+func proVerifScenarioBuilders(doms ProtocolDomainSet) map[string]func(string) (ProVerifArtifact, error) {
+	builders := map[string]func(string) (ProVerifArtifact, error){
+		"sealbox_2stage_normal":               wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, false, false) }),
+		"sealbox_2stage_crqc_stage0":          wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, true, false) }),
+		"sealbox_2stage_pq1_broken":           wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, false, true) }),
+		"sealbox_3stage_crqc_and_pq1":         wrapStaticBuilder(emitSealBox3Stage),
+		"authbox_2stage_normal":               wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitAuthBox2Stage(sc, false) }),
+		"authbox_2stage_crqc_stage0":          wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitAuthBox2Stage(sc, true) }),
+		"authbox_3stage_crqc_and_pq1":         wrapStaticBuilder(emitAuthBox3Stage),
+		"psk_2stage_normal":                   wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitPSK2Stage(sc, false) }),
+		"psk_2stage_crqc_stage0":              wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitPSK2Stage(sc, true) }),
+		"cascade_pqs_cik_normal_fs":           wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitCascadeCIK(sc, false) }),
+		"cascade_pqs_cik_crqc_stage0":         wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitCascadeCIK(sc, true) }),
+		"cascade_pqs_cxx_normal_fs":           wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxNormalFS) }),
+		"cascade_pqs_cxx_normal_auth":         wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxNormalAuth) }),
+		"cascade_pqs_cxx_crqc_stage0":         wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxCRQCAll) }),
+		"cascade_pqs_cxx_pq1_broken":          wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxPQ1BrokenFS) }),
+		"cascade_pqs_cxx_pq1_broken_auth":     wrapStaticBuilder(func(sc string) ProVerifArtifact { return emitCascadeCXX(sc, cxxPQ1BrokenAuth) }),
+		"cascade_pqs_cxx_3stage_crqc_and_pq1": wrapStaticBuilder(emitCascadeCXX3Stage),
+		"cascade_pqs_pcs_2epoch":              wrapStaticBuilder(emitCascadePCS2Epoch),
 	}
-	return builder(sc), nil
+	maps.Copy(builders, extraProVerifScenarioBuilders(doms))
+	return builders
 }

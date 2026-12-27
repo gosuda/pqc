@@ -30,8 +30,6 @@ const (
 	EncapsulationSeedSize = 64
 )
 
-var xwingLabel = [6]byte{0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c} // \./ + /^\
-
 func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) [SharedKeySize]byte {
 	var out [SharedKeySize]byte
 	if fips140.Enabled() {
@@ -40,7 +38,7 @@ func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) [SharedKeySize]byte {
 		_, _ = h.Write(ssX)
 		_, _ = h.Write(ctX)
 		_, _ = h.Write(pkX)
-		_, _ = h.Write(xwingLabel[:])
+		_, _ = h.Write([]byte(xwingDomainLabel))
 		h.Sum(out[:0])
 		return out
 	}
@@ -49,7 +47,7 @@ func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) [SharedKeySize]byte {
 	s.Write(ssX)
 	s.Write(ctX)
 	s.Write(pkX)
-	s.Write(xwingLabel[:])
+	s.Write([]byte(xwingDomainLabel))
 	s.Read(out[:])
 	s.Zeroize()
 	return out

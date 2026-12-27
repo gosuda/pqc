@@ -62,34 +62,36 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 
-const DOM_COMPOSITE, ALG_MLDSA65_ED25519, ALG_MLDSA87_ED448 : bitstring.
+(* Domain constants encoded from spec/protocol/hybrid_sign.yml;
+   ROLE_* are fixed logical algorithm roles so colliding mldsa65_ed25519 and mldsa87_ed448 falsifies correspondence. *)
+const ROLE_MLDSA65_ED25519, ROLE_MLDSA87_ED448, DOM_CompositeAlgorithmSignatures2025, DOM_COMPSIG_2dMLDSA65_2dEd25519_2dSHA512, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256 : bitstring.
 
 event SignedAlg(bitstring, bitstring).
 event VerifiedAlg(bitstring, bitstring).
 
-query alg : bitstring, m : bitstring;
-  event(VerifiedAlg(alg, m)) ==> event(SignedAlg(alg, m)).
+query role : bitstring, m : bitstring;
+  event(VerifiedAlg(role, m)) ==> event(SignedAlg(role, m)).
 
-let Signer(alg : bitstring, sk_pq : sig_sk, sk_cl : sig_sk) =
+let Signer(role : bitstring, algDom : bitstring, sk_pq : sig_sk, sk_cl : sig_sk) =
   in(c, msg : bitstring);
-  let mrep = h3(DOM_COMPOSITE, alg, msg) in
-  event SignedAlg(alg, msg);
+  let mrep = h3(DOM_CompositeAlgorithmSignatures2025, algDom, msg) in
+  event SignedAlg(role, msg);
   out(c, (sign(mrep, sk_pq), sign(mrep, sk_cl))).
 
-let Verifier(alg : bitstring, vk_pq : sig_pk, vk_cl : sig_pk) =
+let Verifier(role : bitstring, algDom : bitstring, vk_pq : sig_pk, vk_cl : sig_pk) =
   in(c, (msg : bitstring, sig_pq : bitstring, sig_cl : bitstring));
-  let mrep = h3(DOM_COMPOSITE, alg, msg) in
+  let mrep = h3(DOM_CompositeAlgorithmSignatures2025, algDom, msg) in
   if verify(sig_pq, mrep, vk_pq) = true then
   if verify(sig_cl, mrep, vk_cl) = true then
-  event VerifiedAlg(alg, msg).
+  event VerifiedAlg(role, msg).
 
 process
   new sk_pq : sig_sk;
   new sk_cl : sig_sk;
   out(c, (spk(sk_pq), spk(sk_cl)));
   (
-    (!Signer(ALG_MLDSA65_ED25519, sk_pq, sk_cl)) |
-    (!Signer(ALG_MLDSA87_ED448, sk_pq, sk_cl)) |
-    (!Verifier(ALG_MLDSA65_ED25519, spk(sk_pq), spk(sk_cl))) |
-    (!Verifier(ALG_MLDSA87_ED448, spk(sk_pq), spk(sk_cl)))
+    (!Signer(ROLE_MLDSA65_ED25519, DOM_COMPSIG_2dMLDSA65_2dEd25519_2dSHA512, sk_pq, sk_cl)) |
+    (!Signer(ROLE_MLDSA87_ED448, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, sk_pq, sk_cl)) |
+    (!Verifier(ROLE_MLDSA65_ED25519, DOM_COMPSIG_2dMLDSA65_2dEd25519_2dSHA512, spk(sk_pq), spk(sk_cl))) |
+    (!Verifier(ROLE_MLDSA87_ED448, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, spk(sk_pq), spk(sk_cl)))
   )
