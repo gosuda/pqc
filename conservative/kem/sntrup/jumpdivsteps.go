@@ -36,7 +36,8 @@ func makeFqCfg(p Parameters) fqCfg {
 	}
 }
 
-// reduce64 reduces v (|v| <= 4e10) into [-q12, +q12] mod q via formally verified kernels.
+// reduce64 reduces v into [-q12, +q12] mod q via formally verified kernels
+// (verified domains: |v| <= 3.8e10 for q=4591, 5.5e10 for q=7177, 6.0e10 for q=7879).
 func (c fqCfg) reduce64(v int64) int16 {
 	switch c.q {
 	case 4591:

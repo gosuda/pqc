@@ -123,51 +123,42 @@ uint32_t p3_c_mceliece_bm_select_mask(uint32_t discrepancy, uint32_t twoL, uint3
 }
 
 int16_t p3_c_sntrup_fq_reduce64_4591(int64_t v) {
-    int64_t p1 = v * 239492840LL;
-    int64_t s1 = p1 + (1LL << 39);
+    uint64_t vu = (uint64_t)v;
+    int64_t s1 = (int64_t)(vu * 239492840ULL + (1ULL << 39));
     int64_t qh1 = s1 >> 40;
-    int64_t t1 = qh1 * 4591LL;
-    int64_t v1 = v - t1;
-    int64_t p2 = v1 * 239492840LL;
-    int64_t s2 = p2 + (1LL << 39);
+    uint64_t v1u = vu - ((uint64_t)qh1 * 4591ULL);
+    int64_t s2 = (int64_t)(v1u * 239492840ULL + (1ULL << 39));
     int64_t qh2 = s2 >> 40;
-    int64_t t2 = qh2 * 4591LL;
-    return (int16_t)(v1 - t2);
+    return (int16_t)(v1u - ((uint64_t)qh2 * 4591ULL));
 }
 
 int16_t p3_c_sntrup_fq_reduce64_7177(int64_t v) {
-    int64_t p1 = v * 153199335LL;
-    int64_t s1 = p1 + (1LL << 39);
+    uint64_t vu = (uint64_t)v;
+    int64_t s1 = (int64_t)(vu * 153199335ULL + (1ULL << 39));
     int64_t qh1 = s1 >> 40;
-    int64_t t1 = qh1 * 7177LL;
-    int64_t v1 = v - t1;
-    int64_t p2 = v1 * 153199335LL;
-    int64_t s2 = p2 + (1LL << 39);
+    uint64_t v1u = vu - ((uint64_t)qh1 * 7177ULL);
+    int64_t s2 = (int64_t)(v1u * 153199335ULL + (1ULL << 39));
     int64_t qh2 = s2 >> 40;
-    int64_t t2 = qh2 * 7177LL;
-    return (int16_t)(v1 - t2);
+    return (int16_t)(v1u - ((uint64_t)qh2 * 7177ULL));
 }
 
 int16_t p3_c_sntrup_fq_reduce64_7879(int64_t v) {
-    int64_t p1 = v * 139549642LL;
-    int64_t s1 = p1 + (1LL << 39);
+    uint64_t vu = (uint64_t)v;
+    int64_t s1 = (int64_t)(vu * 139549642ULL + (1ULL << 39));
     int64_t qh1 = s1 >> 40;
-    int64_t t1 = qh1 * 7879LL;
-    int64_t v1 = v - t1;
-    int64_t p2 = v1 * 139549642LL;
-    int64_t s2 = p2 + (1LL << 39);
+    uint64_t v1u = vu - ((uint64_t)qh1 * 7879ULL);
+    int64_t s2 = (int64_t)(v1u * 139549642ULL + (1ULL << 39));
     int64_t qh2 = s2 >> 40;
-    int64_t t2 = qh2 * 7879LL;
-    return (int16_t)(v1 - t2);
+    return (int16_t)(v1u - ((uint64_t)qh2 * 7879ULL));
 }
 
 uint64_t p3_c_sntrup_ntt_mont_mul(uint64_t a, uint64_t b) {
-    unsigned __int128 prod = (unsigned __int128)a * (unsigned __int128)b;
+    unsigned _BitInt(128) prod = (unsigned _BitInt(128))a * (unsigned _BitInt(128))b;
     uint64_t hi = (uint64_t)(prod >> 64);
     uint64_t lo = (uint64_t)prod;
     uint64_t m = lo * 0xc000001200000001ULL;
     uint64_t p = 0x3fffffee00000001ULL;
-    unsigned __int128 mp = (unsigned __int128)m * (unsigned __int128)p;
+    unsigned _BitInt(128) mp = (unsigned _BitInt(128))m * (unsigned _BitInt(128))p;
     uint64_t mHi = (uint64_t)(mp >> 64);
     return (hi - mHi) + p;
 }

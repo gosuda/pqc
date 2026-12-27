@@ -240,15 +240,18 @@ private def clSntrupR3LinComb (name : String) (isPos : Bool) (trailingBlank : Bo
       "  and disj@uint64 other res;\n" ++
       "  spl posHi@uint63 posB@uint1 other 1;\n" ++
       "  spl negHi@uint63 negB@uint1 res 1;\n"
-  "proc " ++ name ++ " (uint64 gp, uint64 gm, uint64 fp, uint64 fm, uint64 fp0, uint64 fm0, uint64 gp0, uint64 gm0) =\n" ++
+  "proc " ++ name ++ " (uint64 gp, uint64 gmRaw, uint64 fp, uint64 fmRaw, uint64 fp0, uint64 fm0Raw, uint64 gp0, uint64 gm0Raw) =\n" ++
   "{\n" ++
   "  true && true\n" ++
   "}\n" ++
-  "  and gChk@uint64 gp gm;\n" ++
-  "  and fChk@uint64 fp fm;\n" ++
-  "  and f0Chk@uint64 fp0 fm0;\n" ++
-  "  and g0Chk@uint64 gp0 gm0;\n" ++
-  "  assume true && and [gChk = 0@uint64, fChk = 0@uint64, f0Chk = 0@uint64, g0Chk = 0@uint64];\n" ++
+  "  not ngp@uint64 gp;\n" ++
+  "  and gm@uint64 gmRaw ngp;\n" ++
+  "  not nfp@uint64 fp;\n" ++
+  "  and fm@uint64 fmRaw nfp;\n" ++
+  "  not nfp0@uint64 fp0;\n" ++
+  "  and fm0@uint64 fm0Raw nfp0;\n" ++
+  "  not ngp0@uint64 gp0;\n" ++
+  "  and gm0@uint64 gm0Raw ngp0;\n" ++
   "  and ap0@uint64 gp fp0;\n" ++
   "  and ap1@uint64 gm fm0;\n" ++
   "  or ap@uint64 ap0 ap1;\n" ++
@@ -312,7 +315,7 @@ private def clSntrupR3LinComb (name : String) (isPos : Bool) (trailingBlank : Bo
   "}\n" ++ (if trailingBlank then "\n" else "")
 
 def phase2ScalarCryptoLine : String :=
-  "(* Auto-generated from spec/lean4/Spec/Phase2.lean (Layer 0 -> Layer 3 bridge) *)\n\n" ++
+  "(* Auto-generated from spec/lean4/Spec/{Phase2,SNTRUPNTT}.lean (Layer 0 -> Layer 3 bridge) *)\n\n" ++
   "proc f3_freeze (sint16 a) =\n" ++
   "{\n" ++
   "  true && true\n" ++
@@ -686,8 +689,8 @@ def phase2ScalarCryptoLine : String :=
   "  subb b1@bit t@uint64 xc " ++ toString Spec.SNTRUPNTT.nttHalfPNat ++ "@uint64;\n" ++
   "  spl t1@uint1 tLo@uint63 t 63;\n" ++
   "  vpc tHi@uint64 t1;\n" ++
-  "  xor neg@uint64 1@uint64 tHi;\n" ++
-  "  subb bm1@bit mask@uint64 0@uint64 neg;\n" ++
+  "  xor isNeg@uint64 1@uint64 tHi;\n" ++
+  "  subb bm1@bit mask@uint64 0@uint64 isNeg;\n" ++
   "  and adj1@uint64 " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64 mask;\n" ++
   "  vpc xcS@sint64 xc;\n" ++
   "  vpc adj1S@sint64 adj1;\n" ++

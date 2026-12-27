@@ -1,4 +1,4 @@
-(* Auto-generated from spec/lean4/Spec/Phase2.lean (Layer 0 -> Layer 3 bridge) *)
+(* Auto-generated from spec/lean4/Spec/{Phase2,SNTRUPNTT}.lean (Layer 0 -> Layer 3 bridge) *)
 
 proc f3_freeze (sint16 a) =
 {
@@ -668,8 +668,8 @@ proc sntrup_ntt_to_i64 (uint64 x) =
   subb b1@bit t@uint64 xc 2305842970558988289@uint64;
   spl t1@uint1 tLo@uint63 t 63;
   vpc tHi@uint64 t1;
-  xor neg@uint64 1@uint64 tHi;
-  subb bm1@bit mask@uint64 0@uint64 neg;
+  xor isNeg@uint64 1@uint64 tHi;
+  subb bm1@bit mask@uint64 0@uint64 isNeg;
   and adj1@uint64 4611685941117976577@uint64 mask;
   vpc xcS@sint64 xc;
   vpc adj1S@sint64 adj1;
@@ -685,15 +685,18 @@ proc sntrup_ntt_to_i64 (uint64 x) =
   ]
 }
 
-proc sntrup_r3_lincomb_pos (uint64 gp, uint64 gm, uint64 fp, uint64 fm, uint64 fp0, uint64 fm0, uint64 gp0, uint64 gm0) =
+proc sntrup_r3_lincomb_pos (uint64 gp, uint64 gmRaw, uint64 fp, uint64 fmRaw, uint64 fp0, uint64 fm0Raw, uint64 gp0, uint64 gm0Raw) =
 {
   true && true
 }
-  and gChk@uint64 gp gm;
-  and fChk@uint64 fp fm;
-  and f0Chk@uint64 fp0 fm0;
-  and g0Chk@uint64 gp0 gm0;
-  assume true && and [gChk = 0@uint64, fChk = 0@uint64, f0Chk = 0@uint64, g0Chk = 0@uint64];
+  not ngp@uint64 gp;
+  and gm@uint64 gmRaw ngp;
+  not nfp@uint64 fp;
+  and fm@uint64 fmRaw nfp;
+  not nfp0@uint64 fp0;
+  and fm0@uint64 fm0Raw nfp0;
+  not ngp0@uint64 gp0;
+  and gm0@uint64 gm0Raw ngp0;
   and ap0@uint64 gp fp0;
   and ap1@uint64 gm fm0;
   or ap@uint64 ap0 ap1;
@@ -763,15 +766,18 @@ proc sntrup_r3_lincomb_pos (uint64 gp, uint64 gm, uint64 fp, uint64 fm, uint64 f
   ]
 }
 
-proc sntrup_r3_lincomb_neg (uint64 gp, uint64 gm, uint64 fp, uint64 fm, uint64 fp0, uint64 fm0, uint64 gp0, uint64 gm0) =
+proc sntrup_r3_lincomb_neg (uint64 gp, uint64 gmRaw, uint64 fp, uint64 fmRaw, uint64 fp0, uint64 fm0Raw, uint64 gp0, uint64 gm0Raw) =
 {
   true && true
 }
-  and gChk@uint64 gp gm;
-  and fChk@uint64 fp fm;
-  and f0Chk@uint64 fp0 fm0;
-  and g0Chk@uint64 gp0 gm0;
-  assume true && and [gChk = 0@uint64, fChk = 0@uint64, f0Chk = 0@uint64, g0Chk = 0@uint64];
+  not ngp@uint64 gp;
+  and gm@uint64 gmRaw ngp;
+  not nfp@uint64 fp;
+  and fm@uint64 fmRaw nfp;
+  not nfp0@uint64 fp0;
+  and fm0@uint64 fm0Raw nfp0;
+  not ngp0@uint64 gp0;
+  and gm0@uint64 gm0Raw ngp0;
   and ap0@uint64 gp fp0;
   and ap1@uint64 gm fm0;
   or ap@uint64 ap0 ap1;

@@ -18,7 +18,7 @@ func (a *ssaAnalyzer) verifyAggregateAndCtrlInstr(instr ssa.Instruction) (bool, 
 	case *ssa.Field:
 		return true, a.verifyAggregateExtract(ins, ins.Type())
 	case *ssa.Extract:
-		return true, a.verifyAggregateExtract(ins, ins.Type())
+		return true, a.verifyExtract(ins)
 	case *ssa.Return, *ssa.Jump, *ssa.DebugRef:
 		return true, nil
 	default:
@@ -77,6 +77,19 @@ func (a *ssaAnalyzer) verifyFieldAddr(ins *ssa.FieldAddr) error {
 	a.ptrAlign[ins] = a.sizes.Alignof(fType)
 	a.ptrOffset[ins] = newOff
 	return nil
+}
+
+func (a *ssaAnalyzer) verifyExtract(ins *ssa.Extract) error {
+	if !isMathBitsMul64Call(ins.Tuple) {
+		return fmt.Errorf("unsupported tuple extract from %s (only math/bits.Mul64 allowed)", ins.Tuple.Name())
+	}
+	if ins.Index != 0 && ins.Index != 1 {
+		return fmt.Errorf("invalid math/bits.Mul64 extract index %d", ins.Index)
+	}
+	if !isUint64Type(ins.Type()) {
+		return fmt.Errorf("unexpected math/bits.Mul64 extract type %s", ins.Type())
+	}
+	return a.verifyAggregateExtract(ins, ins.Type())
 }
 
 func (a *ssaAnalyzer) verifyAggregateExtract(ins ssa.Value, t types.Type) error {

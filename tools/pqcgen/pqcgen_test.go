@@ -98,6 +98,29 @@ func TestIRPreconditionsValidAndInvalid(t *testing.T) {
 				Body:   []ir.Inst{{Dst: "hi", Dst2: "lo", Op: ir.OpAdd, Type: ir.TypeU64, Args: []string{"a", "b"}}},
 			},
 		},
+		{
+			name: "blank-param",
+			k: ir.Kernel{
+				Name: "Bad", Package: "p",
+				Params: []ir.Param{{Name: "_", Type: ir.TypeU64}},
+			},
+		},
+		{
+			name: "blank-dst",
+			k: ir.Kernel{
+				Name: "Bad", Package: "p",
+				Params: []ir.Param{{Name: "a", Type: ir.TypeU64}, {Name: "b", Type: ir.TypeU64}},
+				Body:   []ir.Inst{{Dst: "_", Op: ir.OpMul64, Type: ir.TypeU64, Args: []string{"a", "b"}}},
+			},
+		},
+		{
+			name: "blank-dst2",
+			k: ir.Kernel{
+				Name: "Bad", Package: "p",
+				Params: []ir.Param{{Name: "a", Type: ir.TypeU64}, {Name: "b", Type: ir.TypeU64}},
+				Body:   []ir.Inst{{Dst: "hi", Dst2: "_", Op: ir.OpMul64, Type: ir.TypeU64, Args: []string{"a", "b"}}},
+			},
+		},
 	}
 	for _, tc := range invalidCases {
 		if err := ir.CheckPreconditions(tc.k); err == nil {
@@ -120,6 +143,18 @@ func TestOpMul64Emission(t *testing.T) {
 	} {
 		if !bytes.Contains(src, []byte(want)) {
 			t.Fatalf("emitted PureGo missing %q:\n%s", want, text)
+		}
+	}
+
+	kUnsafe := k
+	kUnsafe.EmitUnsafe = true
+	unsafeSrc, err := emit.UnsafeLE("kernels", []ir.Kernel{kUnsafe})
+	if err != nil {
+		t.Fatalf("emit UnsafeLE(EmitUnsafe+OpMul64): %v", err)
+	}
+	for _, want := range []string{`"math/bits"`, `"unsafe"`, "hi, lo := bits.Mul64(a, b)"} {
+		if !bytes.Contains(unsafeSrc, []byte(want)) {
+			t.Fatalf("emitted UnsafeLE missing %q:\n%s", want, string(unsafeSrc))
 		}
 	}
 }

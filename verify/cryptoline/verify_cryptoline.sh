@@ -53,6 +53,10 @@ CV_HAS_JOBS=0
 if cv -help 2>&1 | grep -q -- '-jobs'; then
   CV_HAS_JOBS=1
 fi
+CV_HAS_ABS_DOM=0
+if cv -help 2>&1 | grep -q -- '-abs_dom'; then
+  CV_HAS_ABS_DOM=1
+fi
 
 CV_JOBS="${CRYPTOLINE_JOBS:-4}"
 CV_HEAVY_JOBS="${CRYPTOLINE_HEAVY_JOBS:-2}"
@@ -60,7 +64,7 @@ CV_HEAVY_INNER_JOBS="${CRYPTOLINE_HEAVY_INNER_JOBS:-4}"
 CV_TIMEOUT="${CRYPTOLINE_TIMEOUT:-900}"
 CV_SOLVER_STR="${CV_SOLVER_ARGS[*]:-}"
 CV_EXTRA_STR="${CV_EXTRA_ARGS[*]:-}"
-export CV_SOLVER_STR CV_EXTRA_STR CV_HAS_JOBS CV_TIMEOUT CV_HEAVY_INNER_JOBS
+export CV_SOLVER_STR CV_EXTRA_STR CV_HAS_JOBS CV_HAS_ABS_DOM CV_TIMEOUT CV_HEAVY_INNER_JOBS
 
 run_cv_proc() {
   local spec="$1"
@@ -88,9 +92,13 @@ PY
   if [ "${CV_HAS_JOBS:-0}" -eq 1 ]; then
     jobs_arg="-jobs 1"
   fi
+  local abs_dom_arg=""
+  if [[ "$proc" == sntrup_fq_reduce64_* ]] && [ "${CV_HAS_ABS_DOM:-0}" -eq 1 ]; then
+    abs_dom_arg="-abs_dom polka"
+  fi
   local out rc=0
   # shellcheck disable=SC2086
-  out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
+  out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $abs_dom_arg $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -qiE 'Verification succeeded|Verification result:[[:space:]]*(\[OK\]|true)'; then
     printf 'cryptoline FAIL [spec %s] (rc=%d):\n%s\n' "$proc" "$rc" "$out" >&2
     return 1

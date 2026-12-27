@@ -37,7 +37,11 @@ func UnsafeLE(pkg string, kernels []ir.Kernel) ([]byte, error) {
 	fmt.Fprintf(&buf, "package %s\n\n", pkg)
 
 	if hasUnsafeKernel(kernels) {
-		buf.WriteString("import \"unsafe\"\n\n")
+		if hasUnsafeMathBits(kernels) {
+			buf.WriteString("import (\n\t\"math/bits\"\n\t\"unsafe\"\n)\n\n")
+		} else {
+			buf.WriteString("import \"unsafe\"\n\n")
+		}
 	}
 	for _, k := range kernels {
 		if !k.EmitUnsafe {
@@ -84,6 +88,20 @@ func hasUnsafeKernel(kernels []ir.Kernel) bool {
 	for _, k := range kernels {
 		if k.EmitUnsafe {
 			return true
+		}
+	}
+	return false
+}
+
+func hasUnsafeMathBits(kernels []ir.Kernel) bool {
+	for _, k := range kernels {
+		if !k.EmitUnsafe {
+			continue
+		}
+		for _, inst := range k.Body {
+			if inst.Op == ir.OpRotL64 || inst.Op == ir.OpMul64 {
+				return true
+			}
 		}
 	}
 	return false

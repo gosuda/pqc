@@ -187,8 +187,15 @@ private theorem bv64_mul_const_toInt_7879Q (x : BitVec 64)
   rcases hxc with ⟨hxc1, hxc2⟩ | ⟨hxc1, hxc2⟩ <;>
   omega
 
+private theorem bv64_shl40_eq_mul (q : BitVec 64) :
+    q <<< 40 = q * BitVec.ofNat 64 1099511627776 := by
+  apply BitVec.eq_of_toNat_eq
+  have hc : (BitVec.ofNat 64 1099511627776).toNat = 1099511627776 := by decide
+  have hp : (2 : Nat) ^ 40 = 1099511627776 := by decide
+  rw [BitVec.toNat_shiftLeft, BitVec.toNat_mul, hc, Nat.shiftLeft_eq, hp]
+
 private theorem bv64_sshiftRight40_decomp (x : BitVec 64) :
-    x = (BitVec.sshiftRight x 40 * BitVec.ofNat 64 1099511627776) +
+    x = (BitVec.sshiftRight x 40 <<< 40) +
         (x &&& BitVec.ofNat 64 1099511627775) ∧
       BitVec.sle (BitVec.ofInt 64 (-8388608)) (BitVec.sshiftRight x 40) = true ∧
       BitVec.sle (BitVec.sshiftRight x 40) (BitVec.ofNat 64 8388607) = true ∧
@@ -199,7 +206,11 @@ private theorem bv64_sshiftRight40_spec (x : BitVec 64) :
     ∃ r : Int, 0 ≤ r ∧ r < 1099511627776 ∧
       x.toInt = (BitVec.sshiftRight x 40).toInt * 1099511627776 + r := by
   have hd := bv64_sshiftRight40_decomp x
-  rcases hd with ⟨heq, hqlo, hqhi, hrem⟩
+  rcases hd with ⟨heq0, hqlo, hqhi, hrem⟩
+  have heq : x = (BitVec.sshiftRight x 40 * BitVec.ofNat 64 1099511627776) +
+      (x &&& BitVec.ofNat 64 1099511627775) := by
+    rw [← bv64_shl40_eq_mul]
+    exact heq0
   have hqloI : (-8388608 : Int) ≤ (BitVec.sshiftRight x 40).toInt := by
     have h1 : (BitVec.ofInt 64 (-8388608)).toInt = -8388608 := by decide
     simp only [BitVec.sle, decide_eq_true_eq, h1] at hqlo
@@ -666,8 +677,9 @@ theorem sntrupNTTMontMul_spec (a b : BitVec 64)
     omega
   · simp only [nttPNat, nttTwoPNat] at hhi_lt hmHi_lt hr ⊢
     omega
-  · simp only [nttPNat] at hkey ⊢
-    omega
+  · have h1 := congrArg (· % nttPNat) hkey
+    rw [Nat.add_mul_mod_self_right, Nat.add_mul_mod_self_left] at h1
+    exact h1
 
 #print axioms sntrupNTTMontMul_spec
 
@@ -867,5 +879,113 @@ theorem sntrupR3LinComb_gf3_lane (gp gm fp fm fp0 fm0 gp0 gm0 : BitVec 64)
   bv_decide
 
 #print axioms sntrupR3LinComb_gf3_lane
+
+private theorem sntrupR3LinComb_shr1 (gp gm fp fm fp0 fm0 gp0 gm0 : BitVec 64) :
+    (sntrupR3LinCombPos gp gm fp fm fp0 fm0 gp0 gm0 >>> 1) =
+      sntrupR3LinCombPos (gp >>> 1) (gm >>> 1) (fp >>> 1) (fm >>> 1)
+        (fp0 >>> 1) (fm0 >>> 1) (gp0 >>> 1) (gm0 >>> 1) ∧
+    (sntrupR3LinCombNeg gp gm fp fm fp0 fm0 gp0 gm0 >>> 1) =
+      sntrupR3LinCombNeg (gp >>> 1) (gm >>> 1) (fp >>> 1) (fm >>> 1)
+        (fp0 >>> 1) (fm0 >>> 1) (gp0 >>> 1) (gm0 >>> 1) := by
+  simp only [sntrupR3LinCombPos, sntrupR3LinCombNeg]
+  bv_decide
+
+private theorem bv64_ushiftRight_zero (x : BitVec 64) : x >>> 0 = x := by
+  bv_decide
+
+private theorem bv64_ushiftRight_succ (x : BitVec 64) (k : Nat) :
+    x >>> (k + 1) = (x >>> k) >>> 1 := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_ushiftRight, BitVec.toNat_ushiftRight]
+  rw [Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow]
+  rw [Nat.div_div_eq_div_mul, Nat.pow_succ, Nat.pow_one]
+
+theorem sntrupR3LinComb_shift_equiv (k : Nat) (gp gm fp fm fp0 fm0 gp0 gm0 : BitVec 64) :
+    (sntrupR3LinCombPos gp gm fp fm fp0 fm0 gp0 gm0 >>> k) =
+      sntrupR3LinCombPos (gp >>> k) (gm >>> k) (fp >>> k) (fm >>> k)
+        (fp0 >>> k) (fm0 >>> k) (gp0 >>> k) (gm0 >>> k) ∧
+    (sntrupR3LinCombNeg gp gm fp fm fp0 fm0 gp0 gm0 >>> k) =
+      sntrupR3LinCombNeg (gp >>> k) (gm >>> k) (fp >>> k) (fm >>> k)
+        (fp0 >>> k) (fm0 >>> k) (gp0 >>> k) (gm0 >>> k) := by
+  induction k with
+  | zero =>
+    simp only [bv64_ushiftRight_zero]
+    exact ⟨rfl, rfl⟩
+  | succ m ih =>
+    simp only [bv64_ushiftRight_succ]
+    rw [ih.1, ih.2]
+    exact sntrupR3LinComb_shr1 (gp >>> m) (gm >>> m) (fp >>> m) (fm >>> m)
+      (fp0 >>> m) (fm0 >>> m) (gp0 >>> m) (gm0 >>> m)
+
+#print axioms sntrupR3LinComb_shift_equiv
+
+private theorem bv64_lane_ule_one (x : BitVec 64) :
+    BitVec.ule (x &&& BitVec.ofNat 64 1) (BitVec.ofNat 64 1) = true := by
+  bv_decide
+
+private theorem bv64_lane_disjoint (x y : BitVec 64) (k : Nat)
+    (h : (x &&& y) = BitVec.ofNat 64 0) :
+    (((x >>> k) &&& BitVec.ofNat 64 1) &&& ((y >>> k) &&& BitVec.ofNat 64 1)) = BitVec.ofNat 64 0 := by
+  have h1 : ∀ a b : BitVec 64, ((a &&& BitVec.ofNat 64 1) &&& (b &&& BitVec.ofNat 64 1)) =
+      (a &&& b) &&& BitVec.ofNat 64 1 := by
+    intro a b
+    bv_decide
+  have h2 : ∀ (n : Nat) (a b : BitVec 64), (a >>> n) &&& (b >>> n) = (a &&& b) >>> n := by
+    intro n
+    induction n with
+    | zero =>
+      intro a b
+      rw [bv64_ushiftRight_zero, bv64_ushiftRight_zero, bv64_ushiftRight_zero]
+    | succ m ih =>
+      intro a b
+      rw [bv64_ushiftRight_succ, bv64_ushiftRight_succ, bv64_ushiftRight_succ]
+      have hshr1 : ∀ u v : BitVec 64, (u >>> 1) &&& (v >>> 1) = (u &&& v) >>> 1 := by
+        intro u v
+        bv_decide
+      rw [hshr1, ih]
+  have hz : ∀ n : Nat, (BitVec.ofNat 64 0 >>> n) = BitVec.ofNat 64 0 := by
+    intro n
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    simp
+  rw [h1, h2, h, hz]
+  bv_decide
+
+theorem sntrupR3LinComb_gf3_all_lanes (k : Nat) (gp gm fp fm fp0 fm0 gp0 gm0 : BitVec 64)
+    (hg : (gp &&& gm) = BitVec.ofNat 64 0)
+    (hf : (fp &&& fm) = BitVec.ofNat 64 0)
+    (hf0 : (fp0 &&& fm0) = BitVec.ofNat 64 0)
+    (hg0 : (gp0 &&& gm0) = BitVec.ofNat 64 0) :
+    let posK := ((sntrupR3LinCombPos gp gm fp fm fp0 fm0 gp0 gm0 >>> k) &&& BitVec.ofNat 64 1).truncate 8
+    let negK := ((sntrupR3LinCombNeg gp gm fp fm fp0 fm0 gp0 gm0 >>> k) &&& BitVec.ofNat 64 1).truncate 8
+    let g := ((gp >>> k) &&& BitVec.ofNat 64 1).truncate 8 - ((gm >>> k) &&& BitVec.ofNat 64 1).truncate 8
+    let f := ((fp >>> k) &&& BitVec.ofNat 64 1).truncate 8 - ((fm >>> k) &&& BitVec.ofNat 64 1).truncate 8
+    let f0 := ((fp0 >>> k) &&& BitVec.ofNat 64 1).truncate 8 - ((fm0 >>> k) &&& BitVec.ofNat 64 1).truncate 8
+    let g0 := ((gp0 >>> k) &&& BitVec.ofNat 64 1).truncate 8 - ((gm0 >>> k) &&& BitVec.ofNat 64 1).truncate 8
+    let lhs := posK - negK
+    let rhs := g * f0 - f * g0
+    BitVec.ule posK (BitVec.ofNat 8 1) = true ∧
+      BitVec.ule negK (BitVec.ofNat 8 1) = true ∧
+      (posK &&& negK) = BitVec.ofNat 8 0 ∧
+      ((lhs == rhs) || (lhs == rhs + BitVec.ofNat 8 3) || (lhs == rhs - BitVec.ofNat 8 3)) = true := by
+  have hsh := sntrupR3LinComb_shift_equiv k gp gm fp fm fp0 fm0 gp0 gm0
+  have hmk := sntrupR3LinComb_mask_comm
+    (gp >>> k) (gm >>> k) (fp >>> k) (fm >>> k)
+    (fp0 >>> k) (fm0 >>> k) (gp0 >>> k) (gm0 >>> k)
+    (BitVec.ofNat 64 1)
+  have hlane := sntrupR3LinComb_gf3_lane
+    ((gp >>> k) &&& BitVec.ofNat 64 1) ((gm >>> k) &&& BitVec.ofNat 64 1)
+    ((fp >>> k) &&& BitVec.ofNat 64 1) ((fm >>> k) &&& BitVec.ofNat 64 1)
+    ((fp0 >>> k) &&& BitVec.ofNat 64 1) ((fm0 >>> k) &&& BitVec.ofNat 64 1)
+    ((gp0 >>> k) &&& BitVec.ofNat 64 1) ((gm0 >>> k) &&& BitVec.ofNat 64 1)
+    (bv64_lane_ule_one _) (bv64_lane_ule_one _) (bv64_lane_ule_one _) (bv64_lane_ule_one _)
+    (bv64_lane_ule_one _) (bv64_lane_ule_one _) (bv64_lane_ule_one _) (bv64_lane_ule_one _)
+    (bv64_lane_disjoint gp gm k hg) (bv64_lane_disjoint fp fm k hf)
+    (bv64_lane_disjoint fp0 fm0 k hf0) (bv64_lane_disjoint gp0 gm0 k hg0)
+  dsimp only at hlane ⊢
+  rw [hsh.1, hsh.2, hmk.1, hmk.2]
+  exact hlane
+
+#print axioms sntrupR3LinComb_gf3_all_lanes
 
 end Spec.SNTRUPNTT

@@ -79,6 +79,25 @@ func TestInvalidMul64ExtractIndexRejectedFailClosed(t *testing.T) {
 		if err := st.evalExtract(badExt); err == nil {
 			t.Fatalf("scalarSSAState.evalExtract unexpectedly accepted index %d", badIdx)
 		}
+
+		an := &ssaAnalyzer{intervals: make(map[ssa.Value]bigInterval)}
+		if err := an.verifyExtract(badExt); err == nil {
+			t.Fatalf("ssaAnalyzer.verifyExtract unexpectedly accepted index %d", badIdx)
+		}
+	}
+
+	nonMulFn := loadInternalFixtureFunc(t,
+		"package intfix\nfunc pair(a, b uint64) (uint64, uint64) { return a, b }\nfunc use(a, b uint64) uint64 { x, _ := pair(a, b); return x }",
+		"use")
+	for _, instr := range nonMulFn.Blocks[0].Instrs {
+		ext, ok := instr.(*ssa.Extract)
+		if !ok {
+			continue
+		}
+		an := &ssaAnalyzer{intervals: make(map[ssa.Value]bigInterval)}
+		if err := an.verifyExtract(ext); err == nil {
+			t.Fatalf("ssaAnalyzer.verifyExtract unexpectedly accepted non-Mul64 extract %v", ext)
+		}
 	}
 }
 

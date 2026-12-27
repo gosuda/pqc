@@ -3,7 +3,7 @@
   - sntrupPolyMulAcc16Asm (linux/amd64 AVX2, linux/arm64 NEON)
   - x448FeMulAsm          (linux/amd64 MULQ/ADDQ/ADCQ, linux/arm64 MUL/UMULH/ADDS/ADC)
   - x448FeSqrAsm          (linux/amd64 symmetric 36-mul, linux/arm64 symmetric 36-mul)
-plus Layer 0 exported spec/generated/phase2_scalar.cl (all 13 Phase 2 scalar procs)
+plus Layer 0 exported spec/generated/phase2_scalar.cl (all 25 Phase 2 & SNTRUP scalar procs)
 and negative mutation tests proving instruction tampering fails verification."""
 
 from __future__ import annotations
@@ -792,6 +792,18 @@ def _verify_phase2_scalar_cl(cl_spec: Path) -> int:
         "hqc_ct_dup_check_step",
         "frodo_mac_4x8_lane",
         "x448_carry_step",
+        "sntrup_fq_reduce64_4591",
+        "sntrup_fq_reduce64_7177",
+        "sntrup_fq_reduce64_7879",
+        "sntrup_ntt_mont_mul",
+        "sntrup_ntt_mont_mul_4p_p",
+        "sntrup_ntt_reduce2p",
+        "sntrup_ntt_sub2p",
+        "sntrup_ntt_canon",
+        "sntrup_ntt_from_i16",
+        "sntrup_ntt_to_i64",
+        "sntrup_r3_lincomb_pos",
+        "sntrup_r3_lincomb_neg",
     )
     for req in required:
         if req not in procs:
@@ -843,7 +855,57 @@ def _verify_phase2_scalar_cl(cl_spec: Path) -> int:
             procs["x448_carry_step"],
             {"lo": ("uint64", lo), "hi": ("uint64", hi), "carryIn": ("uint64", cin)},
         )
+    _verify_sntrup_scalar_cl(procs)
     return len(required)
+
+
+def _verify_sntrup_scalar_cl(procs: dict[str, str]) -> None:
+    ntt_p = 0x3FFFFFEE00000001
+    ntt_two_p = 0x7FFFFFDC00000002
+    ntt_four_p = 0xFFFFFFB800000004
+    ntt_half_p = 0x1FFFFFF700000001
+    for pname, q, bound in (
+        ("sntrup_fq_reduce64_4591", 4591, 38000000000),
+        ("sntrup_fq_reduce64_7177", 7177, 55000000000),
+        ("sntrup_fq_reduce64_7879", 7879, 60000000000),
+    ):
+        for v in (-bound, -bound + 1, -q * 1000000, -q, -1, 0, 1, q, bound - 1, bound):
+            cl_exec._eval_cl_env(procs[pname], {"v": ("sint64", v)})
+    for a, b in ((0, 0), (1, 1), (ntt_p + 1, 2), (ntt_two_p - 1, ntt_two_p - 1)):
+        cl_exec._eval_cl_env(procs["sntrup_ntt_mont_mul"], {"a": ("uint64", a), "b": ("uint64", b)})
+    for a, b in ((0, 0), (ntt_four_p - 1, ntt_p - 1), (ntt_two_p + 5, 0x30C6396DC05CBB19)):
+        cl_exec._eval_cl_env(procs["sntrup_ntt_mont_mul_4p_p"], {"a": ("uint64", a), "b": ("uint64", b)})
+    for s in (0, 1, ntt_two_p - 1, ntt_two_p, ntt_four_p - 1):
+        cl_exec._eval_cl_env(procs["sntrup_ntt_reduce2p"], {"s": ("uint64", s)})
+    for u, v in ((0, 0), (0, ntt_two_p - 1), (ntt_two_p - 1, 0), (ntt_p, ntt_p), (ntt_two_p - 1, ntt_two_p - 1)):
+        cl_exec._eval_cl_env(procs["sntrup_ntt_sub2p"], {"u": ("uint64", u), "v": ("uint64", v)})
+    for v in (0, 1, ntt_p - 1, ntt_p, ntt_two_p - 1):
+        cl_exec._eval_cl_env(procs["sntrup_ntt_canon"], {"v": ("uint64", v)})
+    for v in (-32768, -3939, -1, 0, 1, 3939, 32767):
+        cl_exec._eval_cl_env(procs["sntrup_ntt_from_i16"], {"v": ("sint16", v)})
+    for x in (0, 1, ntt_half_p - 1, ntt_half_p, ntt_p - 1, ntt_p, ntt_p + ntt_half_p, ntt_two_p - 1):
+        cl_exec._eval_cl_env(procs["sntrup_ntt_to_i64"], {"x": ("uint64", x)})
+    r3_bits = ((0, 0), (1, 0), (0, 1))
+    for gp, gm in r3_bits:
+        for fp, fm in r3_bits:
+            for fp0, fm0 in r3_bits:
+                for gp0, gm0 in r3_bits:
+                    env = {
+                        "gp": ("uint64", gp), "gmRaw": ("uint64", gm),
+                        "fp": ("uint64", fp), "fmRaw": ("uint64", fm),
+                        "fp0": ("uint64", fp0), "fm0Raw": ("uint64", fm0),
+                        "gp0": ("uint64", gp0), "gm0Raw": ("uint64", gm0),
+                    }
+                    cl_exec._eval_cl_env(procs["sntrup_r3_lincomb_pos"], env)
+                    cl_exec._eval_cl_env(procs["sntrup_r3_lincomb_neg"], env)
+    overlap_env = {
+        "gp": ("uint64", 0xFFFF), "gmRaw": ("uint64", 0xFFFF),
+        "fp": ("uint64", 0xAAAA), "fmRaw": ("uint64", 0xFFFF),
+        "fp0": ("uint64", 0x5555), "fm0Raw": ("uint64", 0xFFFF),
+        "gp0": ("uint64", 0x0F0F), "gm0Raw": ("uint64", 0xFFFF),
+    }
+    cl_exec._eval_cl_env(procs["sntrup_r3_lincomb_pos"], overlap_env)
+    cl_exec._eval_cl_env(procs["sntrup_r3_lincomb_neg"], overlap_env)
 
 
 def _verify_emitted_cl(fname: str, cl_src: str) -> None:

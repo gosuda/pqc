@@ -45,8 +45,8 @@ func registerInstDefs(kName string, i int, inst Inst, defined map[string]Type) e
 func checkParams(k Kernel) (map[string]Type, error) {
 	defined := make(map[string]Type, len(k.Params)+len(k.Body))
 	for _, p := range k.Params {
-		if p.Name == "" {
-			return nil, fmt.Errorf("pqcgen: kernel %s has empty parameter name", k.Name)
+		if p.Name == "" || p.Name == "_" {
+			return nil, fmt.Errorf("pqcgen: kernel %s has invalid parameter name %q", k.Name, p.Name)
 		}
 		if _, dup := defined[p.Name]; dup {
 			return nil, fmt.Errorf("pqcgen: kernel %s duplicate parameter %q", k.Name, p.Name)
@@ -103,11 +103,14 @@ func checkInstArity(kName string, i int, inst Inst) error {
 	if len(inst.Args) != want {
 		return fmt.Errorf("pqcgen: kernel %s inst %d op %s expects %d args, got %d", kName, i, inst.Op, want, len(inst.Args))
 	}
-	if inst.Op != OpStore && inst.Dst == "" {
-		return fmt.Errorf("pqcgen: kernel %s inst %d op %s missing destination", kName, i, inst.Op)
+	if inst.Op != OpStore && (inst.Dst == "" || inst.Dst == "_") {
+		return fmt.Errorf("pqcgen: kernel %s inst %d op %s invalid destination %q", kName, i, inst.Op, inst.Dst)
 	}
 	if inst.Op != OpMul64 && inst.Dst2 != "" {
 		return fmt.Errorf("pqcgen: kernel %s inst %d op %s does not support dst2", kName, i, inst.Op)
+	}
+	if inst.Dst2 == "_" {
+		return fmt.Errorf("pqcgen: kernel %s inst %d op %s invalid dst2 %q", kName, i, inst.Op, inst.Dst2)
 	}
 	return nil
 }
