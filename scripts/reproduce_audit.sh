@@ -274,9 +274,13 @@ read_gomod_ver() {
 write_pqc_repro_harness() {
 	local harness_dir="$1"
 	local src_dir="$2"
-	local xcrypto_ver xsys_ver
+	local xcrypto_ver xsys_ver pqc_ver
 	xcrypto_ver="$(read_gomod_ver "$src_dir/go.mod" "golang.org/x/crypto")"
 	xsys_ver="$(read_gomod_ver "$src_dir/go.mod" "golang.org/x/sys")"
+	pqc_ver="$(read_gomod_ver "$src_dir/conservative/go.mod" "gosuda.org/pqc")"
+	if [ -z "$pqc_ver" ]; then
+		pqc_ver="v0.0.0"
+	fi
 	if [ -z "$xcrypto_ver" ] || [ -z "$xsys_ver" ]; then
 		echo "reproduce_audit: failed to derive golang.org/x/crypto or golang.org/x/sys version from $src_dir/go.mod" >&2
 		return 1
@@ -288,7 +292,7 @@ module reproharness
 go 1.26.0
 
 require (
-	gosuda.org/pqc v0.0.0
+	gosuda.org/pqc $pqc_ver
 	gosuda.org/pqc/conservative v0.0.0
 	gosuda.org/pqc/exp v0.0.0
 )

@@ -644,7 +644,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pqc-cryptoline
-          key: pqc-cryptoline-4e56a0bd-bw0.11.1-linux-x86_64-ubuntu24.04-v2
+          key: pqc-cryptoline-4e56a0bd-bw0.11.1-linux-x86_64-ubuntu24.04-v3
           save-always: true
 
       - name: Build pinned CryptoLine (cv) and install Bitwuzla 0.11.1
@@ -674,7 +674,9 @@ jobs:
           if [ -f "$TMPD/cryptoline/_build/default/cv_cec.exe" ]; then
             install -m 0755 "$TMPD/cryptoline/_build/default/cv_cec.exe" "$HOME/.local/pqc-cryptoline/cv_cec"
           fi
-          find "$OPAM_SWITCH_PREFIX/lib" -maxdepth 3 \( -name 'lib*.so' -o -name 'lib*.so.*' \) -exec cp -a {} "$HOME/.local/pqc-cryptoline/lib/" \;
+          find "$OPAM_SWITCH_PREFIX" -name 'lib*.so*' -exec cp -a {} "$HOME/.local/pqc-cryptoline/lib/" \;
+          ldd "$HOME/.local/pqc-cryptoline/cv" | awk '/\/\.opam\// {print $3}' | xargs -r -I{} cp -L {} "$HOME/.local/pqc-cryptoline/lib/"
+          LD_LIBRARY_PATH="$HOME/.local/pqc-cryptoline/lib" ldd "$HOME/.local/pqc-cryptoline/cv" | tee /dev/stderr | grep -q "not found" && exit 1 || true
 
       - name: Cache CryptoLine verification results
         id: cache-cryptoline-proofs
