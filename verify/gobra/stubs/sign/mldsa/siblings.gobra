@@ -1,5 +1,7 @@
-// Layer 1 Gobra sibling declarations for sign/mldsa/core_verified.go and core_verified_sign.go
-// (mirrors constants, types, packing helpers, and zeroization leaves in params.go, pack.go, sample.go, zeroize.go).
+// Layer 1 Gobra sibling declarations for sign/mldsa/core_verified.go, core_verified_sign.go,
+// core_verified_verify.go, and core_verified_sample.go
+// (mirrors constants, types, packing helpers, bit-extraction leaves, and zeroization leaves
+// in params.go, pack.go, sample.go, and zeroize.go).
 package mldsa
 
 const (
@@ -86,36 +88,17 @@ func packHints(dst []byte, hints *[maxK][256]uint8, k, omega int)
 
 requires 0 < k && k <= maxK && omega >= 0 && len(src) == omega+k
 requires acc(hints) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx], 1/8)
+requires forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> hints[i][n] == 0
 ensures  acc(hints) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx], 1/8)
 ensures  ok ==> forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> 0 <= hints[i][n] && hints[i][n] <= 1
 func unpackHints(hints *[maxK][256]uint8, src []byte, k, omega int) (ok bool)
 
-requires acc(rho, 1/8)
-ensures  acc(rho, 1/8)
-ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= out[n] && out[n] < 8380417
-func rejNTTPoly(rho *[32]byte, col, row uint8) (out poly)
+ensures 0 <= lo && lo < 16 && 0 <= hi && hi < 16
+func unpackNibbles(b byte) (lo, hi uint8)
 
-requires acc(rho, 1/8) && acc(out)
-ensures  acc(rho, 1/8) && acc(out)
-ensures  forall lane int, n int :: 0 <= lane && lane < 4 && 0 <= n && n < 256 ==> 0 <= out[lane][n] && out[lane][n] < 8380417
-func rejNTTPoly4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly)
-
-requires acc(rhop, 1/8) && (eta == 2 || eta == 4)
-ensures  acc(rhop, 1/8)
-ensures  forall n int :: 0 <= n && n < 256 ==> -eta <= out[n] && out[n] <= eta
-func rejBoundedPoly(rhop *[64]byte, nonce uint16, eta int32) (out poly)
-
-requires 0 <= tau && tau <= 256
-requires forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/8)
-ensures  forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/8)
-ensures  forall n int :: 0 <= n && n < 256 ==> -1 <= out[n] && out[n] <= 1
-func sampleInBall(ctilde []byte, tau int) (out poly)
-
-requires acc(rhopp, 1/8) && acc(y) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
-requires spec.gamma1 == 131072 || spec.gamma1 == 524288
-ensures  acc(rhopp, 1/8) && acc(y)
-ensures  forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -spec.gamma1 < y[j][n] && y[j][n] <= spec.gamma1
-func expandMaskVec(rhopp *[64]byte, kappa uint16, spec paramSpec, y *[maxL]poly)
+ensures bit == 0 || bit == 1
+decreases
+pure func lowBitU64(x uint64) (bit uint64)
 
 requires acc(p)
 ensures  acc(p)
@@ -152,4 +135,5 @@ requires forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/8)
 requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/8)
-func ctEqualBytes(a, b []byte) bool
+ensures  eq <==> (len(a) == len(b) && forall i int :: 0 <= i && i < len(a) && i < len(b) ==> a[i] == b[i])
+func ctEqualBytes(a, b []byte) (eq bool)

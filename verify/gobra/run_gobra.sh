@@ -29,7 +29,7 @@ for f in \
 done
 
 # 2. Verify native .gobra syntax, synchronized bounds, struct layouts, and complete Gobra contracts
-#    and loop invariants across all 6 Gobra-verified core files.
+#    and loop invariants across all Gobra-verified core files.
 python3 - "$ROOT" <<'PY'
 import re, sys
 from pathlib import Path
@@ -108,19 +108,52 @@ for must_have in (
     if must_have not in export_lean or must_have not in scalar_gobra:
         raise SystemExit(f"ExportGobra.lean / scalar.gobra missing bound {must_have!r}")
 
-# Check sibling stubs carry coefficient-bound ensures for sampling helpers.
+# Check promoted sampling functions are verified in real Go code (not stubbed in siblings.gobra)
+# and carry exact coefficient-bound postconditions.
 mlkem_sib = (root / "verify/gobra/stubs/kem/mlkem/siblings.gobra").read_text(encoding="utf-8")
-for must in ("0 <= mat[i][j][n] && mat[i][j][n] < 3329", "-3 <= out[n] && out[n] <= 3"):
-    if must not in mlkem_sib:
-        raise SystemExit(f"kem/mlkem/siblings.gobra missing bound {must!r}")
-mldsa_sib = (root / "verify/gobra/stubs/sign/mldsa/siblings.gobra").read_text(encoding="utf-8")
+for forbidden in ("func sampleNTT(", "func prfCBD(", "func (mb *matBatch) push(", "func (mb *matBatch) flush4("):
+    if forbidden in mlkem_sib:
+        raise SystemExit(f"kem/mlkem/siblings.gobra must not stub promoted sampler {forbidden!r}")
+mlkem_sample = (root / "kem/mlkem/core_verified_sample.go").read_text(encoding="utf-8")
 for must in (
-    "-eta <= out[n] && out[n] <= eta",
-    "-1 <= out[n] && out[n] <= 1",
+    "0 <= res[n] && res[n] < 3329",
+    "0 <= mat[i][j][n] && mat[i][j][n] < 3329",
+    "-2 <= res[n] && res[n] <= 2",
+    "-3 <= res[n] && res[n] <= 3",
+):
+    if must not in mlkem_sample:
+        raise SystemExit(f"kem/mlkem/core_verified_sample.go missing bound {must!r}")
+
+mldsa_sib = (root / "verify/gobra/stubs/sign/mldsa/siblings.gobra").read_text(encoding="utf-8")
+for forbidden in (
+    "func rejNTTPoly(",
+    "func rejNTTPoly4x(",
+    "func rejBoundedPoly(",
+    "func sampleInBall(",
+    "func expandMaskVec(",
+):
+    if forbidden in mldsa_sib:
+        raise SystemExit(f"sign/mldsa/siblings.gobra must not stub promoted sampler {forbidden!r}")
+mldsa_sample = (root / "sign/mldsa/core_verified_sample.go").read_text(encoding="utf-8")
+for must in (
+    "0 <= res[n] && res[n] < 8380417",
+    "0 <= out[lane][n] && out[lane][n] < 8380417",
+    "-eta <= res[n] && res[n] <= eta",
+    "-1 <= res[n] && res[n] <= 1",
     "-spec.gamma1 < y[j][n] && y[j][n] <= spec.gamma1",
 ):
-    if must not in mldsa_sib:
-        raise SystemExit(f"sign/mldsa/siblings.gobra missing bound {must!r}")
+    if must not in mldsa_sample:
+        raise SystemExit(f"sign/mldsa/core_verified_sample.go missing bound {must!r}")
+
+mldsa_verify = (root / "sign/mldsa/core_verified_verify.go").read_text(encoding="utf-8")
+for must in (
+    "ok <==> forall n int :: 0 <= n && n < 256 ==> -bound < p[n] && p[n] < bound",
+    "gamma2 == 95232 ==> forall m int :: 0 <= m && m < 256 ==> 0 <= w1Out[m] && w1Out[m] < 44",
+    "gamma2 == 261888 ==> forall m int :: 0 <= m && m < 256 ==> 0 <= w1Out[m] && w1Out[m] < 16",
+    "ok ==> validVerifySpec(spec) && len(pkBytes) == spec.pkSize && len(sig) == spec.sigSize",
+):
+    if must not in mldsa_verify:
+        raise SystemExit(f"sign/mldsa/core_verified_verify.go missing contract {must!r}")
 
 # Check ExportPhase2.lean and conservative/internal/kernels/scalar.gobra stay byte-synchronized.
 export_p2 = (root / "spec/lean4/Spec/ExportPhase2.lean").read_text(encoding="utf-8")
@@ -141,8 +174,11 @@ for_re = re.compile(r"^\s*for\b")
 verified_files = (
     ("kem/mlkem/core_verified.go", 5, 1),
     ("kem/mlkem/core_verified_codec.go", 5, 1),
+    ("kem/mlkem/core_verified_sample.go", 8, 5),
     ("sign/mldsa/core_verified.go", 5, 1),
     ("sign/mldsa/core_verified_sign.go", 5, 1),
+    ("sign/mldsa/core_verified_verify.go", 10, 5),
+    ("sign/mldsa/core_verified_sample.go", 10, 8),
     ("conservative/sign/stateful/internal/statecore/reservation_core.go", 6, 0),
     ("authbox/statemachine_core.go", 8, 0),
     ("internal/cascade/statemachine_core.go", 6, 0),
@@ -322,8 +358,8 @@ for idx in "${!PIDS[@]}"; do
   fi
 done
 
-run_gobra_serial "kem/mlkem" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
-run_gobra_serial "sign/mldsa" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
+run_gobra_serial "kem/mlkem" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$ROOT/kem/mlkem/core_verified_sample.go" "$STUBS/kem/mlkem/siblings.gobra"
+run_gobra_serial "sign/mldsa" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$ROOT/sign/mldsa/core_verified_verify.go" "$ROOT/sign/mldsa/core_verified_sample.go" "$STUBS/sign/mldsa/siblings.gobra"
 
 if [ "$GOBRA_RC" -ne 0 ]; then
   exit "$GOBRA_RC"

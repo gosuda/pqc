@@ -55,17 +55,31 @@ func sumSHAKE256FIPSOrCleanroom(dst, src []byte) {
 	keccak.SumSHAKE256(dst, src)
 }
 
+func copyCtxBytes(dst *[pqc.MaxContextLength]byte, ctx string) ([]byte, bool) {
+	n := len(ctx)
+	if n > len(dst) {
+		return nil, false
+	}
+	copy(dst[:n], ctx)
+	return dst[:n], true
+}
+
 func computeHashMuFIPSOrCleanroom(tr *[64]byte, ctx string, oid *[prehash.OIDSize]byte, digest []byte) [MuSize]byte {
+	var ctxBuf [pqc.MaxContextLength]byte
+	ctxBytes, ok := copyCtxBytes(&ctxBuf, ctx)
+	if !ok {
+		return [MuSize]byte{}
+	}
 	if !fips140.Enabled() {
-		return computeHashMu(tr, ctx, oid, digest)
+		return computeHashMu(tr, ctxBytes, oid, digest)
 	}
 	var out [MuSize]byte
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write(tr[:])
-	hdr := [2]byte{1, byte(len(ctx) & 0xFF)}
+	hdr := [2]byte{1, byte(len(ctxBytes) & 0xFF)}
 	_, _ = xof.Write(hdr[:])
-	if len(ctx) > 0 {
-		_, _ = xof.Write([]byte(ctx))
+	if len(ctxBytes) > 0 {
+		_, _ = xof.Write(ctxBytes)
 	}
 	_, _ = xof.Write(oid[:])
 	_, _ = xof.Write(digest)
@@ -447,7 +461,12 @@ func (sk *PrivateKey) signPureLocked(spec paramSpec, req signCall) ([]byte, erro
 			return sig, err
 		}
 	}
-	mu := computePureMu(&sk.expanded.tr, req.ro.ctx, req.input)
+	var ctxBuf [pqc.MaxContextLength]byte
+	ctxBytes, ok := copyCtxBytes(&ctxBuf, req.ro.ctx)
+	if !ok {
+		return nil, pqc.ErrInvalidInput
+	}
+	mu := computePureMu(&sk.expanded.tr, ctxBytes, req.input)
 	sig, err := sk.signMuCleanroomLocked(spec, req.r, &mu, req.deterministic)
 	subtleext.ClearBytes(mu[:])
 	return sig, err
@@ -569,21 +588,44 @@ func verifyCore(call verifyCall) error {
 
 func verifyValidated(req verifyReq) error {
 	if req.ro.externalMu {
-		if len(req.input) != MuSize {
-			return pqc.ErrInvalidInput
-		}
-		var mu [MuSize]byte
-		copy(mu[:], req.input)
-		return checkMuVerify(req.spec, req.pk, &mu, req.sig)
+		return verifyExternalMu(req)
 	}
 	if req.ro.ph == pqc.PreHashNone {
-		if handled, err := req.pk.std.verifyPure(req.input, req.sig, req.ro.ctx); handled {
-			return err
-		}
-		mu := computePureMu(&req.pk.tr, req.ro.ctx, req.input)
-		return checkMuVerify(req.spec, req.pk, &mu, req.sig)
+		return verifyPure(req)
 	}
 	return verifyPreHash(req)
+}
+
+func verifyPure(req verifyReq) error {
+	if handled, err := req.pk.std.verifyPure(req.input, req.sig, req.ro.ctx); handled {
+		return err
+	}
+	var ctxBuf [pqc.MaxContextLength]byte
+	ctxBytes, ok := copyCtxBytes(&ctxBuf, req.ro.ctx)
+	if !ok {
+		return pqc.ErrInvalidInput
+	}
+	raw := req.pk.rawBytes()
+	if raw == nil || !verifyPureInternal(pureVerifyArgs{
+		spec: req.spec, pkBytes: raw, tr: &req.pk.tr, ctx: ctxBytes, msg: req.input, sig: req.sig,
+	}) {
+		return pqc.ErrInvalidSignature
+	}
+	return nil
+}
+
+func verifyExternalMu(req verifyReq) error {
+	if len(req.input) != MuSize {
+		return pqc.ErrInvalidInput
+	}
+	if handled, err := req.pk.std.verifyExternalMu(req.input, req.sig); handled {
+		return err
+	}
+	raw := req.pk.rawBytes()
+	if raw == nil || !verifyExternalMuInternal(req.spec, raw, req.input, req.sig) {
+		return pqc.ErrInvalidSignature
+	}
+	return nil
 }
 
 func checkMuVerify(spec paramSpec, pk *PublicKey, mu *[MuSize]byte, sig []byte) error {
@@ -592,6 +634,21 @@ func checkMuVerify(spec paramSpec, pk *PublicKey, mu *[MuSize]byte, sig []byte) 
 	}
 	raw := pk.rawBytes()
 	if raw == nil || !verifyMuInternal(spec, raw, mu, sig) {
+		return pqc.ErrInvalidSignature
+	}
+	return nil
+}
+
+func verifyHashCleanroom(req verifyReq, oid *[prehash.OIDSize]byte, digest []byte) error {
+	var ctxBuf [pqc.MaxContextLength]byte
+	ctxBytes, ok := copyCtxBytes(&ctxBuf, req.ro.ctx)
+	if !ok {
+		return pqc.ErrInvalidInput
+	}
+	raw := req.pk.rawBytes()
+	if raw == nil || !verifyHashInternal(hashVerifyArgs{
+		spec: req.spec, pkBytes: raw, tr: &req.pk.tr, ctx: ctxBytes, oid: oid, digest: digest, sig: req.sig,
+	}) {
 		return pqc.ErrInvalidSignature
 	}
 	return nil
@@ -612,8 +669,11 @@ func verifyPreHash(req verifyReq) error {
 	} else if len(digest) != req.ro.ph.DigestSize() {
 		return pqc.ErrInvalidInput
 	}
-	mu := computeHashMuFIPSOrCleanroom(&req.pk.tr, req.ro.ctx, &oid, digest)
-	return checkMuVerify(req.spec, req.pk, &mu, req.sig)
+	if fips140.Enabled() {
+		mu := computeHashMuFIPSOrCleanroom(&req.pk.tr, req.ro.ctx, &oid, digest)
+		return checkMuVerify(req.spec, req.pk, &mu, req.sig)
+	}
+	return verifyHashCleanroom(req, &oid, digest)
 }
 
 // Destroy wipes private key material and marks sk unusable. Repeated calls are idempotent.
