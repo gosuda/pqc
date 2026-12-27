@@ -102,6 +102,44 @@ elif [ "$REQUIRE_TOOLS" -eq 1 ]; then
   exit 1
 fi
 
+BINSEC_JOBS="${BINSEC_JOBS:-8}"
+BINSEC_TIMEOUT="${BINSEC_TIMEOUT:-120}"
+BINSEC_QUEUE="$TMP/binsec_jobs.txt"
+: > "$BINSEC_QUEUE"
+
+run_one_binsec_job() {
+  local sym="$1"
+  local arch="$2"
+  local addr="$3"
+  local script="$4"
+  local elf="$5"
+  local out rc=0
+  if command -v timeout >/dev/null 2>&1; then
+    out="$(timeout "$BINSEC_TIMEOUT" binsec -sse -checkct -sse-depth 50000000 -sse-script "$script" "$elf" 2>&1)" || rc=$?
+  else
+    out="$(binsec -sse -checkct -sse-depth 50000000 -sse-script "$script" "$elf" 2>&1)" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    printf 'binsec FAIL [%s on linux/%s (%s)] (rc=%d):\n%s\n' "$sym" "$arch" "$addr" "$rc" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$out" | grep -q 'Program status is : secure'; then
+    printf 'binsec FAIL [%s on linux/%s]: did not report Program status is : secure:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+    return 1
+  fi
+  if printf '%s\n' "$out" | grep -qiE 'assert.*failed|program status is : (insecure|unknown)|uninterpreted|cut path|unknown[[:space:]]*:[[:space:]]*[1-9]'; then
+    printf 'binsec FAIL [%s on linux/%s]: failed assert, cut/unknown paths, or uninterpreted instruction:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+    return 1
+  fi
+  if printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+0([^0-9]|$)|0 visited path'; then
+    printf 'binsec FAIL [%s on linux/%s]: 0 completed paths (vacuous):\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+    return 1
+  fi
+  printf 'binsec PASS [%s on linux/%s (%s)]\n' "$sym" "$arch" "$addr"
+}
+export -f run_one_binsec_job
+export BINSEC_TIMEOUT
+
 run_pkg_targets() {
   local arch="$1"
   local pkg="$2"
@@ -289,26 +327,7 @@ if mode != "scalar" and expected_secret_bytes > 0 and tainted_bytes != expected_
 Path(out_path).write_text(text, encoding="utf-8")
 PY
     if [ "$HAS_BINSEC" -eq 1 ]; then
-      echo "binsec: checking $sym on linux/$arch ($addr)"
-      local out rc=0
-      out="$(binsec -sse -checkct -sse-depth 50000000 -sse-script "$script" "$elf" 2>&1)" || rc=$?
-      printf '%s\n' "$out"
-      if [ "$rc" -ne 0 ]; then
-        echo "binsec FAIL: $sym on linux/$arch exited with status $rc" >&2
-        exit "$rc"
-      fi
-      if ! printf '%s\n' "$out" | grep -q 'Program status is : secure'; then
-        echo "binsec FAIL: $sym on linux/$arch did not report 'Program status is : secure'" >&2
-        exit 1
-      fi
-      if printf '%s\n' "$out" | grep -qiE 'assert.*failed|program status is : (insecure|unknown)|uninterpreted|cut paths[[:space:]]*:[[:space:]]*[1-9]|unknown[[:space:]]*:[[:space:]]*[1-9]'; then
-        echo "binsec FAIL: $sym on linux/$arch reported failed assert, cut/unknown paths, or uninterpreted instruction" >&2
-        exit 1
-      fi
-      if printf '%s\n' "$out" | grep -qiE 'completed paths[[:space:]]*:[[:space:]]*0([^0-9]|$)'; then
-        echo "binsec FAIL: $sym on linux/$arch reported 0 completed paths (vacuous)" >&2
-        exit 1
-      fi
+      printf '%s\t%s\t%s\t%s\t%s\n' "$sym" "$arch" "$addr" "$script" "$elf" >> "$BINSEC_QUEUE"
     fi
   done
   echo "binsec: verified ${#targets[@]} resolved $mode targets in $pkg on linux/$arch"
@@ -337,5 +356,9 @@ for arch in amd64 arm64; do
   run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK" "${PHASE2_PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./conservative/kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"
 done
+
+if [ "$HAS_BINSEC" -eq 1 ]; then
+  xargs -P "$BINSEC_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r sym arch addr script elf <<< "$1"; run_one_binsec_job "$sym" "$arch" "$addr" "$script" "$elf"' _ {} < "$BINSEC_QUEUE"
+fi
 
 echo "binsec harness check PASS"

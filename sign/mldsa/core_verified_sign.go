@@ -71,9 +71,9 @@ func (sc *signScratch) init(spec paramSpec, sk *expandedSK, mu *[MuSize]byte, rn
 		i++
 	}
 	var rIn /*@ @ @*/ [128]byte
-	copy(rIn[0:32], sk.key[:] /*@, 1/2 @*/)
-	copy(rIn[32:64], rnd[:] /*@, 1/2 @*/)
-	copy(rIn[64:128], mu[:] /*@, 1/2 @*/)
+	copy(rIn[0:32], sk.key[:] /*@, perm(1/2) @*/)
+	copy(rIn[32:64], rnd[:] /*@, perm(1/2) @*/)
+	copy(rIn[64:128], mu[:] /*@, perm(1/2) @*/)
 	keccak.SumSHAKE256(sc.rhopp[:], rIn[:])
 	subtleext.ClearBytes(rIn[:])
 }
@@ -308,7 +308,7 @@ func (sc *signScratch) encodeSignature(sigOut []byte, hints *[maxK][256]uint8) {
 	if !validSigSpec(spec) || l > maxL {
 		return
 	}
-	copy(sliceRange(sigOut, 0, spec.ctildeBytes), sliceRange(sc.ctilde[:], 0, spec.ctildeBytes) /*@, 1/2 @*/)
+	copy(sliceRange(sigOut, 0, spec.ctildeBytes), sliceRange(sc.ctilde[:], 0, spec.ctildeBytes) /*@, perm(1/2) @*/)
 	//@ invariant 0 <= j && j <= l && acc(sc, 1/2)
 	//@ invariant forall idx int :: 0 <= idx && idx < len(sigOut) ==> acc(&sigOut[idx])
 	for j := 0; j < l; {

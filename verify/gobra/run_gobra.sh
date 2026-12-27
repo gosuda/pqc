@@ -218,8 +218,25 @@ if ! command -v gobra >/dev/null 2>&1; then
   exit 0
 fi
 
-gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
-gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
-gobra --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/authbox/statemachine_core.go"
-gobra --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/internal/statecore/reservation_core.go"
+GOBRA_RC=0
+run_gobra_target() {
+  local label="$1"
+  shift
+  echo "=== gobra: verifying $label ==="
+  if gobra "$@"; then
+    echo "gobra PASS: $label"
+  else
+    echo "gobra FAIL: $label" >&2
+    GOBRA_RC=1
+  fi
+}
+
+run_gobra_target "kem/mlkem" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/kem/mlkem/core_verified.go" "$ROOT/kem/mlkem/core_verified_codec.go" "$STUBS/kem/mlkem/siblings.gobra"
+run_gobra_target "sign/mldsa" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/sign/mldsa/core_verified.go" "$ROOT/sign/mldsa/core_verified_sign.go" "$STUBS/sign/mldsa/siblings.gobra"
+run_gobra_target "authbox" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/authbox/statemachine_core.go"
+run_gobra_target "conservative/statecore" --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/internal/statecore/reservation_core.go"
+
+if [ "$GOBRA_RC" -ne 0 ]; then
+  exit "$GOBRA_RC"
+fi
 echo "gobra PASS"

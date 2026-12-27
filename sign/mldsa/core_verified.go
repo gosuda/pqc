@@ -258,7 +258,7 @@ func keyGenInternal(spec paramSpec, xi *[SeedSize]byte, pkOut, skOut []byte) {
 		return
 	}
 	var hIn /*@ @ @*/ [SeedSize + 2]byte
-	copy(hIn[:SeedSize], xi[:] /*@, 1/2 @*/)
+	copy(hIn[:SeedSize], xi[:] /*@, perm(1/2) @*/)
 	hIn[SeedSize] = byte(k)   //nolint:gosec // k in {4,6,8}
 	hIn[SeedSize+1] = byte(l) //nolint:gosec // l in {4,5,7}
 	var hOut /*@ @ @*/ [128]byte
@@ -266,9 +266,9 @@ func keyGenInternal(spec paramSpec, xi *[SeedSize]byte, pkOut, skOut []byte) {
 
 	var sk /*@ @ @*/ expandedSK
 	var rhop /*@ @ @*/ [64]byte
-	copy(sk.rho[:], hOut[:32] /*@, 1/2 @*/)
-	copy(rhop[:], hOut[32:96] /*@, 1/2 @*/)
-	copy(sk.key[:], hOut[96:128] /*@, 1/2 @*/)
+	copy(sk.rho[:], hOut[:32] /*@, perm(1/2) @*/)
+	copy(rhop[:], hOut[32:96] /*@, perm(1/2) @*/)
+	copy(sk.key[:], hOut[96:128] /*@, perm(1/2) @*/)
 
 	var s1Hat /*@ @ @*/ [maxL]poly
 	sampleKeyPolys(spec, &rhop, &sk, &s1Hat)
@@ -315,7 +315,7 @@ func encodePK(spec paramSpec, pkOut []byte, rho *[32]byte, t1 *[maxK]poly) {
 	if k < 4 || k > maxK || len(pkOut) < 32 {
 		return
 	}
-	copy(pkOut[:32], rho[:] /*@, 1/2 @*/)
+	copy(pkOut[:32], rho[:] /*@, perm(1/2) @*/)
 	//@ invariant 0 <= i && i <= k && acc(t1, 1/2) && forall idx int :: 0 <= idx && idx < len(pkOut) ==> acc(&pkOut[idx])
 	for i := 0; i < k; {
 		packT1(sliceRange(pkOut, 32+i*polyT1Bytes, 32+(i+1)*polyT1Bytes), &t1[i])
@@ -336,9 +336,9 @@ func (sk *expandedSK) encode(spec paramSpec, skOut []byte) {
 	if k < 0 || k > maxK || l < 0 || l > maxL || len(skOut) < 128 {
 		return
 	}
-	copy(skOut[0:32], sk.rho[:] /*@, 1/2 @*/)
-	copy(skOut[32:64], sk.key[:] /*@, 1/2 @*/)
-	copy(skOut[64:128], sk.tr[:] /*@, 1/2 @*/)
+	copy(skOut[0:32], sk.rho[:] /*@, perm(1/2) @*/)
+	copy(skOut[32:64], sk.key[:] /*@, perm(1/2) @*/)
+	copy(skOut[64:128], sk.tr[:] /*@, perm(1/2) @*/)
 	s2Base := 128 + l*etaB
 	t0Base := s2Base + k*etaB
 	spec.packEtaVec(skOut, 128, sk.s1[:l])
@@ -410,9 +410,9 @@ func decodeSK(spec paramSpec, sk []byte, out *expandedSK) (ok bool) {
 	if k < 0 || k > maxK || l < 0 || l > maxL || len(sk) != spec.skSize {
 		return false
 	}
-	copy(out.rho[:], sliceRange(sk, 0, 32) /*@, 1/2 @*/)
-	copy(out.key[:], sliceRange(sk, 32, 64) /*@, 1/2 @*/)
-	copy(out.tr[:], sliceRange(sk, 64, 128) /*@, 1/2 @*/)
+	copy(out.rho[:], sliceRange(sk, 0, 32) /*@, perm(1/2) @*/)
+	copy(out.key[:], sliceRange(sk, 32, 64) /*@, perm(1/2) @*/)
+	copy(out.tr[:], sliceRange(sk, 64, 128) /*@, perm(1/2) @*/)
 	s2Base := 128 + l*etaB
 	t0Base := s2Base + k*etaB
 	if !spec.unpackEtaVec(out.s1[:l], sk, 128) || !spec.unpackEtaVec(out.s2[:k], sk, s2Base) {
@@ -650,7 +650,7 @@ func recomputeW1Packed(args w1RecomputeArgs, out []byte) {
 		return
 	}
 	var rho /*@ @ @*/ [32]byte
-	copy(rho[:], pkBytes[:32] /*@, 1/2 @*/)
+	copy(rho[:], pkBytes[:32] /*@, perm(1/2) @*/)
 	//@ invariant 0 <= i && i <= spec.k && len(args.pkBytes) == spec.pkSize && len(out) == spec.k*spec.polyW1Bytes
 	//@ invariant acc(args.c, 1/2) && acc(args.z, 1/2) && acc(args.hints, 1/2) && acc(&rho)
 	//@ invariant forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753
