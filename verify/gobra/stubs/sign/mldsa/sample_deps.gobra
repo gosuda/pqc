@@ -1,0 +1,14 @@
+// Layer 1 Gobra modular dependency mirror for sign/mldsa/core_verified_sample.go
+// (exact mirror of maxK, maxL, and sliceRange proved in sign/mldsa/core_verified.go;
+// checked character-for-character by verify/gobra/run_gobra.sh).
+package mldsa
+
+const (
+	maxK = 8
+	maxL = 7
+)
+
+requires true
+ensures  (0 <= lo && lo <= hi && hi <= len(b)) ==> (len(res) == hi - lo && forall i int :: 0 <= i && i < hi - lo ==> &res[i] == &b[lo+i])
+ensures  !(0 <= lo && lo <= hi && hi <= len(b)) ==> res == nil
+func sliceRange(b []byte, lo, hi int) (res []byte)

@@ -1,0 +1,7 @@
+// Layer 1 Gobra modular dependency mirror for kem/mlkem/core_verified_sample.go
+// (exact mirror of maxK and poly from kem/mlkem/core_verified.go; checked by run_gobra.sh).
+package mlkem
+
+const maxK = 4
+
+type poly = [256]int16

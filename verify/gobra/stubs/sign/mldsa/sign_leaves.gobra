@@ -1,0 +1,11 @@
+// Layer 1 Gobra zeroization leaves referencing expandedSK and signScratch
+// (used only by sign/mldsa/core_verified.go and core_verified_sign.go; mirrors zeroize.go).
+package mldsa
+
+requires acc(sk)
+ensures  acc(sk)
+func clearExpandedSK(sk *expandedSK)
+
+requires acc(sc)
+ensures  acc(sc)
+func clearSignScratch(sc *signScratch)

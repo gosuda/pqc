@@ -54,6 +54,21 @@ func parseNTTBlock(out *poly, startJ int, buf []byte) (nextJ int) {
 }
 
 /*@
+requires acc(dst) && acc(rho, 1/16)
+ensures  acc(dst) && acc(rho, 1/16)
+@*/
+
+func initNTTSeed(dst *[34]byte, rho *[32]byte, col, row uint8) {
+	//@ invariant 0 <= idx && idx <= 32 && acc(dst) && acc(rho, 1/16)
+	for idx := 0; idx < 32; {
+		dst[idx] = rho[idx]
+		idx++
+	}
+	dst[32] = byte(col)
+	dst[33] = byte(row)
+}
+
+/*@
 requires acc(rho, 1/8)
 ensures  acc(rho, 1/8)
 ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= res[n] && res[n] < 3329
@@ -62,13 +77,7 @@ ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= res[n] && res[n] < 3329
 func sampleNTT(rho *[32]byte, col, row uint8) (res poly) {
 	var out /*@ @ @*/ poly
 	var seed /*@ @ @*/ [34]byte
-	//@ invariant 0 <= idx && idx <= 32 && acc(&seed) && acc(rho, 1/8)
-	for idx := 0; idx < 32; {
-		seed[idx] = rho[idx]
-		idx++
-	}
-	seed[32] = byte(col)
-	seed[33] = byte(row)
+	initNTTSeed(&seed, rho, col, row)
 
 	xof /*@ @ @*/ := keccak.NewSHAKE128()
 	xof.Write(seed[:])
@@ -96,19 +105,10 @@ func sampleNTT4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly) {
 	var seed1 /*@ @ @*/ [34]byte
 	var seed2 /*@ @ @*/ [34]byte
 	var seed3 /*@ @ @*/ [34]byte
-	//@ invariant 0 <= idx && idx <= 32 && acc(rho, 1/8) && acc(&seed0) && acc(&seed1) && acc(&seed2) && acc(&seed3)
-	for idx := 0; idx < 32; {
-		v := rho[idx]
-		seed0[idx] = v
-		seed1[idx] = v
-		seed2[idx] = v
-		seed3[idx] = v
-		idx++
-	}
-	seed0[32], seed0[33] = byte(cols[0]), byte(rows[0])
-	seed1[32], seed1[33] = byte(cols[1]), byte(rows[1])
-	seed2[32], seed2[33] = byte(cols[2]), byte(rows[2])
-	seed3[32], seed3[33] = byte(cols[3]), byte(rows[3])
+	initNTTSeed(&seed0, rho, cols[0], rows[0])
+	initNTTSeed(&seed1, rho, cols[1], rows[1])
+	initNTTSeed(&seed2, rho, cols[2], rows[2])
+	initNTTSeed(&seed3, rho, cols[3], rows[3])
 
 	var xof /*@ @ @*/ keccak.Sponge4x
 	xof.InitSHAKE128x4(seed0[:], seed1[:], seed2[:], seed3[:])
@@ -117,24 +117,33 @@ func sampleNTT4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly) {
 	var buf2 /*@ @ @*/ [keccak.RateSHAKE128]byte
 	var buf3 /*@ @ @*/ [keccak.RateSHAKE128]byte
 	b0, b1, b2, b3 := buf0[:], buf1[:], buf2[:], buf3[:]
+	var p0 /*@ @ @*/ poly
+	var p1 /*@ @ @*/ poly
+	var p2 /*@ @ @*/ poly
+	var p3 /*@ @ @*/ poly
 	c0, c1, c2, c3 := 0, 0, 0, 0
 	//@ invariant 0 <= c0 && c0 <= 256 && 0 <= c1 && c1 <= 256 && 0 <= c2 && c2 <= 256 && 0 <= c3 && c3 <= 256
-	//@ invariant acc(out) && acc(&xof) && len(b0) == keccak.RateSHAKE128 && len(b1) == keccak.RateSHAKE128 && len(b2) == keccak.RateSHAKE128 && len(b3) == keccak.RateSHAKE128
+	//@ invariant acc(&p0) && acc(&p1) && acc(&p2) && acc(&p3) && acc(&xof)
+	//@ invariant len(b0) == keccak.RateSHAKE128 && len(b1) == keccak.RateSHAKE128 && len(b2) == keccak.RateSHAKE128 && len(b3) == keccak.RateSHAKE128
 	//@ invariant forall k int :: 0 <= k && k < len(b0) ==> acc(&b0[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b1) ==> acc(&b1[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b2) ==> acc(&b2[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b3) ==> acc(&b3[k])
-	//@ invariant forall n int :: 0 <= n && n < c0 ==> 0 <= out[0][n] && out[0][n] < 3329
-	//@ invariant forall n int :: 0 <= n && n < c1 ==> 0 <= out[1][n] && out[1][n] < 3329
-	//@ invariant forall n int :: 0 <= n && n < c2 ==> 0 <= out[2][n] && out[2][n] < 3329
-	//@ invariant forall n int :: 0 <= n && n < c3 ==> 0 <= out[3][n] && out[3][n] < 3329
+	//@ invariant forall n int :: 0 <= n && n < c0 ==> 0 <= p0[n] && p0[n] < 3329
+	//@ invariant forall n int :: 0 <= n && n < c1 ==> 0 <= p1[n] && p1[n] < 3329
+	//@ invariant forall n int :: 0 <= n && n < c2 ==> 0 <= p2[n] && p2[n] < 3329
+	//@ invariant forall n int :: 0 <= n && n < c3 ==> 0 <= p3[n] && p3[n] < 3329
 	for c0 < 256 || c1 < 256 || c2 < 256 || c3 < 256 {
 		xof.SqueezeBlocks(b0, b1, b2, b3)
-		c0 = parseNTTBlock(&out[0], c0, b0)
-		c1 = parseNTTBlock(&out[1], c1, b1)
-		c2 = parseNTTBlock(&out[2], c2, b2)
-		c3 = parseNTTBlock(&out[3], c3, b3)
+		c0 = parseNTTBlock(&p0, c0, b0)
+		c1 = parseNTTBlock(&p1, c1, b1)
+		c2 = parseNTTBlock(&p2, c2, b2)
+		c3 = parseNTTBlock(&p3, c3, b3)
 	}
+	out[0] = p0
+	out[1] = p1
+	out[2] = p2
+	out[3] = p3
 }
 
 type matBatch struct {
@@ -179,7 +188,7 @@ ensures  forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK 
 func (mb *matBatch) flush4(rho *[32]byte, mat *[maxK][maxK]poly) {
 	var batch /*@ @ @*/ [4]poly
 	sampleNTT4x(rho, mb.cols, mb.rows, &batch)
-	//@ invariant 0 <= lane && lane <= 4 && acc(mb) && acc(mat) && acc(&batch)
+	//@ invariant 0 <= lane && lane <= 4 && acc(mb, 1/2) && acc(mat) && acc(&batch, 1/2)
 	//@ invariant forall l int :: 0 <= l && l < 4 ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
 	//@ invariant forall l int, n int :: 0 <= l && l < 4 && 0 <= n && n < 256 ==> 0 <= batch[l][n] && batch[l][n] < 3329
 	//@ invariant forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329

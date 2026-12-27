@@ -54,6 +54,21 @@ func parseRejNTTBlock(out *poly, startJ int, buf []byte) (nextJ int) {
 }
 
 /*@
+requires acc(dst) && acc(rho, 1/16)
+ensures  acc(dst) && acc(rho, 1/16)
+@*/
+
+func initRejNTTSeed(dst *[34]byte, rho *[32]byte, col, row uint8) {
+	//@ invariant 0 <= idx && idx <= 32 && acc(dst) && acc(rho, 1/16)
+	for idx := 0; idx < 32; {
+		dst[idx] = rho[idx]
+		idx++
+	}
+	dst[32] = byte(col)
+	dst[33] = byte(row)
+}
+
+/*@
 requires acc(rho, 1/8)
 ensures  acc(rho, 1/8)
 ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= res[n] && res[n] < 8380417
@@ -62,13 +77,7 @@ ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= res[n] && res[n] < 8380417
 func rejNTTPoly(rho *[32]byte, col, row uint8) (res poly) {
 	var out /*@ @ @*/ poly
 	var seed /*@ @ @*/ [34]byte
-	//@ invariant 0 <= idx && idx <= 32 && acc(&seed) && acc(rho, 1/8)
-	for idx := 0; idx < 32; {
-		seed[idx] = rho[idx]
-		idx++
-	}
-	seed[32] = byte(col)
-	seed[33] = byte(row)
+	initRejNTTSeed(&seed, rho, col, row)
 	xof /*@ @ @*/ := keccak.NewSHAKE128()
 	xof.Write(seed[:])
 	var buf /*@ @ @*/ [keccak.RateSHAKE128]byte
@@ -95,19 +104,10 @@ func rejNTTPoly4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly) {
 	var seed1 /*@ @ @*/ [34]byte
 	var seed2 /*@ @ @*/ [34]byte
 	var seed3 /*@ @ @*/ [34]byte
-	//@ invariant 0 <= idx && idx <= 32 && acc(rho, 1/8) && acc(&seed0) && acc(&seed1) && acc(&seed2) && acc(&seed3)
-	for idx := 0; idx < 32; {
-		v := rho[idx]
-		seed0[idx] = v
-		seed1[idx] = v
-		seed2[idx] = v
-		seed3[idx] = v
-		idx++
-	}
-	seed0[32], seed0[33] = byte(cols[0]), byte(rows[0])
-	seed1[32], seed1[33] = byte(cols[1]), byte(rows[1])
-	seed2[32], seed2[33] = byte(cols[2]), byte(rows[2])
-	seed3[32], seed3[33] = byte(cols[3]), byte(rows[3])
+	initRejNTTSeed(&seed0, rho, cols[0], rows[0])
+	initRejNTTSeed(&seed1, rho, cols[1], rows[1])
+	initRejNTTSeed(&seed2, rho, cols[2], rows[2])
+	initRejNTTSeed(&seed3, rho, cols[3], rows[3])
 
 	var xof /*@ @ @*/ keccak.Sponge4x
 	xof.InitSHAKE128x4(seed0[:], seed1[:], seed2[:], seed3[:])
@@ -116,24 +116,33 @@ func rejNTTPoly4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly) {
 	var buf2 /*@ @ @*/ [keccak.RateSHAKE128]byte
 	var buf3 /*@ @ @*/ [keccak.RateSHAKE128]byte
 	b0, b1, b2, b3 := buf0[:], buf1[:], buf2[:], buf3[:]
+	var p0 /*@ @ @*/ poly
+	var p1 /*@ @ @*/ poly
+	var p2 /*@ @ @*/ poly
+	var p3 /*@ @ @*/ poly
 	c0, c1, c2, c3 := 0, 0, 0, 0
 	//@ invariant 0 <= c0 && c0 <= 256 && 0 <= c1 && c1 <= 256 && 0 <= c2 && c2 <= 256 && 0 <= c3 && c3 <= 256
-	//@ invariant acc(out) && acc(&xof) && len(b0) == keccak.RateSHAKE128 && len(b1) == keccak.RateSHAKE128 && len(b2) == keccak.RateSHAKE128 && len(b3) == keccak.RateSHAKE128
+	//@ invariant acc(&p0) && acc(&p1) && acc(&p2) && acc(&p3) && acc(&xof)
+	//@ invariant len(b0) == keccak.RateSHAKE128 && len(b1) == keccak.RateSHAKE128 && len(b2) == keccak.RateSHAKE128 && len(b3) == keccak.RateSHAKE128
 	//@ invariant forall k int :: 0 <= k && k < len(b0) ==> acc(&b0[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b1) ==> acc(&b1[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b2) ==> acc(&b2[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b3) ==> acc(&b3[k])
-	//@ invariant forall n int :: 0 <= n && n < c0 ==> 0 <= out[0][n] && out[0][n] < 8380417
-	//@ invariant forall n int :: 0 <= n && n < c1 ==> 0 <= out[1][n] && out[1][n] < 8380417
-	//@ invariant forall n int :: 0 <= n && n < c2 ==> 0 <= out[2][n] && out[2][n] < 8380417
-	//@ invariant forall n int :: 0 <= n && n < c3 ==> 0 <= out[3][n] && out[3][n] < 8380417
+	//@ invariant forall n int :: 0 <= n && n < c0 ==> 0 <= p0[n] && p0[n] < 8380417
+	//@ invariant forall n int :: 0 <= n && n < c1 ==> 0 <= p1[n] && p1[n] < 8380417
+	//@ invariant forall n int :: 0 <= n && n < c2 ==> 0 <= p2[n] && p2[n] < 8380417
+	//@ invariant forall n int :: 0 <= n && n < c3 ==> 0 <= p3[n] && p3[n] < 8380417
 	for c0 < 256 || c1 < 256 || c2 < 256 || c3 < 256 {
 		xof.SqueezeBlocks(b0, b1, b2, b3)
-		c0 = parseRejNTTBlock(&out[0], c0, b0)
-		c1 = parseRejNTTBlock(&out[1], c1, b1)
-		c2 = parseRejNTTBlock(&out[2], c2, b2)
-		c3 = parseRejNTTBlock(&out[3], c3, b3)
+		c0 = parseRejNTTBlock(&p0, c0, b0)
+		c1 = parseRejNTTBlock(&p1, c1, b1)
+		c2 = parseRejNTTBlock(&p2, c2, b2)
+		c3 = parseRejNTTBlock(&p3, c3, b3)
 	}
+	out[0] = p0
+	out[1] = p1
+	out[2] = p2
+	out[3] = p3
 }
 
 /*@
@@ -191,6 +200,21 @@ func parseRejBoundedBlock(out *poly, startJ int, buf []byte, eta int32) (nextJ i
 }
 
 /*@
+requires acc(dst) && acc(src, 1/16)
+ensures  acc(dst) && acc(src, 1/16)
+@*/
+
+func initNonceSeed66(dst *[66]byte, src *[64]byte, nonce uint16) {
+	//@ invariant 0 <= idx && idx <= 64 && acc(dst) && acc(src, 1/16)
+	for idx := 0; idx < 64; {
+		dst[idx] = src[idx]
+		idx++
+	}
+	dst[64] = byte(nonce & 0xFF)
+	dst[65] = byte((nonce >> 8) & 0xFF)
+}
+
+/*@
 requires acc(rhop, 1/8) && (eta == 2 || eta == 4)
 ensures  acc(rhop, 1/8)
 ensures  forall n int :: 0 <= n && n < 256 ==> -eta <= res[n] && res[n] <= eta
@@ -199,13 +223,7 @@ ensures  forall n int :: 0 <= n && n < 256 ==> -eta <= res[n] && res[n] <= eta
 func rejBoundedPoly(rhop *[64]byte, nonce uint16, eta int32) (res poly) {
 	var out /*@ @ @*/ poly
 	var seed /*@ @ @*/ [66]byte
-	//@ invariant 0 <= idx && idx <= 64 && acc(&seed) && acc(rhop, 1/8)
-	for idx := 0; idx < 64; {
-		seed[idx] = rhop[idx]
-		idx++
-	}
-	seed[64] = byte(nonce & 0xFF)
-	seed[65] = byte((nonce >> 8) & 0xFF)
+	initNonceSeed66(&seed, rhop, nonce)
 	xof /*@ @ @*/ := keccak.NewSHAKE256()
 	xof.Write(seed[:])
 	var buf /*@ @ @*/ [keccak.RateSHAKE256]byte
@@ -320,13 +338,7 @@ func expandMaskPoly(rhopp *[64]byte, nonce uint16, spec paramSpec) (res poly) {
 		return poly{}
 	}
 	var seed /*@ @ @*/ [66]byte
-	//@ invariant 0 <= idx && idx <= 64 && acc(&seed) && acc(rhopp, 1/8)
-	for idx := 0; idx < 64; {
-		seed[idx] = rhopp[idx]
-		idx++
-	}
-	seed[64] = byte(nonce & 0xFF)
-	seed[65] = byte((nonce >> 8) & 0xFF)
+	initNonceSeed66(&seed, rhopp, nonce)
 	var buf /*@ @ @*/ [640]byte
 	zSlice := sliceRange(buf[:], 0, zLen)
 	keccak.SumSHAKE256(zSlice, seed[:])
@@ -353,19 +365,10 @@ func expandMask4x(rhopp *[64]byte, nonces [4]uint16, spec paramSpec, out *[4]pol
 	var seed1 /*@ @ @*/ [66]byte
 	var seed2 /*@ @ @*/ [66]byte
 	var seed3 /*@ @ @*/ [66]byte
-	//@ invariant 0 <= idx && idx <= 64 && acc(rhopp, 1/8) && acc(&seed0) && acc(&seed1) && acc(&seed2) && acc(&seed3)
-	for idx := 0; idx < 64; {
-		v := rhopp[idx]
-		seed0[idx] = v
-		seed1[idx] = v
-		seed2[idx] = v
-		seed3[idx] = v
-		idx++
-	}
-	seed0[64], seed0[65] = byte(nonces[0]&0xFF), byte((nonces[0]>>8)&0xFF)
-	seed1[64], seed1[65] = byte(nonces[1]&0xFF), byte((nonces[1]>>8)&0xFF)
-	seed2[64], seed2[65] = byte(nonces[2]&0xFF), byte((nonces[2]>>8)&0xFF)
-	seed3[64], seed3[65] = byte(nonces[3]&0xFF), byte((nonces[3]>>8)&0xFF)
+	initNonceSeed66(&seed0, rhopp, nonces[0])
+	initNonceSeed66(&seed1, rhopp, nonces[1])
+	initNonceSeed66(&seed2, rhopp, nonces[2])
+	initNonceSeed66(&seed3, rhopp, nonces[3])
 
 	var xof /*@ @ @*/ keccak.Sponge4x
 	xof.InitSHAKE256x4(seed0[:], seed1[:], seed2[:], seed3[:])
@@ -380,11 +383,23 @@ func expandMask4x(rhopp *[64]byte, nonces [4]uint16, spec paramSpec, out *[4]pol
 	xof.ReadExact(z0, z1, z2, z3)
 	xof.Zeroize()
 
-	unpackZ(&out[0], z0, spec.gamma1)
-	unpackZ(&out[1], z1, spec.gamma1)
-	unpackZ(&out[2], z2, spec.gamma1)
-	unpackZ(&out[3], z3, spec.gamma1)
+	var p0 /*@ @ @*/ poly
+	var p1 /*@ @ @*/ poly
+	var p2 /*@ @ @*/ poly
+	var p3 /*@ @ @*/ poly
+	unpackZ(&p0, z0, spec.gamma1)
+	unpackZ(&p1, z1, spec.gamma1)
+	unpackZ(&p2, z2, spec.gamma1)
+	unpackZ(&p3, z3, spec.gamma1)
+	out[0] = p0
+	out[1] = p1
+	out[2] = p2
+	out[3] = p3
 
+	clearPoly(&p0)
+	clearPoly(&p1)
+	clearPoly(&p2)
+	clearPoly(&p3)
 	subtleext.ClearBytes(seed0[:])
 	subtleext.ClearBytes(seed1[:])
 	subtleext.ClearBytes(seed2[:])
@@ -417,9 +432,8 @@ func expandMaskVec(rhopp *[64]byte, kappa uint16, spec paramSpec, y *[maxL]poly)
 		y[5] = batch[1]
 		y[6] = batch[2]
 	}
-	//@ invariant 0 <= lane && lane <= 4 && acc(&batch)
-	for lane := 0; lane < 4; {
-		clearPoly(&batch[lane])
-		lane++
-	}
+	clearPoly(&batch[0])
+	clearPoly(&batch[1])
+	clearPoly(&batch[2])
+	clearPoly(&batch[3])
 }

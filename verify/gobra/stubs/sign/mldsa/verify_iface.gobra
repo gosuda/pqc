@@ -1,0 +1,29 @@
+// Layer 1 Gobra modular interface mirror for sign/mldsa/core_verified_verify.go
+// (every contract here is proved in sign/mldsa/core_verified.go or core_verified_sample.go
+// and checked character-for-character by verify/gobra/run_gobra.sh).
+package mldsa
+
+const (
+	maxK = 8
+	maxL = 7
+)
+
+requires true
+ensures  (0 <= lo && lo <= hi && hi <= len(b)) ==> (len(res) == hi - lo && forall i int :: 0 <= i && i < hi - lo ==> &res[i] == &b[lo+i])
+ensures  !(0 <= lo && lo <= hi && hi <= len(b)) ==> res == nil
+func sliceRange(b []byte, lo, hi int) (res []byte)
+
+requires 0 <= hint && hint <= 1 && 0 <= r && r < 8380417 && (gamma2 == 95232 || gamma2 == 261888)
+ensures  (gamma2 == 95232 ==> 0 <= r1 && r1 < 44) && (gamma2 == 261888 ==> 0 <= r1 && r1 < 16)
+func useHintCoeff(hint uint8, r uint32, gamma2 int32) (r1 uint32)
+
+requires acc(rho, 1/8) && acc(out) && (l == 4 || l == 5 || l == 7)
+ensures  acc(rho, 1/8) && acc(out)
+ensures  forall j int, n int :: 0 <= j && j < l && 0 <= n && n < 256 ==> 0 <= out[j][n] && out[j][n] < 8380417
+func expandARow(rho *[32]byte, row uint8, l int, out *[maxL]poly)
+
+requires 0 <= tau && tau <= 256
+requires forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/8)
+ensures  forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/8)
+ensures  forall n int :: 0 <= n && n < 256 ==> -1 <= res[n] && res[n] <= 1
+func sampleInBall(ctilde []byte, tau int) (res poly)

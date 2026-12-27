@@ -1,0 +1,31 @@
+// Layer 1 Gobra modular interface mirror for sign/mldsa/core_verified_sample.go
+// (every contract here is proved in sign/mldsa/core_verified_sample.go
+// and checked character-for-character by verify/gobra/run_gobra.sh).
+package mldsa
+
+requires acc(rho, 1/8)
+ensures  acc(rho, 1/8)
+ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= res[n] && res[n] < 8380417
+func rejNTTPoly(rho *[32]byte, col, row uint8) (res poly)
+
+requires acc(rho, 1/8) && acc(out)
+ensures  acc(rho, 1/8) && acc(out)
+ensures  forall lane int, n int :: 0 <= lane && lane < 4 && 0 <= n && n < 256 ==> 0 <= out[lane][n] && out[lane][n] < 8380417
+func rejNTTPoly4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly)
+
+requires acc(rhop, 1/8) && (eta == 2 || eta == 4)
+ensures  acc(rhop, 1/8)
+ensures  forall n int :: 0 <= n && n < 256 ==> -eta <= res[n] && res[n] <= eta
+func rejBoundedPoly(rhop *[64]byte, nonce uint16, eta int32) (res poly)
+
+requires 0 <= tau && tau <= 256
+requires forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/8)
+ensures  forall i int :: 0 <= i && i < len(ctilde) ==> acc(&ctilde[i], 1/8)
+ensures  forall n int :: 0 <= n && n < 256 ==> -1 <= res[n] && res[n] <= 1
+func sampleInBall(ctilde []byte, tau int) (res poly)
+
+requires acc(rhopp, 1/8) && acc(y) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
+requires (spec.gamma1 == 131072 && spec.polyZBytes == 576) || (spec.gamma1 == 524288 && spec.polyZBytes == 640)
+ensures  acc(rhopp, 1/8) && acc(y)
+ensures  forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -spec.gamma1 < y[j][n] && y[j][n] <= spec.gamma1
+func expandMaskVec(rhopp *[64]byte, kappa uint16, spec paramSpec, y *[maxL]poly)

@@ -36,13 +36,23 @@ pure
 decreases
 @*/
 
+func validVerifyBounds(spec paramSpec) bool {
+	return 0 <= spec.beta && spec.beta < spec.gamma1 &&
+		0 <= spec.omega && spec.omega <= 128 &&
+		0 <= spec.ctildeBytes && spec.ctildeBytes <= 64 &&
+		0 <= spec.tau && spec.tau <= 256
+}
+
+/*@
+pure
+decreases
+@*/
+
 func validVerifySpec(spec paramSpec) bool {
-	return validSigSpec(spec) &&
-		validVerifyDims(spec) &&
+	return validVerifyDims(spec) &&
 		validVerifyGammas(spec) &&
+		validVerifyBounds(spec) &&
 		spec.pkSize == 32+spec.k*polyT1Bytes &&
-		0 <= spec.beta && spec.beta < spec.gamma1 &&
-		0 <= spec.tau && spec.tau <= 256 &&
 		spec.sigSize == spec.ctildeBytes+spec.l*spec.polyZBytes+spec.omega+spec.k
 }
 
@@ -51,7 +61,8 @@ func validVerifySpec(spec paramSpec) bool {
 /*@
 requires acc(p, 1/16) && 0 < bound && bound < 8380417
 ensures  acc(p, 1/16)
-ensures  ok <==> forall n int :: 0 <= n && n < 256 ==> -bound < p[n] && p[n] < bound
+ensures  ok ==> forall n int :: 0 <= n && n < 256 ==> -bound < p[n] && p[n] < bound
+ensures  !ok ==> exists n int :: 0 <= n && n < 256 && (p[n] <= -bound || p[n] >= bound)
 @*/
 
 func verifyPolyInfNorm(p *poly, bound int32) (ok bool) {
@@ -256,7 +267,7 @@ func recomputeW1Packed(args w1RecomputeArgs, out []byte) {
 		return
 	}
 	var rho /*@ @ @*/ [32]byte
-	//@ invariant 0 <= idx && idx <= 32 && acc(&rho) && len(pkBytes) == spec.pkSize
+	//@ invariant 0 <= idx && idx <= 32 && acc(&rho) && len(pkBytes) >= 32 && len(pkBytes) == spec.pkSize
 	//@ invariant forall k int :: 0 <= k && k < len(pkBytes) ==> acc(&pkBytes[k], 1/2)
 	for idx := 0; idx < 32; {
 		rho[idx] = pkBytes[idx]

@@ -1,0 +1,35 @@
+// Layer 1 Gobra modular interface mirror for kem/mlkem/core_verified_sample.go
+// (every type and contract here is proved in kem/mlkem/core_verified_sample.go
+// and checked character-for-character by verify/gobra/run_gobra.sh).
+package mlkem
+
+type matBatch struct {
+	cols, rows [4]uint8
+	outR, outC [4]uint8
+	pending    uint8
+}
+
+requires acc(rho, 1/8)
+ensures  acc(rho, 1/8)
+ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= res[n] && res[n] < 3329
+func sampleNTT(rho *[32]byte, col, row uint8) (res poly)
+
+requires acc(mb) && 0 <= r && r < maxK && 0 <= c && c < maxK && 0 <= mb.pending && mb.pending < 4
+ensures  acc(mb) && 0 <= mb.pending && mb.pending == old(mb.pending) + 1 && mb.pending <= 4
+ensures  0 <= old(mb.pending) && old(mb.pending) < 4
+ensures  mb.outR[int(old(mb.pending))] == uint8(r) && mb.outC[int(old(mb.pending))] == uint8(c)
+ensures  forall i int :: 0 <= i && i < int(old(mb.pending)) ==> mb.outR[i] == old(mb.outR[i]) && mb.outC[i] == old(mb.outC[i])
+func (mb *matBatch) push(r, c int, transpose bool)
+
+requires acc(mb) && acc(rho, 1/8) && acc(mat) && mb.pending == 4
+requires forall l int :: 0 <= l && l < 4 ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
+requires forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
+ensures  acc(mb) && acc(rho, 1/8) && acc(mat) && mb.pending == 0
+ensures  forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
+func (mb *matBatch) flush4(rho *[32]byte, mat *[maxK][maxK]poly)
+
+requires acc(sigma, 1/8) && (eta == 2 || eta == 3)
+ensures  acc(sigma, 1/8)
+ensures  forall n int :: 0 <= n && n < 256 ==> -3 <= res[n] && res[n] <= 3
+ensures  eta == 2 ==> forall n int :: 0 <= n && n < 256 ==> -2 <= res[n] && res[n] <= 2
+func prfCBD(sigma *[32]byte, nonce uint8, eta int) (res poly)

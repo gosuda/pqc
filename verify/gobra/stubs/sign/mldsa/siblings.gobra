@@ -112,14 +112,6 @@ requires acc(v)
 ensures  acc(v)
 func clearPolyK(v *[maxK]poly)
 
-requires acc(sk)
-ensures  acc(sk)
-func clearExpandedSK(sk *expandedSK)
-
-requires acc(sc)
-ensures  acc(sc)
-func clearSignScratch(sc *signScratch)
-
 requires acc(h)
 ensures  acc(h)
 func clearHints(h *[maxK][256]uint8)
@@ -135,5 +127,6 @@ requires forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/8)
 requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/8)
-ensures  eq <==> (len(a) == len(b) && forall i int :: 0 <= i && i < len(a) && i < len(b) ==> a[i] == b[i])
+ensures  eq ==> (len(a) == len(b) && forall i int :: 0 <= i && i < len(a) && i < len(b) ==> a[i] == b[i])
+ensures  (!eq && len(a) == len(b)) ==> exists i int :: 0 <= i && i < len(a) && i < len(b) && a[i] != b[i]
 func ctEqualBytes(a, b []byte) (eq bool)
