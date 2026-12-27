@@ -297,9 +297,13 @@ Path(out_path).write_text(text, encoding="utf-8")
 PY
     if [ "$HAS_BINSEC" -eq 1 ]; then
       echo "binsec: checking $sym on linux/$arch ($addr)"
-      local out
-      out="$(binsec -sse -checkct -sse-script "$script" "$elf" 2>&1)"
+      local out rc=0
+      out="$(binsec -sse -checkct -sse-script "$script" "$elf" 2>&1)" || rc=$?
       printf '%s\n' "$out"
+      if [ "$rc" -ne 0 ]; then
+        echo "binsec FAIL: $sym on linux/$arch exited with status $rc" >&2
+        exit "$rc"
+      fi
       if ! printf '%s\n' "$out" | grep -q 'Program status is : secure'; then
         echo "binsec FAIL: $sym on linux/$arch did not report 'Program status is : secure'" >&2
         exit 1

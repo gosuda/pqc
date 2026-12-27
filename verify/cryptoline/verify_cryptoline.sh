@@ -49,9 +49,9 @@ run_cv_proc() {
   echo "cryptoline: verifying spec proc $proc"
   if [ -n "${CV_SOLVER_STR:-}" ]; then
     # shellcheck disable=SC2086
-    cv -v $CV_SOLVER_STR -proc "$proc" "$spec"
+    cv -v $CV_SOLVER_STR -f "$proc" "$spec"
   else
-    cv -v -proc "$proc" "$spec"
+    cv -v -f "$proc" "$spec"
   fi
 }
 

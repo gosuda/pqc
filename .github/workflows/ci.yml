@@ -552,7 +552,7 @@ jobs:
           cat > "$HOME/.local/pqc-gobra/gobra" <<SH
           #!/usr/bin/env bash
           set -euo pipefail
-          exec docker run --rm -v "\$PWD:\$PWD" -w "\$PWD" "$GOBRA_IMAGE" "\$@"
+          exec docker run --rm -v "\$PWD:\$PWD" "$GOBRA_IMAGE" "\$@"
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
@@ -619,6 +619,7 @@ jobs:
         with:
           path: ~/.local/pqc-cryptoline
           key: pqc-cryptoline-4e56a0bd-bw0.11.1-linux-x86_64-ubuntu24.04
+          save-always: true
 
       - name: Build pinned CryptoLine (cv) and install Bitwuzla 0.11.1
         if: steps.cache-cryptoline.outputs.cache-hit != 'true'
