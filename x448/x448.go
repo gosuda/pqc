@@ -8,8 +8,20 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	internaled448 "gosuda.org/pqc/internal/ed448"
+	"gosuda.org/pqc/internal/kernels"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
+)
+
+var (
+	_ interface {
+		Public() crypto.PublicKey
+		Equal(crypto.PrivateKey) bool
+	} = (*PrivateKey)(nil)
+	_ interface {
+		Equal(crypto.PublicKey) bool
+	} = (*PublicKey)(nil)
 )
 
 const (
@@ -21,65 +33,78 @@ const (
 	SharedKeySize = 56
 )
 
+type x448LadderState struct {
+	x1   fieldElem
+	x2   fieldElem
+	z2   fieldElem
+	x3   fieldElem
+	z3   fieldElem
+	swap uint8
+}
+
+//go:noinline
+func x448LadderStep(st *x448LadderState) {
+	swap := st.swap & 1
+	feCSwap(swap, &st.x2, &st.x3)
+	feCSwap(swap, &st.z2, &st.z3)
+
+	var a, aa, b, bb, e, c, d, da, cb, sum, diff, a24e, t fieldElem
+	feAdd(&a, &st.x2, &st.z2)
+	feSqr(&aa, &a)
+	feSub(&b, &st.x2, &st.z2)
+	feSqr(&bb, &b)
+	feSub(&e, &aa, &bb)
+	feAdd(&c, &st.x3, &st.z3)
+	feSub(&d, &st.x3, &st.z3)
+	feMul(&da, &d, &a)
+	feMul(&cb, &c, &b)
+	feAdd(&sum, &da, &cb)
+	feSqr(&st.x3, &sum)
+	feSub(&diff, &da, &cb)
+	feSqr(&diff, &diff)
+	feMul(&st.z3, &st.x1, &diff)
+	feMul(&st.x2, &aa, &bb)
+	feMulA24(&a24e, &e)
+	feAdd(&t, &aa, &a24e)
+	feMul(&st.z2, &e, &t)
+}
+
 func scalarMult(dst, scalar, point *[PublicKeySize]byte) {
 	var k [SeedSize]byte
 	copy(k[:], scalar[:])
-	k[0] &= 252
-	k[55] |= 128
+	k[0] = kernels.X448ClampLow(k[0])
+	k[55] = kernels.X448ClampHigh(k[55])
 
-	var x1, x2, z2, x3, z3 fieldElem
-	feFromBytes(&x1, point)
-	feOne(&x2)
-	feZero(&z2)
-	x3 = x1
-	feOne(&z3)
+	var st x448LadderState
+	feFromBytes(&st.x1, point)
+	feOne(&st.x2)
+	feZero(&st.z2)
+	st.x3 = st.x1
+	feOne(&st.z3)
 
-	var a, aa, b, bb, e, c, d, da, cb, sum, diff, a24e, t fieldElem
-	var swap uint8
 	for bit := 447; bit >= 0; bit-- { // ct:public-loop
 		kt := (k[bit/8] >> uint8(bit%8)) & 1
-		swap ^= kt
-		feCSwap(swap, &x2, &x3)
-		feCSwap(swap, &z2, &z3)
-		swap = kt
-
-		feAdd(&a, &x2, &z2)
-		feSqr(&aa, &a)
-		feSub(&b, &x2, &z2)
-		feSqr(&bb, &b)
-		feSub(&e, &aa, &bb)
-		feAdd(&c, &x3, &z3)
-		feSub(&d, &x3, &z3)
-		feMul(&da, &d, &a)
-		feMul(&cb, &c, &b)
-		feAdd(&sum, &da, &cb)
-		feSqr(&x3, &sum)
-		feSub(&diff, &da, &cb)
-		feSqr(&diff, &diff)
-		feMul(&z3, &x1, &diff)
-		feMul(&x2, &aa, &bb)
-		feMulA24(&a24e, &e)
-		feAdd(&t, &aa, &a24e)
-		feMul(&z2, &e, &t)
+		st.swap ^= kt
+		x448LadderStep(&st)
+		st.swap = kt
 	}
-	feCSwap(swap, &x2, &x3)
-	feCSwap(swap, &z2, &z3)
+	feCSwap(st.swap, &st.x2, &st.x3)
+	feCSwap(st.swap, &st.z2, &st.z3)
 
 	var z2Inv, res fieldElem
-	feInv(&z2Inv, &z2)
-	feMul(&res, &x2, &z2Inv)
+	feInv(&z2Inv, &st.z2)
+	feMul(&res, &st.x2, &z2Inv)
 	feToBytes(dst, &res)
 
 	subtleext.Clear56(&k)
-	for _, fe := range []*fieldElem{&x1, &x2, &z2, &x3, &z3, &a, &aa, &b, &bb, &e, &c, &d, &da, &cb, &sum, &diff, &a24e, &t, &z2Inv, &res} {
+	st.swap = 0
+	for _, fe := range []*fieldElem{&st.x1, &st.x2, &st.z2, &st.x3, &st.z3, &z2Inv, &res} {
 		subtleext.ClearU64(fe[:])
 	}
 }
 
 func scalarBaseMult(dst, scalar *[PublicKeySize]byte) {
-	var bp [PublicKeySize]byte
-	bp[0] = 5
-	scalarMult(dst, scalar, &bp)
+	internaled448.ScalarBaseMultX448(dst, scalar)
 }
 
 // PublicKey is an immutable RFC 7748 X448 public key.
@@ -167,6 +192,16 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
 	return sk.pub
+}
+
+// Public returns the public key corresponding to sk as a crypto.PublicKey,
+// or nil if sk is nil or uninitialized.
+func (sk *PrivateKey) Public() crypto.PublicKey {
+	pk := sk.PublicKey()
+	if pk == nil {
+		return nil
+	}
+	return pk
 }
 
 // Seed returns a fresh copy of the 56-byte unclamped private seed.

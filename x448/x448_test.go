@@ -2,6 +2,7 @@ package x448_test
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/hex"
 	"errors"
 	"testing"
@@ -183,27 +184,59 @@ func TestLowOrderRejectionAndZeroAllocs(t *testing.T) {
 	}
 }
 
-func verifyUninitX448Safety(t *testing.T) {
+func verifyUninitX448PublicKey(t *testing.T) {
 	t.Helper()
-	var zeroSK x448.PrivateKey
-	var nilSK *x448.PrivateKey
 	var zeroPK x448.PublicKey
 	var nilPK *x448.PublicKey
-
 	if zeroPK.Bytes() != nil || nilPK.Bytes() != nil {
 		t.Fatal("uninit PublicKey.Bytes should be nil")
 	}
 	if zeroPK.Equal(&zeroPK) || nilPK.Equal(nilPK) {
 		t.Fatal("uninit PublicKey.Equal should be false")
 	}
+}
+
+func verifyUninitX448Safety(t *testing.T) {
+	t.Helper()
+	verifyUninitX448PublicKey(t)
+
+	var zeroSK x448.PrivateKey
+	var nilSK *x448.PrivateKey
 	if zeroSK.PublicKey() != nil || nilSK.PublicKey() != nil {
 		t.Fatal("uninit PrivateKey.PublicKey should be nil")
+	}
+	if zeroSK.Public() != nil || nilSK.Public() != nil {
+		t.Fatal("uninit PrivateKey.Public should be untyped nil")
 	}
 	if zeroSK.Equal(&zeroSK) || nilSK.Equal(nilSK) {
 		t.Fatal("uninit PrivateKey.Equal should be false")
 	}
 	zeroSK.Destroy()
 	nilSK.Destroy()
+}
+
+func TestCryptoPrivateKeyInterface(t *testing.T) {
+	sk, err := x448.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+
+	var priv interface {
+		Public() crypto.PublicKey
+		Equal(crypto.PrivateKey) bool
+	} = sk
+	var pub interface {
+		Equal(crypto.PublicKey) bool
+	} = sk.PublicKey()
+
+	gotPub, ok := priv.Public().(*x448.PublicKey)
+	if !ok || !pub.Equal(gotPub) || !gotPub.Equal(sk.PublicKey()) {
+		t.Fatal("PrivateKey.Public() did not return matching *x448.PublicKey")
+	}
+	if !priv.Equal(sk) {
+		t.Fatal("PrivateKey.Equal(sk) = false, want true")
+	}
 }
 
 func verifyDestroyedX448Safety(t *testing.T) {

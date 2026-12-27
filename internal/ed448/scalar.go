@@ -3,6 +3,9 @@ package ed448
 import (
 	"encoding/binary"
 	"math/bits"
+
+	"gosuda.org/pqc/internal/kernels"
+	"gosuda.org/pqc/internal/subtleext"
 )
 
 // scalar represents an integer modulo the Ed448 subgroup order L in 7 uint64 little-endian limbs.
@@ -240,4 +243,116 @@ func scNibble(s *scalar, w int) uint8 {
 	word := w >> 4
 	shift := uint8((w & 15) * 4)
 	return uint8((s[word] >> shift) & 0x0F)
+}
+
+// scIsZero returns 1 if all 7 limbs of s are zero and 0 otherwise in constant time.
+//
+//ct:strict
+//go:noinline
+func scIsZero(s *scalar) uint8 {
+	var acc uint64
+	for i := range 7 { // ct:public-loop
+		acc |= s[i]
+	}
+	nonZero := (acc | (^acc + 1)) >> 63
+	return uint8((1 ^ nonZero) & 1)
+}
+
+// scReduce7 reduces a 7-limb (448-bit) unsigned integer modulo L in constant time.
+// Uses 2^446 == C (mod L) once so the result is < 2*L, then conditionally subtracts L once.
+//
+//ct:strict
+//go:noinline
+func scReduce7(dst, src *scalar) {
+	var t scalar
+	t[0], t[1], t[2], t[3], t[4], t[5] = src[0], src[1], src[2], src[3], src[4], src[5]
+	t[6] = src[6] & ((1 << 62) - 1)
+	top := src[6] >> 62
+	var carry uint64
+	for j := range 4 { // ct:public-loop
+		hi, lo := bits.Mul64(top, scalarC[j])
+		var k1, k2 uint64
+		t[j], k1 = bits.Add64(t[j], lo, 0)
+		t[j], k2 = bits.Add64(t[j], carry, 0)
+		carry = hi + k1 + k2
+	}
+	for j := 4; j < 7; j++ { // ct:public-loop
+		t[j], carry = bits.Add64(t[j], carry, 0)
+	}
+	scSubLOnce(&t)
+	for i := range 7 { // ct:public-loop
+		dst[i] = t[i]
+		t[i] = 0
+	}
+}
+
+// scDiv2ModL replaces canonical s (< L) with s * 2^-1 mod L in constant time.
+//
+//ct:strict
+//go:noinline
+func scDiv2ModL(s *scalar) {
+	mask := uint64(0) - (s[0] & 1)
+	var carry uint64
+	for i := range 7 { // ct:public-loop
+		s[i], carry = bits.Add64(s[i], scalarOrderL[i]&mask, carry)
+	}
+	for i := range 6 { // ct:public-loop
+		s[i] = (s[i] >> 1) | (s[i+1] << 63)
+	}
+	s[6] = (s[6] >> 1) | (carry << 63)
+}
+
+// scDiv4ModL sets dst = src * 4^-1 mod L for canonical src (< L) in constant time.
+//
+//ct:strict
+//go:noinline
+func scDiv4ModL(dst, src *scalar) {
+	for i := range 7 { // ct:public-loop
+		dst[i] = src[i]
+	}
+	scDiv2ModL(dst)
+	scDiv2ModL(dst)
+}
+
+// scSubFromL sets dst = L - src for canonical src in [0, L-1] in constant time.
+// Note that src == 0 produces L, which is odd and strictly < 2^446.
+//
+//ct:strict
+//go:noinline
+func scSubFromL(dst, src *scalar) {
+	var borrow uint64
+	for i := range 7 { // ct:public-loop
+		dst[i], borrow = bits.Sub64(scalarOrderL[i], src[i], borrow)
+	}
+}
+
+// scCMov sets dst = src if cond != 0, leaving dst unchanged if cond == 0, in constant time.
+//
+//ct:strict
+//go:noinline
+func scCMov(dst, src *scalar, cond uint8) {
+	c := uint64(subtleext.IsNonZeroU32(uint32(cond)))
+	for i := range 7 { // ct:public-loop
+		dst[i] = kernels.Ed448FeCMovLimb(dst[i], src[i], c)
+	}
+}
+
+// scFromClampedX448Div4 decodes a clamped 56-byte X448 scalar (multiple of 4) and
+// divides it by 4 into a 7-limb scalar (< 2^446) in constant time.
+//
+//ct:strict
+//go:noinline
+func scFromClampedX448Div4(dst *scalar, k *[56]byte) {
+	var w [7]uint64
+	for i := range 7 { // ct:public-loop
+		off := i * 8
+		w[i] = binary.LittleEndian.Uint64(k[off : off+8])
+	}
+	for i := range 6 { // ct:public-loop
+		dst[i] = (w[i] >> 2) | (w[i+1] << 62)
+	}
+	dst[6] = w[6] >> 2
+	for i := range 7 { // ct:public-loop
+		w[i] = 0
+	}
 }

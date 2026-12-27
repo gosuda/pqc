@@ -4,6 +4,7 @@ package ed448
 
 import (
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/kernels"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -21,17 +22,7 @@ const (
 	ed448DNeg uint64 = 39081
 )
 
-var (
-	basePointX = fieldElem{
-		0x26a82bc70cc05e, 0x80e18b00938e26, 0xf72ab66511433b, 0xa3d3a46412ae1a,
-		0x0f1767ea6de324, 0x36da9e14657047, 0xed221d15a622bf, 0x4f1970c66bed0d,
-	}
-	basePointY = fieldElem{
-		0x08795bf230fa14, 0x132c4ed7c8ad98, 0x1ce67c39c4fdbd, 0x05a0c2d73ad3ff,
-		0xa3984087789c1e, 0xc7624bea73736c, 0x248876203756c9, 0x693f46716eb6bc,
-	}
-	dom4Prefix = [8]byte{'S', 'i', 'g', 'E', 'd', '4', '4', '8'}
-)
+var dom4Prefix = [8]byte{'S', 'i', 'g', 'E', 'd', '4', '4', '8'}
 
 // projPoint represents a projective point (X:Y:Z) on x^2 + y^2 = 1 - 39081*x^2*y^2.
 type projPoint struct {
@@ -40,15 +31,11 @@ type projPoint struct {
 	z fieldElem
 }
 
+//ct:strict
+//go:noinline
 func pointIdentity(p *projPoint) {
 	feZero(&p.x)
 	feOne(&p.y)
-	feOne(&p.z)
-}
-
-func pointBase(p *projPoint) {
-	p.x = basePointX
-	p.y = basePointY
 	feOne(&p.z)
 }
 
@@ -112,6 +99,18 @@ func clearProjPoint(p *projPoint) {
 	subtleext.ClearU64(p.z[:])
 }
 
+// ed448WindowLookup selects tbl[nib] into out in constant time (tbl[0] is the identity point).
+//
+//ct:strict
+//go:noinline
+func ed448WindowLookup(out *projPoint, tbl *[16]projPoint, nib uint8) {
+	pointIdentity(out)
+	for idx := uint8(1); idx < 16; idx++ { // ct:public-loop
+		eq := uint8(kernels.Ed448WindowSelectMask(nib, idx) & 1)
+		pointCMov(out, &tbl[idx], eq)
+	}
+}
+
 // pointScalarMult computes dst = [s]p in constant time using a 4-bit fixed window
 // with constant-time table selection over 16 projective points.
 func pointScalarMult(dst, p *projPoint, s *scalar) {
@@ -130,11 +129,7 @@ func pointScalarMult(dst, p *projPoint, s *scalar) {
 		pointDouble(&acc, &acc)
 		pointDouble(&acc, &acc)
 		nib := scNibble(s, w)
-		pointIdentity(&selected)
-		for idx := 1; idx < 16; idx++ { // ct:public-loop
-			eq := subtleext.IsZeroU8(nib ^ uint8(idx))
-			pointCMov(&selected, &table[idx], eq)
-		}
+		ed448WindowLookup(&selected, &table, nib)
 		pointAdd(&acc, &acc, &selected)
 	}
 	*dst = acc
@@ -215,10 +210,19 @@ func pointEqual(a, b *projPoint) bool {
 	return (feEqual(&lhsX, &rhsX) & feEqual(&lhsY, &rhsY)) == 1
 }
 
-func writeDom4(xof *keccak.Sponge, ctx []byte) {
+// pointIsSmallOrder reports whether [4]p equals the identity point (0 : 1 : 1),
+// which holds iff p lies in the 4-torsion subgroup.
+func pointIsSmallOrder(p *projPoint) bool {
+	var d2, d4 projPoint
+	pointDouble(&d2, p)
+	pointDouble(&d4, &d2)
+	return (feIsZero(&d4.x) & feEqual(&d4.y, &d4.z)) == 1
+}
+
+func writeDom4(xof *keccak.Sponge, phFlag byte, ctx []byte) {
 	xof.Write(dom4Prefix[:])
 	var hdr [2]byte
-	hdr[0] = 0
+	hdr[0] = phFlag
 	hdr[1] = byte(len(ctx) & 0xFF)
 	xof.Write(hdr[:])
 	xof.Write(ctx)
@@ -228,6 +232,13 @@ func clampEd448Scalar(s *[57]byte) {
 	s[0] &= 0xFC
 	s[55] |= 0x80
 	s[56] = 0x00
+}
+
+// ValidatePublicKey reports whether pk is a canonical RFC 8032 Edwards448 point
+// outside the 4-torsion subgroup.
+func ValidatePublicKey(pk *[PublicKeySize]byte) bool {
+	var aPt projPoint
+	return pointDecode(&aPt, pk) && !pointIsSmallOrder(&aPt)
 }
 
 // NewKeyFromSeed derives a 114-byte Ed448 private key (seed || pub) from a 57-byte seed.
@@ -244,9 +255,8 @@ func NewKeyFromSeed(seed *[SeedSize]byte, dst *[PrivateKeySize]byte) {
 	var s scalar
 	scFrom57(&s, &clamped)
 
-	var base, pubPt projPoint
-	pointBase(&base)
-	pointScalarMult(&pubPt, &base, &s)
+	var pubPt projPoint
+	scalarBaseMultComb(&pubPt, &s)
 
 	var pub [PublicKeySize]byte
 	pointEncode(&pub, &pubPt)
@@ -257,12 +267,13 @@ func NewKeyFromSeed(seed *[SeedSize]byte, dst *[PrivateKeySize]byte) {
 	subtleext.ClearBytes(h[:])
 	subtleext.ClearBytes(clamped[:])
 	subtleext.ClearU64(s[:])
+	clearProjPoint(&pubPt)
 }
 
-func hashDom4Scalar(dst *scalar, ctx []byte, parts ...[]byte) {
+func hashDom4Scalar(dst *scalar, phFlag byte, ctx []byte, parts ...[]byte) {
 	var digest [114]byte
 	xof := keccak.NewSHAKE256()
-	writeDom4(&xof, ctx)
+	writeDom4(&xof, phFlag, ctx)
 	for _, p := range parts {
 		if len(p) > 0 {
 			xof.Write(p)
@@ -274,9 +285,14 @@ func hashDom4Scalar(dst *scalar, ctx []byte, parts ...[]byte) {
 	subtleext.ClearBytes(digest[:])
 }
 
-// Sign signs msg with the 114-byte Ed448 private key and optional RFC 8032 context (len <= 255).
-func Sign(sk *[PrivateKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) {
-	if len(ctx) > 255 {
+type ed448Input struct {
+	msg    []byte
+	ctx    []byte
+	phFlag byte
+}
+
+func signWithPH(sk *[PrivateKeySize]byte, in ed448Input, sig *[SignatureSize]byte) {
+	if len(in.ctx) > 255 {
 		panic("ed448: context length exceeds 255 bytes")
 	}
 	var h [114]byte
@@ -292,16 +308,15 @@ func Sign(sk *[PrivateKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) {
 	scFrom57(&s, &clamped)
 
 	var r scalar
-	hashDom4Scalar(&r, ctx, h[57:], msg)
+	hashDom4Scalar(&r, in.phFlag, in.ctx, h[57:], in.msg)
 
-	var base, rPt projPoint
-	pointBase(&base)
-	pointScalarMult(&rPt, &base, &r)
+	var rPt projPoint
+	scalarBaseMultComb(&rPt, &r)
 	var rEnc [PublicKeySize]byte
 	pointEncode(&rEnc, &rPt)
 
 	var k, bigS scalar
-	hashDom4Scalar(&k, ctx, rEnc[:], sk[SeedSize:], msg)
+	hashDom4Scalar(&k, in.phFlag, in.ctx, rEnc[:], sk[SeedSize:], in.msg)
 	scMulAdd(&bigS, &k, &s, &r)
 
 	var sEnc [57]byte
@@ -314,21 +329,31 @@ func Sign(sk *[PrivateKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) {
 	subtleext.ClearU64(s[:])
 	subtleext.ClearU64(r[:])
 	subtleext.ClearU64(bigS[:])
+	clearProjPoint(&rPt)
 }
 
-// Verify strictly verifies an Ed448 signature under RFC 8032 (rejecting non-canonical
-// R, A, S and enforcing cofactorless [S]B == R + [k]A for SUF-CMA).
-func Verify(pk *[PublicKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) bool {
-	if len(ctx) > 255 {
+// Sign signs msg with the 114-byte Ed448 private key and optional RFC 8032 context (len <= 255).
+func Sign(sk *[PrivateKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) {
+	signWithPH(sk, ed448Input{msg: msg, ctx: ctx, phFlag: 0}, sig)
+}
+
+// SignPreHash signs a 64-byte SHAKE256 pre-hash digest under RFC 8032 Ed448ph (phflag=1)
+// with an optional context (len <= 255).
+func SignPreHash(sk *[PrivateKeySize]byte, phDigest *[64]byte, ctx []byte, sig *[SignatureSize]byte) {
+	signWithPH(sk, ed448Input{msg: phDigest[:], ctx: ctx, phFlag: 1}, sig)
+}
+
+func verifyWithPH(pk *[PublicKeySize]byte, in ed448Input, sig *[SignatureSize]byte) bool {
+	if len(in.ctx) > 255 {
 		return false
 	}
 	var aPt, rPt projPoint
-	if !pointDecode(&aPt, pk) {
+	if !pointDecode(&aPt, pk) || pointIsSmallOrder(&aPt) {
 		return false
 	}
 	var rEnc [PublicKeySize]byte
 	copy(rEnc[:], sig[:57])
-	if !pointDecode(&rPt, &rEnc) {
+	if !pointDecode(&rPt, &rEnc) || pointIsSmallOrder(&rPt) {
 		return false
 	}
 	var sEnc [57]byte
@@ -339,20 +364,31 @@ func Verify(pk *[PublicKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) 
 	}
 	var kHash [114]byte
 	kXof := keccak.NewSHAKE256()
-	writeDom4(&kXof, ctx)
+	writeDom4(&kXof, in.phFlag, in.ctx)
 	kXof.Write(rEnc[:])
 	kXof.Write(pk[:])
-	kXof.Write(msg)
+	kXof.Write(in.msg)
 	kXof.Read(kHash[:])
 	kXof.Zeroize()
 
 	var k scalar
 	scReduce114(&k, &kHash)
 
-	var base, lhs, kA, rhs projPoint
-	pointBase(&base)
-	pointScalarMult(&lhs, &base, &bigS)
+	var lhs, kA, rhs projPoint
+	scalarBaseMultComb(&lhs, &bigS)
 	pointScalarMult(&kA, &aPt, &k)
 	pointAdd(&rhs, &rPt, &kA)
 	return pointEqual(&lhs, &rhs)
+}
+
+// Verify strictly verifies an Ed448 signature under RFC 8032 (rejecting non-canonical
+// R, A, S and enforcing cofactorless [S]B == R + [k]A for SUF-CMA).
+func Verify(pk *[PublicKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) bool {
+	return verifyWithPH(pk, ed448Input{msg: msg, ctx: ctx, phFlag: 0}, sig)
+}
+
+// VerifyPreHash strictly verifies an RFC 8032 Ed448ph signature over a 64-byte SHAKE256
+// pre-hash digest (phflag=1).
+func VerifyPreHash(pk *[PublicKeySize]byte, phDigest *[64]byte, ctx []byte, sig *[SignatureSize]byte) bool {
+	return verifyWithPH(pk, ed448Input{msg: phDigest[:], ctx: ctx, phFlag: 1}, sig)
 }

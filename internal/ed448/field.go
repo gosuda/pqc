@@ -3,6 +3,9 @@ package ed448
 import (
 	"encoding/binary"
 	"math/bits"
+
+	"gosuda.org/pqc/internal/kernels"
+	"gosuda.org/pqc/internal/subtleext"
 )
 
 const mask56 uint64 = (1 << 56) - 1
@@ -12,44 +15,19 @@ const mask56 uint64 = (1 << 56) - 1
 type fieldElem [8]uint64
 
 // feZero returns 0 in GF(p).
-func feZero(dst *fieldElem) {
-	for i := range 8 { // ct:public-loop
-		dst[i] = 0
-	}
-}
-
-// feOne sets dst = 1 in GF(p).
-func feOne(dst *fieldElem) {
-	dst[0] = 1
-	for i := 1; i < 8; i++ { // ct:public-loop
-		dst[i] = 0
-	}
-}
-
-// feCarryWeak propagates carries through 8 radix-2^56 limbs using 2^448 == 2^224 + 1 (mod p).
-// Guarantees 0 <= dst[i] < 2^56 for all i in 0..7 on all feAdd/feSub/feMul inputs.
 //
 //ct:strict
 //go:noinline
-func feCarryWeak(dst *fieldElem) {
-	for range 2 { // ct:public-loop
-		c := dst[0] >> 56
-		dst[0] &= mask56
-		for i := 1; i < 8; i++ { // ct:public-loop
-			v := dst[i] + c
-			dst[i] = v & mask56
-			c = v >> 56
-		}
-		dst[0] += c
-		dst[4] += c
-	}
-	c := dst[0] >> 56
-	dst[0] &= mask56
-	for i := 1; i < 8; i++ { // ct:public-loop
-		v := dst[i] + c
-		dst[i] = v & mask56
-		c = v >> 56
-	}
+func feZero(dst *fieldElem) {
+	dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6], dst[7] = 0, 0, 0, 0, 0, 0, 0, 0
+}
+
+// feOne sets dst = 1 in GF(p).
+//
+//ct:strict
+//go:noinline
+func feOne(dst *fieldElem) {
+	dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6], dst[7] = 1, 0, 0, 0, 0, 0, 0, 0
 }
 
 // feAdd sets dst = a + b mod p with limbs strictly < 2^56.
@@ -60,7 +38,7 @@ func feAdd(dst, a, b *fieldElem) {
 	for i := range 8 { // ct:public-loop
 		dst[i] = a[i] + b[i]
 	}
-	feCarryWeak(dst)
+	kernels.X448CarryWeak((*[8]uint64)(dst))
 }
 
 // feSub sets dst = a - b mod p with limbs strictly < 2^56.
@@ -79,7 +57,7 @@ func feSub(dst, a, b *fieldElem) {
 	dst[5] = a[5] + twoP - b[5]
 	dst[6] = a[6] + twoP - b[6]
 	dst[7] = a[7] + twoP - b[7]
-	feCarryWeak(dst)
+	kernels.X448CarryWeak((*[8]uint64)(dst))
 }
 
 // feNeg sets dst = -a mod p.
@@ -92,60 +70,13 @@ func feNeg(dst, a *fieldElem) {
 }
 
 // feMul sets dst = a * b mod p with all output limbs strictly < 2^56.
-//
-//ct:strict
-//go:noinline
 func feMul(dst, a, b *fieldElem) {
-	var pLo [15]uint64
-	var pHi [15]uint64
-	for i := range 8 { // ct:public-loop
-		ai := a[i]
-		for j := range 8 { // ct:public-loop
-			hi, lo := bits.Mul64(ai, b[j])
-			var c uint64
-			pLo[i+j], c = bits.Add64(pLo[i+j], lo, 0)
-			pHi[i+j], _ = bits.Add64(pHi[i+j], hi, c)
-		}
-	}
-	// Fold degrees 8..11 using phi^2 == phi + 1 (mod p).
-	for r := range 4 { // ct:public-loop
-		sLo, sHi := pLo[8+r], pHi[8+r]
-		var c1, c2 uint64
-		pLo[r], c1 = bits.Add64(pLo[r], sLo, 0)
-		pHi[r], _ = bits.Add64(pHi[r], sHi, c1)
-		pLo[4+r], c2 = bits.Add64(pLo[4+r], sLo, 0)
-		pHi[4+r], _ = bits.Add64(pHi[4+r], sHi, c2)
-	}
-	// Fold degrees 12..14 using phi^3 == 2*phi + 1 (mod p).
-	for r := range 3 { // ct:public-loop
-		sLo, sHi := pLo[12+r], pHi[12+r]
-		var c1, c2, c3 uint64
-		pLo[r], c1 = bits.Add64(pLo[r], sLo, 0)
-		pHi[r], _ = bits.Add64(pHi[r], sHi, c1)
-		pLo[4+r], c2 = bits.Add64(pLo[4+r], sLo, 0)
-		pHi[4+r], _ = bits.Add64(pHi[4+r], sHi, c2)
-		pLo[4+r], c3 = bits.Add64(pLo[4+r], sLo, 0)
-		pHi[4+r], _ = bits.Add64(pHi[4+r], sHi, c3)
-	}
-	var carry uint64
-	for i := range 8 { // ct:public-loop
-		var c uint64
-		pLo[i], c = bits.Add64(pLo[i], carry, 0)
-		pHi[i] += c
-		dst[i] = pLo[i] & mask56
-		carry = (pLo[i] >> 56) | (pHi[i] << 8)
-	}
-	dst[0] += carry
-	dst[4] += carry
-	feCarryWeak(dst)
+	kernels.X448FeMul((*[8]uint64)(dst), (*[8]uint64)(a), (*[8]uint64)(b))
 }
 
 // feSqr sets dst = a^2 mod p.
-//
-//ct:strict
-//go:noinline
 func feSqr(dst, a *fieldElem) {
-	feMul(dst, a, a)
+	kernels.X448FeSqr((*[8]uint64)(dst), (*[8]uint64)(a))
 }
 
 // feMulSmall sets dst = a * c mod p where c < 2^20.
@@ -163,7 +94,7 @@ func feMulSmall(dst, a *fieldElem, c uint64) {
 	}
 	dst[0] += carry
 	dst[4] += carry
-	feCarryWeak(dst)
+	kernels.X448CarryWeak((*[8]uint64)(dst))
 }
 
 // feSqrN sets dst = a^(2^n) mod p for public n >= 1.
@@ -222,7 +153,7 @@ func feInv(dst, a *fieldElem) {
 //ct:strict
 //go:noinline
 func feCanonicalize(dst *fieldElem) {
-	feCarryWeak(dst)
+	kernels.X448CarryWeak((*[8]uint64)(dst))
 	var t fieldElem
 	c := dst[0] + 1
 	t[0] = c & mask56
@@ -302,11 +233,22 @@ func feFromBytesStrict(dst *fieldElem, src *[56]byte) uint8 {
 //ct:strict
 //go:noinline
 func feCMov(dst, src *fieldElem, cond uint8) {
-	nonZero := uint64((cond | (^cond + 1)) >> 7)
-	mask := uint64(0) - nonZero
-	inv := ^mask
+	c := uint64(subtleext.IsNonZeroU32(uint32(cond)))
 	for i := range 8 { // ct:public-loop
-		dst[i] = (src[i] & mask) | (dst[i] & inv)
+		dst[i] = kernels.Ed448FeCMovLimb(dst[i], src[i], c)
+	}
+}
+
+// feCSwap swaps a and b if swap != 0, leaving both unchanged if swap == 0, in constant time.
+//
+//ct:strict
+//go:noinline
+func feCSwap(a, b *fieldElem, swap uint8) {
+	s := uint64(subtleext.IsNonZeroU32(uint32(swap)))
+	for i := range 8 { // ct:public-loop
+		ai, bi := a[i], b[i]
+		a[i] = kernels.X448CSwapLimb(ai, bi, s)
+		b[i] = kernels.X448CSwapLimb(bi, ai, s)
 	}
 }
 

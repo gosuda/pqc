@@ -122,9 +122,29 @@ func TestEd448SmallSubgroupAndIdentityRejections(t *testing.T) {
 		t.Fatal("baseline pointDecode failed")
 	}
 
-	for idx, enc := range encodeSmallSubgroupPoints() {
+	torsionPts := encodeSmallSubgroupPoints()
+	idEnc := torsionPts[0]
+
+	// Explicit regression test for the identity forgery (pk=(0,1), R=(0,1), S=0).
+	var idForgerySig [SignatureSize]byte
+	copy(idForgerySig[:57], idEnc[:])
+	if Verify(&idEnc, msg, nil, &idForgerySig) {
+		t.Fatal("Verify accepted identity forgery (pk=(0,1), R=(0,1), S=0)")
+	}
+
+	for idx, enc := range torsionPts {
 		tPt := checkTorsionOrderAndDirectReject(t, &base, idx, enc)
 		checkTorsionShiftAndScalarReject(t, &base, idx, enc)
+
+		// Verify(pk=enc, msg, nil, R=(0,1)||S=0) and Verify(pk=enc, msg, nil, R=enc||S=0) must both reject.
+		if Verify(&enc, msg, nil, &idForgerySig) {
+			t.Fatalf("Verify accepted torsion forgery (pk=T[%d], R=(0,1), S=0)", idx)
+		}
+		var selfZeroS [SignatureSize]byte
+		copy(selfZeroS[:57], enc[:])
+		if Verify(&enc, msg, nil, &selfZeroS) {
+			t.Fatalf("Verify accepted torsion forgery (pk=T[%d], R=T[%d], S=0)", idx, idx)
+		}
 		if idx > 0 {
 			checkNonTrivialTorsionShift(t, &base, idx, &tPt)
 		}

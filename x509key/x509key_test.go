@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/ed448"
 	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sign/hybrid/mldsaed25519"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
@@ -47,6 +48,7 @@ func TestAllOIDConstants(t *testing.T) {
 		want string
 	}{
 		{"X448", x509key.OIDX448(), "1.3.101.111"},
+		{"Ed448", x509key.OIDEd448(), "1.3.101.113"},
 		{"ML-KEM-512", x509key.OIDMLKEM512(), "2.16.840.1.101.3.4.4.1"},
 		{"ML-KEM-768", x509key.OIDMLKEM768(), "2.16.840.1.101.3.4.4.2"},
 		{"ML-KEM-1024", x509key.OIDMLKEM1024(), "2.16.840.1.101.3.4.4.3"},
@@ -193,8 +195,45 @@ func verifyRFC5958V1PublicKey(t *testing.T, dsaSK *mldsa.PrivateKey, dsaSeed []b
 	}
 }
 
+func verifyEd448RFC8410RoundTrip(t *testing.T) {
+	t.Helper()
+	esk, err := ed448.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer esk.Destroy()
+	assertSPKIRoundTrip(t, esk.PublicKey(), func(got any) bool { return got.(*ed448.PublicKey).Equal(esk.PublicKey()) })
+	assertPKCS8RoundTrip(t, esk, func(got any) bool {
+		k := got.(*ed448.PrivateKey)
+		defer k.Destroy()
+		return k.Equal(esk)
+	})
+	assertPEMRoundTrip(t, esk.PublicKey(), esk, [2]func(any) bool{
+		func(got any) bool { return got.(*ed448.PublicKey).Equal(esk.PublicKey()) },
+		func(got any) bool {
+			k := got.(*ed448.PrivateKey)
+			defer k.Destroy()
+			return k.Equal(esk)
+		},
+	})
+	// Small-order Ed448 SPKI (identity point) must be rejected.
+	var idPt [ed448.PublicKeySize]byte
+	idPt[0] = 0x01
+	badSPKI, _ := asn1.Marshal(struct {
+		Algo pkix.AlgorithmIdentifier
+		PK   asn1.BitString
+	}{
+		Algo: pkix.AlgorithmIdentifier{Algorithm: x509key.OIDEd448()},
+		PK:   asn1.BitString{Bytes: idPt[:], BitLength: ed448.PublicKeySize * 8},
+	})
+	if _, err := x509key.ParsePKIXPublicKey(badSPKI); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("small-order Ed448 SPKI err = %v, want ErrInvalidKey", err)
+	}
+}
+
 func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
 	verifyX448RFC8410RoundTrip(t)
+	verifyEd448RFC8410RoundTrip(t)
 	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	defer dsaSK.Destroy()
 	dsaExpBytes, _ := dsaSK.ExpandedBytes()
@@ -412,6 +451,8 @@ func verifyInnerSequenceTrailingRejected(t *testing.T) {
 
 func TestNilZeroDestroyedAndExpandedOnlyKeys(t *testing.T) {
 	badPubs := []any{
+		(*x448.PublicKey)(nil), &x448.PublicKey{},
+		(*ed448.PublicKey)(nil), &ed448.PublicKey{},
 		(*mlkem.PublicKey)(nil), &mlkem.PublicKey{},
 		(*mldsa.PublicKey)(nil), &mldsa.PublicKey{},
 		(*slhdsa.PublicKey)(nil), &slhdsa.PublicKey{},
@@ -424,6 +465,8 @@ func TestNilZeroDestroyedAndExpandedOnlyKeys(t *testing.T) {
 		}
 	}
 	badPrivs := []any{
+		(*x448.PrivateKey)(nil), &x448.PrivateKey{},
+		(*ed448.PrivateKey)(nil), &ed448.PrivateKey{},
 		(*mlkem.PrivateKey)(nil), &mlkem.PrivateKey{},
 		(*mldsa.PrivateKey)(nil), &mldsa.PrivateKey{},
 		(*slhdsa.PrivateKey)(nil), &slhdsa.PrivateKey{},
@@ -494,6 +537,11 @@ func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 	c2.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(c2); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed mldsaed448 err = %v, want ErrKeyDestroyed", err)
+	}
+	esk, _ := ed448.GenerateKey()
+	esk.Destroy()
+	if _, err := x509key.MarshalPKCS8PrivateKey(esk); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed ed448 err = %v, want ErrKeyDestroyed", err)
 	}
 }
 

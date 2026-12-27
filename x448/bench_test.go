@@ -17,6 +17,20 @@ func BenchmarkX448KeyGen(b *testing.B) {
 	}
 }
 
+func BenchmarkX448NewPrivateKey(b *testing.B) {
+	var seed [x448.SeedSize]byte
+	seed[0] = 0x9a
+	seed[55] = 0x6b
+	b.ReportAllocs()
+	for b.Loop() {
+		sk, err := x448.NewPrivateKey(seed[:])
+		if err != nil {
+			b.Fatal(err)
+		}
+		sk.Destroy()
+	}
+}
+
 func BenchmarkX448ECDHTo(b *testing.B) {
 	skA, _ := x448.GenerateKey()
 	skB, _ := x448.GenerateKey()

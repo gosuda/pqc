@@ -1,10 +1,6 @@
 package ed448
 
-import (
-	"testing"
-
-	"gosuda.org/pqc/internal/subtleext"
-)
+import "testing"
 
 //go:noinline
 func binsecEd448FeCMov(dst, src *fieldElem, condPtr *uint8) {
@@ -18,20 +14,22 @@ func binsecEd448PointCMov(dst, src *projPoint, condPtr *uint8) {
 
 //go:noinline
 func binsecEd448WindowLookup(out *projPoint, tbl *[16]projPoint, idxPtr *uint8) {
-	nibble := *idxPtr & 0x0F
-	pointIdentity(out)
-	for j := uint8(1); j < 16; j++ {
-		eq := subtleext.IsZeroU8(nibble ^ j)
-		pointCMov(out, &tbl[j], eq)
-	}
+	ed448WindowLookup(out, tbl, *idxPtr&0x0F)
+}
+
+//go:noinline
+func binsecEd448CombLookup(out *preTwistPointAffine, vPtr, idxPtr, negPtr *uint8) {
+	ed448CombLookup(out, *vPtr&3, *idxPtr&7, *negPtr&1)
 }
 
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	var a, b fieldElem
 	var p, q projPoint
 	var tbl [16]projPoint
-	var cond uint8
+	var combPt preTwistPointAffine
+	var v, idx, cond uint8
 	binsecEd448FeCMov(&a, &b, &cond)
 	binsecEd448PointCMov(&p, &q, &cond)
 	binsecEd448WindowLookup(&p, &tbl, &cond)
+	binsecEd448CombLookup(&combPt, &v, &idx, &cond)
 }

@@ -78,12 +78,11 @@ func feMulA24(dst, a *fieldElem) {
 //ct:strict
 //go:noinline
 func feCSwap(swap uint8, a, b *fieldElem) {
-	nonZero := uint64((swap | (^swap + 1)) >> 7)
-	mask := uint64(0) - nonZero
+	s := uint64(subtleext.IsNonZeroU32(uint32(swap)))
 	for i := range 8 { // ct:public-loop
-		diff := (a[i] ^ b[i]) & mask
-		a[i] ^= diff
-		b[i] ^= diff
+		ai, bi := a[i], b[i]
+		a[i] = kernels.X448CSwapLimb(ai, bi, s)
+		b[i] = kernels.X448CSwapLimb(bi, ai, s)
 	}
 }
 
