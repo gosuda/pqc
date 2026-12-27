@@ -465,25 +465,8 @@ jobs:
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
           if [ "${{ steps.cache-lean4-build.outputs.cache-hit }}" = "true" ]; then
-            echo "Lean 4 exact cache hit: verifying incremental build, zero sorry/axiom, and exported artifacts"
-            if grep -rnw "sorry" spec/lean4/Spec >/dev/null 2>&1; then
-              echo "lean4: found sorry in spec/lean4/Spec" >&2
-              exit 1
-            fi
-            if grep -rnE "^[[:space:]]*axiom[[:space:]]" spec/lean4/Spec >/dev/null 2>&1; then
-              echo "lean4: found axiom in spec/lean4/Spec" >&2
-              exit 1
-            fi
-            python3 - <<'PY'
-            import re, sys
-            from pathlib import Path
-            bad = re.compile(r'\b(native_decide|unsafe|implemented_by|extern)\b')
-            for p in sorted(Path("spec/lean4/Spec").rglob("*.lean")):
-                for ln, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-                    code = line.split("--", 1)[0]
-                    if bad.search(code):
-                        sys.exit(f"lean4: forbidden escape hatch at {p}:{ln}: {line.strip()}")
-            PY
+            echo "Lean 4 exact cache hit: verifying incremental build, zero sorry/axiom/escape-hatches, and exported artifacts"
+            python3 -c 'import re, sys; from pathlib import Path; files = sorted(Path("spec/lean4/Spec").rglob("*.lean")); assert files, "lean4: no .lean files found"; bad = re.compile(r"\b(sorry|native_decide|unsafe|implemented_by|extern)\b|^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|scoped|local)\s+)*axiom\b"); [sys.exit(f"lean4: forbidden construct at {p}:{ln}: {line.strip()}") for p in files for ln, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if bad.search(line.split("--", 1)[0])]'
             (cd spec/lean4 && lake build && lake exe export_artifacts)
           else
             make lean4-ci

@@ -80,8 +80,8 @@ func hide(pk *PublicKey, ctDst []byte, r *[maxP]int8) {
 	hashConfirm(&conf, rEnc[:smB], &pk.pkHash)
 	copy(ctDst[rdB:ctB], conf[:])
 
-	clear(hr[:])
-	clear(c[:])
+	subtleext.ClearI16(hr[:])
+	subtleext.ClearI16(c[:])
 	subtleext.ClearBytes(rEnc[:])
 }
 
@@ -186,7 +186,7 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	}
 	subtleext.ClearBytes(raw[:])
 	pk.encapsulateFromList(sharedKey, ciphertext, &list)
-	clear(list[:])
+	subtleext.ClearU32(list[:])
 	return nil
 }
 
@@ -206,7 +206,7 @@ func (pk *PublicKey) encapsulateFromList(sharedKey, ciphertext []byte, list *[ma
 		hide(pk, ctSlice, &r)
 		smallEncode(pk.params, rEncSlice, &r)
 		hashSession(&ssBuf, 1, rEncSlice, ctSlice)
-		clear(r[:])
+		subtleext.ClearI8(r[:])
 		subtleext.ClearBytes(rEncSlice)
 	})
 	copy(ciphertext, ctSlice)
@@ -278,7 +278,7 @@ func sampleInvertibleKeyPolys(params Parameters, xof *keccak.Sponge, kp *keyPoly
 		}
 	}
 	subtleext.ClearBytes(rawBlock[:])
-	clear(u32Buf[:])
+	subtleext.ClearU32(u32Buf[:])
 }
 
 func initKeygenXOF(params Parameters, seed []byte) keccak.Sponge {
@@ -325,10 +325,10 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	var pub *PublicKey
 	var invOK bool
 	defer func() {
-		clear(kp.f[:])
-		clear(kp.g[:])
-		clear(kp.v[:])
-		clear(fInv3[:])
+		subtleext.ClearI8(kp.f[:])
+		subtleext.ClearI8(kp.g[:])
+		subtleext.ClearI8(kp.v[:])
+		subtleext.ClearI16(fInv3[:])
 		subtleext.ClearBytes(rho[:])
 		subtleext.ClearBytes(raw[:])
 	}()
@@ -409,7 +409,7 @@ func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey,
 		return nil, pqc.ErrInvalidKey
 	}
 	var f, v [maxP]int8
-	defer func() { clear(f[:]); clear(v[:]) }()
+	defer func() { subtleext.ClearI8(f[:]); subtleext.ClearI8(v[:]) }()
 	if !smallDecode(params, &f, parts[0]) || !smallDecode(params, &v, parts[1]) {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -560,8 +560,8 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 		sk.decapsCore(&ssBuf, ctIn, &snap)
 	})
 	copy(sharedKey, ssBuf[:])
-	clear(snap.f[:])
-	clear(snap.v[:])
+	subtleext.ClearI8(snap.f[:])
+	subtleext.ClearI8(snap.v[:])
 	subtleext.ClearBytes(snap.rho[:])
 	subtleext.Clear32(&ssBuf)
 	subtleext.ClearBytes(ctLocal[:])
@@ -593,8 +593,8 @@ func recoverShortR(p Parameters, r *[maxP]int8, c *[maxP]int16, snap *decapKeySn
 	for i := w; i < n; i++ {
 		r[i] &= okMask
 	}
-	clear(cf[:])
-	clear(e3[:])
+	subtleext.ClearI16(cf[:])
+	subtleext.ClearI8(e3[:])
 }
 
 func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, snap *decapKeySnapshot) {
@@ -618,8 +618,8 @@ func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, snap *deca
 	subtleext.CopySlice(ctOK, chosen[:smB], rEnc[:smB])
 	hashSession(out, ctOK, chosen[:smB], ct)
 
-	clear(c[:])
-	clear(r[:])
+	subtleext.ClearI16(c[:])
+	subtleext.ClearI8(r[:])
 	subtleext.ClearBytes(ctCheck[:])
 	subtleext.ClearBytes(rEnc[:])
 	subtleext.ClearBytes(chosen[:])

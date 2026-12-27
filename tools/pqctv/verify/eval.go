@@ -504,13 +504,17 @@ func evalGF2Xor8SSA(fn *ssa.Function) error {
 	}
 	dst := [8]uint64{1, 2, 3, 4, 5, 6, 7, 8}
 	src := [8]uint64{0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87}
+	srcOrig := src
 	if err := execU64ArraySSA(target, map[ssa.Value][]uint64{target.Params[0]: dst[:], target.Params[1]: src[:]}, nil); err != nil {
 		return err
 	}
 	for i := range 8 {
-		want := uint64(i+1) ^ src[i]
+		want := uint64(i+1) ^ srcOrig[i]
 		if dst[i] != want {
 			return fmt.Errorf("GF2XorBlock8 lane %d = %#x, want %#x", i, dst[i], want)
+		}
+		if src[i] != srcOrig[i] {
+			return fmt.Errorf("GF2XorBlock8 mutated src lane %d = %#x, want %#x", i, src[i], srcOrig[i])
 		}
 	}
 	return nil

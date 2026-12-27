@@ -142,8 +142,8 @@ func (v *asmFuncVerifier) invalidateOverwrittenPtr(inst asmInst) {
 		return
 	}
 	dst := inst.ops[len(inst.ops)-1]
-	if isGPReg(v.arch, dst) {
-		delete(v.ptrs, dst)
+	if reg, ok := canonGPReg(v.arch, dst); ok {
+		delete(v.ptrs, reg)
 	}
 }
 
@@ -240,10 +240,11 @@ func (v *asmFuncVerifier) handleFPLoad(inst asmInst, m []string) (bool, error) {
 	if off+width > p.fpOff+p.argBytes {
 		return false, fmt.Errorf("ctaudit asm-safety: %s:%d %s scalar FP load +%d(FP) width %d exceeds parameter %s size %d", v.rel, inst.lineNo, v.name, off, width, p.name, p.argBytes)
 	}
-	if !isGPReg(v.arch, dst) {
+	reg, ok := canonGPReg(v.arch, dst)
+	if !ok {
 		return false, nil
 	}
-	v.dirtySecGPs[dst] = true
+	v.dirtySecGPs[reg] = true
 	return false, nil
 }
 
@@ -539,14 +540,18 @@ func isARM64VStoreOp(op string) bool {
 }
 
 func (v *asmFuncVerifier) markDirtyGPFromSrcs(dst string, srcs []string) {
-	if asmMemRe.MatchString(dst) || !isGPReg(v.arch, dst) {
+	if asmMemRe.MatchString(dst) {
 		return
 	}
-	if _, isPtr := v.ptrs[dst]; isPtr {
+	reg, ok := canonGPReg(v.arch, dst)
+	if !ok {
+		return
+	}
+	if _, isPtr := v.ptrs[reg]; isPtr {
 		return
 	}
 	if v.srcHasSecret(srcs) {
-		v.dirtySecGPs[dst] = true
+		v.dirtySecGPs[reg] = true
 	}
 }
 
@@ -563,6 +568,9 @@ func markArm64VListDirty(operand string, dirty map[int]bool) {
 func (v *asmFuncVerifier) srcHasSecret(srcs []string) bool {
 	for _, s := range srcs {
 		if v.dirtySecGPs[s] || asmMemRe.MatchString(s) {
+			return true
+		}
+		if reg, ok := canonGPReg(v.arch, s); ok && v.dirtySecGPs[reg] {
 			return true
 		}
 		if idx, ok := v.vecRegIdx(s); ok && v.dirtyVRegs[idx] {
@@ -583,6 +591,33 @@ func (v *asmFuncVerifier) vecRegIdx(tok string) (int, bool) {
 	}
 	idx, err := strconv.Atoi(m[1])
 	return idx, err == nil
+}
+
+var amd64SubRegCanon = map[string]string{
+	"AX": "AX", "AL": "AX", "AH": "AX",
+	"BX": "BX", "BL": "BX", "BH": "BX",
+	"CX": "CX", "CL": "CX", "CH": "CX",
+	"DX": "DX", "DL": "DX", "DH": "DX",
+	"SI": "SI", "SIL": "SI",
+	"DI": "DI", "DIL": "DI",
+	"R8": "R8", "R8L": "R8", "R8W": "R8", "R8B": "R8",
+	"R9": "R9", "R9L": "R9", "R9W": "R9", "R9B": "R9",
+	"R10": "R10", "R10L": "R10", "R10W": "R10", "R10B": "R10",
+	"R11": "R11", "R11L": "R11", "R11W": "R11", "R11B": "R11",
+	"R12": "R12", "R12L": "R12", "R12W": "R12", "R12B": "R12",
+	"R13": "R13", "R13L": "R13", "R13W": "R13", "R13B": "R13",
+	"R15": "R15", "R15L": "R15", "R15W": "R15", "R15B": "R15",
+}
+
+func canonGPReg(arch, tok string) (string, bool) {
+	if arch == "amd64" {
+		reg, ok := amd64SubRegCanon[tok]
+		return reg, ok
+	}
+	if isGPReg(arch, tok) {
+		return tok, true
+	}
+	return "", false
 }
 
 func isGPReg(arch, tok string) bool {

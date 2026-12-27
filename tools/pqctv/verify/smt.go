@@ -194,6 +194,12 @@ func writeGF2SMTCheck(buf *bytes.Buffer, smtSpec string, env *smtArrayEnv, wordB
 			nextMem, wordBits, curMem, dstBase+i*8, wordBits, expr)
 		curMem = nextMem
 	}
+	for i, expr := range env.state[srcName] {
+		nextMem := fmt.Sprintf("mem_s%d", i)
+		fmt.Fprintf(buf, "(define-fun %s () (Array (_ BitVec %d) (_ BitVec 8)) (store_u64 %s (_ bv%d %d) %s))\n",
+			nextMem, wordBits, curMem, srcBase+i*8, wordBits, expr)
+		curMem = nextMem
+	}
 	var diffs []string
 	for i := range 8 {
 		diffs = append(diffs, fmt.Sprintf("(not (= (load_u64 %s (_ bv%d %d)) (%s %s_%d %s_%d)))",

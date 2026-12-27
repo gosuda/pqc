@@ -867,6 +867,20 @@ func TestNegativeAsmSafety(t *testing.T) {
 			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVD dst+0(FP), R0\n\tVLD1 (R0), [V0.D2]\n\tVMOV V0.D[0], R5\n\tVEOR V0.B16, V0.B16, V0.B16\n\tRET\n",
 			wantSub: "secret-bearing GP register(s) unwiped at RET: R5",
 		},
+		{
+			name:    "amd64-subreg-clobbers-ptr",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), R8\n\tMOVOU (R8), X0\n\tVMOVD X0, R8L\n\tMOVOU (R8), X1\n\tPXOR X0, X0\n\tPXOR X1, X1\n\tXORQ R8, R8\n\tRET\n",
+			wantSub: "dereferences untracked pointer register R8",
+		},
+		{
+			name:    "amd64-subreg-vmovd-unwiped",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI\n\tMOVOU (DI), X0\n\tVMOVD X0, R8L\n\tPXOR X0, X0\n\tRET\n",
+			wantSub: "secret-bearing GP register(s) unwiped at RET: R8",
+		},
 	}
 	for _, tc := range cases {
 		dir := makeTempModule(t, map[string]string{
