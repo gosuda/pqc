@@ -141,15 +141,8 @@ type r3Coeffs struct {
 //ct:strict
 //go:noinline
 func (c r3Coeffs) linComb(g, f [2]uint64) (uint64, uint64) {
-	gp, gm := g[0], g[1]
-	fp, fm := f[0], f[1]
-	ap := (gp & c.fp0) | (gm & c.fm0)
-	am := (gm & c.fp0) | (gp & c.fm0)
-	bp := (fp & c.gm0) | (fm & c.gp0)
-	bm := (fm & c.gm0) | (fp & c.gp0)
-	s0 := ap ^ bp
-	s1 := am ^ bm
-	return (s0 &^ s1) | (am & bm), (s1 &^ s0) | (ap & bp)
+	return kernels.SNTRUPR3LinCombPos(g[0], g[1], f[0], f[1], c.fp0, c.fm0, c.gp0, c.gm0),
+		kernels.SNTRUPR3LinCombNeg(g[0], g[1], f[0], f[1], c.fp0, c.fm0, c.gp0, c.gm0)
 }
 
 //ct:strict

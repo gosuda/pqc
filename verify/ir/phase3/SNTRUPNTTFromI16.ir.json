@@ -1,0 +1,166 @@
+{
+  "name": "SNTRUPNTTFromI16",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "v",
+      "type": "int16",
+      "label": "secret",
+      "range": {
+        "min": -32768,
+        "max": 32767
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "v32",
+      "op": "cast",
+      "type": "int32",
+      "args": [
+        "v"
+      ]
+    },
+    {
+      "dst": "sign",
+      "op": "ashr",
+      "type": "int32",
+      "args": [
+        "v32"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "vx",
+      "op": "xor",
+      "type": "int32",
+      "args": [
+        "v32",
+        "sign"
+      ]
+    },
+    {
+      "dst": "abs32",
+      "op": "sub",
+      "type": "int32",
+      "args": [
+        "vx",
+        "sign"
+      ]
+    },
+    {
+      "dst": "absU",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "abs32"
+      ]
+    },
+    {
+      "dst": "abs",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "absU"
+      ]
+    },
+    {
+      "dst": "signU",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "sign"
+      ]
+    },
+    {
+      "dst": "one32",
+      "op": "const",
+      "type": "uint32",
+      "imm": 1
+    },
+    {
+      "dst": "sbit32",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "signU",
+        "one32"
+      ]
+    },
+    {
+      "dst": "sbit",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "sbit32"
+      ]
+    },
+    {
+      "dst": "z64",
+      "op": "const",
+      "type": "uint64"
+    },
+    {
+      "dst": "mask",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "sbit"
+      ]
+    },
+    {
+      "dst": "invMask",
+      "op": "not",
+      "type": "uint64",
+      "args": [
+        "mask"
+      ]
+    },
+    {
+      "dst": "posPart",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "abs",
+        "invMask"
+      ]
+    },
+    {
+      "dst": "p",
+      "op": "const",
+      "type": "uint64",
+      "imm_u64": 4611685941117976577
+    },
+    {
+      "dst": "pMinusAbs",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "p",
+        "abs"
+      ]
+    },
+    {
+      "dst": "negPart",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "pMinusAbs",
+        "mask"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "posPart",
+        "negPart"
+      ]
+    }
+  ]
+}

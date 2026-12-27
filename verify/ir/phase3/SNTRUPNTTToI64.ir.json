@@ -1,0 +1,150 @@
+{
+  "name": "SNTRUPNTTToI64",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "x",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 9223371882235953153
+      }
+    }
+  ],
+  "return_type": "int64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "p",
+      "op": "const",
+      "type": "uint64",
+      "imm_u64": 4611685941117976577
+    },
+    {
+      "dst": "halfP",
+      "op": "const",
+      "type": "uint64",
+      "imm_u64": 2305842970558988289
+    },
+    {
+      "dst": "z64",
+      "op": "const",
+      "type": "uint64"
+    },
+    {
+      "dst": "one64",
+      "op": "const",
+      "type": "uint64",
+      "imm": 1
+    },
+    {
+      "dst": "d",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "x",
+        "p"
+      ]
+    },
+    {
+      "dst": "dHi",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "d"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "cm",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "dHi"
+      ]
+    },
+    {
+      "dst": "pMask",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "p",
+        "cm"
+      ]
+    },
+    {
+      "dst": "xc",
+      "op": "add",
+      "type": "uint64",
+      "args": [
+        "d",
+        "pMask"
+      ]
+    },
+    {
+      "dst": "diffHalf",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "xc",
+        "halfP"
+      ]
+    },
+    {
+      "dst": "sh",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "diffHalf"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "neg",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "one64",
+        "sh"
+      ]
+    },
+    {
+      "dst": "mask",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "neg"
+      ]
+    },
+    {
+      "dst": "subP",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "p",
+        "mask"
+      ]
+    },
+    {
+      "dst": "u",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "xc",
+        "subP"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "int64",
+      "args": [
+        "u"
+      ]
+    }
+  ]
+}

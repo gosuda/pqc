@@ -19,14 +19,27 @@ func CheckPreconditions(k Kernel) error {
 		if err := checkInst(k.Name, i, inst, defined); err != nil {
 			return err
 		}
-		if inst.Dst != "" {
-			if _, dup := defined[inst.Dst]; dup {
-				return fmt.Errorf("pqcgen: kernel %s inst %d redefines SSA value %q", k.Name, i, inst.Dst)
-			}
-			defined[inst.Dst] = inst.Type
+		if err := registerInstDefs(k.Name, i, inst, defined); err != nil {
+			return err
 		}
 	}
 	return checkReturn(k, defined)
+}
+
+func registerInstDefs(kName string, i int, inst Inst, defined map[string]Type) error {
+	if inst.Dst != "" {
+		if _, dup := defined[inst.Dst]; dup {
+			return fmt.Errorf("pqcgen: kernel %s inst %d redefines SSA value %q", kName, i, inst.Dst)
+		}
+		defined[inst.Dst] = inst.Type
+	}
+	if inst.Dst2 != "" {
+		if _, dup := defined[inst.Dst2]; dup {
+			return fmt.Errorf("pqcgen: kernel %s inst %d redefines SSA value %q", kName, i, inst.Dst2)
+		}
+		defined[inst.Dst2] = inst.Type
+	}
+	return nil
 }
 
 func checkParams(k Kernel) (map[string]Type, error) {
@@ -76,6 +89,9 @@ func checkInst(kName string, i int, inst Inst, defined map[string]Type) error {
 	if inst.Op == OpLoad || inst.Op == OpStore {
 		return checkMemInst(kName, i, inst, defined)
 	}
+	if inst.Op == OpMul64 {
+		return checkMul64Inst(kName, i, inst, defined)
+	}
 	return checkShiftAndSignedness(kName, i, inst, defined)
 }
 
@@ -90,6 +106,9 @@ func checkInstArity(kName string, i int, inst Inst) error {
 	if inst.Op != OpStore && inst.Dst == "" {
 		return fmt.Errorf("pqcgen: kernel %s inst %d op %s missing destination", kName, i, inst.Op)
 	}
+	if inst.Op != OpMul64 && inst.Dst2 != "" {
+		return fmt.Errorf("pqcgen: kernel %s inst %d op %s does not support dst2", kName, i, inst.Op)
+	}
 	return nil
 }
 
@@ -99,7 +118,7 @@ func expectedArity(op OpKind) int {
 		return 0
 	case OpCast, OpNot, OpShl, OpAShr, OpLShr, OpRotL64, OpLoad:
 		return 1
-	case OpAdd, OpSub, OpMul, OpAnd, OpOr, OpXor, OpStore:
+	case OpAdd, OpSub, OpMul, OpMul64, OpAnd, OpOr, OpXor, OpStore:
 		return 2
 	default:
 		return -1
@@ -139,6 +158,19 @@ func checkShiftAndSignedness(kName string, i int, inst Inst, defined map[string]
 	default:
 		return fmt.Errorf("pqcgen: kernel %s inst %d unsupported op %q", kName, i, inst.Op)
 	}
+}
+
+func checkMul64Inst(kName string, i int, inst Inst, defined map[string]Type) error {
+	if inst.Type != TypeU64 {
+		return fmt.Errorf("pqcgen: kernel %s inst %d mul64 requires uint64 type, got %s", kName, i, inst.Type)
+	}
+	if defined[inst.Args[0]] != TypeU64 || defined[inst.Args[1]] != TypeU64 {
+		return fmt.Errorf("pqcgen: kernel %s inst %d mul64 requires uint64 operands", kName, i)
+	}
+	if inst.Dst2 != "" && inst.Dst2 == inst.Dst {
+		return fmt.Errorf("pqcgen: kernel %s inst %d mul64 dst2 duplicates dst %q", kName, i, inst.Dst)
+	}
+	return nil
 }
 
 func checkAShrInst(kName string, i int, inst Inst, defined map[string]Type) error {

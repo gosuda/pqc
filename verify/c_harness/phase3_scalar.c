@@ -121,3 +121,126 @@ uint32_t p3_c_mceliece_bm_select_mask(uint32_t discrepancy, uint32_t twoL, uint3
     uint32_t le = 1U ^ ((n - twoL) >> 31);
     return 0U - (dNZ & le);
 }
+
+int16_t p3_c_sntrup_fq_reduce64_4591(int64_t v) {
+    int64_t p1 = v * 239492840LL;
+    int64_t s1 = p1 + (1LL << 39);
+    int64_t qh1 = s1 >> 40;
+    int64_t t1 = qh1 * 4591LL;
+    int64_t v1 = v - t1;
+    int64_t p2 = v1 * 239492840LL;
+    int64_t s2 = p2 + (1LL << 39);
+    int64_t qh2 = s2 >> 40;
+    int64_t t2 = qh2 * 4591LL;
+    return (int16_t)(v1 - t2);
+}
+
+int16_t p3_c_sntrup_fq_reduce64_7177(int64_t v) {
+    int64_t p1 = v * 153199335LL;
+    int64_t s1 = p1 + (1LL << 39);
+    int64_t qh1 = s1 >> 40;
+    int64_t t1 = qh1 * 7177LL;
+    int64_t v1 = v - t1;
+    int64_t p2 = v1 * 153199335LL;
+    int64_t s2 = p2 + (1LL << 39);
+    int64_t qh2 = s2 >> 40;
+    int64_t t2 = qh2 * 7177LL;
+    return (int16_t)(v1 - t2);
+}
+
+int16_t p3_c_sntrup_fq_reduce64_7879(int64_t v) {
+    int64_t p1 = v * 139549642LL;
+    int64_t s1 = p1 + (1LL << 39);
+    int64_t qh1 = s1 >> 40;
+    int64_t t1 = qh1 * 7879LL;
+    int64_t v1 = v - t1;
+    int64_t p2 = v1 * 139549642LL;
+    int64_t s2 = p2 + (1LL << 39);
+    int64_t qh2 = s2 >> 40;
+    int64_t t2 = qh2 * 7879LL;
+    return (int16_t)(v1 - t2);
+}
+
+uint64_t p3_c_sntrup_ntt_mont_mul(uint64_t a, uint64_t b) {
+    unsigned __int128 prod = (unsigned __int128)a * (unsigned __int128)b;
+    uint64_t hi = (uint64_t)(prod >> 64);
+    uint64_t lo = (uint64_t)prod;
+    uint64_t m = lo * 0xc000001200000001ULL;
+    uint64_t p = 0x3fffffee00000001ULL;
+    unsigned __int128 mp = (unsigned __int128)m * (unsigned __int128)p;
+    uint64_t mHi = (uint64_t)(mp >> 64);
+    return (hi - mHi) + p;
+}
+
+uint64_t p3_c_sntrup_ntt_reduce2p(uint64_t s) {
+    uint64_t twoP = 0x7fffffdc00000002ULL;
+    uint64_t d = s - twoP;
+    uint64_t mask = 0ULL - (d >> 63);
+    return d + (twoP & mask);
+}
+
+uint64_t p3_c_sntrup_ntt_sub2p(uint64_t u, uint64_t v) {
+    uint64_t twoP = 0x7fffffdc00000002ULL;
+    uint64_t d = u - v;
+    uint64_t mask = 0ULL - (d >> 63);
+    return d + (twoP & mask);
+}
+
+uint64_t p3_c_sntrup_ntt_canon(uint64_t v) {
+    uint64_t p = 0x3fffffee00000001ULL;
+    uint64_t d = v - p;
+    uint64_t mask = 0ULL - (d >> 63);
+    return d + (p & mask);
+}
+
+uint64_t p3_c_sntrup_ntt_from_i16(int16_t v) {
+    int32_t v32 = (int32_t)v;
+    int32_t sign = v32 >> 31;
+    int32_t vx = v32 ^ sign;
+    int32_t abs32 = vx - sign;
+    uint64_t abs = (uint64_t)(uint32_t)abs32;
+    uint64_t sbit = (uint64_t)(((uint32_t)sign) & 1U);
+    uint64_t mask = 0ULL - sbit;
+    uint64_t posPart = abs & (~mask);
+    uint64_t negPart = (0x3fffffee00000001ULL - abs) & mask;
+    return posPart | negPart;
+}
+
+int64_t p3_c_sntrup_ntt_to_i64(uint64_t x) {
+    uint64_t p = 0x3fffffee00000001ULL;
+    uint64_t halfP = 0x1ffffff700000001ULL;
+    uint64_t d = x - p;
+    uint64_t cm = 0ULL - (d >> 63);
+    uint64_t xc = d + (p & cm);
+    uint64_t sh = (xc - halfP) >> 63;
+    uint64_t neg = 1ULL ^ sh;
+    uint64_t mask = 0ULL - neg;
+    uint64_t u = xc - (p & mask);
+    return (int64_t)u;
+}
+
+uint64_t p3_c_sntrup_r3_lincomb_pos(
+    uint64_t gp, uint64_t gm, uint64_t fp, uint64_t fm,
+    uint64_t fp0, uint64_t fm0, uint64_t gp0, uint64_t gm0
+) {
+    uint64_t ap = (gp & fp0) | (gm & fm0);
+    uint64_t am = (gm & fp0) | (gp & fm0);
+    uint64_t bp = (fp & gm0) | (fm & gp0);
+    uint64_t bm = (fm & gm0) | (fp & gp0);
+    uint64_t s0 = ap ^ bp;
+    uint64_t s1 = am ^ bm;
+    return (s0 & (~s1)) | (am & bm);
+}
+
+uint64_t p3_c_sntrup_r3_lincomb_neg(
+    uint64_t gp, uint64_t gm, uint64_t fp, uint64_t fm,
+    uint64_t fp0, uint64_t fm0, uint64_t gp0, uint64_t gm0
+) {
+    uint64_t ap = (gp & fp0) | (gm & fm0);
+    uint64_t am = (gm & fp0) | (gp & fm0);
+    uint64_t bp = (fp & gm0) | (fm & gp0);
+    uint64_t bm = (fm & gm0) | (fp & gp0);
+    uint64_t s0 = ap ^ bp;
+    uint64_t s1 = am ^ bm;
+    return (s1 & (~s0)) | (ap & bp);
+}

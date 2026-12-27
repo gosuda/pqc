@@ -228,6 +228,18 @@ PHASE2_PROCS=(
   hqc_ct_dup_check_step
   frodo_mac_4x8_lane
   x448_carry_step
+  sntrup_fq_reduce64_4591
+  sntrup_fq_reduce64_7177
+  sntrup_fq_reduce64_7879
+  sntrup_ntt_mont_mul
+  sntrup_ntt_mont_mul_4p_p
+  sntrup_ntt_reduce2p
+  sntrup_ntt_sub2p
+  sntrup_ntt_canon
+  sntrup_ntt_from_i16
+  sntrup_ntt_to_i64
+  sntrup_r3_lincomb_pos
+  sntrup_r3_lincomb_neg
 )
 
 printf '%s\n' "${PHASE2_PROCS[@]}" | xargs -P "$CV_JOBS" -I{} bash -c 'run_cv_proc "$1" "$2"' _ "$CL_SPEC_P2" {} || CL_RC=1

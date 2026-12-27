@@ -1,4 +1,5 @@
 import Spec.Phase2
+import Spec.SNTRUPNTT
 
 namespace Spec.ExportPhase2
 
@@ -154,6 +155,161 @@ private def clHQCBarrett (name : String) (n mult : Nat) : String :=
   "  &&\n" ++
   "  r <u " ++ toString n ++ "@uint16\n" ++
   "}\n\n"
+
+private def clSntrupFqReduce64 (name : String) (q mult half bound v1Bound : Nat) : String :=
+  "proc " ++ name ++ " (sint64 v) =\n" ++
+  "{\n" ++
+  "  true\n" ++
+  "  &&\n" ++
+  "  and [\n" ++
+  "    (-" ++ toString bound ++ ")@sint64 <=s v,\n" ++
+  "    v <=s " ++ toString bound ++ "@sint64\n" ++
+  "  ]\n" ++
+  "}\n" ++
+  "  mul prod1@sint64 v " ++ toString mult ++ "@sint64;\n" ++
+  "  add s1@sint64 prod1 549755813888@sint64;\n" ++
+  "  sars qh1@sint64 discard1@uint40 s1 40;\n" ++
+  "  mul tq1@sint64 qh1 " ++ toString q ++ "@sint64;\n" ++
+  "  sub v1@sint64 v tq1;\n" ++
+  "  rcut and [(-" ++ toString v1Bound ++ ")@sint64 <=s v1, v1 <=s " ++ toString v1Bound ++ "@sint64];\n" ++
+  "  mul prod2@sint64 v1 " ++ toString mult ++ "@sint64;\n" ++
+  "  add s2@sint64 prod2 549755813888@sint64;\n" ++
+  "  sars qh2@sint64 discard2@uint40 s2 40;\n" ++
+  "  mul tq2@sint64 qh2 " ++ toString q ++ "@sint64;\n" ++
+  "  sub v2@sint64 v1 tq2;\n" ++
+  "  vpc r@sint16 v2;\n" ++
+  "{\n" ++
+  "  eqmod (r) (v) (" ++ toString q ++ ")\n" ++
+  "  &&\n" ++
+  "  and [\n" ++
+  "    (-" ++ toString half ++ ")@sint16 <=s r,\n" ++
+  "    r <=s " ++ toString half ++ "@sint16\n" ++
+  "  ]\n" ++
+  "}\n\n"
+
+private def clSntrupNTTMontMul (name : String) (aBound bBound : Nat) : String :=
+  let pStr := toString Spec.SNTRUPNTT.nttPNat
+  let twoPStr := toString Spec.SNTRUPNTT.nttTwoPNat
+  let pInvStr := toString Spec.SNTRUPNTT.nttPInvNat
+  "proc " ++ name ++ " (uint64 a, uint64 b) =\n" ++
+  "{\n" ++
+  "  true\n" ++
+  "  &&\n" ++
+  "  and [\n" ++
+  "    a <u " ++ toString aBound ++ "@uint64,\n" ++
+  "    b <u " ++ toString bBound ++ "@uint64\n" ++
+  "  ]\n" ++
+  "}\n" ++
+  "  mull hi@uint64 lo@uint64 a b;\n" ++
+  "  rcut hi <u " ++ pStr ++ "@uint64;\n" ++
+  "  mull mh@uint64 m@uint64 lo " ++ pInvStr ++ "@uint64;\n" ++
+  "  mull mHi@uint64 mLo@uint64 m " ++ pStr ++ "@uint64;\n" ++
+  "  assert true && mLo = lo;\n" ++
+  "  assume mLo = lo && true;\n" ++
+  "  rcut and [hi <u " ++ pStr ++ "@uint64, mHi <u " ++ pStr ++ "@uint64];\n" ++
+  "  subb br@bit diff@uint64 hi mHi;\n" ++
+  "  adds cy@bit res@uint64 diff " ++ pStr ++ "@uint64;\n" ++
+  "  assert true && br = cy;\n" ++
+  "  assume br = cy && true;\n" ++
+  "{\n" ++
+  "  eqmod (res * 18446744073709551616) (a * b) (" ++ pStr ++ ")\n" ++
+  "  &&\n" ++
+  "  and [\n" ++
+  "    1@uint64 <=u res,\n" ++
+  "    res <u " ++ twoPStr ++ "@uint64\n" ++
+  "  ]\n" ++
+  "}\n\n"
+
+private def clSntrupR3LinComb (name : String) (isPos : Bool) (trailingBlank : Bool) : String :=
+  let outBody :=
+    if isPos then
+      "  or res@uint64 t0 t1;\n" ++
+      "  not ns0@uint64 s0;\n" ++
+      "  and n0@uint64 s1 ns0;\n" ++
+      "  and n1@uint64 ap bp;\n" ++
+      "  or other@uint64 n0 n1;\n" ++
+      "  and disj@uint64 res other;\n" ++
+      "  spl posHi@uint63 posB@uint1 res 1;\n" ++
+      "  spl negHi@uint63 negB@uint1 other 1;\n"
+    else
+      "  or other@uint64 t0 t1;\n" ++
+      "  not ns0@uint64 s0;\n" ++
+      "  and n0@uint64 s1 ns0;\n" ++
+      "  and n1@uint64 ap bp;\n" ++
+      "  or res@uint64 n0 n1;\n" ++
+      "  and disj@uint64 other res;\n" ++
+      "  spl posHi@uint63 posB@uint1 other 1;\n" ++
+      "  spl negHi@uint63 negB@uint1 res 1;\n"
+  "proc " ++ name ++ " (uint64 gp, uint64 gm, uint64 fp, uint64 fm, uint64 fp0, uint64 fm0, uint64 gp0, uint64 gm0) =\n" ++
+  "{\n" ++
+  "  true && true\n" ++
+  "}\n" ++
+  "  and gChk@uint64 gp gm;\n" ++
+  "  and fChk@uint64 fp fm;\n" ++
+  "  and f0Chk@uint64 fp0 fm0;\n" ++
+  "  and g0Chk@uint64 gp0 gm0;\n" ++
+  "  assume true && and [gChk = 0@uint64, fChk = 0@uint64, f0Chk = 0@uint64, g0Chk = 0@uint64];\n" ++
+  "  and ap0@uint64 gp fp0;\n" ++
+  "  and ap1@uint64 gm fm0;\n" ++
+  "  or ap@uint64 ap0 ap1;\n" ++
+  "  and am0@uint64 gm fp0;\n" ++
+  "  and am1@uint64 gp fm0;\n" ++
+  "  or am@uint64 am0 am1;\n" ++
+  "  and bp0@uint64 fp gm0;\n" ++
+  "  and bp1@uint64 fm gp0;\n" ++
+  "  or bp@uint64 bp0 bp1;\n" ++
+  "  and bm0@uint64 fm gm0;\n" ++
+  "  and bm1@uint64 fp gp0;\n" ++
+  "  or bm@uint64 bm0 bm1;\n" ++
+  "  xor s0@uint64 ap bp;\n" ++
+  "  xor s1@uint64 am bm;\n" ++
+  "  not ns1@uint64 s1;\n" ++
+  "  and t0@uint64 s0 ns1;\n" ++
+  "  and t1@uint64 am bm;\n" ++
+  outBody ++
+  "  and aDisj@uint64 ap am;\n" ++
+  "  and bDisj@uint64 bp bm;\n" ++
+  "  spl gpHi@uint63 gpB@uint1 gp 1;\n" ++
+  "  spl gmHi@uint63 gmB@uint1 gm 1;\n" ++
+  "  spl fpHi@uint63 fpB@uint1 fp 1;\n" ++
+  "  spl fmHi@uint63 fmB@uint1 fm 1;\n" ++
+  "  spl fp0Hi@uint63 fp0B@uint1 fp0 1;\n" ++
+  "  spl fm0Hi@uint63 fm0B@uint1 fm0 1;\n" ++
+  "  spl gp0Hi@uint63 gp0B@uint1 gp0 1;\n" ++
+  "  spl gm0Hi@uint63 gm0B@uint1 gm0 1;\n" ++
+  "  vpc gpI@sint8 gpB;\n" ++
+  "  vpc gmI@sint8 gmB;\n" ++
+  "  vpc fpI@sint8 fpB;\n" ++
+  "  vpc fmI@sint8 fmB;\n" ++
+  "  vpc fp0I@sint8 fp0B;\n" ++
+  "  vpc fm0I@sint8 fm0B;\n" ++
+  "  vpc gp0I@sint8 gp0B;\n" ++
+  "  vpc gm0I@sint8 gm0B;\n" ++
+  "  vpc posI@sint8 posB;\n" ++
+  "  vpc negI@sint8 negB;\n" ++
+  "  sub gVal@sint8 gpI gmI;\n" ++
+  "  sub fVal@sint8 fpI fmI;\n" ++
+  "  sub f0Val@sint8 fp0I fm0I;\n" ++
+  "  sub g0Val@sint8 gp0I gm0I;\n" ++
+  "  mul pGF0@sint8 gVal f0Val;\n" ++
+  "  mul pFG0@sint8 fVal g0Val;\n" ++
+  "  sub wantGF3@sint8 pGF0 pFG0;\n" ++
+  "  sub gotGF3@sint8 posI negI;\n" ++
+  "  add wantPlus3@sint8 wantGF3 3@sint8;\n" ++
+  "  sub wantMinus3@sint8 wantGF3 3@sint8;\n" ++
+  "  assert true && or [gotGF3 = wantGF3, gotGF3 = wantPlus3, gotGF3 = wantMinus3];\n" ++
+  "  assume eqmod (gotGF3) (wantGF3) (3) && true;\n" ++
+  "{\n" ++
+  "  eqmod (gotGF3) (wantGF3) (3)\n" ++
+  "  &&\n" ++
+  "  and [\n" ++
+  "    aDisj = 0@uint64,\n" ++
+  "    bDisj = 0@uint64,\n" ++
+  "    disj = 0@uint64,\n" ++
+  "    (-1)@sint8 <=s gotGF3,\n" ++
+  "    gotGF3 <=s 1@sint8\n" ++
+  "  ]\n" ++
+  "}\n" ++ (if trailingBlank then "\n" else "")
 
 def phase2ScalarCryptoLine : String :=
   "(* Auto-generated from spec/lean4/Spec/Phase2.lean (Layer 0 -> Layer 3 bridge) *)\n\n" ++
@@ -416,7 +572,138 @@ def phase2ScalarCryptoLine : String :=
   "    lo56_64 <u 72057594037927936@uint64,\n" ++
   "    sumHi <=u 36028797018963968@uint64\n" ++
   "  ]\n" ++
-  "}\n"
+  "}\n\n" ++
+  clSntrupFqReduce64 "sntrup_fq_reduce64_4591" Spec.SNTRUPNTT.fq4591Q Spec.SNTRUPNTT.fq4591Mult Spec.SNTRUPNTT.fq4591Half Spec.SNTRUPNTT.fq4591Bound 2319 ++
+  clSntrupFqReduce64 "sntrup_fq_reduce64_7177" Spec.SNTRUPNTT.fq7177Q Spec.SNTRUPNTT.fq7177Mult Spec.SNTRUPNTT.fq7177Half Spec.SNTRUPNTT.fq7177Bound 3613 ++
+  clSntrupFqReduce64 "sntrup_fq_reduce64_7879" Spec.SNTRUPNTT.fq7879Q Spec.SNTRUPNTT.fq7879Mult Spec.SNTRUPNTT.fq7879Half Spec.SNTRUPNTT.fq7879Bound 4024 ++
+  clSntrupNTTMontMul "sntrup_ntt_mont_mul" Spec.SNTRUPNTT.nttTwoPNat Spec.SNTRUPNTT.nttTwoPNat ++
+  clSntrupNTTMontMul "sntrup_ntt_mont_mul_4p_p" Spec.SNTRUPNTT.nttFourPNat Spec.SNTRUPNTT.nttPNat ++
+  "proc sntrup_ntt_reduce2p (uint64 s) =\n" ++
+  "{\n" ++
+  "  true\n" ++
+  "  &&\n" ++
+  "  s <u " ++ toString Spec.SNTRUPNTT.nttFourPNat ++ "@uint64\n" ++
+  "}\n" ++
+  "  subb b@bit d@uint64 s " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64;\n" ++
+  "  spl sign1@uint1 dLo@uint63 d 63;\n" ++
+  "  vpc sign@uint64 sign1;\n" ++
+  "  subb bm@bit mask@uint64 0@uint64 sign;\n" ++
+  "  and adj@uint64 " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64 mask;\n" ++
+  "  adds cy@bit res@uint64 d adj;\n" ++
+  "  assert true && and [b = cy, or [adj = 0@uint64, adj = " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64]];\n" ++
+  "  assume b = cy && true;\n" ++
+  "  assume eqmod (adj) (0) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ") && true;\n" ++
+  "{\n" ++
+  "  eqmod (res) (s) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ")\n" ++
+  "  &&\n" ++
+  "  res <u " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64\n" ++
+  "}\n\n" ++
+  "proc sntrup_ntt_sub2p (uint64 u, uint64 v) =\n" ++
+  "{\n" ++
+  "  true\n" ++
+  "  &&\n" ++
+  "  and [\n" ++
+  "    u <u " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64,\n" ++
+  "    v <u " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64\n" ++
+  "  ]\n" ++
+  "}\n" ++
+  "  subb b@bit d@uint64 u v;\n" ++
+  "  spl sign1@uint1 dLo@uint63 d 63;\n" ++
+  "  vpc sign@uint64 sign1;\n" ++
+  "  subb bm@bit mask@uint64 0@uint64 sign;\n" ++
+  "  and adj@uint64 " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64 mask;\n" ++
+  "  adds cy@bit res@uint64 d adj;\n" ++
+  "  assert true && and [b = cy, or [adj = 0@uint64, adj = " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64]];\n" ++
+  "  assume b = cy && true;\n" ++
+  "  assume eqmod (adj) (0) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ") && true;\n" ++
+  "{\n" ++
+  "  eqmod (res) (u - v) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ")\n" ++
+  "  &&\n" ++
+  "  res <u " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64\n" ++
+  "}\n\n" ++
+  "proc sntrup_ntt_canon (uint64 v) =\n" ++
+  "{\n" ++
+  "  true\n" ++
+  "  &&\n" ++
+  "  v <u " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64\n" ++
+  "}\n" ++
+  "  subb b@bit d@uint64 v " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64;\n" ++
+  "  spl sign1@uint1 dLo@uint63 d 63;\n" ++
+  "  vpc sign@uint64 sign1;\n" ++
+  "  subb bm@bit mask@uint64 0@uint64 sign;\n" ++
+  "  and adj@uint64 " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64 mask;\n" ++
+  "  adds cy@bit res@uint64 d adj;\n" ++
+  "  assert true && and [b = cy, or [adj = 0@uint64, adj = " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64]];\n" ++
+  "  assume b = cy && true;\n" ++
+  "  assume eqmod (adj) (0) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ") && true;\n" ++
+  "{\n" ++
+  "  eqmod (res) (v) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ")\n" ++
+  "  &&\n" ++
+  "  res <u " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64\n" ++
+  "}\n\n" ++
+  "proc sntrup_ntt_from_i16 (sint16 v) =\n" ++
+  "{\n" ++
+  "  true && true\n" ++
+  "}\n" ++
+  "  vpc v32@sint32 v;\n" ++
+  "  sars sign@sint32 slo@uint31 v32 31;\n" ++
+  "  xor xv@sint32 v32 sign;\n" ++
+  "  sub abs32@sint32 xv sign;\n" ++
+  "  vpc abs@uint64 abs32;\n" ++
+  "  and sbit32@sint32 sign 1@sint32;\n" ++
+  "  vpc sbit@uint64 sbit32;\n" ++
+  "  subb bm@bit mask@uint64 0@uint64 sbit;\n" ++
+  "  not nmask@uint64 mask;\n" ++
+  "  and pPos@uint64 abs nmask;\n" ++
+  "  sub pNegVal@uint64 " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64 abs;\n" ++
+  "  and pNeg@uint64 pNegVal mask;\n" ++
+  "  or res@uint64 pPos pNeg;\n" ++
+  "  vpc v64@sint64 v;\n" ++
+  "  add vPlusP@sint64 v64 " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@sint64;\n" ++
+  "  vpc resS@sint64 res;\n" ++
+  "  assert true && or [and [0@sint64 <=s v64, resS = v64], and [v64 <s 0@sint64, resS = vPlusP]];\n" ++
+  "  assume eqmod (resS) (v64) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ") && true;\n" ++
+  "{\n" ++
+  "  eqmod (res) (v) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ")\n" ++
+  "  &&\n" ++
+  "  res <u " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64\n" ++
+  "}\n\n" ++
+  "proc sntrup_ntt_to_i64 (uint64 x) =\n" ++
+  "{\n" ++
+  "  true\n" ++
+  "  &&\n" ++
+  "  x <u " ++ toString Spec.SNTRUPNTT.nttTwoPNat ++ "@uint64\n" ++
+  "}\n" ++
+  "  subb b0@bit d@uint64 x " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64;\n" ++
+  "  spl s0_1@uint1 dLo@uint63 d 63;\n" ++
+  "  vpc s0@uint64 s0_1;\n" ++
+  "  subb bm0@bit cm@uint64 0@uint64 s0;\n" ++
+  "  and adj0@uint64 " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64 cm;\n" ++
+  "  adds cy0@bit xc@uint64 d adj0;\n" ++
+  "  assert true && and [b0 = cy0, or [adj0 = 0@uint64, adj0 = " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64]];\n" ++
+  "  assume b0 = cy0 && true;\n" ++
+  "  assume eqmod (adj0) (0) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ") && true;\n" ++
+  "  subb b1@bit t@uint64 xc " ++ toString Spec.SNTRUPNTT.nttHalfPNat ++ "@uint64;\n" ++
+  "  spl t1@uint1 tLo@uint63 t 63;\n" ++
+  "  vpc tHi@uint64 t1;\n" ++
+  "  xor neg@uint64 1@uint64 tHi;\n" ++
+  "  subb bm1@bit mask@uint64 0@uint64 neg;\n" ++
+  "  and adj1@uint64 " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@uint64 mask;\n" ++
+  "  vpc xcS@sint64 xc;\n" ++
+  "  vpc adj1S@sint64 adj1;\n" ++
+  "  assert true && or [adj1S = 0@sint64, adj1S = " ++ toString Spec.SNTRUPNTT.nttPNat ++ "@sint64];\n" ++
+  "  assume eqmod (adj1S) (0) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ") && true;\n" ++
+  "  sub res@sint64 xcS adj1S;\n" ++
+  "{\n" ++
+  "  eqmod (res) (x) (" ++ toString Spec.SNTRUPNTT.nttPNat ++ ")\n" ++
+  "  &&\n" ++
+  "  and [\n" ++
+  "    (-" ++ toString (Spec.SNTRUPNTT.nttHalfPNat - 1) ++ ")@sint64 <=s res,\n" ++
+  "    res <=s " ++ toString (Spec.SNTRUPNTT.nttHalfPNat - 1) ++ "@sint64\n" ++
+  "  ]\n" ++
+  "}\n\n" ++
+  clSntrupR3LinComb "sntrup_r3_lincomb_pos" true true ++
+  clSntrupR3LinComb "sntrup_r3_lincomb_neg" false false
 
 def phase2GobraStubs : String :=
   "// Auto-generated from spec/lean4/Spec/Phase2.lean (Layer 0 -> Layer 1 bridge)\n" ++
@@ -486,7 +773,12 @@ def checkPhase2ExportConsistency (clText gobraText : String) : Bool :=
     "proc f3_freeze", "proc fq_freeze_4591", "proc fq_freeze_7177", "proc fq_freeze_7879",
     "proc divstep_inner", "proc hqc_gf_mul", "proc hqc_barrett_17669", "proc hqc_barrett_35851",
     "proc hqc_barrett_57637", "proc hqc_rm_hadamard_step", "proc hqc_ct_dup_check_step",
-    "proc frodo_mac_4x8_lane", "proc x448_carry_step"
+    "proc frodo_mac_4x8_lane", "proc x448_carry_step",
+    "proc sntrup_fq_reduce64_4591", "proc sntrup_fq_reduce64_7177", "proc sntrup_fq_reduce64_7879",
+    "proc sntrup_ntt_mont_mul", "proc sntrup_ntt_mont_mul_4p_p",
+    "proc sntrup_ntt_reduce2p", "proc sntrup_ntt_sub2p", "proc sntrup_ntt_canon",
+    "proc sntrup_ntt_from_i16", "proc sntrup_ntt_to_i64",
+    "proc sntrup_r3_lincomb_pos", "proc sntrup_r3_lincomb_neg"
   ]
   let gobraFuncs : List String := [
     "F3Freeze", "FqFreeze4591", "FqFreeze7177", "FqFreeze7879",

@@ -139,9 +139,25 @@ PHASE2_PTR_KERNELS=(
   "gosuda.org/pqc/conservative/internal/kernels.GF2XorBlock8|S:64,S:64"
 )
 
+PHASE3_SNTRUP_SCALAR_KERNELS=(
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_4591|S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_7177|S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_7879|S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTMontMul|S,S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTReduce2P|S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTSub2P|S,S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTCanon|S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTFromI16|S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTToI64|S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombPos|S,S,S,S,S,S,S,S"
+  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombNeg|S,S,S,S,S,S,S,S"
+)
+
 SNTRUP_TARGETS=(
   "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPRecipCheck|S:4"
   "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPJumpDivStep|S:1928,S:4"
+  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPNTTButterfly|S:8,S:8,P:8"
+  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPR3DivStepBit|S:1280,S:4"
 )
 
 HAS_BINSEC=0
@@ -439,6 +455,7 @@ for arch in amd64 arm64; do
   run_pkg_targets "$arch" "./internal/ed448" "ptr" "$ELF_ED448" "${ED448_TARGETS[@]}"
   run_pkg_targets "$arch" "./x448" "ptr" "$ELF_X448" "${X448_TARGETS[@]}"
   run_pkg_targets "$arch" "./conservative/internal/kernels" "scalar" "$ELF_CK" "${PHASE2_SCALAR_KERNELS[@]}"
+  run_pkg_targets "$arch" "./conservative/internal/kernels" "scalar" "$ELF_SNT" "${PHASE3_SNTRUP_SCALAR_KERNELS[@]}"
   run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK" "${PHASE2_PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK_DEF" "${DEFAULT_CONS_PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./conservative/kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"

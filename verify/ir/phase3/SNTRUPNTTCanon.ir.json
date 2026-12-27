@@ -1,0 +1,76 @@
+{
+  "name": "SNTRUPNTTCanon",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "v",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 9223371882235953153
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "p",
+      "op": "const",
+      "type": "uint64",
+      "imm_u64": 4611685941117976577
+    },
+    {
+      "dst": "z64",
+      "op": "const",
+      "type": "uint64"
+    },
+    {
+      "dst": "d",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "v",
+        "p"
+      ]
+    },
+    {
+      "dst": "bor",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "d"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "mask",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "bor"
+      ]
+    },
+    {
+      "dst": "adj",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "p",
+        "mask"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "add",
+      "type": "uint64",
+      "args": [
+        "d",
+        "adj"
+      ]
+    }
+  ]
+}

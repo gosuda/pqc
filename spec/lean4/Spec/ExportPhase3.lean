@@ -2,8 +2,26 @@ import Spec.X448
 import Spec.Ed448
 import Spec.AEAD
 import Spec.McEliece
+import Spec.SNTRUPNTT
 
 namespace Spec.ExportPhase3
+
+private def hexDigit (n : Nat) : Char :=
+  if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+
+private def hexChars : Nat → Nat → List Char
+  | 0, _ => []
+  | k + 1, n => hexChars k (n / 16) ++ [hexDigit (n % 16)]
+
+private def hexBV (digits n : Nat) : String :=
+  "#x" ++ String.mk (hexChars digits n)
+
+private def smtSntrupFqReduce64 (name : String) (q mult : Nat) : String :=
+  "(define-fun " ++ name ++ " ((v (_ BitVec 64))) (_ BitVec 16)\n" ++
+  "  (let ((qh1 (bvashr (bvadd (bvmul v " ++ hexBV 16 mult ++ ") #x0000008000000000) #x0000000000000028)))\n" ++
+  "    (let ((v1 (bvsub v (bvmul qh1 " ++ hexBV 16 q ++ "))))\n" ++
+  "      (let ((qh2 (bvashr (bvadd (bvmul v1 " ++ hexBV 16 mult ++ ") #x0000008000000000) #x0000000000000028)))\n" ++
+  "        ((_ extract 15 0) (bvsub v1 (bvmul qh2 " ++ hexBV 16 q ++ ")))))))\n\n"
 
 private def containsSubstr (haystack needle : String) : Bool :=
   (haystack.splitOn needle).length > 1
@@ -26,11 +44,28 @@ def checkPhase3BoundarySamples : Bool :=
   let benes := Spec.McEliece.mcelieceBenesSwapStep (BitVec.ofNat 64 0x1234) (BitVec.ofNat 64 0x5678) (BitVec.ofNat 64 1) == BitVec.ofNat 64 0x5678
   let bm1 := Spec.McEliece.mcelieceBMSelectMask (BitVec.ofNat 32 5) (BitVec.ofNat 32 4) (BitVec.ofNat 32 4) == BitVec.ofNat 32 0xFFFFFFFF
   let bm0 := Spec.McEliece.mcelieceBMSelectMask (BitVec.ofNat 32 5) (BitVec.ofNat 32 6) (BitVec.ofNat 32 4) == BitVec.ofNat 32 0
+  let fq4591Hi := Spec.SNTRUPNTT.sntrupFqReduce64_4591 (BitVec.ofInt 64 38000000000) == BitVec.ofInt 16 (-824)
+  let fq4591Lo := Spec.SNTRUPNTT.sntrupFqReduce64_4591 (BitVec.ofInt 64 (-38000000000)) == BitVec.ofInt 16 824
+  let fq7177Hi := Spec.SNTRUPNTT.sntrupFqReduce64_7177 (BitVec.ofInt 64 55000000000) == BitVec.ofInt 16 687
+  let fq7879Lo := Spec.SNTRUPNTT.sntrupFqReduce64_7879 (BitVec.ofInt 64 (-60000000000)) == BitVec.ofInt 16 3220
+  let mm0 := Spec.SNTRUPNTT.sntrupNTTMontMul (BitVec.ofNat 64 0) (BitVec.ofNat 64 0) == BitVec.ofNat 64 Spec.SNTRUPNTT.nttPNat
+  let mm1 := Spec.SNTRUPNTT.sntrupNTTMontMul (BitVec.ofNat 64 (Spec.SNTRUPNTT.nttPNat + 1)) (BitVec.ofNat 64 2) == BitVec.ofNat 64 0x1fffffee00000288
+  let red2p := Spec.SNTRUPNTT.sntrupNTTReduce2P (BitVec.ofNat 64 (Spec.SNTRUPNTT.nttTwoPNat + 5)) == BitVec.ofNat 64 5
+  let sub2p := Spec.SNTRUPNTT.sntrupNTTSub2P (BitVec.ofNat 64 3) (BitVec.ofNat 64 5) == BitVec.ofNat 64 (Spec.SNTRUPNTT.nttTwoPNat - 2)
+  let canon := Spec.SNTRUPNTT.sntrupNTTCanon (BitVec.ofNat 64 (Spec.SNTRUPNTT.nttPNat + 7)) == BitVec.ofNat 64 7
+  let fromNeg := Spec.SNTRUPNTT.sntrupNTTFromI16 (BitVec.ofInt 16 (-1)) == BitVec.ofNat 64 (Spec.SNTRUPNTT.nttPNat - 1)
+  let fromMin := Spec.SNTRUPNTT.sntrupNTTFromI16 (BitVec.ofInt 16 (-32768)) == BitVec.ofNat 64 (Spec.SNTRUPNTT.nttPNat - 32768)
+  let toNeg1 := Spec.SNTRUPNTT.sntrupNTTToI64 (BitVec.ofNat 64 (Spec.SNTRUPNTT.nttPNat - 1)) == BitVec.ofInt 64 (-1)
+  let toHalf := Spec.SNTRUPNTT.sntrupNTTToI64 (BitVec.ofNat 64 Spec.SNTRUPNTT.nttHalfPNat) == BitVec.ofInt 64 (-2305842970558988288)
+  let r3p := Spec.SNTRUPNTT.sntrupR3LinCombPos (BitVec.ofNat 64 0) (BitVec.ofNat 64 1) (BitVec.ofNat 64 1) (BitVec.ofNat 64 0) (BitVec.ofNat 64 1) (BitVec.ofNat 64 0) (BitVec.ofNat 64 1) (BitVec.ofNat 64 0) == BitVec.ofNat 64 1
+  let r3n := Spec.SNTRUPNTT.sntrupR3LinCombNeg (BitVec.ofNat 64 1) (BitVec.ofNat 64 0) (BitVec.ofNat 64 0) (BitVec.ofNat 64 1) (BitVec.ofNat 64 1) (BitVec.ofNat 64 0) (BitVec.ofNat 64 1) (BitVec.ofNat 64 0) == BitVec.ofNat 64 1
   cswap0 && cswap1 && clampLo && clampHi && cmov0 && cmov1 && winEq && winNe &&
-    xtLo && xtHi && pvLo && pvHi && gf12 && gf13 && benes && bm1 && bm0
+    xtLo && xtHi && pvLo && pvHi && gf12 && gf13 && benes && bm1 && bm0 &&
+    fq4591Hi && fq4591Lo && fq7177Hi && fq7879Lo && mm0 && mm1 &&
+    red2p && sub2p && canon && fromNeg && fromMin && toNeg1 && toHalf && r3p && r3n
 
 def phase3ScalarSMTLib : String :=
-  "; Auto-generated from spec/lean4/Spec/{X448,Ed448,AEAD,McEliece}.lean (Layer 0 -> Layer 2 bridge)\n" ++
+  "; Auto-generated from spec/lean4/Spec/{X448,Ed448,AEAD,McEliece,SNTRUPNTT}.lean (Layer 0 -> Layer 2 bridge)\n" ++
   "(define-fun spec_x448_cswap_limb ((a (_ BitVec 64)) (b (_ BitVec 64)) (swap (_ BitVec 64))) (_ BitVec 64)\n" ++
   "  (let ((mask (bvsub #x0000000000000000 (bvand swap #x0000000000000001))))\n" ++
   "    (bvxor a (bvand (bvxor a b) mask))))\n\n" ++
@@ -121,7 +156,62 @@ def phase3ScalarSMTLib : String :=
   "(define-fun spec_mceliece_bm_select_mask ((discrepancy (_ BitVec 32)) (twoL (_ BitVec 32)) (n (_ BitVec 32))) (_ BitVec 32)\n" ++
   "  (let ((dNZ (bvlshr (bvor discrepancy (bvsub #x00000000 discrepancy)) #x0000001f))\n" ++
   "        (le (bvxor #x00000001 (bvlshr (bvsub n twoL) #x0000001f))))\n" ++
-  "    (bvsub #x00000000 (bvand dNZ le))))\n"
+  "    (bvsub #x00000000 (bvand dNZ le))))\n\n" ++
+  smtSntrupFqReduce64 "spec_sntrup_fq_reduce64_4591" Spec.SNTRUPNTT.fq4591Q Spec.SNTRUPNTT.fq4591Mult ++
+  smtSntrupFqReduce64 "spec_sntrup_fq_reduce64_7177" Spec.SNTRUPNTT.fq7177Q Spec.SNTRUPNTT.fq7177Mult ++
+  smtSntrupFqReduce64 "spec_sntrup_fq_reduce64_7879" Spec.SNTRUPNTT.fq7879Q Spec.SNTRUPNTT.fq7879Mult ++
+  "(define-fun spec_sntrup_ntt_mont_mul ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64)\n" ++
+  "  (let ((ab (bvmul ((_ zero_extend 64) a) ((_ zero_extend 64) b))))\n" ++
+  "    (let ((hi ((_ extract 127 64) ab))\n" ++
+  "          (lo ((_ extract 63 0) ab)))\n" ++
+  "      (let ((m (bvmul lo " ++ hexBV 16 Spec.SNTRUPNTT.nttPInvNat ++ ")))\n" ++
+  "        (let ((mp (bvmul ((_ zero_extend 64) m) " ++ hexBV 32 Spec.SNTRUPNTT.nttPNat ++ ")))\n" ++
+  "          (let ((mHi ((_ extract 127 64) mp)))\n" ++
+  "            (bvadd (bvsub hi mHi) " ++ hexBV 16 Spec.SNTRUPNTT.nttPNat ++ ")))))))\n\n" ++
+  "(define-fun spec_sntrup_ntt_reduce2p ((s (_ BitVec 64))) (_ BitVec 64)\n" ++
+  "  (let ((d (bvsub s " ++ hexBV 16 Spec.SNTRUPNTT.nttTwoPNat ++ ")))\n" ++
+  "    (let ((mask (bvsub #x0000000000000000 (bvlshr d #x000000000000003f))))\n" ++
+  "      (bvadd d (bvand " ++ hexBV 16 Spec.SNTRUPNTT.nttTwoPNat ++ " mask)))))\n\n" ++
+  "(define-fun spec_sntrup_ntt_sub2p ((u (_ BitVec 64)) (v (_ BitVec 64))) (_ BitVec 64)\n" ++
+  "  (let ((d (bvsub u v)))\n" ++
+  "    (let ((mask (bvsub #x0000000000000000 (bvlshr d #x000000000000003f))))\n" ++
+  "      (bvadd d (bvand " ++ hexBV 16 Spec.SNTRUPNTT.nttTwoPNat ++ " mask)))))\n\n" ++
+  "(define-fun spec_sntrup_ntt_canon ((v (_ BitVec 64))) (_ BitVec 64)\n" ++
+  "  (let ((d (bvsub v " ++ hexBV 16 Spec.SNTRUPNTT.nttPNat ++ ")))\n" ++
+  "    (let ((mask (bvsub #x0000000000000000 (bvlshr d #x000000000000003f))))\n" ++
+  "      (bvadd d (bvand " ++ hexBV 16 Spec.SNTRUPNTT.nttPNat ++ " mask)))))\n\n" ++
+  "(define-fun spec_sntrup_ntt_from_i16 ((v (_ BitVec 16))) (_ BitVec 64)\n" ++
+  "  (let ((v32 ((_ sign_extend 16) v)))\n" ++
+  "    (let ((sign (bvashr v32 #x0000001f)))\n" ++
+  "      (let ((abs32 (bvsub (bvxor v32 sign) sign)))\n" ++
+  "        (let ((abs ((_ zero_extend 32) abs32))\n" ++
+  "              (sbit ((_ zero_extend 32) (bvand sign #x00000001))))\n" ++
+  "          (let ((mask (bvsub #x0000000000000000 sbit)))\n" ++
+  "            (bvor (bvand abs (bvnot mask))\n" ++
+  "                  (bvand (bvsub " ++ hexBV 16 Spec.SNTRUPNTT.nttPNat ++ " abs) mask))))))))\n\n" ++
+  "(define-fun spec_sntrup_ntt_to_i64 ((x (_ BitVec 64))) (_ BitVec 64)\n" ++
+  "  (let ((d (bvsub x " ++ hexBV 16 Spec.SNTRUPNTT.nttPNat ++ ")))\n" ++
+  "    (let ((cm (bvsub #x0000000000000000 (bvlshr d #x000000000000003f))))\n" ++
+  "      (let ((xc (bvadd d (bvand " ++ hexBV 16 Spec.SNTRUPNTT.nttPNat ++ " cm))))\n" ++
+  "        (let ((neg (bvxor #x0000000000000001 (bvlshr (bvsub xc " ++ hexBV 16 Spec.SNTRUPNTT.nttHalfPNat ++ ") #x000000000000003f))))\n" ++
+  "          (let ((mask (bvsub #x0000000000000000 neg)))\n" ++
+  "            (bvsub xc (bvand " ++ hexBV 16 Spec.SNTRUPNTT.nttPNat ++ " mask))))))))\n\n" ++
+  "(define-fun spec_sntrup_r3_lincomb_pos ((gp (_ BitVec 64)) (gm (_ BitVec 64)) (fp (_ BitVec 64)) (fm (_ BitVec 64)) (fp0 (_ BitVec 64)) (fm0 (_ BitVec 64)) (gp0 (_ BitVec 64)) (gm0 (_ BitVec 64))) (_ BitVec 64)\n" ++
+  "  (let ((ap (bvor (bvand gp fp0) (bvand gm fm0)))\n" ++
+  "        (am (bvor (bvand gm fp0) (bvand gp fm0)))\n" ++
+  "        (bp (bvor (bvand fp gm0) (bvand fm gp0)))\n" ++
+  "        (bm (bvor (bvand fm gm0) (bvand fp gp0))))\n" ++
+  "    (let ((s0 (bvxor ap bp))\n" ++
+  "          (s1 (bvxor am bm)))\n" ++
+  "      (bvor (bvand s0 (bvnot s1)) (bvand am bm)))))\n\n" ++
+  "(define-fun spec_sntrup_r3_lincomb_neg ((gp (_ BitVec 64)) (gm (_ BitVec 64)) (fp (_ BitVec 64)) (fm (_ BitVec 64)) (fp0 (_ BitVec 64)) (fm0 (_ BitVec 64)) (gp0 (_ BitVec 64)) (gm0 (_ BitVec 64))) (_ BitVec 64)\n" ++
+  "  (let ((ap (bvor (bvand gp fp0) (bvand gm fm0)))\n" ++
+  "        (am (bvor (bvand gm fp0) (bvand gp fm0)))\n" ++
+  "        (bp (bvor (bvand fp gm0) (bvand fm gp0)))\n" ++
+  "        (bm (bvor (bvand fm gm0) (bvand fp gp0))))\n" ++
+  "    (let ((s0 (bvxor ap bp))\n" ++
+  "          (s1 (bvxor am bm)))\n" ++
+  "      (bvor (bvand s1 (bvnot s0)) (bvand ap bp)))))\n"
 
 def checkPhase3ExportConsistency : Bool :=
   let smtDefs : List String := [
@@ -129,7 +219,11 @@ def checkPhase3ExportConsistency : Bool :=
     "spec_ed448_fe_cmov_limb", "spec_ed448_window_select_mask",
     "spec_aegis_xtime", "spec_polyval_mul_step_lo", "spec_polyval_mul_step_hi",
     "spec_mceliece_gf_mul12", "spec_mceliece_gf_mul13",
-    "spec_mceliece_benes_swap_step", "spec_mceliece_bm_select_mask"
+    "spec_mceliece_benes_swap_step", "spec_mceliece_bm_select_mask",
+    "spec_sntrup_fq_reduce64_4591", "spec_sntrup_fq_reduce64_7177", "spec_sntrup_fq_reduce64_7879",
+    "spec_sntrup_ntt_mont_mul", "spec_sntrup_ntt_reduce2p", "spec_sntrup_ntt_sub2p",
+    "spec_sntrup_ntt_canon", "spec_sntrup_ntt_from_i16", "spec_sntrup_ntt_to_i64",
+    "spec_sntrup_r3_lincomb_pos", "spec_sntrup_r3_lincomb_neg"
   ]
   smtDefs.all (containsSubstr phase3ScalarSMTLib)
 

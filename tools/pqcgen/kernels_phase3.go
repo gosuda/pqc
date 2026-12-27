@@ -19,12 +19,31 @@ func buildPhase3RootKernels() []ir.Kernel {
 	}
 }
 
+const (
+	sntrupNTTP     uint64 = 0x3fffffee00000001
+	sntrupNTTTwoP  uint64 = 0x7fffffdc00000002
+	sntrupNTTFourP uint64 = 0xffffffb800000004
+	sntrupNTTHalfP uint64 = 0x1ffffff700000001
+	sntrupNTTPInv  uint64 = 0xc000001200000001
+)
+
 func buildPhase3ConservativeKernels() []ir.Kernel {
 	return []ir.Kernel{
 		buildMcElieceGFMul("McElieceGFMul12", 12, 0x1009),
 		buildMcElieceGFMul("McElieceGFMul13", 13, 0x201B),
 		buildMcElieceBenesSwapStep(),
 		buildMcElieceBMSelectMask(),
+		buildSNTRUPFqReduce64("SNTRUPFqReduce64_4591", 4591, 239492840, 38000000000),
+		buildSNTRUPFqReduce64("SNTRUPFqReduce64_7177", 7177, 153199335, 55000000000),
+		buildSNTRUPFqReduce64("SNTRUPFqReduce64_7879", 7879, 139549642, 60000000000),
+		buildSNTRUPNTTMontMul(),
+		buildSNTRUPNTTReduce2P(),
+		buildSNTRUPNTTSub2P(),
+		buildSNTRUPNTTCanon(),
+		buildSNTRUPNTTFromI16(),
+		buildSNTRUPNTTToI64(),
+		buildSNTRUPR3LinComb("SNTRUPR3LinCombPos", false),
+		buildSNTRUPR3LinComb("SNTRUPR3LinCombNeg", true),
 	}
 }
 
@@ -332,5 +351,238 @@ func buildMcElieceBMSelectMask() ir.Kernel {
 			{Dst: "both", Op: ir.OpAnd, Type: ir.TypeU32, Args: []string{"dNZ", "le"}},
 			{Dst: "res", Op: ir.OpSub, Type: ir.TypeU32, Args: []string{"z32", "both"}},
 		},
+	}
+}
+
+func buildSNTRUPFqReduce64(name string, q, m, maxAbs int64) ir.Kernel {
+	return ir.Kernel{
+		Name:    name,
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "v", Type: ir.TypeI64, Label: ir.LabelSecret, Range: ir.Interval{Min: -maxAbs, Max: maxAbs}},
+		},
+		ReturnType: ir.TypeI16,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "m", Op: ir.OpConst, Type: ir.TypeI64, Imm: m},
+			{Dst: "q", Op: ir.OpConst, Type: ir.TypeI64, Imm: q},
+			{Dst: "bias", Op: ir.OpConst, Type: ir.TypeI64, Imm: 1 << 39},
+			{Dst: "p1", Op: ir.OpMul, Type: ir.TypeI64, Args: []string{"v", "m"}},
+			{Dst: "s1", Op: ir.OpAdd, Type: ir.TypeI64, Args: []string{"p1", "bias"}},
+			{Dst: "qh1", Op: ir.OpAShr, Type: ir.TypeI64, Args: []string{"s1"}, Imm: 40},
+			{Dst: "t1", Op: ir.OpMul, Type: ir.TypeI64, Args: []string{"qh1", "q"}},
+			{Dst: "v1", Op: ir.OpSub, Type: ir.TypeI64, Args: []string{"v", "t1"}},
+			{Dst: "p2", Op: ir.OpMul, Type: ir.TypeI64, Args: []string{"v1", "m"}},
+			{Dst: "s2", Op: ir.OpAdd, Type: ir.TypeI64, Args: []string{"p2", "bias"}},
+			{Dst: "qh2", Op: ir.OpAShr, Type: ir.TypeI64, Args: []string{"s2"}, Imm: 40},
+			{Dst: "t2", Op: ir.OpMul, Type: ir.TypeI64, Args: []string{"qh2", "q"}},
+			{Dst: "diff", Op: ir.OpSub, Type: ir.TypeI64, Args: []string{"v1", "t2"}},
+			{Dst: "res", Op: ir.OpCast, Type: ir.TypeI16, Args: []string{"diff"}},
+		},
+	}
+}
+
+func buildSNTRUPNTTMontMul() ir.Kernel {
+	return ir.Kernel{
+		Name:    "SNTRUPNTTMontMul",
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "a", Type: ir.TypeU64, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, MaxU64: ^uint64(0)}},
+			{Name: "b", Type: ir.TypeU64, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, MaxU64: ^uint64(0)}},
+		},
+		ReturnType: ir.TypeU64,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "hi", Dst2: "lo", Op: ir.OpMul64, Type: ir.TypeU64, Args: []string{"a", "b"}},
+			{Dst: "pInv", Op: ir.OpConst, Type: ir.TypeU64, ImmU64: sntrupNTTPInv},
+			{Dst: "m", Op: ir.OpMul, Type: ir.TypeU64, Args: []string{"lo", "pInv"}},
+			{Dst: "p", Op: ir.OpConst, Type: ir.TypeU64, ImmU64: sntrupNTTP},
+			{Dst: "mHi", Op: ir.OpMul64, Type: ir.TypeU64, Args: []string{"m", "p"}},
+			{Dst: "diff", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"hi", "mHi"}},
+			{Dst: "res", Op: ir.OpAdd, Type: ir.TypeU64, Args: []string{"diff", "p"}},
+		},
+	}
+}
+
+type sntrupNTTReduceSpec struct {
+	name    string
+	param   string
+	modName string
+	mod     uint64
+	maxIn   uint64
+}
+
+func buildSNTRUPNTTReduceKernel(sp sntrupNTTReduceSpec) ir.Kernel {
+	return ir.Kernel{
+		Name:    sp.name,
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: sp.param, Type: ir.TypeU64, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, MaxU64: sp.maxIn}},
+		},
+		ReturnType: ir.TypeU64,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: sp.modName, Op: ir.OpConst, Type: ir.TypeU64, ImmU64: sp.mod},
+			{Dst: "z64", Op: ir.OpConst, Type: ir.TypeU64, Imm: 0},
+			{Dst: "d", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{sp.param, sp.modName}},
+			{Dst: "bor", Op: ir.OpLShr, Type: ir.TypeU64, Args: []string{"d"}, Imm: 63},
+			{Dst: "mask", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"z64", "bor"}},
+			{Dst: "adj", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{sp.modName, "mask"}},
+			{Dst: "res", Op: ir.OpAdd, Type: ir.TypeU64, Args: []string{"d", "adj"}},
+		},
+	}
+}
+
+func buildSNTRUPNTTReduce2P() ir.Kernel {
+	return buildSNTRUPNTTReduceKernel(sntrupNTTReduceSpec{
+		name: "SNTRUPNTTReduce2P", param: "s", modName: "twoP",
+		mod: sntrupNTTTwoP, maxIn: sntrupNTTFourP - 1,
+	})
+}
+
+func buildSNTRUPNTTSub2P() ir.Kernel {
+	return ir.Kernel{
+		Name:    "SNTRUPNTTSub2P",
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "u", Type: ir.TypeU64, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, MaxU64: sntrupNTTTwoP - 1}},
+			{Name: "v", Type: ir.TypeU64, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, MaxU64: sntrupNTTTwoP - 1}},
+		},
+		ReturnType: ir.TypeU64,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "twoP", Op: ir.OpConst, Type: ir.TypeU64, ImmU64: sntrupNTTTwoP},
+			{Dst: "z64", Op: ir.OpConst, Type: ir.TypeU64, Imm: 0},
+			{Dst: "d", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"u", "v"}},
+			{Dst: "bor", Op: ir.OpLShr, Type: ir.TypeU64, Args: []string{"d"}, Imm: 63},
+			{Dst: "mask", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"z64", "bor"}},
+			{Dst: "adj", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"twoP", "mask"}},
+			{Dst: "res", Op: ir.OpAdd, Type: ir.TypeU64, Args: []string{"d", "adj"}},
+		},
+	}
+}
+
+func buildSNTRUPNTTCanon() ir.Kernel {
+	return buildSNTRUPNTTReduceKernel(sntrupNTTReduceSpec{
+		name: "SNTRUPNTTCanon", param: "v", modName: "p",
+		mod: sntrupNTTP, maxIn: sntrupNTTTwoP - 1,
+	})
+}
+
+func buildSNTRUPNTTFromI16() ir.Kernel {
+	return ir.Kernel{
+		Name:    "SNTRUPNTTFromI16",
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "v", Type: ir.TypeI16, Label: ir.LabelSecret, Range: ir.Interval{Min: -32768, Max: 32767}},
+		},
+		ReturnType: ir.TypeU64,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "v32", Op: ir.OpCast, Type: ir.TypeI32, Args: []string{"v"}},
+			{Dst: "sign", Op: ir.OpAShr, Type: ir.TypeI32, Args: []string{"v32"}, Imm: 31},
+			{Dst: "vx", Op: ir.OpXor, Type: ir.TypeI32, Args: []string{"v32", "sign"}},
+			{Dst: "abs32", Op: ir.OpSub, Type: ir.TypeI32, Args: []string{"vx", "sign"}},
+			{Dst: "absU", Op: ir.OpCast, Type: ir.TypeU32, Args: []string{"abs32"}},
+			{Dst: "abs", Op: ir.OpCast, Type: ir.TypeU64, Args: []string{"absU"}},
+			{Dst: "signU", Op: ir.OpCast, Type: ir.TypeU32, Args: []string{"sign"}},
+			{Dst: "one32", Op: ir.OpConst, Type: ir.TypeU32, Imm: 1},
+			{Dst: "sbit32", Op: ir.OpAnd, Type: ir.TypeU32, Args: []string{"signU", "one32"}},
+			{Dst: "sbit", Op: ir.OpCast, Type: ir.TypeU64, Args: []string{"sbit32"}},
+			{Dst: "z64", Op: ir.OpConst, Type: ir.TypeU64, Imm: 0},
+			{Dst: "mask", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"z64", "sbit"}},
+			{Dst: "invMask", Op: ir.OpNot, Type: ir.TypeU64, Args: []string{"mask"}},
+			{Dst: "posPart", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"abs", "invMask"}},
+			{Dst: "p", Op: ir.OpConst, Type: ir.TypeU64, ImmU64: sntrupNTTP},
+			{Dst: "pMinusAbs", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"p", "abs"}},
+			{Dst: "negPart", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"pMinusAbs", "mask"}},
+			{Dst: "res", Op: ir.OpOr, Type: ir.TypeU64, Args: []string{"posPart", "negPart"}},
+		},
+	}
+}
+
+func buildSNTRUPNTTToI64() ir.Kernel {
+	return ir.Kernel{
+		Name:    "SNTRUPNTTToI64",
+		Package: "kernels",
+		Params: []ir.Param{
+			{Name: "x", Type: ir.TypeU64, Label: ir.LabelSecret, Range: ir.Interval{Min: 0, MaxU64: sntrupNTTTwoP - 1}},
+		},
+		ReturnType: ir.TypeI64,
+		ReturnExpr: "res",
+		Body: []ir.Inst{
+			{Dst: "p", Op: ir.OpConst, Type: ir.TypeU64, ImmU64: sntrupNTTP},
+			{Dst: "halfP", Op: ir.OpConst, Type: ir.TypeU64, ImmU64: sntrupNTTHalfP},
+			{Dst: "z64", Op: ir.OpConst, Type: ir.TypeU64, Imm: 0},
+			{Dst: "one64", Op: ir.OpConst, Type: ir.TypeU64, Imm: 1},
+			{Dst: "d", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"x", "p"}},
+			{Dst: "dHi", Op: ir.OpLShr, Type: ir.TypeU64, Args: []string{"d"}, Imm: 63},
+			{Dst: "cm", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"z64", "dHi"}},
+			{Dst: "pMask", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"p", "cm"}},
+			{Dst: "xc", Op: ir.OpAdd, Type: ir.TypeU64, Args: []string{"d", "pMask"}},
+			{Dst: "diffHalf", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"xc", "halfP"}},
+			{Dst: "sh", Op: ir.OpLShr, Type: ir.TypeU64, Args: []string{"diffHalf"}, Imm: 63},
+			{Dst: "neg", Op: ir.OpXor, Type: ir.TypeU64, Args: []string{"one64", "sh"}},
+			{Dst: "mask", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"z64", "neg"}},
+			{Dst: "subP", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"p", "mask"}},
+			{Dst: "u", Op: ir.OpSub, Type: ir.TypeU64, Args: []string{"xc", "subP"}},
+			{Dst: "res", Op: ir.OpCast, Type: ir.TypeI64, Args: []string{"u"}},
+		},
+	}
+}
+
+func sntrupR3LinCombParams() []ir.Param {
+	fullU64 := ir.Interval{Min: 0, MaxU64: ^uint64(0)}
+	return []ir.Param{
+		{Name: "gp", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+		{Name: "gm", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+		{Name: "fp", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+		{Name: "fm", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+		{Name: "fp0", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+		{Name: "fm0", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+		{Name: "gp0", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+		{Name: "gm0", Type: ir.TypeU64, Label: ir.LabelSecret, Range: fullU64},
+	}
+}
+
+func buildSNTRUPR3LinComb(name string, neg bool) ir.Kernel {
+	body := []ir.Inst{
+		{Dst: "ap1", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"gp", "fp0"}},
+		{Dst: "ap2", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"gm", "fm0"}},
+		{Dst: "ap", Op: ir.OpOr, Type: ir.TypeU64, Args: []string{"ap1", "ap2"}},
+		{Dst: "am1", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"gm", "fp0"}},
+		{Dst: "am2", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"gp", "fm0"}},
+		{Dst: "am", Op: ir.OpOr, Type: ir.TypeU64, Args: []string{"am1", "am2"}},
+		{Dst: "bp1", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"fp", "gm0"}},
+		{Dst: "bp2", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"fm", "gp0"}},
+		{Dst: "bp", Op: ir.OpOr, Type: ir.TypeU64, Args: []string{"bp1", "bp2"}},
+		{Dst: "bm1", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"fm", "gm0"}},
+		{Dst: "bm2", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"fp", "gp0"}},
+		{Dst: "bm", Op: ir.OpOr, Type: ir.TypeU64, Args: []string{"bm1", "bm2"}},
+		{Dst: "s0", Op: ir.OpXor, Type: ir.TypeU64, Args: []string{"ap", "bp"}},
+		{Dst: "s1", Op: ir.OpXor, Type: ir.TypeU64, Args: []string{"am", "bm"}},
+	}
+	if neg {
+		body = append(body,
+			ir.Inst{Dst: "ns0", Op: ir.OpNot, Type: ir.TypeU64, Args: []string{"s0"}},
+			ir.Inst{Dst: "n1", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"s1", "ns0"}},
+			ir.Inst{Dst: "n2", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"ap", "bp"}},
+			ir.Inst{Dst: "res", Op: ir.OpOr, Type: ir.TypeU64, Args: []string{"n1", "n2"}},
+		)
+	} else {
+		body = append(body,
+			ir.Inst{Dst: "ns1", Op: ir.OpNot, Type: ir.TypeU64, Args: []string{"s1"}},
+			ir.Inst{Dst: "p1", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"s0", "ns1"}},
+			ir.Inst{Dst: "p2", Op: ir.OpAnd, Type: ir.TypeU64, Args: []string{"am", "bm"}},
+			ir.Inst{Dst: "res", Op: ir.OpOr, Type: ir.TypeU64, Args: []string{"p1", "p2"}},
+		)
+	}
+	return ir.Kernel{
+		Name:       name,
+		Package:    "kernels",
+		Params:     sntrupR3LinCombParams(),
+		ReturnType: ir.TypeU64,
+		ReturnExpr: "res",
+		Body:       body,
 	}
 }

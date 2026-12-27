@@ -1,0 +1,76 @@
+{
+  "name": "SNTRUPNTTReduce2P",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "s",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446743764471906307
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "twoP",
+      "op": "const",
+      "type": "uint64",
+      "imm_u64": 9223371882235953154
+    },
+    {
+      "dst": "z64",
+      "op": "const",
+      "type": "uint64"
+    },
+    {
+      "dst": "d",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "s",
+        "twoP"
+      ]
+    },
+    {
+      "dst": "bor",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "d"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "mask",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "bor"
+      ]
+    },
+    {
+      "dst": "adj",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "twoP",
+        "mask"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "add",
+      "type": "uint64",
+      "args": [
+        "d",
+        "adj"
+      ]
+    }
+  ]
+}

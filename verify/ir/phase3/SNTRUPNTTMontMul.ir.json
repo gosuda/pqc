@@ -1,0 +1,87 @@
+{
+  "name": "SNTRUPNTTMontMul",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "b",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "hi",
+      "dst2": "lo",
+      "op": "mul64",
+      "type": "uint64",
+      "args": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "dst": "pInv",
+      "op": "const",
+      "type": "uint64",
+      "imm_u64": 13835058132591575041
+    },
+    {
+      "dst": "m",
+      "op": "mul",
+      "type": "uint64",
+      "args": [
+        "lo",
+        "pInv"
+      ]
+    },
+    {
+      "dst": "p",
+      "op": "const",
+      "type": "uint64",
+      "imm_u64": 4611685941117976577
+    },
+    {
+      "dst": "mHi",
+      "op": "mul64",
+      "type": "uint64",
+      "args": [
+        "m",
+        "p"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "hi",
+        "mHi"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "add",
+      "type": "uint64",
+      "args": [
+        "diff",
+        "p"
+      ]
+    }
+  ]
+}

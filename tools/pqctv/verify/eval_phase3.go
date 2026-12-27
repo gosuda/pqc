@@ -3,8 +3,18 @@ package verify
 import (
 	"fmt"
 	"go/constant"
+	"math/big"
 
 	"golang.org/x/tools/go/ssa"
+)
+
+const (
+	sntrupNTTP     uint64 = 0x3fffffee00000001
+	sntrupNTTTwoP  uint64 = 0x7fffffdc00000002
+	sntrupNTTFourP uint64 = 0xffffffb800000004
+	sntrupNTTHalfP uint64 = 0x1ffffff700000001
+	sntrupNTTPInv  uint64 = 0xc000001200000001
+	sntrupNTTR2    uint64 = 0x0005afbfffffaf10
 )
 
 func constUint64AsInt64(v ssa.Value) (int64, bool) {
@@ -49,6 +59,17 @@ var phase3ScalarOracles = map[string]func(scalarEvalFunc) error{
 	"McElieceGFMul13":       func(e scalarEvalFunc) error { return checkMcElieceGFMulOracle(e, 13, 0x201B) },
 	"McElieceBenesSwapStep": checkU64SwapOracle,
 	"McElieceBMSelectMask":  checkMcElieceBMSelectOracle,
+	"SNTRUPFqReduce64_4591": func(e scalarEvalFunc) error { return checkSNTRUPFqReduce64Oracle(e, 4591, 38000000000) },
+	"SNTRUPFqReduce64_7177": func(e scalarEvalFunc) error { return checkSNTRUPFqReduce64Oracle(e, 7177, 55000000000) },
+	"SNTRUPFqReduce64_7879": func(e scalarEvalFunc) error { return checkSNTRUPFqReduce64Oracle(e, 7879, 60000000000) },
+	"SNTRUPNTTMontMul":      checkSNTRUPNTTMontMulOracle,
+	"SNTRUPNTTReduce2P":     checkSNTRUPNTTReduce2POracle,
+	"SNTRUPNTTSub2P":        checkSNTRUPNTTSub2POracle,
+	"SNTRUPNTTCanon":        checkSNTRUPNTTCanonOracle,
+	"SNTRUPNTTFromI16":      checkSNTRUPNTTFromI16Oracle,
+	"SNTRUPNTTToI64":        checkSNTRUPNTTToI64Oracle,
+	"SNTRUPR3LinCombPos":    func(e scalarEvalFunc) error { return checkSNTRUPR3LinCombOracle(e, false) },
+	"SNTRUPR3LinCombNeg":    func(e scalarEvalFunc) error { return checkSNTRUPR3LinCombOracle(e, true) },
 }
 
 func evalPhase3ScalarOracle(name string, eval scalarEvalFunc) (bool, error) {
@@ -270,6 +291,267 @@ func checkMcElieceBMSelectOracle(eval scalarEvalFunc) error {
 	return nil
 }
 
+func checkSNTRUPFqReduce64Oracle(eval scalarEvalFunc, q, maxAbs int64) error {
+	half := (q - 1) / 2
+	samples := []int64{
+		-maxAbs, -maxAbs + 1, -q * q * 1000, -q*q - 1, -q * q,
+		-q - 1, -q, -half - 1, -half, -1, 0, 1,
+		half, half + 1, q, q + 1, q * q, q*q + 1, q * q * 1000,
+		maxAbs - 1, maxAbs,
+	}
+	for _, v := range samples {
+		r, err := eval(v)
+		if err != nil {
+			return err
+		}
+		if r < -half || r > half || (v-r)%q != 0 {
+			return fmt.Errorf("SNTRUPFqReduce64_%d(%d) = %d violates [-%d,%d] mod %d", q, v, r, half, half, q)
+		}
+	}
+	return nil
+}
+
+func sntrupNTTMontMulRef(a, b uint64) uint64 {
+	p := new(big.Int).SetUint64(sntrupNTTP)
+	pInv := new(big.Int).SetUint64(sntrupNTTPInv)
+	two64 := new(big.Int).Lsh(big.NewInt(1), 64)
+	prod := new(big.Int).Mul(new(big.Int).SetUint64(a), new(big.Int).SetUint64(b))
+	lo := new(big.Int).Mod(prod, two64)
+	m := new(big.Int).Mod(new(big.Int).Mul(lo, pInv), two64)
+	diff := new(big.Int).Sub(prod, new(big.Int).Mul(m, p))
+	t := new(big.Int).Rsh(diff, 64)
+	return new(big.Int).Mod(new(big.Int).Add(t, p), two64).Uint64()
+}
+
+func checkSNTRUPNTTMontMulOracle(eval scalarEvalFunc) error {
+	cases := [][2]uint64{
+		{0, 0},
+		{0, 1},
+		{1, 1},
+		{1, sntrupNTTR2},
+		{sntrupNTTP - 1, sntrupNTTP - 1},
+		{sntrupNTTTwoP - 1, sntrupNTTTwoP - 1},
+		{sntrupNTTFourP - 1, sntrupNTTP - 1},
+		{^uint64(0), ^uint64(0)},
+		{0x123456789abcdef0, 0xfedcba9876543210},
+	}
+	for _, c := range cases {
+		got, err := eval(int64(c[0]), int64(c[1])) //nolint:gosec // bit-exact uint64 transport
+		if err != nil {
+			return err
+		}
+		want := sntrupNTTMontMulRef(c[0], c[1])
+		if uint64(got) != want { //nolint:gosec // bit-exact uint64 comparison
+			return fmt.Errorf("SNTRUPNTTMontMul(%#x,%#x) = %#x, want %#x", c[0], c[1], uint64(got), want) //nolint:gosec // diagnostic
+		}
+	}
+	return checkSNTRUPNTTMontR2Identity(eval)
+}
+
+func checkSNTRUPNTTMontR2Identity(eval scalarEvalFunc) error {
+	for _, x := range []uint64{0, 1, 2, 4591, 7879, sntrupNTTHalfP, sntrupNTTP - 1, sntrupNTTTwoP - 1} {
+		mx, err := eval(int64(x), int64(sntrupNTTR2)) //nolint:gosec // bit-exact uint64 transport
+		if err != nil {
+			return err
+		}
+		back, err := eval(mx, 1)
+		if err != nil {
+			return err
+		}
+		got := uint64(back) //nolint:gosec // bit-exact uint64 comparison
+		if got >= sntrupNTTTwoP || got%sntrupNTTP != x%sntrupNTTP {
+			return fmt.Errorf("SNTRUPNTTMontMul R^2 roundtrip(%#x) = %#x", x, got)
+		}
+	}
+	return nil
+}
+
+func checkSNTRUPNTTReduce2POracle(eval scalarEvalFunc) error {
+	samples := []uint64{0, 1, sntrupNTTP, sntrupNTTTwoP - 1, sntrupNTTTwoP, sntrupNTTTwoP + 1, sntrupNTTFourP - 1}
+	for _, s := range samples {
+		got, err := eval(int64(s)) //nolint:gosec // bit-exact uint64 transport
+		if err != nil {
+			return err
+		}
+		want := s
+		if s >= sntrupNTTTwoP {
+			want = s - sntrupNTTTwoP
+		}
+		if uint64(got) != want { //nolint:gosec // bit-exact uint64 comparison
+			return fmt.Errorf("SNTRUPNTTReduce2P(%#x) = %#x, want %#x", s, uint64(got), want) //nolint:gosec // diagnostic
+		}
+	}
+	return nil
+}
+
+func checkSNTRUPNTTSub2POracle(eval scalarEvalFunc) error {
+	cases := [][2]uint64{
+		{0, 0},
+		{0, 1},
+		{1, 0},
+		{0, sntrupNTTTwoP - 1},
+		{sntrupNTTTwoP - 1, 0},
+		{sntrupNTTTwoP - 1, sntrupNTTTwoP - 1},
+		{sntrupNTTP, sntrupNTTP - 1},
+		{sntrupNTTP - 1, sntrupNTTP},
+	}
+	for _, c := range cases {
+		got, err := eval(int64(c[0]), int64(c[1])) //nolint:gosec // bit-exact uint64 transport
+		if err != nil {
+			return err
+		}
+		want := c[0] - c[1]
+		if c[0] < c[1] {
+			want = c[0] + sntrupNTTTwoP - c[1]
+		}
+		if uint64(got) != want { //nolint:gosec // bit-exact uint64 comparison
+			return fmt.Errorf("SNTRUPNTTSub2P(%#x,%#x) = %#x, want %#x", c[0], c[1], uint64(got), want) //nolint:gosec // diagnostic
+		}
+	}
+	return nil
+}
+
+func checkSNTRUPNTTCanonOracle(eval scalarEvalFunc) error {
+	samples := []uint64{0, 1, sntrupNTTHalfP, sntrupNTTP - 1, sntrupNTTP, sntrupNTTP + 1, sntrupNTTTwoP - 1}
+	for _, v := range samples {
+		got, err := eval(int64(v)) //nolint:gosec // bit-exact uint64 transport
+		if err != nil {
+			return err
+		}
+		want := v
+		if v >= sntrupNTTP {
+			want = v - sntrupNTTP
+		}
+		if uint64(got) != want { //nolint:gosec // bit-exact uint64 comparison
+			return fmt.Errorf("SNTRUPNTTCanon(%#x) = %#x, want %#x", v, uint64(got), want) //nolint:gosec // diagnostic
+		}
+	}
+	return nil
+}
+
+func checkSNTRUPNTTFromI16Oracle(eval scalarEvalFunc) error {
+	samples := []int64{-32768, -32767, -7879, -4591, -1, 0, 1, 4591, 7879, 32766, 32767}
+	for _, v := range samples {
+		got, err := eval(v)
+		if err != nil {
+			return err
+		}
+		var want uint64
+		if v >= 0 {
+			want = uint64(v)
+		} else {
+			want = sntrupNTTP - uint64(-v)
+		}
+		if uint64(got) != want { //nolint:gosec // bit-exact uint64 comparison
+			return fmt.Errorf("SNTRUPNTTFromI16(%d) = %#x, want %#x", v, uint64(got), want) //nolint:gosec // diagnostic
+		}
+	}
+	return nil
+}
+
+func checkSNTRUPNTTToI64Oracle(eval scalarEvalFunc) error {
+	samples := []uint64{
+		0, 1, sntrupNTTHalfP - 1, sntrupNTTHalfP,
+		sntrupNTTP - 1, sntrupNTTP, sntrupNTTP + 1,
+		sntrupNTTP + sntrupNTTHalfP - 1, sntrupNTTP + sntrupNTTHalfP,
+		sntrupNTTTwoP - 1,
+	}
+	for _, x := range samples {
+		got, err := eval(int64(x)) //nolint:gosec // bit-exact uint64 transport
+		if err != nil {
+			return err
+		}
+		xc := x % sntrupNTTP
+		want := int64(xc)
+		if xc >= sntrupNTTHalfP {
+			want = int64(xc) - int64(sntrupNTTP)
+		}
+		if got != want {
+			return fmt.Errorf("SNTRUPNTTToI64(%#x) = %d, want %d", x, got, want)
+		}
+	}
+	return nil
+}
+
+func gf3Bits(d int) (p, m uint64) {
+	if d == 1 {
+		return 1, 0
+	}
+	if d == -1 {
+		return 0, 1
+	}
+	return 0, 0
+}
+
+func gf3Centered(v int) int {
+	r := ((v % 3) + 3) % 3
+	if r == 2 {
+		return -1
+	}
+	return r
+}
+
+func checkSNTRUPR3LinCombOracle(eval scalarEvalFunc, isNeg bool) error {
+	var packed [8]uint64
+	var wantPacked uint64
+	for idx := range 81 {
+		vals := [4]int{(idx % 3) - 1, ((idx / 3) % 3) - 1, ((idx / 9) % 3) - 1, ((idx / 27) % 3) - 1}
+		if err := checkOneGF3Tuple(eval, isNeg, vals); err != nil {
+			return err
+		}
+		if idx < 64 {
+			wantPacked |= packGF3Lane(&packed, uint(idx), vals, isNeg) << uint(idx)
+		}
+	}
+	got, err := eval(
+		int64(packed[0]), int64(packed[1]), int64(packed[2]), int64(packed[3]), //nolint:gosec // bit-exact uint64 transport
+		int64(packed[4]), int64(packed[5]), int64(packed[6]), int64(packed[7]), //nolint:gosec // bit-exact uint64 transport
+	)
+	if err != nil {
+		return err
+	}
+	if uint64(got) != wantPacked { //nolint:gosec // bit-exact uint64 comparison
+		return fmt.Errorf("SNTRUPR3LinComb(neg=%v) packed = %#x, want %#x", isNeg, uint64(got), wantPacked) //nolint:gosec // diagnostic
+	}
+	return nil
+}
+
+func checkOneGF3Tuple(eval scalarEvalFunc, isNeg bool, vals [4]int) error {
+	gp, gm := gf3Bits(vals[0])
+	fp, fm := gf3Bits(vals[1])
+	fp0, fm0 := gf3Bits(vals[2])
+	gp0, gm0 := gf3Bits(vals[3])
+	got, err := eval(int64(gp), int64(gm), int64(fp), int64(fm), int64(fp0), int64(fm0), int64(gp0), int64(gm0)) //nolint:gosec // bit-exact 0/1 bits
+	if err != nil {
+		return err
+	}
+	wantP, wantM := gf3Bits(gf3Centered(vals[0]*vals[2] - vals[1]*vals[3]))
+	want := wantP
+	if isNeg {
+		want = wantM
+	}
+	if uint64(got) != want { //nolint:gosec // bit-exact 0/1 comparison
+		return fmt.Errorf("SNTRUPR3LinComb(neg=%v, %v) = %d, want %d", isNeg, vals, got, want)
+	}
+	return nil
+}
+
+func packGF3Lane(packed *[8]uint64, lane uint, vals [4]int, isNeg bool) uint64 {
+	gp, gm := gf3Bits(vals[0])
+	fp, fm := gf3Bits(vals[1])
+	fp0, fm0 := gf3Bits(vals[2])
+	gp0, gm0 := gf3Bits(vals[3])
+	bits8 := [8]uint64{gp, gm, fp, fm, fp0, fm0, gp0, gm0}
+	for i, b := range bits8 {
+		packed[i] |= b << lane
+	}
+	wantP, wantM := gf3Bits(gf3Centered(vals[0]*vals[2] - vals[1]*vals[3]))
+	if isNeg {
+		return wantM
+	}
+	return wantP
+}
+
 const phase3CHarnessDriverSrc = `
 #include <stdint.h>
 
@@ -285,6 +567,17 @@ extern uint16_t p3_c_mceliece_gf_mul12(uint16_t a, uint16_t b);
 extern uint16_t p3_c_mceliece_gf_mul13(uint16_t a, uint16_t b);
 extern uint64_t p3_c_mceliece_benes_swap_step(uint64_t a, uint64_t b, uint64_t cond);
 extern uint32_t p3_c_mceliece_bm_select_mask(uint32_t discrepancy, uint32_t twoL, uint32_t n);
+extern int16_t p3_c_sntrup_fq_reduce64_4591(int64_t v);
+extern int16_t p3_c_sntrup_fq_reduce64_7177(int64_t v);
+extern int16_t p3_c_sntrup_fq_reduce64_7879(int64_t v);
+extern uint64_t p3_c_sntrup_ntt_mont_mul(uint64_t a, uint64_t b);
+extern uint64_t p3_c_sntrup_ntt_reduce2p(uint64_t s);
+extern uint64_t p3_c_sntrup_ntt_sub2p(uint64_t u, uint64_t v);
+extern uint64_t p3_c_sntrup_ntt_canon(uint64_t v);
+extern uint64_t p3_c_sntrup_ntt_from_i16(int16_t v);
+extern int64_t p3_c_sntrup_ntt_to_i64(uint64_t x);
+extern uint64_t p3_c_sntrup_r3_lincomb_pos(uint64_t gp, uint64_t gm, uint64_t fp, uint64_t fm, uint64_t fp0, uint64_t fm0, uint64_t gp0, uint64_t gm0);
+extern uint64_t p3_c_sntrup_r3_lincomb_neg(uint64_t gp, uint64_t gm, uint64_t fp, uint64_t fm, uint64_t fp0, uint64_t fm0, uint64_t gp0, uint64_t gm0);
 
 int main(void) {
     if (p3_c_x448_cswap_limb(0x11ULL, 0x22ULL, 0ULL) != 0x11ULL) return 1;
@@ -302,6 +595,23 @@ int main(void) {
     if (p3_c_mceliece_benes_swap_step(0x1234ULL, 0x5678ULL, 1ULL) != 0x5678ULL) return 13;
     if (p3_c_mceliece_bm_select_mask(5U, 4U, 4U) != 0xFFFFFFFFU) return 14;
     if (p3_c_mceliece_bm_select_mask(5U, 6U, 4U) != 0U) return 15;
+    if (p3_c_sntrup_fq_reduce64_4591(38000000000LL) != -824 || p3_c_sntrup_fq_reduce64_4591(-38000000000LL) != 824) return 16;
+    if (p3_c_sntrup_fq_reduce64_7177(55000000000LL) != 687 || p3_c_sntrup_fq_reduce64_7177(-55000000000LL) != -687) return 17;
+    if (p3_c_sntrup_fq_reduce64_7879(60000000000LL) != -3220 || p3_c_sntrup_fq_reduce64_7879(-60000000000LL) != 3220) return 18;
+    const uint64_t nttP = 0x3fffffee00000001ULL;
+    const uint64_t nttTwoP = 0x7fffffdc00000002ULL;
+    const uint64_t nttHalfP = 0x1ffffff700000001ULL;
+    const uint64_t nttR2 = 0x0005afbfffffaf10ULL;
+    uint64_t mx = p3_c_sntrup_ntt_mont_mul(12345ULL, nttR2);
+    if (p3_c_sntrup_ntt_canon(p3_c_sntrup_ntt_mont_mul(mx, 1ULL)) != 12345ULL) return 19;
+    if (p3_c_sntrup_ntt_reduce2p(nttTwoP + 5ULL) != 5ULL || p3_c_sntrup_ntt_reduce2p(5ULL) != 5ULL) return 20;
+    if (p3_c_sntrup_ntt_sub2p(3ULL, 5ULL) != (nttTwoP - 2ULL) || p3_c_sntrup_ntt_sub2p(5ULL, 3ULL) != 2ULL) return 21;
+    if (p3_c_sntrup_ntt_canon(nttP) != 0ULL || p3_c_sntrup_ntt_canon(nttTwoP - 1ULL) != (nttP - 1ULL)) return 22;
+    if (p3_c_sntrup_ntt_from_i16((int16_t)-32768) != (nttP - 32768ULL) || p3_c_sntrup_ntt_from_i16(32767) != 32767ULL) return 23;
+    if (p3_c_sntrup_ntt_to_i64(nttHalfP - 1ULL) != (int64_t)(nttHalfP - 1ULL)) return 24;
+    if (p3_c_sntrup_ntt_to_i64(nttHalfP) != -((int64_t)(nttHalfP - 1ULL))) return 25;
+    if (p3_c_sntrup_r3_lincomb_pos(1ULL, 0ULL, 0ULL, 1ULL, 1ULL, 0ULL, 1ULL, 0ULL) != 0ULL) return 26;
+    if (p3_c_sntrup_r3_lincomb_neg(1ULL, 0ULL, 0ULL, 1ULL, 1ULL, 0ULL, 1ULL, 0ULL) != 1ULL) return 27;
     return 0;
 }
 `

@@ -49,6 +49,7 @@ const (
 	OpAdd    OpKind = "add"
 	OpSub    OpKind = "sub"
 	OpMul    OpKind = "mul"
+	OpMul64  OpKind = "mul64"
 	OpShl    OpKind = "shl"
 	OpAShr   OpKind = "ashr"
 	OpLShr   OpKind = "lshr"
@@ -65,6 +66,7 @@ const (
 // Inst represents one SSA instruction in a straight-line or unrolled kernel body.
 type Inst struct {
 	Dst    string   `json:"dst,omitempty"`
+	Dst2   string   `json:"dst2,omitempty"`
 	Op     OpKind   `json:"op"`
 	Type   Type     `json:"type"`
 	Args   []string `json:"args,omitempty"`

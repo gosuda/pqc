@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"math/big"
+	"math/bits"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -31,7 +32,7 @@ type scalarEvalFunc func(args ...int64) (int64, error)
 // failing closed on unknown kernels or unsupported SSA instructions.
 func VerifyGoSSAFunctionalSemantics(fn *ssa.Function, ks KernelSpec) error {
 	if handled, err := evalScalarOracleByName(ks.Name, func(args ...int64) (int64, error) {
-		return evalScalarSSA(fn, args...)
+		return EvalScalarSSA(fn, args...)
 	}); handled {
 		return err
 	}
@@ -62,9 +63,16 @@ func VerifyLLVMScalarSemantics(fn *LLVMFunc, ks KernelSpec) error {
 }
 
 func isSignedScalarKernel(name string) bool {
-	return name == "MontgomeryReduce" || name == "BarrettReduce" ||
-		name == "MLDSAMontgomeryReduce" || name == "MLDSAReduce32" ||
-		name == "F3Freeze" || name == "FqFreeze4591" || name == "FqFreeze7177" || name == "FqFreeze7879"
+	switch name {
+	case "MontgomeryReduce", "BarrettReduce",
+		"MLDSAMontgomeryReduce", "MLDSAReduce32",
+		"F3Freeze", "FqFreeze4591", "FqFreeze7177", "FqFreeze7879",
+		"SNTRUPFqReduce64_4591", "SNTRUPFqReduce64_7177", "SNTRUPFqReduce64_7879",
+		"SNTRUPNTTToI64":
+		return true
+	default:
+		return false
+	}
 }
 
 func llvmBigToGoInt64(u *big.Int, bits int64, signed bool) int64 {
@@ -135,16 +143,25 @@ func evalMLDSAScalarOracle(name string, eval scalarEvalFunc) (bool, error) {
 	}
 }
 
-func evalScalarSSA(fn *ssa.Function, args ...int64) (int64, error) {
+type scalarSSAState struct {
+	vals   map[ssa.Value]int64
+	tuples map[ssa.Value][2]uint64
+}
+
+// EvalScalarSSA concretely executes a single-block straight-line scalar Go SSA function on args.
+func EvalScalarSSA(fn *ssa.Function, args ...int64) (int64, error) {
 	if len(fn.Blocks) != 1 || len(fn.Params) != len(args) {
 		return 0, fmt.Errorf("expected single-block %d-param SSA for %s", len(args), fn.Name())
 	}
-	vals := make(map[ssa.Value]int64, len(args)+32)
+	st := &scalarSSAState{
+		vals:   make(map[ssa.Value]int64, len(args)+32),
+		tuples: make(map[ssa.Value][2]uint64),
+	}
 	for i, p := range fn.Params {
-		vals[p] = args[i]
+		st.vals[p] = args[i]
 	}
 	for _, instr := range fn.Blocks[0].Instrs {
-		ret, done, err := stepScalarSSAInstr(instr, vals)
+		ret, done, err := st.stepInstr(instr)
 		if err != nil || done {
 			return ret, err
 		}
@@ -152,25 +169,59 @@ func evalScalarSSA(fn *ssa.Function, args ...int64) (int64, error) {
 	return 0, fmt.Errorf("no return in %s", fn.Name())
 }
 
-func stepScalarSSAInstr(instr ssa.Instruction, vals map[ssa.Value]int64) (int64, bool, error) {
+func (st *scalarSSAState) stepInstr(instr ssa.Instruction) (int64, bool, error) {
 	switch ins := instr.(type) {
 	case *ssa.Convert:
-		return 0, false, evalScalarConvert(ins, vals)
+		return 0, false, evalScalarConvert(ins, st.vals)
 	case *ssa.BinOp:
-		return 0, false, evalScalarBinOp(ins, vals)
+		return 0, false, evalScalarBinOp(ins, st.vals)
 	case *ssa.UnOp:
-		return 0, false, evalScalarUnOp(ins, vals)
+		return 0, false, evalScalarUnOp(ins, st.vals)
+	case *ssa.Call:
+		return 0, false, st.evalCall(ins)
+	case *ssa.Extract:
+		return 0, false, st.evalExtract(ins)
 	case *ssa.Return:
 		if len(ins.Results) != 1 {
 			return 0, false, fmt.Errorf("expected 1 return result")
 		}
-		v, err := concreteVal(ins.Results[0], vals)
+		v, err := concreteVal(ins.Results[0], st.vals)
 		return v, true, err
 	case *ssa.DebugRef:
 		return 0, false, nil
 	default:
 		return 0, false, fmt.Errorf("unsupported scalar SSA instruction %T", instr)
 	}
+}
+
+func (st *scalarSSAState) evalCall(ins *ssa.Call) error {
+	fn, ok := ins.Call.Value.(*ssa.Function)
+	if !ok || !isMathBitsFunc(fn, "Mul64") || len(ins.Call.Args) != 2 {
+		return fmt.Errorf("unsupported scalar SSA call %v", ins.Call.Value)
+	}
+	x, err1 := concreteVal(ins.Call.Args[0], st.vals)
+	y, err2 := concreteVal(ins.Call.Args[1], st.vals)
+	if err1 != nil || err2 != nil {
+		return fmt.Errorf("unbound operand in math/bits.Mul64")
+	}
+	hi, lo := bits.Mul64(uint64(x), uint64(y)) //nolint:gosec // bit-exact uint64 Mul64 semantics
+	st.tuples[ins] = [2]uint64{hi, lo}
+	return nil
+}
+
+func (st *scalarSSAState) evalExtract(ins *ssa.Extract) error {
+	if !isMathBitsMul64Call(ins.Tuple) {
+		return fmt.Errorf("unsupported scalar SSA extract from %T", ins.Tuple)
+	}
+	tup, ok := st.tuples[ins.Tuple]
+	if !ok {
+		return fmt.Errorf("unbound Mul64 tuple %s", ins.Tuple.Name())
+	}
+	if ins.Index != 0 && ins.Index != 1 {
+		return fmt.Errorf("invalid Mul64 extract index %d", ins.Index)
+	}
+	st.vals[ins] = int64(tup[ins.Index]) //nolint:gosec // bit-exact uint64-to-int64 transport
+	return nil
 }
 
 func evalScalarConvert(ins *ssa.Convert, vals map[ssa.Value]int64) error {

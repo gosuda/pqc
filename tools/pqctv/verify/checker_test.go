@@ -20,7 +20,7 @@ func TestVerifyRepoMVP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyRepo failed: %v", err)
 	}
-	if rep.CheckedKernels != 52 || rep.CheckedTargets != 5 || rep.EmittedQueries != 610 || rep.CHarnessIRPath == "" {
+	if rep.CheckedKernels != 63 || rep.CheckedTargets != 5 || rep.EmittedQueries != 740 || rep.CHarnessIRPath == "" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
 }
@@ -463,5 +463,151 @@ func checkFailClosedArrayLoweringNegatives(t *testing.T, specRaw []byte) {
 		if _, err := verify.EmitKernelSMT(fn, tc.spec, specRaw); err == nil {
 			t.Fatalf("array SMT negative fixture %s unexpectedly accepted", tc.name)
 		}
+	}
+}
+
+func TestMul64GoSSALiftingAndFailClosedExtract(t *testing.T) {
+	checkMul64PositiveLifting(t)
+	checkMul64TaintAndBadExtractRejected(t)
+}
+
+func checkMul64PositiveLifting(t *testing.T) {
+	t.Helper()
+	const src = `package negfix
+import "math/bits"
+func Mul64Mix(a, b uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	return hi ^ lo
+}`
+	_, fn := loadFixturePkgAndFunc(t, src, "Mul64Mix", "amd64")
+	ks := verify.KernelSpec{
+		Name:       "Mul64Mix",
+		SMTSpec:    "spec_mul64_mix",
+		SecretArgs: []string{"a", "b"},
+		Preconds:   []string{"0 <= a <= 18446744073709551615", "0 <= b <= 18446744073709551615"},
+	}
+	if err := verify.VerifySSAFunction(fn, ks, verify.StandardTargets[2]); err != nil {
+		t.Fatalf("VerifySSAFunction(Mul64Mix): %v", err)
+	}
+	got, err := verify.EvalScalarSSA(fn, -1, -1) // (2^64-1)^2 = (2^64-2)*2^64 + 1
+	if err != nil {
+		t.Fatalf("EvalScalarSSA(Mul64Mix): %v", err)
+	}
+	want := (^uint64(0) - 1) ^ 1
+	if uint64(got) != want {
+		t.Fatalf("EvalScalarSSA(Mul64Mix(-1,-1)) = %#x, want %#x", uint64(got), want)
+	}
+	specStub := []byte("(define-fun spec_mul64_mix ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) a)\n")
+	checkMul64PositiveSMT(t, fn, ks, specStub)
+}
+
+func checkMul64PositiveSMT(t *testing.T, fn *ssa.Function, ks verify.KernelSpec, specStub []byte) {
+	t.Helper()
+	q, err := verify.EmitKernelSMT(fn, ks, specStub)
+	if err != nil {
+		t.Fatalf("EmitKernelSMT(Mul64Mix): %v", err)
+	}
+	for _, needle := range []string{
+		"(bvmul ((_ zero_extend 64) p_a) ((_ zero_extend 64) p_b))",
+		"((_ extract 127 64) ",
+		"((_ extract 63 0) ",
+	} {
+		if !strings.Contains(q, needle) {
+			t.Fatalf("EmitKernelSMT(Mul64Mix) missing %q:\n%s", needle, q)
+		}
+	}
+	q2, err := verify.EmitKernel2HypersafetySMT(fn, ks, verify.StandardTargets[2])
+	if err != nil {
+		t.Fatalf("EmitKernel2HypersafetySMT(Mul64Mix): %v", err)
+	}
+	for _, needle := range []string{"(_ BitVec 128)", "((_ extract 127 64) ", "((_ extract 63 0) ", "(assert false)"} {
+		if !strings.Contains(q2, needle) {
+			t.Fatalf("EmitKernel2HypersafetySMT(Mul64Mix) missing %q:\n%s", needle, q2)
+		}
+	}
+}
+
+func checkMul64TaintAndBadExtractRejected(t *testing.T) {
+	t.Helper()
+	taintLeakCases := []struct {
+		name string
+		src  string
+		fn   string
+	}{
+		{
+			name: "branch-on-hi",
+			src:  "package negfix\nimport \"math/bits\"\nfunc LeakHi(a, b uint64) uint64 { hi, _ := bits.Mul64(a, b); if hi == 0 { return 1 }; return 2 }",
+			fn:   "LeakHi",
+		},
+		{
+			name: "branch-on-lo",
+			src:  "package negfix\nimport \"math/bits\"\nfunc LeakLo(a, b uint64) uint64 { _, lo := bits.Mul64(a, b); if lo == 0 { return 1 }; return 2 }",
+			fn:   "LeakLo",
+		},
+		{
+			name: "shift-by-hi",
+			src:  "package negfix\nimport \"math/bits\"\nfunc ShiftHi(a, b uint64) uint64 { hi, _ := bits.Mul64(a, b); return b << (hi & 7) }",
+			fn:   "ShiftHi",
+		},
+	}
+	for _, tc := range taintLeakCases {
+		_, fn := loadFixturePkgAndFunc(t, tc.src, tc.fn, "amd64")
+		ks := verify.KernelSpec{Name: tc.fn, SecretArgs: []string{"a", "b"}}
+		if err := verify.VerifySSAFunction(fn, ks, verify.StandardTargets[2]); err == nil {
+			t.Fatalf("Mul64 taint leak %s unexpectedly passed VerifySSAFunction", tc.name)
+		}
+	}
+
+	_, fnShiftLo := loadFixturePkgAndFunc(t,
+		"package negfix\nimport \"math/bits\"\nfunc ShiftLo(a, b uint64) uint64 { _, lo := bits.Mul64(a, b); return b << (lo & 7) }",
+		"ShiftLo", "amd64")
+	q2, err := verify.EmitKernel2HypersafetySMT(fnShiftLo, verify.KernelSpec{Name: "ShiftLo", SecretArgs: []string{"a", "b"}}, verify.StandardTargets[2])
+	if err != nil {
+		t.Fatalf("EmitKernel2HypersafetySMT(ShiftLo): %v", err)
+	}
+	if !strings.Contains(q2, "(not (= s1_v") {
+		t.Fatalf("EmitKernel2HypersafetySMT(ShiftLo) failed to capture secret lo shift observation:\n%s", q2)
+	}
+
+	// Non-Mul64 tuple extracts (e.g., bits.Add64) must fail closed in all lifters/evaluators.
+	_, fnAdd64 := loadFixturePkgAndFunc(t,
+		"package negfix\nimport \"math/bits\"\nfunc BadAdd64(a, b uint64) uint64 { sum, _ := bits.Add64(a, b, 0); return sum }",
+		"BadAdd64", "amd64")
+	ksAdd := verify.KernelSpec{Name: "BadAdd64", SMTSpec: "spec_bad", SecretArgs: []string{"a", "b"}}
+	if err := verify.VerifySSAFunction(fnAdd64, ksAdd, verify.StandardTargets[2]); err == nil {
+		t.Fatal("bits.Add64 unexpectedly passed VerifySSAFunction")
+	}
+	if _, err := verify.EvalScalarSSA(fnAdd64, 1, 2); err == nil {
+		t.Fatal("bits.Add64 unexpectedly passed EvalScalarSSA")
+	}
+	if _, err := verify.EmitKernelSMT(fnAdd64, ksAdd, []byte("")); err == nil {
+		t.Fatal("bits.Add64 unexpectedly passed EmitKernelSMT")
+	}
+	if _, err := verify.EmitKernel2HypersafetySMT(fnAdd64, ksAdd, verify.StandardTargets[2]); err == nil {
+		t.Fatal("bits.Add64 unexpectedly passed EmitKernel2HypersafetySMT")
+	}
+}
+
+func TestLLVMU128Mul64Eval(t *testing.T) {
+	const irText = `
+define i64 @u128_mul64_hi(i64 noundef %0, i64 noundef %1) {
+  %3 = zext i64 %0 to i128
+  %4 = zext i64 %1 to i128
+  %5 = mul nuw i128 %3, %4
+  %6 = lshr i128 %5, 64
+  %7 = trunc i128 %6 to i64
+  ret i64 %7
+}
+`
+	funcs, err := verify.ParseLLVMFunctions(irText)
+	if err != nil {
+		t.Fatalf("ParseLLVMFunctions: %v", err)
+	}
+	got, err := verify.EvalLLVMScalar(funcs["u128_mul64_hi"], -1, -1)
+	if err != nil {
+		t.Fatalf("EvalLLVMScalar(u128_mul64_hi): %v", err)
+	}
+	if got.Uint64() != ^uint64(0)-1 {
+		t.Fatalf("u128_mul64_hi(-1,-1) = %#x, want %#x", got.Uint64(), ^uint64(0)-1)
 	}
 }

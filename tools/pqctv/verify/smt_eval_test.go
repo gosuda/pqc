@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gosuda.org/pqc/tools/pqctv/verify"
 )
 
 type smtNode struct {
@@ -556,5 +558,51 @@ func TestPhase3SMTEvaluatorAndNegativeTamperDetection(t *testing.T) {
 	tamperedPolyval := strings.Replace(smtText, "#xe100000000000000", "#xe200000000000000", 1)
 	if err := checkPhase3SMTSpecs(tamperedPolyval); err == nil {
 		t.Fatal("tampered spec_polyval_mul_step_hi unexpectedly passed SMT evaluator")
+	}
+}
+
+func TestMul64EmittedSMTEvaluatesBitExact(t *testing.T) {
+	const src = `package negfix
+import "math/bits"
+func SNTRUPNTTMontMul(a, b uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	pInv := uint64(0xc000001200000001)
+	m := lo * pInv
+	p := uint64(0x3fffffee00000001)
+	mHi, _ := bits.Mul64(m, p)
+	diff := hi - mHi
+	res := diff + p
+	return res
+}`
+	_, fn := loadFixturePkgAndFunc(t, src, "SNTRUPNTTMontMul", "amd64")
+	ks := verify.KernelSpec{
+		Name:       "SNTRUPNTTMontMul",
+		SMTSpec:    "spec_sntrup_ntt_mont_mul",
+		SecretArgs: []string{"a", "b"},
+		Preconds:   []string{"0 <= a <= 18446744073709551615", "0 <= b <= 18446744073709551615"},
+	}
+	specStub := []byte("(define-fun spec_sntrup_ntt_mont_mul ((a (_ BitVec 64)) (b (_ BitVec 64))) (_ BitVec 64) a)\n")
+	q, err := verify.EmitKernelSMT(fn, ks, specStub)
+	if err != nil {
+		t.Fatalf("EmitKernelSMT(SNTRUPNTTMontMul): %v", err)
+	}
+	defs, err := parseSMTDefs(q)
+	if err != nil {
+		t.Fatalf("parseSMTDefs(go_SNTRUPNTTMontMul): %v", err)
+	}
+	const nttP uint64 = 0x3fffffee00000001
+	const nttR2 uint64 = 0x0005afbfffffaf10
+	for _, x := range []uint64{0, 1, 4591, 7879, nttP - 1} {
+		mx, err := invokeSMTSpec(defs, "go_SNTRUPNTTMontMul", new(big.Int).SetUint64(x), new(big.Int).SetUint64(nttR2))
+		if err != nil {
+			t.Fatalf("invokeSMTSpec(mx): %v", err)
+		}
+		back, err := invokeSMTSpec(defs, "go_SNTRUPNTTMontMul", mx.val, big.NewInt(1))
+		if err != nil {
+			t.Fatalf("invokeSMTSpec(back): %v", err)
+		}
+		if got := back.val.Uint64() % nttP; got != x%nttP {
+			t.Fatalf("SMT go_SNTRUPNTTMontMul R^2 roundtrip(%d) = %d, want %d", x, got, x%nttP)
+		}
 	}
 }

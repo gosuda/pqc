@@ -595,6 +595,11 @@ func (a *ssaAnalyzer) verifyMathBitsCall(ins *ssa.Call, name string) error {
 	case "ReverseBytes32", "ReverseBytes64":
 		a.intervals[ins] = typeDefaultBigInterval(ins.Type(), a.tgt.WordBits)
 		return nil
+	case "Mul64":
+		if len(ins.Call.Args) != 2 || !isUint64Type(ins.Call.Args[0].Type()) || !isUint64Type(ins.Call.Args[1].Type()) {
+			return fmt.Errorf("invalid math/bits.Mul64 call in verified kernel")
+		}
+		return nil
 	default:
 		return fmt.Errorf("unapproved math/bits.%s call in verified kernel", name)
 	}

@@ -110,3 +110,102 @@ kernels:
     public_args: [n]
     preconds: ["0 <= discrepancy <= 65535", "0 <= twoL <= 65535", "0 <= n <= 65535"]
     wrap_allowed_ops: ["sub:uint32"]
+  - name: SNTRUPFqReduce64_4591
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPFqReduce64_4591
+    c_symbol: p3_c_sntrup_fq_reduce64_4591
+    smt_spec: spec_sntrup_fq_reduce64_4591
+    secret_args: [v]
+    public_args: []
+    preconds: ["-38000000000 <= v <= 38000000000"]
+    wrap_allowed_ops: ["mul:int64", "add:int64"]
+  - name: SNTRUPFqReduce64_7177
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPFqReduce64_7177
+    c_symbol: p3_c_sntrup_fq_reduce64_7177
+    smt_spec: spec_sntrup_fq_reduce64_7177
+    secret_args: [v]
+    public_args: []
+    preconds: ["-55000000000 <= v <= 55000000000"]
+    wrap_allowed_ops: ["mul:int64", "add:int64"]
+  - name: SNTRUPFqReduce64_7879
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPFqReduce64_7879
+    c_symbol: p3_c_sntrup_fq_reduce64_7879
+    smt_spec: spec_sntrup_fq_reduce64_7879
+    secret_args: [v]
+    public_args: []
+    preconds: ["-60000000000 <= v <= 60000000000"]
+    wrap_allowed_ops: ["mul:int64", "add:int64"]
+  - name: SNTRUPNTTMontMul
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPNTTMontMul
+    c_symbol: p3_c_sntrup_ntt_mont_mul
+    smt_spec: spec_sntrup_ntt_mont_mul
+    secret_args: [a, b]
+    public_args: []
+    preconds: ["0 <= a <= 18446744073709551615", "0 <= b <= 18446744073709551615"]
+    wrap_allowed_ops: ["mul:uint64", "sub:uint64", "add:uint64"]
+  - name: SNTRUPNTTReduce2P
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPNTTReduce2P
+    c_symbol: p3_c_sntrup_ntt_reduce2p
+    smt_spec: spec_sntrup_ntt_reduce2p
+    secret_args: [s]
+    public_args: []
+    preconds: ["0 <= s <= 18446743764471906307"]
+    wrap_allowed_ops: ["sub:uint64", "add:uint64"]
+  - name: SNTRUPNTTSub2P
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPNTTSub2P
+    c_symbol: p3_c_sntrup_ntt_sub2p
+    smt_spec: spec_sntrup_ntt_sub2p
+    secret_args: [u, v]
+    public_args: []
+    preconds: ["0 <= u <= 9223371882235953153", "0 <= v <= 9223371882235953153"]
+    wrap_allowed_ops: ["sub:uint64", "add:uint64"]
+  - name: SNTRUPNTTCanon
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPNTTCanon
+    c_symbol: p3_c_sntrup_ntt_canon
+    smt_spec: spec_sntrup_ntt_canon
+    secret_args: [v]
+    public_args: []
+    preconds: ["0 <= v <= 9223371882235953153"]
+    wrap_allowed_ops: ["sub:uint64", "add:uint64"]
+  - name: SNTRUPNTTFromI16
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPNTTFromI16
+    c_symbol: p3_c_sntrup_ntt_from_i16
+    smt_spec: spec_sntrup_ntt_from_i16
+    secret_args: [v]
+    public_args: []
+    preconds: ["-32768 <= v <= 32767"]
+    wrap_allowed_ops: ["sub:uint64"]
+  - name: SNTRUPNTTToI64
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPNTTToI64
+    c_symbol: p3_c_sntrup_ntt_to_i64
+    smt_spec: spec_sntrup_ntt_to_i64
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x <= 9223371882235953153"]
+    wrap_allowed_ops: ["sub:uint64", "add:uint64"]
+  - name: SNTRUPR3LinCombPos
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPR3LinCombPos
+    c_symbol: p3_c_sntrup_r3_lincomb_pos
+    smt_spec: spec_sntrup_r3_lincomb_pos
+    secret_args: [gp, gm, fp, fm, fp0, fm0, gp0, gm0]
+    public_args: []
+    preconds: ["0 <= gp <= 18446744073709551615", "0 <= gm <= 18446744073709551615", "0 <= fp <= 18446744073709551615", "0 <= fm <= 18446744073709551615", "0 <= fp0 <= 18446744073709551615", "0 <= fm0 <= 18446744073709551615", "0 <= gp0 <= 18446744073709551615", "0 <= gm0 <= 18446744073709551615"]
+    wrap_allowed_ops: []
+  - name: SNTRUPR3LinCombNeg
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: SNTRUPR3LinCombNeg
+    c_symbol: p3_c_sntrup_r3_lincomb_neg
+    smt_spec: spec_sntrup_r3_lincomb_neg
+    secret_args: [gp, gm, fp, fm, fp0, fm0, gp0, gm0]
+    public_args: []
+    preconds: ["0 <= gp <= 18446744073709551615", "0 <= gm <= 18446744073709551615", "0 <= fp <= 18446744073709551615", "0 <= fm <= 18446744073709551615", "0 <= fp0 <= 18446744073709551615", "0 <= fm0 <= 18446744073709551615", "0 <= gp0 <= 18446744073709551615", "0 <= gm0 <= 18446744073709551615"]
+    wrap_allowed_ops: []

@@ -7,9 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"math/big"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -585,6 +583,14 @@ func lowerOneInstrSMT(instr ssa.Instruction, exprs map[ssa.Value]string) (string
 		s, err := lowerUnOpSMT(ins, exprs)
 		exprs[ins] = s
 		return "", 0, false, err
+	case *ssa.Call:
+		s, err := lowerCallSMT(ins, exprs)
+		exprs[ins] = s
+		return "", 0, false, err
+	case *ssa.Extract:
+		s, err := lowerExtractSMT(ins, exprs)
+		exprs[ins] = s
+		return "", 0, false, err
 	case *ssa.Return:
 		v, bits, err := lowerReturnSMT(ins, exprs)
 		return v, bits, err == nil, err
@@ -783,16 +789,4 @@ func execSMTQuery(ctx context.Context, job smtJob) error {
 		return fmt.Errorf("%s (%s) returned %q, want unsat", job.solver, job.kernelName, strings.TrimSpace(string(out)))
 	}
 	return nil
-}
-
-func readSpecSMT(repoRoot string, m Manifest) ([]byte, error) {
-	if m.SpecSMT == "" {
-		return nil, nil
-	}
-	p := filepath.Join(repoRoot, m.SpecSMT)
-	raw, err := os.ReadFile(p) //nolint:gosec // manifest-declared repo spec path
-	if err != nil {
-		return nil, fmt.Errorf("read spec smt: %w", err)
-	}
-	return raw, nil
 }

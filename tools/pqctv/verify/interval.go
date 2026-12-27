@@ -259,9 +259,51 @@ func evalBinOpBigInterval(ins *ssa.BinOp, intervals map[ssa.Value]bigInterval, w
 		return evalShiftBigInterval(ins, x, y, wrapAllowed)
 	case token.AND:
 		return evalAndBigInterval(x, y, bounds), nil
+	case token.XOR:
+		return evalXorBigInterval(x, y, bounds, isSignedBasic(ins.Type())), nil
 	default:
 		return bounds, nil
 	}
+}
+
+func evalXorBigInterval(x, y, bounds bigInterval, signed bool) bigInterval {
+	if !signed {
+		return bounds
+	}
+	if x.lo.Cmp(bounds.lo) < 0 || x.hi.Cmp(bounds.hi) > 0 || y.lo.Cmp(bounds.lo) < 0 || y.hi.Cmp(bounds.hi) > 0 {
+		return bounds
+	}
+	if iv, ok := xorSignedSignMask(x, y); ok {
+		return iv
+	}
+	if iv, ok := xorSignedSignMask(y, x); ok {
+		return iv
+	}
+	return bounds
+}
+
+func xorSignedSignMask(val, mask bigInterval) (bigInterval, bool) {
+	negOne := big.NewInt(-1)
+	zero := big.NewInt(0)
+	if mask.lo.Cmp(negOne) < 0 || mask.hi.Cmp(zero) > 0 {
+		return bigInterval{}, false
+	}
+	lo := new(big.Int).Set(val.lo)
+	hi := new(big.Int).Set(val.hi)
+	if mask.lo.Cmp(negOne) == 0 {
+		invLo := new(big.Int).Sub(new(big.Int).Neg(val.hi), big.NewInt(1))
+		invHi := new(big.Int).Sub(new(big.Int).Neg(val.lo), big.NewInt(1))
+		if mask.hi.Cmp(negOne) == 0 {
+			return bigInterval{lo: invLo, hi: invHi}, true
+		}
+		if invLo.Cmp(lo) < 0 {
+			lo = invLo
+		}
+		if invHi.Cmp(hi) > 0 {
+			hi = invHi
+		}
+	}
+	return bigInterval{lo: lo, hi: hi}, true
 }
 
 func mulBigIntervals(x, y bigInterval) bigInterval {

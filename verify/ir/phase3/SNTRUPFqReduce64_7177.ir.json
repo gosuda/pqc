@@ -1,0 +1,136 @@
+{
+  "name": "SNTRUPFqReduce64_7177",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "v",
+      "type": "int64",
+      "label": "secret",
+      "range": {
+        "min": -55000000000,
+        "max": 55000000000
+      }
+    }
+  ],
+  "return_type": "int16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "m",
+      "op": "const",
+      "type": "int64",
+      "imm": 153199335
+    },
+    {
+      "dst": "q",
+      "op": "const",
+      "type": "int64",
+      "imm": 7177
+    },
+    {
+      "dst": "bias",
+      "op": "const",
+      "type": "int64",
+      "imm": 549755813888
+    },
+    {
+      "dst": "p1",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "v",
+        "m"
+      ]
+    },
+    {
+      "dst": "s1",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "p1",
+        "bias"
+      ]
+    },
+    {
+      "dst": "qh1",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "s1"
+      ],
+      "imm": 40
+    },
+    {
+      "dst": "t1",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "qh1",
+        "q"
+      ]
+    },
+    {
+      "dst": "v1",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "v",
+        "t1"
+      ]
+    },
+    {
+      "dst": "p2",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "v1",
+        "m"
+      ]
+    },
+    {
+      "dst": "s2",
+      "op": "add",
+      "type": "int64",
+      "args": [
+        "p2",
+        "bias"
+      ]
+    },
+    {
+      "dst": "qh2",
+      "op": "ashr",
+      "type": "int64",
+      "args": [
+        "s2"
+      ],
+      "imm": 40
+    },
+    {
+      "dst": "t2",
+      "op": "mul",
+      "type": "int64",
+      "args": [
+        "qh2",
+        "q"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "int64",
+      "args": [
+        "v1",
+        "t2"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "int16",
+      "args": [
+        "diff"
+      ]
+    }
+  ]
+}

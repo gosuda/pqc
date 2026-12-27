@@ -66,10 +66,60 @@ func TestIRPreconditionsValidAndInvalid(t *testing.T) {
 				Disjoint: [][2]string{{"a", "b"}},
 			},
 		},
+		{
+			name: "mul64-non-u64-arg",
+			k: ir.Kernel{
+				Name: "Bad", Package: "p",
+				Params: []ir.Param{{Name: "a", Type: ir.TypeI64}, {Name: "b", Type: ir.TypeU64}},
+				Body:   []ir.Inst{{Dst: "hi", Dst2: "lo", Op: ir.OpMul64, Type: ir.TypeU64, Args: []string{"a", "b"}}},
+			},
+		},
+		{
+			name: "mul64-dup-dst2",
+			k: ir.Kernel{
+				Name: "Bad", Package: "p",
+				Params: []ir.Param{{Name: "a", Type: ir.TypeU64}, {Name: "b", Type: ir.TypeU64}},
+				Body:   []ir.Inst{{Dst: "hi", Dst2: "hi", Op: ir.OpMul64, Type: ir.TypeU64, Args: []string{"a", "b"}}},
+			},
+		},
+		{
+			name: "mul64-redef-dst2",
+			k: ir.Kernel{
+				Name: "Bad", Package: "p",
+				Params: []ir.Param{{Name: "a", Type: ir.TypeU64}, {Name: "b", Type: ir.TypeU64}},
+				Body:   []ir.Inst{{Dst: "hi", Dst2: "a", Op: ir.OpMul64, Type: ir.TypeU64, Args: []string{"a", "b"}}},
+			},
+		},
+		{
+			name: "non-mul64-dst2",
+			k: ir.Kernel{
+				Name: "Bad", Package: "p",
+				Params: []ir.Param{{Name: "a", Type: ir.TypeU64}, {Name: "b", Type: ir.TypeU64}},
+				Body:   []ir.Inst{{Dst: "hi", Dst2: "lo", Op: ir.OpAdd, Type: ir.TypeU64, Args: []string{"a", "b"}}},
+			},
+		},
 	}
 	for _, tc := range invalidCases {
 		if err := ir.CheckPreconditions(tc.k); err == nil {
 			t.Fatalf("invalid kernel %s unexpectedly passed", tc.name)
+		}
+	}
+}
+
+func TestOpMul64Emission(t *testing.T) {
+	k := buildSNTRUPNTTMontMul()
+	src, err := emit.PureGo("kernels", []ir.Kernel{k})
+	if err != nil {
+		t.Fatalf("emit PureGo(SNTRUPNTTMontMul): %v", err)
+	}
+	text := string(src)
+	for _, want := range []string{
+		`import "math/bits"`,
+		"hi, lo := bits.Mul64(a, b)",
+		"mHi, _ := bits.Mul64(m, p)",
+	} {
+		if !bytes.Contains(src, []byte(want)) {
+			t.Fatalf("emitted PureGo missing %q:\n%s", want, text)
 		}
 	}
 }

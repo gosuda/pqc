@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -493,4 +494,141 @@ func stepLLVMGEPConcrete(inst LLVMInst, arrs map[int][]uint64, ptrs map[string]l
 	}
 	ptrs[inst.Dst] = llvmArrPtr{paramIdx: base.paramIdx, offset: off}
 	return nil
+}
+
+func extractSextMulArgs(args []string, absSextBits map[string]int64) (int64, *big.Int, bool) {
+	if len(args) != 2 {
+		return 0, nil, false
+	}
+	for _, pair := range [2][2]string{{args[0], args[1]}, {args[1], args[0]}} {
+		if k, found := absSextBits[pair[0]]; found {
+			if v, isConst := new(big.Int).SetString(pair[1], 10); isConst && v.Sign() != 0 {
+				return k, v, true
+			}
+		}
+	}
+	return 0, nil, false
+}
+
+// soundSextMulInterval checks whether inst is a signed `mul nsw` of a sign-extended
+// abstracted value (known to lie in [-2^(k-1), 2^(k-1)-1]) by a non-zero constant c
+// whose entire image [loProd, hiProd] fits within signed inst.Bits range.
+func soundSextMulInterval(inst LLVMInst, absSextBits map[string]int64) (loProd, hiProd *big.Int, ok bool) {
+	if inst.Op != "mul" || !slices.Contains(inst.Flags, "nsw") {
+		return nil, nil, false
+	}
+	srcBits, cVal, ok := extractSextMulArgs(inst.Args, absSextBits)
+	if !ok {
+		return nil, nil, false
+	}
+	inHalf := new(big.Int).Lsh(big.NewInt(1), uint(srcBits-1)) //nolint:gosec // LLVM bit width is 1..128
+	p1 := new(big.Int).Mul(new(big.Int).Neg(inHalf), cVal)
+	p2 := new(big.Int).Mul(new(big.Int).Sub(inHalf, big.NewInt(1)), cVal)
+	loProd, hiProd = p1, p2
+	if loProd.Cmp(hiProd) > 0 {
+		loProd, hiProd = hiProd, loProd
+	}
+	outHalf := new(big.Int).Lsh(big.NewInt(1), uint(inst.Bits-1)) //nolint:gosec // LLVM bit width is 1..128
+	if loProd.Cmp(new(big.Int).Neg(outHalf)) < 0 || hiProd.Cmp(new(big.Int).Sub(outHalf, big.NewInt(1))) > 0 {
+		return nil, nil, false
+	}
+	return loProd, hiProd, true
+}
+
+// soundZextMulNoOverflow returns true when inst is an unsigned `mul nuw` whose two operands
+// are zero-extended from bit widths w1, w2 with w1 + w2 <= inst.Bits, making unsigned
+// overflow in inst.Bits mathematically impossible.
+func soundZextMulNoOverflow(inst LLVMInst, zextSrcBits map[string]int64) bool {
+	if inst.Op != "mul" || !slices.Contains(inst.Flags, "nuw") || len(inst.Args) != 2 {
+		return false
+	}
+	w1, ok1 := zextSrcBits[inst.Args[0]]
+	w2, ok2 := zextSrcBits[inst.Args[1]]
+	return ok1 && ok2 && w1+w2 <= inst.Bits
+}
+
+func stripLLVMFlag(flags []string, drop string) []string {
+	out := make([]string, 0, len(flags))
+	for _, f := range flags {
+		if f != drop {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+type llvmBodyLowerer struct {
+	fnName          string
+	exprs           map[string]string
+	abstractWrapMul bool
+	absWrap         map[string]bool
+	absSextBits     map[string]int64
+	zextSrcBits     map[string]int64
+	defs            []string
+	ubConds         []string
+}
+
+func lowerLLVMScalarBody(fn *LLVMFunc, exprs map[string]string, abstractWrapMul bool) (defs, ubConds []string, err error) {
+	l := &llvmBodyLowerer{
+		fnName:          fn.Name,
+		exprs:           exprs,
+		abstractWrapMul: abstractWrapMul,
+		absWrap:         make(map[string]bool),
+		absSextBits:     make(map[string]int64),
+		zextSrcBits:     make(map[string]int64),
+	}
+	for i, inst := range fn.Insts {
+		if err := l.stepInst(i, inst); err != nil {
+			return nil, nil, err
+		}
+	}
+	return l.defs, l.ubConds, nil
+}
+
+func (l *llvmBodyLowerer) stepInst(i int, inst LLVMInst) error {
+	vName := fmt.Sprintf("cv_%d", i)
+	if l.abstractWrapMul && isUnflaggedWrapMul(inst) {
+		l.defs = append(l.defs, fmt.Sprintf("(declare-const %s (_ BitVec %d))", vName, inst.Bits))
+		l.exprs[inst.Dst] = vName
+		l.absWrap[inst.Dst] = true
+		return nil
+	}
+	if inst.Op == "zext" {
+		l.zextSrcBits[inst.Dst] = inst.SrcBits
+	}
+	effInst := inst
+	if soundZextMulNoOverflow(inst, l.zextSrcBits) {
+		effInst.Flags = stripLLVMFlag(inst.Flags, "nuw")
+	}
+	rhs, ubs, err := lowerLLVMInstSMT(effInst, l.exprs)
+	if err != nil {
+		return fmt.Errorf("@%s inst %d: %w", l.fnName, i, err)
+	}
+	l.ubConds = append(l.ubConds, ubs...)
+	if l.tryAbstractSextMul(vName, inst) {
+		return nil
+	}
+	l.defs = append(l.defs, fmt.Sprintf("(define-fun %s () (_ BitVec %d) %s)", vName, inst.Bits, rhs))
+	l.exprs[inst.Dst] = vName
+	return nil
+}
+
+func (l *llvmBodyLowerer) tryAbstractSextMul(vName string, inst LLVMInst) bool {
+	if !l.abstractWrapMul {
+		return false
+	}
+	if inst.Op == "sext" && l.absWrap[inst.Args[0]] {
+		l.absSextBits[inst.Dst] = inst.SrcBits
+	}
+	loProd, hiProd, ok := soundSextMulInterval(inst, l.absSextBits)
+	if !ok {
+		return false
+	}
+	l.defs = append(l.defs,
+		fmt.Sprintf("(declare-const %s (_ BitVec %d))", vName, inst.Bits),
+		fmt.Sprintf("(assert (bvsle %s %s))", formatBVConstBig(loProd, inst.Bits), vName),
+		fmt.Sprintf("(assert (bvsle %s %s))", vName, formatBVConstBig(hiProd, inst.Bits)),
+	)
+	l.exprs[inst.Dst] = vName
+	return true
 }

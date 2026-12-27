@@ -6,6 +6,7 @@ import Spec.X448
 import Spec.Ed448
 import Spec.AEAD
 import Spec.McEliece
+import Spec.SNTRUPNTT
 import Spec.ExportSMT
 import Spec.ExportCL
 import Spec.ExportGobra

@@ -2,6 +2,8 @@
 
 package kernels
 
+import "math/bits"
+
 // McElieceGFMul12 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
 //
 //ct:strict
@@ -321,5 +323,233 @@ func McElieceBMSelectMask(discrepancy uint32, twoL uint32, n uint32) uint32 {
 	le := one32 ^ borrow
 	both := dNZ & le
 	res := z32 - both
+	return res
+}
+
+// SNTRUPFqReduce64_4591 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPFqReduce64_4591(v int64) int16 {
+	m := int64(239492840)
+	q := int64(4591)
+	bias := int64(549755813888)
+	p1 := v * m
+	s1 := p1 + bias
+	qh1 := s1 >> 40
+	t1 := qh1 * q
+	v1 := v - t1
+	p2 := v1 * m
+	s2 := p2 + bias
+	qh2 := s2 >> 40
+	t2 := qh2 * q
+	diff := v1 - t2
+	res := int16(diff)
+	return res
+}
+
+// SNTRUPFqReduce64_7177 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPFqReduce64_7177(v int64) int16 {
+	m := int64(153199335)
+	q := int64(7177)
+	bias := int64(549755813888)
+	p1 := v * m
+	s1 := p1 + bias
+	qh1 := s1 >> 40
+	t1 := qh1 * q
+	v1 := v - t1
+	p2 := v1 * m
+	s2 := p2 + bias
+	qh2 := s2 >> 40
+	t2 := qh2 * q
+	diff := v1 - t2
+	res := int16(diff)
+	return res
+}
+
+// SNTRUPFqReduce64_7879 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPFqReduce64_7879(v int64) int16 {
+	m := int64(139549642)
+	q := int64(7879)
+	bias := int64(549755813888)
+	p1 := v * m
+	s1 := p1 + bias
+	qh1 := s1 >> 40
+	t1 := qh1 * q
+	v1 := v - t1
+	p2 := v1 * m
+	s2 := p2 + bias
+	qh2 := s2 >> 40
+	t2 := qh2 * q
+	diff := v1 - t2
+	res := int16(diff)
+	return res
+}
+
+// SNTRUPNTTMontMul is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPNTTMontMul(a uint64, b uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	pInv := uint64(0xc000001200000001)
+	m := lo * pInv
+	p := uint64(0x3fffffee00000001)
+	mHi, _ := bits.Mul64(m, p)
+	diff := hi - mHi
+	res := diff + p
+	return res
+}
+
+// SNTRUPNTTReduce2P is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPNTTReduce2P(s uint64) uint64 {
+	twoP := uint64(0x7fffffdc00000002)
+	z64 := uint64(0)
+	d := s - twoP
+	bor := d >> 63
+	mask := z64 - bor
+	adj := twoP & mask
+	res := d + adj
+	return res
+}
+
+// SNTRUPNTTSub2P is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPNTTSub2P(u uint64, v uint64) uint64 {
+	twoP := uint64(0x7fffffdc00000002)
+	z64 := uint64(0)
+	d := u - v
+	bor := d >> 63
+	mask := z64 - bor
+	adj := twoP & mask
+	res := d + adj
+	return res
+}
+
+// SNTRUPNTTCanon is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPNTTCanon(v uint64) uint64 {
+	p := uint64(0x3fffffee00000001)
+	z64 := uint64(0)
+	d := v - p
+	bor := d >> 63
+	mask := z64 - bor
+	adj := p & mask
+	res := d + adj
+	return res
+}
+
+// SNTRUPNTTFromI16 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPNTTFromI16(v int16) uint64 {
+	v32 := int32(v)
+	sign := v32 >> 31
+	vx := v32 ^ sign
+	abs32 := vx - sign
+	absU := uint32(abs32)
+	abs := uint64(absU)
+	signU := uint32(sign)
+	one32 := uint32(1)
+	sbit32 := signU & one32
+	sbit := uint64(sbit32)
+	z64 := uint64(0)
+	mask := z64 - sbit
+	invMask := ^mask
+	posPart := abs & invMask
+	p := uint64(0x3fffffee00000001)
+	pMinusAbs := p - abs
+	negPart := pMinusAbs & mask
+	res := posPart | negPart
+	return res
+}
+
+// SNTRUPNTTToI64 is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPNTTToI64(x uint64) int64 {
+	p := uint64(0x3fffffee00000001)
+	halfP := uint64(0x1ffffff700000001)
+	z64 := uint64(0)
+	one64 := uint64(1)
+	d := x - p
+	dHi := d >> 63
+	cm := z64 - dHi
+	pMask := p & cm
+	xc := d + pMask
+	diffHalf := xc - halfP
+	sh := diffHalf >> 63
+	neg := one64 ^ sh
+	mask := z64 - neg
+	subP := p & mask
+	u := xc - subP
+	res := int64(u)
+	return res
+}
+
+// SNTRUPR3LinCombPos is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPR3LinCombPos(gp uint64, gm uint64, fp uint64, fm uint64, fp0 uint64, fm0 uint64, gp0 uint64, gm0 uint64) uint64 {
+	ap1 := gp & fp0
+	ap2 := gm & fm0
+	ap := ap1 | ap2
+	am1 := gm & fp0
+	am2 := gp & fm0
+	am := am1 | am2
+	bp1 := fp & gm0
+	bp2 := fm & gp0
+	bp := bp1 | bp2
+	bm1 := fm & gm0
+	bm2 := fp & gp0
+	bm := bm1 | bm2
+	s0 := ap ^ bp
+	s1 := am ^ bm
+	ns1 := ^s1
+	p1 := s0 & ns1
+	p2 := am & bm
+	res := p1 | p2
+	return res
+}
+
+// SNTRUPR3LinCombNeg is a generated Tier A pure-Go kernel verified post-emission by tools/pqctv.
+//
+//ct:strict
+//go:noinline
+func SNTRUPR3LinCombNeg(gp uint64, gm uint64, fp uint64, fm uint64, fp0 uint64, fm0 uint64, gp0 uint64, gm0 uint64) uint64 {
+	ap1 := gp & fp0
+	ap2 := gm & fm0
+	ap := ap1 | ap2
+	am1 := gm & fp0
+	am2 := gp & fm0
+	am := am1 | am2
+	bp1 := fp & gm0
+	bp2 := fm & gp0
+	bp := bp1 | bp2
+	bm1 := fm & gm0
+	bm2 := fp & gp0
+	bm := bm1 | bm2
+	s0 := ap ^ bp
+	s1 := am ^ bm
+	ns0 := ^s0
+	n1 := s1 & ns0
+	n2 := ap & bp
+	res := n1 | n2
 	return res
 }

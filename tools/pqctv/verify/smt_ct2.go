@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -364,6 +366,8 @@ func (c *ct2Copy) lowerExprOrCall(instr ssa.Instruction) error {
 		return c.lowerUnOp(ins)
 	case *ssa.Call:
 		return c.lowerCall(ins)
+	case *ssa.Extract:
+		return c.lowerExtract(ins)
 	default:
 		return fmt.Errorf("unsupported 2-hypersafety SSA instruction %T", instr)
 	}
@@ -470,10 +474,54 @@ func (c *ct2Copy) lowerCall(ins *ssa.Call) error {
 	if b, ok := ins.Call.Value.(*ssa.Builtin); ok && b.Name() == "Add" {
 		return c.lowerUnsafeAddCall(ins)
 	}
-	if fn, ok := ins.Call.Value.(*ssa.Function); ok && isMathBitsFunc(fn, "RotateLeft64") {
-		return c.lowerRotl64Call(ins)
+	if fn, ok := ins.Call.Value.(*ssa.Function); ok {
+		if isMathBitsFunc(fn, "RotateLeft64") {
+			return c.lowerRotl64Call(ins)
+		}
+		if isMathBitsFunc(fn, "Mul64") {
+			return c.lowerMul64Call(ins)
+		}
 	}
 	return fmt.Errorf("unsupported call in 2-hypersafety SMT: %v", ins.Call.Value)
+}
+
+func (c *ct2Copy) lowerMul64Call(ins *ssa.Call) error {
+	if len(ins.Call.Args) != 2 || !isUint64Type(ins.Call.Args[0].Type()) || !isUint64Type(ins.Call.Args[1].Type()) {
+		return fmt.Errorf("invalid math/bits.Mul64 call in 2-hypersafety SMT")
+	}
+	ax, _, err := c.valOf(ins.Call.Args[0])
+	if err != nil {
+		return err
+	}
+	ay, _, err := c.valOf(ins.Call.Args[1])
+	if err != nil {
+		return err
+	}
+	c.bind(ins, 128, fmt.Sprintf("(bvmul ((_ zero_extend 64) %s) ((_ zero_extend 64) %s))", ax, ay))
+	return nil
+}
+
+func (c *ct2Copy) lowerExtract(ins *ssa.Extract) error {
+	if !isMathBitsMul64Call(ins.Tuple) {
+		return fmt.Errorf("unsupported 2-hypersafety extract from %T", ins.Tuple)
+	}
+	tup, tupW, err := c.valOf(ins.Tuple)
+	if err != nil {
+		return err
+	}
+	if tupW != 128 {
+		return fmt.Errorf("unexpected Mul64 tuple width %d in 2-hypersafety SMT", tupW)
+	}
+	switch ins.Index {
+	case 0:
+		c.bind(ins, 64, fmt.Sprintf("((_ extract 127 64) %s)", tup))
+		return nil
+	case 1:
+		c.bind(ins, 64, fmt.Sprintf("((_ extract 63 0) %s)", tup))
+		return nil
+	default:
+		return fmt.Errorf("invalid Mul64 extract index %d in 2-hypersafety SMT", ins.Index)
+	}
 }
 
 func (c *ct2Copy) lowerUnsafeAddCall(ins *ssa.Call) error {
@@ -553,4 +601,62 @@ func writeCT2DefsAndAssert(buf *bytes.Buffer, c1, c2 *ct2Copy) {
 		return
 	}
 	fmt.Fprintf(buf, "(assert (or %s))\n(check-sat)\n", strings.Join(diffs, " "))
+}
+
+func isMathBitsMul64Call(v ssa.Value) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok {
+		return false
+	}
+	fn, ok := call.Call.Value.(*ssa.Function)
+	return ok && isMathBitsFunc(fn, "Mul64")
+}
+
+func lowerCallSMT(ins *ssa.Call, exprs map[ssa.Value]string) (string, error) {
+	fn, ok := ins.Call.Value.(*ssa.Function)
+	if !ok || !isMathBitsFunc(fn, "Mul64") || len(ins.Call.Args) != 2 {
+		return "", fmt.Errorf("unsupported scalar SMT call %v", ins.Call.Value)
+	}
+	if !isUint64Type(ins.Call.Args[0].Type()) || !isUint64Type(ins.Call.Args[1].Type()) {
+		return "", fmt.Errorf("math/bits.Mul64 requires uint64 args in scalar SMT")
+	}
+	ax, err := smtValueExpr(ins.Call.Args[0], exprs)
+	if err != nil {
+		return "", err
+	}
+	ay, err := smtValueExpr(ins.Call.Args[1], exprs)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("(bvmul ((_ zero_extend 64) %s) ((_ zero_extend 64) %s))", ax, ay), nil
+}
+
+func lowerExtractSMT(ins *ssa.Extract, exprs map[ssa.Value]string) (string, error) {
+	if !isMathBitsMul64Call(ins.Tuple) {
+		return "", fmt.Errorf("unsupported scalar SMT extract from %T", ins.Tuple)
+	}
+	tup, ok := exprs[ins.Tuple]
+	if !ok {
+		return "", fmt.Errorf("unbound Mul64 tuple %s in scalar SMT", ins.Tuple.Name())
+	}
+	switch ins.Index {
+	case 0:
+		return fmt.Sprintf("((_ extract 127 64) %s)", tup), nil
+	case 1:
+		return fmt.Sprintf("((_ extract 63 0) %s)", tup), nil
+	default:
+		return "", fmt.Errorf("invalid Mul64 extract index %d in scalar SMT", ins.Index)
+	}
+}
+
+func readSpecSMT(repoRoot string, m Manifest) ([]byte, error) {
+	if m.SpecSMT == "" {
+		return nil, nil
+	}
+	p := filepath.Join(repoRoot, m.SpecSMT)
+	raw, err := os.ReadFile(p) //nolint:gosec // manifest-declared repo spec path
+	if err != nil {
+		return nil, fmt.Errorf("read spec smt: %w", err)
+	}
+	return raw, nil
 }

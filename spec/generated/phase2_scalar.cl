@@ -407,3 +407,436 @@ proc x448_carry_step (uint64 lo, uint64 hi, uint64 carryIn) =
     sumHi <=u 36028797018963968@uint64
   ]
 }
+
+proc sntrup_fq_reduce64_4591 (sint64 v) =
+{
+  true
+  &&
+  and [
+    (-38000000000)@sint64 <=s v,
+    v <=s 38000000000@sint64
+  ]
+}
+  mul prod1@sint64 v 239492840@sint64;
+  add s1@sint64 prod1 549755813888@sint64;
+  sars qh1@sint64 discard1@uint40 s1 40;
+  mul tq1@sint64 qh1 4591@sint64;
+  sub v1@sint64 v tq1;
+  rcut and [(-2319)@sint64 <=s v1, v1 <=s 2319@sint64];
+  mul prod2@sint64 v1 239492840@sint64;
+  add s2@sint64 prod2 549755813888@sint64;
+  sars qh2@sint64 discard2@uint40 s2 40;
+  mul tq2@sint64 qh2 4591@sint64;
+  sub v2@sint64 v1 tq2;
+  vpc r@sint16 v2;
+{
+  eqmod (r) (v) (4591)
+  &&
+  and [
+    (-2295)@sint16 <=s r,
+    r <=s 2295@sint16
+  ]
+}
+
+proc sntrup_fq_reduce64_7177 (sint64 v) =
+{
+  true
+  &&
+  and [
+    (-55000000000)@sint64 <=s v,
+    v <=s 55000000000@sint64
+  ]
+}
+  mul prod1@sint64 v 153199335@sint64;
+  add s1@sint64 prod1 549755813888@sint64;
+  sars qh1@sint64 discard1@uint40 s1 40;
+  mul tq1@sint64 qh1 7177@sint64;
+  sub v1@sint64 v tq1;
+  rcut and [(-3613)@sint64 <=s v1, v1 <=s 3613@sint64];
+  mul prod2@sint64 v1 153199335@sint64;
+  add s2@sint64 prod2 549755813888@sint64;
+  sars qh2@sint64 discard2@uint40 s2 40;
+  mul tq2@sint64 qh2 7177@sint64;
+  sub v2@sint64 v1 tq2;
+  vpc r@sint16 v2;
+{
+  eqmod (r) (v) (7177)
+  &&
+  and [
+    (-3588)@sint16 <=s r,
+    r <=s 3588@sint16
+  ]
+}
+
+proc sntrup_fq_reduce64_7879 (sint64 v) =
+{
+  true
+  &&
+  and [
+    (-60000000000)@sint64 <=s v,
+    v <=s 60000000000@sint64
+  ]
+}
+  mul prod1@sint64 v 139549642@sint64;
+  add s1@sint64 prod1 549755813888@sint64;
+  sars qh1@sint64 discard1@uint40 s1 40;
+  mul tq1@sint64 qh1 7879@sint64;
+  sub v1@sint64 v tq1;
+  rcut and [(-4024)@sint64 <=s v1, v1 <=s 4024@sint64];
+  mul prod2@sint64 v1 139549642@sint64;
+  add s2@sint64 prod2 549755813888@sint64;
+  sars qh2@sint64 discard2@uint40 s2 40;
+  mul tq2@sint64 qh2 7879@sint64;
+  sub v2@sint64 v1 tq2;
+  vpc r@sint16 v2;
+{
+  eqmod (r) (v) (7879)
+  &&
+  and [
+    (-3939)@sint16 <=s r,
+    r <=s 3939@sint16
+  ]
+}
+
+proc sntrup_ntt_mont_mul (uint64 a, uint64 b) =
+{
+  true
+  &&
+  and [
+    a <u 9223371882235953154@uint64,
+    b <u 9223371882235953154@uint64
+  ]
+}
+  mull hi@uint64 lo@uint64 a b;
+  rcut hi <u 4611685941117976577@uint64;
+  mull mh@uint64 m@uint64 lo 13835058132591575041@uint64;
+  mull mHi@uint64 mLo@uint64 m 4611685941117976577@uint64;
+  assert true && mLo = lo;
+  assume mLo = lo && true;
+  rcut and [hi <u 4611685941117976577@uint64, mHi <u 4611685941117976577@uint64];
+  subb br@bit diff@uint64 hi mHi;
+  adds cy@bit res@uint64 diff 4611685941117976577@uint64;
+  assert true && br = cy;
+  assume br = cy && true;
+{
+  eqmod (res * 18446744073709551616) (a * b) (4611685941117976577)
+  &&
+  and [
+    1@uint64 <=u res,
+    res <u 9223371882235953154@uint64
+  ]
+}
+
+proc sntrup_ntt_mont_mul_4p_p (uint64 a, uint64 b) =
+{
+  true
+  &&
+  and [
+    a <u 18446743764471906308@uint64,
+    b <u 4611685941117976577@uint64
+  ]
+}
+  mull hi@uint64 lo@uint64 a b;
+  rcut hi <u 4611685941117976577@uint64;
+  mull mh@uint64 m@uint64 lo 13835058132591575041@uint64;
+  mull mHi@uint64 mLo@uint64 m 4611685941117976577@uint64;
+  assert true && mLo = lo;
+  assume mLo = lo && true;
+  rcut and [hi <u 4611685941117976577@uint64, mHi <u 4611685941117976577@uint64];
+  subb br@bit diff@uint64 hi mHi;
+  adds cy@bit res@uint64 diff 4611685941117976577@uint64;
+  assert true && br = cy;
+  assume br = cy && true;
+{
+  eqmod (res * 18446744073709551616) (a * b) (4611685941117976577)
+  &&
+  and [
+    1@uint64 <=u res,
+    res <u 9223371882235953154@uint64
+  ]
+}
+
+proc sntrup_ntt_reduce2p (uint64 s) =
+{
+  true
+  &&
+  s <u 18446743764471906308@uint64
+}
+  subb b@bit d@uint64 s 9223371882235953154@uint64;
+  spl sign1@uint1 dLo@uint63 d 63;
+  vpc sign@uint64 sign1;
+  subb bm@bit mask@uint64 0@uint64 sign;
+  and adj@uint64 9223371882235953154@uint64 mask;
+  adds cy@bit res@uint64 d adj;
+  assert true && and [b = cy, or [adj = 0@uint64, adj = 9223371882235953154@uint64]];
+  assume b = cy && true;
+  assume eqmod (adj) (0) (4611685941117976577) && true;
+{
+  eqmod (res) (s) (4611685941117976577)
+  &&
+  res <u 9223371882235953154@uint64
+}
+
+proc sntrup_ntt_sub2p (uint64 u, uint64 v) =
+{
+  true
+  &&
+  and [
+    u <u 9223371882235953154@uint64,
+    v <u 9223371882235953154@uint64
+  ]
+}
+  subb b@bit d@uint64 u v;
+  spl sign1@uint1 dLo@uint63 d 63;
+  vpc sign@uint64 sign1;
+  subb bm@bit mask@uint64 0@uint64 sign;
+  and adj@uint64 9223371882235953154@uint64 mask;
+  adds cy@bit res@uint64 d adj;
+  assert true && and [b = cy, or [adj = 0@uint64, adj = 9223371882235953154@uint64]];
+  assume b = cy && true;
+  assume eqmod (adj) (0) (4611685941117976577) && true;
+{
+  eqmod (res) (u - v) (4611685941117976577)
+  &&
+  res <u 9223371882235953154@uint64
+}
+
+proc sntrup_ntt_canon (uint64 v) =
+{
+  true
+  &&
+  v <u 9223371882235953154@uint64
+}
+  subb b@bit d@uint64 v 4611685941117976577@uint64;
+  spl sign1@uint1 dLo@uint63 d 63;
+  vpc sign@uint64 sign1;
+  subb bm@bit mask@uint64 0@uint64 sign;
+  and adj@uint64 4611685941117976577@uint64 mask;
+  adds cy@bit res@uint64 d adj;
+  assert true && and [b = cy, or [adj = 0@uint64, adj = 4611685941117976577@uint64]];
+  assume b = cy && true;
+  assume eqmod (adj) (0) (4611685941117976577) && true;
+{
+  eqmod (res) (v) (4611685941117976577)
+  &&
+  res <u 4611685941117976577@uint64
+}
+
+proc sntrup_ntt_from_i16 (sint16 v) =
+{
+  true && true
+}
+  vpc v32@sint32 v;
+  sars sign@sint32 slo@uint31 v32 31;
+  xor xv@sint32 v32 sign;
+  sub abs32@sint32 xv sign;
+  vpc abs@uint64 abs32;
+  and sbit32@sint32 sign 1@sint32;
+  vpc sbit@uint64 sbit32;
+  subb bm@bit mask@uint64 0@uint64 sbit;
+  not nmask@uint64 mask;
+  and pPos@uint64 abs nmask;
+  sub pNegVal@uint64 4611685941117976577@uint64 abs;
+  and pNeg@uint64 pNegVal mask;
+  or res@uint64 pPos pNeg;
+  vpc v64@sint64 v;
+  add vPlusP@sint64 v64 4611685941117976577@sint64;
+  vpc resS@sint64 res;
+  assert true && or [and [0@sint64 <=s v64, resS = v64], and [v64 <s 0@sint64, resS = vPlusP]];
+  assume eqmod (resS) (v64) (4611685941117976577) && true;
+{
+  eqmod (res) (v) (4611685941117976577)
+  &&
+  res <u 4611685941117976577@uint64
+}
+
+proc sntrup_ntt_to_i64 (uint64 x) =
+{
+  true
+  &&
+  x <u 9223371882235953154@uint64
+}
+  subb b0@bit d@uint64 x 4611685941117976577@uint64;
+  spl s0_1@uint1 dLo@uint63 d 63;
+  vpc s0@uint64 s0_1;
+  subb bm0@bit cm@uint64 0@uint64 s0;
+  and adj0@uint64 4611685941117976577@uint64 cm;
+  adds cy0@bit xc@uint64 d adj0;
+  assert true && and [b0 = cy0, or [adj0 = 0@uint64, adj0 = 4611685941117976577@uint64]];
+  assume b0 = cy0 && true;
+  assume eqmod (adj0) (0) (4611685941117976577) && true;
+  subb b1@bit t@uint64 xc 2305842970558988289@uint64;
+  spl t1@uint1 tLo@uint63 t 63;
+  vpc tHi@uint64 t1;
+  xor neg@uint64 1@uint64 tHi;
+  subb bm1@bit mask@uint64 0@uint64 neg;
+  and adj1@uint64 4611685941117976577@uint64 mask;
+  vpc xcS@sint64 xc;
+  vpc adj1S@sint64 adj1;
+  assert true && or [adj1S = 0@sint64, adj1S = 4611685941117976577@sint64];
+  assume eqmod (adj1S) (0) (4611685941117976577) && true;
+  sub res@sint64 xcS adj1S;
+{
+  eqmod (res) (x) (4611685941117976577)
+  &&
+  and [
+    (-2305842970558988288)@sint64 <=s res,
+    res <=s 2305842970558988288@sint64
+  ]
+}
+
+proc sntrup_r3_lincomb_pos (uint64 gp, uint64 gm, uint64 fp, uint64 fm, uint64 fp0, uint64 fm0, uint64 gp0, uint64 gm0) =
+{
+  true && true
+}
+  and gChk@uint64 gp gm;
+  and fChk@uint64 fp fm;
+  and f0Chk@uint64 fp0 fm0;
+  and g0Chk@uint64 gp0 gm0;
+  assume true && and [gChk = 0@uint64, fChk = 0@uint64, f0Chk = 0@uint64, g0Chk = 0@uint64];
+  and ap0@uint64 gp fp0;
+  and ap1@uint64 gm fm0;
+  or ap@uint64 ap0 ap1;
+  and am0@uint64 gm fp0;
+  and am1@uint64 gp fm0;
+  or am@uint64 am0 am1;
+  and bp0@uint64 fp gm0;
+  and bp1@uint64 fm gp0;
+  or bp@uint64 bp0 bp1;
+  and bm0@uint64 fm gm0;
+  and bm1@uint64 fp gp0;
+  or bm@uint64 bm0 bm1;
+  xor s0@uint64 ap bp;
+  xor s1@uint64 am bm;
+  not ns1@uint64 s1;
+  and t0@uint64 s0 ns1;
+  and t1@uint64 am bm;
+  or res@uint64 t0 t1;
+  not ns0@uint64 s0;
+  and n0@uint64 s1 ns0;
+  and n1@uint64 ap bp;
+  or other@uint64 n0 n1;
+  and disj@uint64 res other;
+  spl posHi@uint63 posB@uint1 res 1;
+  spl negHi@uint63 negB@uint1 other 1;
+  and aDisj@uint64 ap am;
+  and bDisj@uint64 bp bm;
+  spl gpHi@uint63 gpB@uint1 gp 1;
+  spl gmHi@uint63 gmB@uint1 gm 1;
+  spl fpHi@uint63 fpB@uint1 fp 1;
+  spl fmHi@uint63 fmB@uint1 fm 1;
+  spl fp0Hi@uint63 fp0B@uint1 fp0 1;
+  spl fm0Hi@uint63 fm0B@uint1 fm0 1;
+  spl gp0Hi@uint63 gp0B@uint1 gp0 1;
+  spl gm0Hi@uint63 gm0B@uint1 gm0 1;
+  vpc gpI@sint8 gpB;
+  vpc gmI@sint8 gmB;
+  vpc fpI@sint8 fpB;
+  vpc fmI@sint8 fmB;
+  vpc fp0I@sint8 fp0B;
+  vpc fm0I@sint8 fm0B;
+  vpc gp0I@sint8 gp0B;
+  vpc gm0I@sint8 gm0B;
+  vpc posI@sint8 posB;
+  vpc negI@sint8 negB;
+  sub gVal@sint8 gpI gmI;
+  sub fVal@sint8 fpI fmI;
+  sub f0Val@sint8 fp0I fm0I;
+  sub g0Val@sint8 gp0I gm0I;
+  mul pGF0@sint8 gVal f0Val;
+  mul pFG0@sint8 fVal g0Val;
+  sub wantGF3@sint8 pGF0 pFG0;
+  sub gotGF3@sint8 posI negI;
+  add wantPlus3@sint8 wantGF3 3@sint8;
+  sub wantMinus3@sint8 wantGF3 3@sint8;
+  assert true && or [gotGF3 = wantGF3, gotGF3 = wantPlus3, gotGF3 = wantMinus3];
+  assume eqmod (gotGF3) (wantGF3) (3) && true;
+{
+  eqmod (gotGF3) (wantGF3) (3)
+  &&
+  and [
+    aDisj = 0@uint64,
+    bDisj = 0@uint64,
+    disj = 0@uint64,
+    (-1)@sint8 <=s gotGF3,
+    gotGF3 <=s 1@sint8
+  ]
+}
+
+proc sntrup_r3_lincomb_neg (uint64 gp, uint64 gm, uint64 fp, uint64 fm, uint64 fp0, uint64 fm0, uint64 gp0, uint64 gm0) =
+{
+  true && true
+}
+  and gChk@uint64 gp gm;
+  and fChk@uint64 fp fm;
+  and f0Chk@uint64 fp0 fm0;
+  and g0Chk@uint64 gp0 gm0;
+  assume true && and [gChk = 0@uint64, fChk = 0@uint64, f0Chk = 0@uint64, g0Chk = 0@uint64];
+  and ap0@uint64 gp fp0;
+  and ap1@uint64 gm fm0;
+  or ap@uint64 ap0 ap1;
+  and am0@uint64 gm fp0;
+  and am1@uint64 gp fm0;
+  or am@uint64 am0 am1;
+  and bp0@uint64 fp gm0;
+  and bp1@uint64 fm gp0;
+  or bp@uint64 bp0 bp1;
+  and bm0@uint64 fm gm0;
+  and bm1@uint64 fp gp0;
+  or bm@uint64 bm0 bm1;
+  xor s0@uint64 ap bp;
+  xor s1@uint64 am bm;
+  not ns1@uint64 s1;
+  and t0@uint64 s0 ns1;
+  and t1@uint64 am bm;
+  or other@uint64 t0 t1;
+  not ns0@uint64 s0;
+  and n0@uint64 s1 ns0;
+  and n1@uint64 ap bp;
+  or res@uint64 n0 n1;
+  and disj@uint64 other res;
+  spl posHi@uint63 posB@uint1 other 1;
+  spl negHi@uint63 negB@uint1 res 1;
+  and aDisj@uint64 ap am;
+  and bDisj@uint64 bp bm;
+  spl gpHi@uint63 gpB@uint1 gp 1;
+  spl gmHi@uint63 gmB@uint1 gm 1;
+  spl fpHi@uint63 fpB@uint1 fp 1;
+  spl fmHi@uint63 fmB@uint1 fm 1;
+  spl fp0Hi@uint63 fp0B@uint1 fp0 1;
+  spl fm0Hi@uint63 fm0B@uint1 fm0 1;
+  spl gp0Hi@uint63 gp0B@uint1 gp0 1;
+  spl gm0Hi@uint63 gm0B@uint1 gm0 1;
+  vpc gpI@sint8 gpB;
+  vpc gmI@sint8 gmB;
+  vpc fpI@sint8 fpB;
+  vpc fmI@sint8 fmB;
+  vpc fp0I@sint8 fp0B;
+  vpc fm0I@sint8 fm0B;
+  vpc gp0I@sint8 gp0B;
+  vpc gm0I@sint8 gm0B;
+  vpc posI@sint8 posB;
+  vpc negI@sint8 negB;
+  sub gVal@sint8 gpI gmI;
+  sub fVal@sint8 fpI fmI;
+  sub f0Val@sint8 fp0I fm0I;
+  sub g0Val@sint8 gp0I gm0I;
+  mul pGF0@sint8 gVal f0Val;
+  mul pFG0@sint8 fVal g0Val;
+  sub wantGF3@sint8 pGF0 pFG0;
+  sub gotGF3@sint8 posI negI;
+  add wantPlus3@sint8 wantGF3 3@sint8;
+  sub wantMinus3@sint8 wantGF3 3@sint8;
+  assert true && or [gotGF3 = wantGF3, gotGF3 = wantPlus3, gotGF3 = wantMinus3];
+  assume eqmod (gotGF3) (wantGF3) (3) && true;
+{
+  eqmod (gotGF3) (wantGF3) (3)
+  &&
+  and [
+    aDisj = 0@uint64,
+    bDisj = 0@uint64,
+    disj = 0@uint64,
+    (-1)@sint8 <=s gotGF3,
+    gotGF3 <=s 1@sint8
+  ]
+}
