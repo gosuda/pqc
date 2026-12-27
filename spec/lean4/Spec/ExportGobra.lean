@@ -67,20 +67,20 @@ def scalarGobraStubs : String :=
   "requires acc(f) && forall i int :: 0 <= i && i < 256 ==> -16383 <= f[i] && f[i] <= 16383\n" ++
   "ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -3329 < f[i] && f[i] < 3329\n" ++
   "func MLKEMINTT(f *[256]int16)\n\n" ++
-  "requires acc(dst) && acc(a, 1/2) && acc(b, 1/2)\n" ++
+  "requires acc(dst) && acc(a, 1/4) && acc(b, 1/4)\n" ++
   "requires forall i int :: 0 <= i && i < 256 ==> -16383 <= dst[i] && dst[i] <= 16383\n" ++
   "requires forall i int :: 0 <= i && i < 256 ==> -4095 <= a[i] && a[i] <= 4095 && -3329 < b[i] && b[i] < 3329\n" ++
-  "ensures  acc(dst) && acc(a, 1/2) && acc(b, 1/2)\n" ++
+  "ensures  acc(dst) && acc(a, 1/4) && acc(b, 1/4)\n" ++
   "ensures  forall i int :: 0 <= i && i < 256 ==> -1664 <= dst[i] && dst[i] <= 1664\n" ++
   "func MLKEMBaseMulAccum(dst, a, b *[256]int16)\n\n" ++
   "requires acc(f)\n" ++
   "ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -3329 < f[i] && f[i] < 3329\n" ++
   "func MLKEMToMont(f *[256]int16)\n\n" ++
-  "requires acc(dst) && acc(a, 1/2)\n" ++
-  "ensures  acc(dst) && acc(a, 1/2)\n" ++
+  "requires acc(dst) && acc(a, 1/4)\n" ++
+  "ensures  acc(dst) && acc(a, 1/4)\n" ++
   "func MLKEMPolyEncode12(dst *[384]byte, a *[256]int16)\n\n" ++
-  "requires acc(dst) && acc(src, 1/2)\n" ++
-  "ensures  acc(dst) && acc(src, 1/2) && (ok == 0 || ok == 1)\n" ++
+  "requires acc(dst) && acc(src, 1/4)\n" ++
+  "ensures  acc(dst) && acc(src, 1/4) && (ok == 0 || ok == 1)\n" ++
   "ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 4096\n" ++
   "ensures  ok == 1 ==> forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329\n" ++
   "func MLKEMPolyDecode12(dst *[256]int16, src *[384]byte) (ok uint8)\n\n" ++
@@ -119,10 +119,10 @@ def scalarGobraStubs : String :=
   "requires acc(f) && forall i int :: 0 <= i && i < 256 ==> -6283009 <= f[i] && f[i] <= 6283009\n" ++
   "ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -8380417 < f[i] && f[i] < 8380417\n" ++
   "func MLDSAINTT(f *[256]int32)\n\n" ++
-  "requires acc(dst) && acc(a, 1/2) && acc(b, 1/2)\n" ++
+  "requires acc(dst) && acc(a, 1/4) && acc(b, 1/4)\n" ++
   "requires forall i int :: 0 <= i && i < 256 ==> -2139095040 <= dst[i] && dst[i] <= 2139095040\n" ++
   "requires forall i int :: 0 <= i && i < 256 ==> -75423753 <= a[i] && a[i] <= 75423753 && -75423753 <= b[i] && b[i] <= 75423753\n" ++
-  "ensures  acc(dst) && acc(a, 1/2) && acc(b, 1/2)\n" ++
+  "ensures  acc(dst) && acc(a, 1/4) && acc(b, 1/4)\n" ++
   "ensures  forall i int :: 0 <= i && i < 256 ==> old(dst[i]) - 8380417 < dst[i] && dst[i] < old(dst[i]) + 8380417\n" ++
   "func MLDSAPointwiseMontAccum(dst, a, b *[256]int32)\n\n" ++
   "requires hi < 36028797018963968 && carryIn < 4611686018427387904\n" ++

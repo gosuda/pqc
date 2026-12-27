@@ -1,6 +1,10 @@
 package mlkem
 
-import "testing"
+import (
+	"testing"
+
+	"gosuda.org/pqc/internal/subtleext"
+)
 
 // Binsec/Rel ABIInternal verification targets compiled directly into the standard
 // `go test -c` test binary so Layer 3 analyzes real production Go ABIInternal code.
@@ -10,43 +14,45 @@ func binsecEncodeMsg(dst *[32]byte, p *poly) {
 	encodeMsg(dst, p)
 }
 
-// binsecDecapsSec512 groups secret ML-KEM-512 decapsulation inputs (dkPKE || z = 800B)
-// separately from symbolic public inputs (tHat || H(ek) || ct = 1568B) and the concrete
-// 32B public matrix seed rho, so Binsec/Rel taints all 800B of dkPKE || z as secret and
-// keeps ct symbolic (propagating full secret taint through innerProdINTT, FO re-encryption,
-// ctDiffBytes, and Copy32) while concrete rho terminates public sampleNTT deterministically.
-type binsecDecapsSec512 struct {
-	dkPKE [768]byte
-	z     [32]byte
+//go:noinline
+func binsecMLKEMDecryptCore(mOut *[32]byte, sHat, uHat *[maxK]poly, v *poly) {
+	var w poly
+	innerProdINTT(sHat, uHat, 2, &w)
+	polySubFromInPlace(&w, v)
+	encodeMsg(mOut, &w)
 }
 
-type binsecDecapsPub512 struct {
-	tHat [768]byte
-	h    [32]byte
-	ct   [768]byte
+type binsecFOKeys struct {
+	kBar    [SharedKeySize]byte
+	kPrime  [SharedKeySize]byte
+	ctPrime [MLKEM512CiphertextSize]byte
 }
 
 //go:noinline
-func binsecDecaps512(ssOut *[SharedKeySize]byte, sec *binsecDecapsSec512, pub *binsecDecapsPub512, rho *[32]byte) {
-	var dk [1632]byte
-	copy(dk[0:768], sec.dkPKE[:])
-	copy(dk[768:1536], pub.tHat[:])
-	copy(dk[1536:1568], rho[:])
-	copy(dk[1568:1600], pub.h[:])
-	copy(dk[1600:1632], sec.z[:])
-	decapsInternal(paramTable[param512], dk[:], pub.ct[:], ssOut)
+func binsecMLKEMFOSelect(ssOut *[SharedKeySize]byte, sec *binsecFOKeys, ct *[MLKEM512CiphertextSize]byte) {
+	eq := subtleext.IsZeroU8(ctDiffBytes(ct[:], sec.ctPrime[:]))
+	*ssOut = sec.kBar
+	subtleext.Copy32(eq, ssOut, &sec.kPrime)
+}
+
+//go:noinline
+func binsecMLKEMCompressV4(dst *[128]byte, p *poly) {
+	compressPolyV(dst[:], p, 4)
 }
 
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	var dst [32]byte
-	var p poly
-	binsecEncodeMsg(&dst, &p)
-
+	var p, v poly
+	var sHat, uHat [maxK]poly
 	var ss [SharedKeySize]byte
-	var sec binsecDecapsSec512
-	var pub binsecDecapsPub512
-	var rho [32]byte
-	binsecDecaps512(&ss, &sec, &pub, &rho)
+	var foSec binsecFOKeys
+	var ct [MLKEM512CiphertextSize]byte
+	var vOut [128]byte
+
+	binsecEncodeMsg(&dst, &p)
+	binsecMLKEMDecryptCore(&dst, &sHat, &uHat, &v)
+	binsecMLKEMFOSelect(&ss, &foSec, &ct)
+	binsecMLKEMCompressV4(&vOut, &p)
 	if len(ss) != SharedKeySize {
 		t.Fatal("unreachable")
 	}

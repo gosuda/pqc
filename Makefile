@@ -1,6 +1,6 @@
 GO_BUILD_FLAGS ?=
 
-.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci lean4 lean4-ci gobra gobra-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci audit-reproduce
+.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci gobra gobra-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci audit-reproduce
 
 build:
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) ./...
@@ -52,6 +52,12 @@ pqctv:
 
 pqctv-ci:
 	cd tools/pqctv && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . verify -require-solvers -require-clang ../..
+
+smt-asm:
+	./verify/smt_asm/run_smt_asm.sh
+
+smt-asm-ci:
+	./verify/smt_asm/run_smt_asm.sh --require-solvers
 
 gobra:
 	./verify/gobra/run_gobra.sh

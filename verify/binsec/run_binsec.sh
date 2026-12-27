@@ -56,17 +56,71 @@ PTR_KERNELS=(
   "gosuda.org/pqc/internal/kernels.X448FeSqrPureGo|P:64,S:64"
 )
 
-# ML-KEM-512 decaps keeps all 800B of secret (dkPKE || z) fully symbolic AND all 1568B of
-# public (tHat || H(ek) || ct) fully symbolic (preventing secret * 0 taint collapse in kpkeDecrypt),
-# while concretizing ONLY the 32B public seed rho so public sampleNTT(rho) terminates cleanly.
+# Modular ML-KEM decapsulation CT leaves (avoiding monolithic symbolic 24-round Keccak explosion):
+# covers innerProdINTT + polySub + encodeMsg, constant-time FO implicit rejection, and poly compress.
 MLKEM_TARGETS=(
   "gosuda.org/pqc/kem/mlkem.binsecEncodeMsg|P:32,S:512"
-  "gosuda.org/pqc/kem/mlkem.binsecDecaps512|P:32,S:800,P:1568,C:32"
+  "gosuda.org/pqc/kem/mlkem.binsecMLKEMDecryptCore|P:32,S:2048,P:2048,P:512"
+  "gosuda.org/pqc/kem/mlkem.binsecMLKEMFOSelect|P:32,S:832,P:768"
+  "gosuda.org/pqc/kem/mlkem.binsecMLKEMCompressV4|P:128,S:512"
 )
 
-# ML-DSA-44 signing core separates secret polynomials (s1Hat,s2Hat,t0Hat,y,w = 20480B) from public c and hintsOut.
+# Modular ML-DSA signing rejection-check CT leaves (z-norm, r0-norm, and ct0/hint checks),
+# each with explicit relational DeclassifyBool verification.
 MLDSA_TARGETS=(
-  "gosuda.org/pqc/sign/mldsa.binsecSignChecks44|S:20480,P:1024,P:1024"
+  "gosuda.org/pqc/sign/mldsa.binsecSignZCheck|P:1024,S:1024,S:1024"
+  "gosuda.org/pqc/sign/mldsa.binsecSignR0Check|P:1024,S:1024,S:1024,P:1024"
+  "gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck|P:1024,S:1024,S:1024,P:256"
+)
+
+# Default-build (non-purego) scalar assembly (ABI0 stack args) and Tier B unsafe GF2XorBlock8.
+DEFAULT_ASM_KERNELS=(
+  "gosuda.org/pqc/internal/kernels.x448FeMulAsm|P:64,S:64,S:64"
+  "gosuda.org/pqc/internal/kernels.x448FeSqrAsm|P:64,S:64"
+)
+DEFAULT_ROOT_PTR_KERNELS=(
+  "gosuda.org/pqc/internal/kernels.GF2XorBlock8|S:64,S:64"
+)
+DEFAULT_CONS_PTR_KERNELS=(
+  "gosuda.org/pqc/conservative/internal/kernels.GF2XorBlock8|S:64,S:64"
+)
+
+# Bounded single-step CT leaf targets across AEAD, Ed448, X448, HQC, Frodo, McEliece, and hash-based sigs.
+AEGIS_TARGETS=(
+  "gosuda.org/pqc/internal/aegis256.binsecAegisUpdate|S:96,S:16"
+  "gosuda.org/pqc/internal/aegis256.binsecAegisTagVerify|S:32,S:32"
+)
+GCMSIV_TARGETS=(
+  "gosuda.org/pqc/internal/aesgcmsiv.binsecPolyvalMulHalf|P:16,S:16,S:16,S:8"
+)
+ED448_TARGETS=(
+  "gosuda.org/pqc/internal/ed448.binsecEd448FeCMov|S:64,S:64,S:1"
+  "gosuda.org/pqc/internal/ed448.binsecEd448PointCMov|S:192,S:192,S:1"
+  "gosuda.org/pqc/internal/ed448.binsecEd448WindowLookup|P:192,S:3072,S:1"
+)
+X448_TARGETS=(
+  "gosuda.org/pqc/x448.binsecX448CSwap|S:1,S:64,S:64"
+  "gosuda.org/pqc/x448.binsecX448LadderStep|S:328"
+)
+HQC_TARGETS=(
+  "gosuda.org/pqc/conservative/kem/hqc.binsecHQCRMDecodeStep|S:256"
+  "gosuda.org/pqc/conservative/kem/hqc.binsecHQCFOSelect|P:32,S:32,S:32,S:1"
+)
+FRODO_TARGETS=(
+  "gosuda.org/pqc/conservative/kem/frodo.binsecFrodoFOSelect|P:32,S:32,S:32,S:1"
+)
+MCELIECE_TARGETS=(
+  "gosuda.org/pqc/conservative/kem/mceliece.binsecMcElieceBenesSwap|S:8,S:8,S:8"
+  "gosuda.org/pqc/conservative/kem/mceliece.binsecMcElieceBMStep|S:2,S:2"
+)
+SLHDSA_TARGETS=(
+  "gosuda.org/pqc/sign/slhdsa.binsecWOTSChainMask|P:32,S:32,S:32,S:1"
+)
+LMS_TARGETS=(
+  "gosuda.org/pqc/conservative/sign/stateful/lms.binsecWOTSChainMask|P:32,S:32,S:32,S:1"
+)
+XMSS_TARGETS=(
+  "gosuda.org/pqc/conservative/sign/stateful/xmss.binsecWOTSChainMask|P:32,S:32,S:32,S:1"
 )
 
 # Phase 2 conservative scalar kernels with explicit per-symbol ABIInternal register taint specs
@@ -193,12 +247,19 @@ PY
       argspec="${entry#*|}"
     fi
     local addr
-    addr="$(awk -v s="$sym" '$3 == s { print "0x"$1; exit }' "$nm_out")"
+    if [ "$mode" = "abi0_ptr" ]; then
+      addr="$(awk -v s="${sym}.abi0" '$3 == s { print "0x"$1; exit }' "$nm_out")"
+      if [ -z "$addr" ]; then
+        addr="$(awk -v s="$sym" '$3 == s { print "0x"$1; exit }' "$nm_out")"
+      fi
+    else
+      addr="$(awk -v s="$sym" '$3 == s { print "0x"$1; exit }' "$nm_out")"
+    fi
     if [ -z "$addr" ]; then
       echo "binsec FAIL: symbol $sym not found in $elf ($arch)" >&2
       exit 1
     fi
-    local script="$TMP/checkct_${arch}_$(echo "$sym" | tr -cs 'A-Za-z0-9' '_').ini"
+    local script="$TMP/checkct_${arch}_${mode}_$(echo "$sym" | tr -cs 'A-Za-z0-9' '_').ini"
     python3 - "$ROOT/verify/binsec/checkct_${arch}.ini" "$script" "$arch" "$mode" "$addr" "$argspec" "$pkg" "$declass_addr" <<'PY'
 import sys
 from pathlib import Path
@@ -239,7 +300,11 @@ else:
         kind, nbytes_s = sp.split(":")
         nbytes = int(nbytes_s)
         buf_addr = base_addr + idx * 0x10000
-        decl_lines.append(f"{regs[idx]}<64> := {buf_addr:#x}")
+        if mode == "abi0_ptr":
+            sp_reg = "rsp" if arch == "amd64" else "sp"
+            decl_lines.append(f"@[{sp_reg} + {8 + idx * 8}, 8] := {buf_addr:#x}")
+        else:
+            decl_lines.append(f"{regs[idx]}<64> := {buf_addr:#x}")
         # Initialize the FULL exact buffer byte length (8-byte chunks + 1-byte tail).
         off = 0
         if kind == "C":
@@ -335,26 +400,62 @@ PY
 
 for arch in amd64 arm64; do
   ELF_K="$TMP/kernels_${arch}.test"
+  ELF_K_DEF="$TMP/kernels_def_${arch}.test"
   ELF_KEM="$TMP/mlkem_${arch}.test"
   ELF_DSA="$TMP/mldsa_${arch}.test"
+  ELF_AEGIS="$TMP/aegis256_${arch}.test"
+  ELF_SIV="$TMP/aesgcmsiv_${arch}.test"
+  ELF_ED448="$TMP/ed448_${arch}.test"
+  ELF_X448="$TMP/x448_${arch}.test"
+  ELF_SLH="$TMP/slhdsa_${arch}.test"
   ELF_CK="$TMP/cons_kernels_${arch}.test"
+  ELF_CK_DEF="$TMP/cons_kernels_def_${arch}.test"
   ELF_SNT="$TMP/cons_sntrup_${arch}.test"
-  # Build production scalar ELFs with -tags=purego so amd64 and arm64 uniformly analyze the
-  # Go ABIInternal scalar/core paths (Tier C AVX2/NEON vector leaves are separately verified
-  # by Layer 3 CryptoLine ELF lifting and ctaudit objdump).
+  ELF_HQC="$TMP/cons_hqc_${arch}.test"
+  ELF_FRODO="$TMP/cons_frodo_${arch}.test"
+  ELF_MCEL="$TMP/cons_mceliece_${arch}.test"
+  ELF_LMS="$TMP/cons_lms_${arch}.test"
+  ELF_XMSS="$TMP/cons_xmss_${arch}.test"
+  # Build production scalar ELFs with -tags=purego and default-build ELFs (non-purego) for
+  # ABI0 scalar assembly (x448FeMulAsm/x448FeSqrAsm) and Tier B unsafe GF2XorBlock8.
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_K" ./internal/kernels)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$ELF_K_DEF" ./internal/kernels)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_KEM" ./kem/mlkem)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_DSA" ./sign/mldsa)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_AEGIS" ./internal/aegis256)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SIV" ./internal/aesgcmsiv)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_ED448" ./internal/ed448)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_X448" ./x448)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SLH" ./sign/slhdsa)
   (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_CK" ./internal/kernels)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$ELF_CK_DEF" ./internal/kernels)
   (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SNT" ./kem/sntrup)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_HQC" ./kem/hqc)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_FRODO" ./kem/frodo)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_MCEL" ./kem/mceliece)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_LMS" ./sign/stateful/lms)
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_XMSS" ./sign/stateful/xmss)
 
   run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_K" "${SCALAR_KERNELS[@]}"
   run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K" "${PTR_KERNELS[@]}"
+  run_pkg_targets "$arch" "./internal/kernels" "abi0_ptr" "$ELF_K_DEF" "${DEFAULT_ASM_KERNELS[@]}"
+  run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K_DEF" "${DEFAULT_ROOT_PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./kem/mlkem" "ptr" "$ELF_KEM" "${MLKEM_TARGETS[@]}"
   run_pkg_targets "$arch" "./sign/mldsa" "ptr" "$ELF_DSA" "${MLDSA_TARGETS[@]}"
+  run_pkg_targets "$arch" "./internal/aegis256" "ptr" "$ELF_AEGIS" "${AEGIS_TARGETS[@]}"
+  run_pkg_targets "$arch" "./internal/aesgcmsiv" "ptr" "$ELF_SIV" "${GCMSIV_TARGETS[@]}"
+  run_pkg_targets "$arch" "./internal/ed448" "ptr" "$ELF_ED448" "${ED448_TARGETS[@]}"
+  run_pkg_targets "$arch" "./x448" "ptr" "$ELF_X448" "${X448_TARGETS[@]}"
+  run_pkg_targets "$arch" "./sign/slhdsa" "ptr" "$ELF_SLH" "${SLHDSA_TARGETS[@]}"
   run_pkg_targets "$arch" "./conservative/internal/kernels" "scalar" "$ELF_CK" "${PHASE2_SCALAR_KERNELS[@]}"
   run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK" "${PHASE2_PTR_KERNELS[@]}"
+  run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK_DEF" "${DEFAULT_CONS_PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./conservative/kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"
+  run_pkg_targets "$arch" "./conservative/kem/hqc" "ptr" "$ELF_HQC" "${HQC_TARGETS[@]}"
+  run_pkg_targets "$arch" "./conservative/kem/frodo" "ptr" "$ELF_FRODO" "${FRODO_TARGETS[@]}"
+  run_pkg_targets "$arch" "./conservative/kem/mceliece" "ptr" "$ELF_MCEL" "${MCELIECE_TARGETS[@]}"
+  run_pkg_targets "$arch" "./conservative/sign/stateful/lms" "ptr" "$ELF_LMS" "${LMS_TARGETS[@]}"
+  run_pkg_targets "$arch" "./conservative/sign/stateful/xmss" "ptr" "$ELF_XMSS" "${XMSS_TARGETS[@]}"
 done
 
 if [ "$HAS_BINSEC" -eq 1 ]; then

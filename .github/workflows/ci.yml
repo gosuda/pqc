@@ -352,9 +352,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/c_harness/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/aes_*_gen.s', 'internal/keccak/perm4x_*_gen.s', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
 
-      - name: Run live Layer 2 tools/pqctv-ci (Bitwuzla + Z3 + Clang)
+      - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-solvers:$PATH"
@@ -362,12 +362,12 @@ jobs:
           z3 --version
           clang --version
           if [ "${{ steps.cache-pqctv-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-pqctv-verified/report.txt" ]; then
-            echo "pqctv cache hit: inputs unchanged; reusing verified Bitwuzla+Z3+Clang proof report"
+            echo "pqctv+smt-asm cache hit: inputs unchanged; reusing verified Bitwuzla+Z3+Clang proof report"
             cat "$HOME/.cache/pqc-pqctv-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
             trap 'rm -f "$TMP_REPORT"' EXIT
-            make pqctv-ci | tee "$TMP_REPORT"
+            (make pqctv-ci && make smt-asm-ci) | tee "$TMP_REPORT"
             mkdir -p "$HOME/.cache/pqc-pqctv-verified"
             mv "$TMP_REPORT" "$HOME/.cache/pqc-pqctv-verified/report.txt"
           fi
@@ -719,7 +719,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-verified
-          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/kem/sntrup/**') }}
+          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/lms/**', 'conservative/sign/stateful/xmss/**') }}
 
       - name: Run live Binsec/Rel verifier (binsec-ci)
         run: |

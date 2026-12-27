@@ -78,7 +78,7 @@ func compressPolyU11(dst []byte, p *poly) {
 			c[j] = kernels.Compress11(kernels.MLKEMCanonicalize(p[8*i+j]))
 			j++
 		}
-		pack11Block(dst[11*i:11*i+11], &c)
+		pack11Block(sliceRange(dst, 11*i, 11*i+11), &c)
 		i++
 	}
 }
@@ -332,7 +332,7 @@ func validatePolyVec12Canonical(k int, src []byte) bool {
 			subtleext.ClearBytes(blk[:])
 			return false
 		}
-		copy(blk[:], src[off:off+384] /*@, perm(1/2) @*/)
+		copy(blk[:], sliceRange(src, off, off+384) /*@, perm(1/4) @*/)
 		ok &= kernels.MLKEMPolyDecode12((*[256]int16)(&tmp), &blk)
 		i++
 	}

@@ -78,12 +78,12 @@ func sampleMatrixA(rho *[32]byte, k int, transpose bool, mat *[maxK][maxK]poly) 
 		return
 	}
 	var mb /*@ @ @*/ matBatch
-	//@ invariant 0 <= r && r <= k && acc(rho, 1/2) && acc(mat) && acc(&mb) && mb.pending < 4
-	//@ invariant forall l int :: 0 <= l && l < int(mb.pending) ==> mb.outR[l] < 4 && mb.outC[l] < 4
+	//@ invariant 0 <= r && r <= k && acc(rho, 1/2) && acc(mat) && acc(&mb) && 0 <= mb.pending && mb.pending < 4
+	//@ invariant forall l int :: 0 <= l && l < int(mb.pending) ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
 	//@ invariant forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 	for r := 0; r < k; {
-		//@ invariant 0 <= c && c <= k && acc(rho, 1/2) && acc(mat) && acc(&mb) && mb.pending < 4
-		//@ invariant forall l int :: 0 <= l && l < int(mb.pending) ==> mb.outR[l] < 4 && mb.outC[l] < 4
+		//@ invariant 0 <= c && c <= k && acc(rho, 1/2) && acc(mat) && acc(&mb) && 0 <= mb.pending && mb.pending < 4
+		//@ invariant forall l int :: 0 <= l && l < int(mb.pending) ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
 		//@ invariant forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 		for c := 0; c < k; {
 			mb.push(r, c, transpose)
@@ -98,16 +98,16 @@ func sampleMatrixA(rho *[32]byte, k int, transpose bool, mat *[maxK][maxK]poly) 
 }
 
 /*@
-requires acc(rho, 1/2) && acc(mb, 1/2) && acc(mat) && mb.pending < 4
-requires forall l int :: 0 <= l && l < int(mb.pending) ==> mb.outR[l] < 4 && mb.outC[l] < 4
+requires acc(rho, 1/2) && acc(mb, 1/2) && acc(mat) && 0 <= mb.pending && mb.pending < 4
+requires forall l int :: 0 <= l && l < int(mb.pending) ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
 requires forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 ensures  acc(rho, 1/2) && acc(mb, 1/2) && acc(mat)
 ensures  forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 @*/
 
 func flushMatrixTail(rho *[32]byte, mb *matBatch, mat *[maxK][maxK]poly) {
-	//@ invariant 0 <= lane && lane <= 4 && acc(rho, 1/2) && acc(mb, 1/2) && acc(mat) && mb.pending < 4
-	//@ invariant forall l int :: 0 <= l && l < int(mb.pending) ==> mb.outR[l] < 4 && mb.outC[l] < 4
+	//@ invariant 0 <= lane && lane <= 4 && acc(rho, 1/2) && acc(mb, 1/2) && acc(mat) && 0 <= mb.pending && mb.pending < 4
+	//@ invariant forall l int :: 0 <= l && l < int(mb.pending) ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
 	//@ invariant forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 	for lane := uint8(0); lane < mb.pending && lane < 4; {
 		rr := mb.outR[lane]
@@ -445,12 +445,20 @@ func keyGenInternal(spec paramSpec, seed *[SeedSize]byte, ekOut, dkOut []byte) {
 	}
 	hOff := spec.dkPKELen + spec.pkSize
 	var d /*@ @ @*/ [32]byte
-	copy(d[:], seed[:32] /*@, perm(1/2) @*/)
+	//@ invariant 0 <= idx && idx <= 32 && acc(&d) && acc(seed, 1/2)
+	for idx := 0; idx < 32; {
+		d[idx] = seed[idx]
+		idx++
+	}
 	kpkeKeyGen(spec, &d, ekOut, sliceRange(dkOut, 0, spec.dkPKELen))
-	copy(sliceRange(dkOut, spec.dkPKELen, hOff), ekOut /*@, perm(1/2) @*/)
+	copy(sliceRange(dkOut, spec.dkPKELen, hOff), ekOut /*@, perm(1/4) @*/)
 	h /*@ @ @*/ := keccak.SumSHA3256(ekOut)
-	copy(sliceRange(dkOut, hOff, hOff+32), h[:] /*@, perm(1/2) @*/)
-	copy(sliceRange(dkOut, hOff+32, len(dkOut)), seed[32:] /*@, perm(1/2) @*/)
+	copy(sliceRange(dkOut, hOff, hOff+32), h[:] /*@, perm(1/4) @*/)
+	//@ invariant 0 <= idx && idx <= 32 && acc(seed, 1/2) && forall k int :: 0 <= k && k < len(dkOut) ==> acc(&dkOut[k])
+	for idx := 0; idx < 32; {
+		dkOut[hOff+32+idx] = seed[32+idx]
+		idx++
+	}
 	subtleext.Clear32(&d)
 }
 

@@ -31,8 +31,9 @@ type matBatch struct {
 	pending    uint8
 }
 
-requires acc(mb) && 0 <= r && r < maxK && 0 <= c && c < maxK && mb.pending < 4
-ensures  acc(mb) && mb.pending == old(mb.pending) + 1 && mb.pending <= 4
+requires acc(mb) && 0 <= r && r < maxK && 0 <= c && c < maxK && 0 <= mb.pending && mb.pending < 4
+ensures  acc(mb) && 0 <= mb.pending && mb.pending == old(mb.pending) + 1 && mb.pending <= 4
+ensures  0 <= old(mb.pending) && old(mb.pending) < 4
 ensures  mb.outR[old(mb.pending)] == uint8(r) && mb.outC[old(mb.pending)] == uint8(c)
 ensures  forall i int :: 0 <= i && i < int(old(mb.pending)) ==> mb.outR[i] == old(mb.outR[i]) && mb.outC[i] == old(mb.outC[i])
 func (mb *matBatch) push(r, c int, transpose bool)

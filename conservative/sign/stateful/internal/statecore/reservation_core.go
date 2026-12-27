@@ -53,7 +53,7 @@ func InitRangeState(startIndex, maxIndex uint64) (st RangeState, ok bool) {
 }
 
 /*@
-requires ValidRangeState(st)
+requires ValidRangeState(st) && 0 <= st.LeaseEpoch
 ensures  ValidRangeState(next)
 ensures  ok ==> st.Initialized && st.LeaseEpoch < 18446744073709551615
 ensures  ok ==> next.Initialized && next.HasLease
@@ -67,7 +67,7 @@ func AcquireLeaseState(st RangeState, newLo, newHi uint64) (next RangeState, epo
 	if !st.Initialized {
 		return st, 0, false
 	}
-	if st.LeaseEpoch == 18446744073709551615 {
+	if st.LeaseEpoch >= 18446744073709551615 {
 		return st, 0, false
 	}
 	nextEpoch := st.LeaseEpoch + 1
@@ -84,7 +84,7 @@ func AcquireLeaseState(st RangeState, newLo, newHi uint64) (next RangeState, epo
 }
 
 /*@
-requires ValidRangeState(st)
+requires ValidRangeState(st) && 0 <= count
 ensures  ValidRangeState(next)
 ensures  ok ==> LeaseMatches(st, reqLo, reqHi)
 ensures  ok ==> count > 0 && count <= st.MaxIndex - st.NextIndex
@@ -116,7 +116,7 @@ func ReserveRangeState(st RangeState, reqLo, reqHi, count uint64) (next RangeSta
 }
 
 /*@
-requires ValidRangeState(parent)
+requires ValidRangeState(parent) && 0 <= splitCount
 ensures  ValidRangeState(newParent)
 ensures  ValidRangeState(child)
 ensures  ok ==> LeaseMatches(parent, reqLo, reqHi)

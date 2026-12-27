@@ -146,7 +146,7 @@ func canVerifyDataOrFinalFrame(st authStreamState, frameType uint8, aeadOK bool)
 	if frameType != frameTypeData && frameType != frameTypeFinal {
 		return false
 	}
-	if st.ChunkSeq == maxChunkSeq {
+	if st.ChunkSeq >= maxChunkSeq {
 		return false
 	}
 	return true

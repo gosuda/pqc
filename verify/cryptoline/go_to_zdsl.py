@@ -646,7 +646,7 @@ class _Lifter:
             mask = (1 << mask_bits) - 1
             self.emit(f"and {self.decl(andv, 'uint64')} {lhs} {rhs};")
             if mask_bits < 64:
-                self.emit(f"and {andv} {andv} {mask}@uint64;")
+                self.emit(f"and {self.decl(andv, 'uint64')} {andv} {mask}@uint64;")
             self.emit(f"seteq {self.decl('flag_zf', 'bit')} {andv} 0@uint64;")
             return
 
@@ -782,7 +782,7 @@ class _Lifter:
             clear_mask = ~(0xFFFF << shift) & 0xFFFFFFFFFFFFFFFF
             ins_val = (imm & 0xFFFF) << shift
             self.emit(f"and {self.decl(dst, 'uint64')} {dst} {clear_mask}@uint64;")
-            self.emit(f"or {dst} {dst} {ins_val}@uint64;")
+            self.emit(f"or {self.decl(dst, 'uint64')} {dst} {ins_val}@uint64;")
             return
 
         if op in ("SXTH", "SXTW"):

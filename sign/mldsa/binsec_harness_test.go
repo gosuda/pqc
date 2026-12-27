@@ -3,53 +3,64 @@ package mldsa
 import (
 	"testing"
 
+	"gosuda.org/pqc/internal/kernels"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
-// Binsec/Rel ABIInternal verification target for the ML-DSA-44 constant-time signing
-// rejection-check core (computeZBadMask, computeR0BadMask, computeHintsBadMask, and
-// all three DeclassifyBool rejection decision sites).
+// Binsec/Rel ABIInternal verification targets for the ML-DSA constant-time signing
+// rejection-check core (z-norm check, r0-norm check, and ct0/hint check, each with
+// explicit DeclassifyBool rejection decision sites).
 
-// binsecSignSec44 groups all secret ML-DSA-44 signing polynomials (5 * 4 * 1024 = 20480B)
-// separately from public challenge polynomial c (1024B) and hintsOut (1024B).
-type binsecSignSec44 struct {
-	s1Hat [4]poly
-	s2Hat [4]poly
-	t0Hat [4]poly
-	y     [4]poly
-	w     [4]poly
+//go:noinline
+func binsecSignZCheck(c, s1Hat, y *poly) bool {
+	var cs1, z poly
+	kernels.MLDSAPointwiseMontAccum((*[256]int32)(&cs1), (*[256]int32)(c), (*[256]int32)(s1Hat))
+	polyReduce32(&cs1)
+	kernels.MLDSAINTT((*[256]int32)(&cs1))
+	for n := range 256 {
+		z[n] = kernels.MLDSAReduce32(y[n] + cs1[n])
+	}
+	bad := polyCheckNormMask(&z, 131072-78)
+	return subtleext.DeclassifyBool(bad != 0, "mldsa_reject_check")
 }
 
 //go:noinline
-func binsecSignChecks44(sec *binsecSignSec44, c *poly, hintsOut *[4][256]uint8) bool {
-	var sc signScratch
-	sc.spec = paramTable[param44]
-	sc.c = *c
-	copy(sc.s1Hat[:4], sec.s1Hat[:])
-	copy(sc.s2Hat[:4], sec.s2Hat[:])
-	copy(sc.t0Hat[:4], sec.t0Hat[:])
-	copy(sc.w[:4], sec.w[:])
-	var yFull [maxL]poly
-	copy(yFull[:4], sec.y[:])
-	zBad := sc.computeZBadMask(&yFull)
-	if subtleext.DeclassifyBool(zBad != 0, "mldsa_reject_check") {
-		return false
+func binsecSignR0Check(c, s2Hat, w, rOut *poly) bool {
+	var cs2, r0Poly poly
+	kernels.MLDSAPointwiseMontAccum((*[256]int32)(&cs2), (*[256]int32)(c), (*[256]int32)(s2Hat))
+	polyReduce32(&cs2)
+	kernels.MLDSAINTT((*[256]int32)(&cs2))
+	for n := range 256 {
+		v := kernels.MLDSAReduce32(w[n] - cs2[n])
+		rOut[n] = v
+		_, r0Poly[n] = decomposeCoeff(kernels.MLDSAFreeze(v), 95232)
 	}
-	var rMinusCS2 [maxK]poly
-	if subtleext.DeclassifyBool(sc.computeR0BadMask(&rMinusCS2) != 0, "mldsa_reject_check") {
-		return false
+	bad := polyCheckNormMask(&r0Poly, 95232-78)
+	return subtleext.DeclassifyBool(bad != 0, "mldsa_reject_check")
+}
+
+//go:noinline
+func binsecSignHintsCheck(c, t0Hat, rMinusCS2 *poly, hOut *[256]uint8) bool {
+	var ct0, negCT0, wPrime poly
+	kernels.MLDSAPointwiseMontAccum((*[256]int32)(&ct0), (*[256]int32)(c), (*[256]int32)(t0Hat))
+	polyReduce32(&ct0)
+	kernels.MLDSAINTT((*[256]int32)(&ct0))
+	for n := range 256 {
+		v := kernels.MLDSAReduce32(ct0[n])
+		ct0[n] = v
+		negCT0[n] = -v
+		wPrime[n] = rMinusCS2[n] + v
 	}
-	var hints [maxK][256]uint8
-	if subtleext.DeclassifyBool(sc.computeHintsBadMask(&rMinusCS2, &hints) != 0, "mldsa_reject_check") {
-		return false
-	}
-	copy(hintsOut[:], hints[:4])
-	return true
+	bad := polyCheckNormMask(&ct0, 95232)
+	cnt := makePolyHints(hOut, &negCT0, &wPrime, 95232)
+	bad |= uint32((80 - int32(cnt)) >> 31)
+	return subtleext.DeclassifyBool(bad != 0, "mldsa_reject_check")
 }
 
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {
-	var sec binsecSignSec44
-	var c poly
-	var hints [4][256]uint8
-	_ = binsecSignChecks44(&sec, &c, &hints)
+	var c, s1, s2, t0, y, w, rOut poly
+	var hOut [256]uint8
+	_ = binsecSignZCheck(&c, &s1, &y)
+	_ = binsecSignR0Check(&c, &s2, &w, &rOut)
+	_ = binsecSignHintsCheck(&c, &t0, &rOut, &hOut)
 }

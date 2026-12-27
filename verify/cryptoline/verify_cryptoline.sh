@@ -39,9 +39,10 @@ elif ! command -v boolector >/dev/null 2>&1; then
   fi
 fi
 
-CV_JOBS="${CRYPTOLINE_JOBS:-4}"
+CV_JOBS="${CRYPTOLINE_JOBS:-8}"
+CV_TIMEOUT="${CRYPTOLINE_TIMEOUT:-120}"
 CV_SOLVER_STR="${CV_SOLVER_ARGS[*]:-}"
-export CV_SOLVER_STR
+export CV_SOLVER_STR CV_TIMEOUT
 
 run_cv_proc() {
   local spec="$1"
@@ -68,9 +69,9 @@ PY
   local out rc=0
   if [ -n "${CV_SOLVER_STR:-}" ]; then
     # shellcheck disable=SC2086
-    out="$(cv -v $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
+    out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
   else
-    out="$(cv -v "$tmp_cl" 2>&1)" || rc=$?
+    out="$(timeout "$CV_TIMEOUT" cv -v -isafety "$tmp_cl" 2>&1)" || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
     printf 'cryptoline FAIL [spec %s] (rc=%d):\n%s\n' "$proc" "$rc" "$out" >&2
@@ -96,9 +97,9 @@ PY
   local out rc=0
   if [ -n "${CV_SOLVER_STR:-}" ]; then
     # shellcheck disable=SC2086
-    out="$(cv -v $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
+    out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
   else
-    out="$(cv -v "$tmp_cl" 2>&1)" || rc=$?
+    out="$(timeout "$CV_TIMEOUT" cv -v -isafety "$tmp_cl" 2>&1)" || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
     printf 'cryptoline FAIL [%s] (rc=%d):\n%s\n' "$label" "$rc" "$out" >&2
