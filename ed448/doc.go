@@ -7,6 +7,7 @@
 // subgroup, signature scalars S must be strictly less than L, and the
 // cofactorless verification equation [S]B == R + [k]A is checked directly.
 //
-// PrivateKey implements crypto.Signer and crypto.PrivateKey, is safe for
-// concurrent use, and zeroes its secret material in place on Destroy.
+// PrivateKey implements crypto.Signer, crypto.MessageSigner, and
+// crypto.PrivateKey, is safe for concurrent use, and zeroes its secret
+// material in place on Destroy.
 package ed448

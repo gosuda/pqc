@@ -1,6 +1,9 @@
 package ed448
 
-import "testing"
+import (
+	"encoding/binary"
+	"testing"
+)
 
 //go:noinline
 func binsecEd448FeCMov(dst, src *fieldElem, condPtr *uint8) {
@@ -22,14 +25,33 @@ func binsecEd448CombLookup(out *preTwistPointAffine, vPtr, idxPtr, negPtr *uint8
 	ed448CombLookup(out, *vPtr&3, *idxPtr&7, *negPtr&1)
 }
 
+// binsecEd448RecodeMLSB exposes recodeMLSBComb to Binsec/Rel with layout P:64,S:56.
+//
+//go:noinline
+func binsecEd448RecodeMLSB(out *[4][combV]uint32, scalarBytes *[56]byte) {
+	var s scalar
+	s[0] = binary.LittleEndian.Uint64(scalarBytes[0:8]) | 1
+	s[1] = binary.LittleEndian.Uint64(scalarBytes[8:16])
+	s[2] = binary.LittleEndian.Uint64(scalarBytes[16:24])
+	s[3] = binary.LittleEndian.Uint64(scalarBytes[24:32])
+	s[4] = binary.LittleEndian.Uint64(scalarBytes[32:40])
+	s[5] = binary.LittleEndian.Uint64(scalarBytes[40:48])
+	s[6] = binary.LittleEndian.Uint64(scalarBytes[48:56]) & ((1 << 62) - 1)
+	out[0], out[1], out[2], out[3] = recodeMLSBComb(&s)
+	clearScalar(&s)
+}
+
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	var a, b fieldElem
 	var p, q projPoint
 	var tbl [16]projPoint
 	var combPt preTwistPointAffine
+	var recodeOut [4][combV]uint32
+	var scalarBuf [56]byte
 	var v, idx, cond uint8
 	binsecEd448FeCMov(&a, &b, &cond)
 	binsecEd448PointCMov(&p, &q, &cond)
 	binsecEd448WindowLookup(&p, &tbl, &cond)
 	binsecEd448CombLookup(&combPt, &v, &idx, &cond)
+	binsecEd448RecodeMLSB(&recodeOut, &scalarBuf)
 }

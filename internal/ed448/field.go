@@ -97,55 +97,150 @@ func feMulSmall(dst, a *fieldElem, c uint64) {
 	kernels.X448CarryWeak((*[8]uint64)(dst))
 }
 
-// feSqrN sets dst = a^(2^n) mod p for public n >= 1.
-func feSqrN(dst, a *fieldElem, n int) {
-	*dst = *a
-	for range n { // ct:public-loop
+// clearFieldElem overwrites a field element with zeros in constant time.
+//
+//ct:strict
+//go:noinline
+func clearFieldElem(p *fieldElem) {
+	p[0], p[1], p[2], p[3] = 0, 0, 0, 0
+	p[4], p[5], p[6], p[7] = 0, 0, 0, 0
+}
+
+// clearFieldElem4 overwrites four field elements with zeros in constant time.
+//
+//ct:strict
+//go:noinline
+func clearFieldElem4(a, b, c, d *fieldElem) {
+	for i := range 8 { // ct:public-loop
+		a[i] = 0
+		b[i] = 0
+		c[i] = 0
+		d[i] = 0
+	}
+}
+
+// feSqr3 sets dst = a^(2^3) mod p.
+//
+//ct:strict
+//go:noinline
+func feSqr3(dst, a *fieldElem) {
+	for i := range 8 { // ct:public-loop
+		dst[i] = a[i]
+	}
+	for range 3 { // ct:public-loop
+		feSqr(dst, dst)
+	}
+}
+
+// feSqr6 sets dst = a^(2^6) mod p.
+//
+//ct:strict
+//go:noinline
+func feSqr6(dst, a *fieldElem) {
+	for i := range 8 { // ct:public-loop
+		dst[i] = a[i]
+	}
+	for range 6 { // ct:public-loop
+		feSqr(dst, dst)
+	}
+}
+
+// feSqr12 sets dst = a^(2^12) mod p.
+//
+//ct:strict
+//go:noinline
+func feSqr12(dst, a *fieldElem) {
+	for i := range 8 { // ct:public-loop
+		dst[i] = a[i]
+	}
+	for range 12 { // ct:public-loop
+		feSqr(dst, dst)
+	}
+}
+
+// feSqr24 sets dst = a^(2^24) mod p.
+//
+//ct:strict
+//go:noinline
+func feSqr24(dst, a *fieldElem) {
+	for i := range 8 { // ct:public-loop
+		dst[i] = a[i]
+	}
+	for range 24 { // ct:public-loop
+		feSqr(dst, dst)
+	}
+}
+
+// feSqr223 sets dst = a^(2^223) mod p.
+//
+//ct:strict
+//go:noinline
+func feSqr223(dst, a *fieldElem) {
+	for i := range 8 { // ct:public-loop
+		dst[i] = a[i]
+	}
+	for range 223 { // ct:public-loop
 		feSqr(dst, dst)
 	}
 }
 
 // fePowPMinus3Div4 sets dst = a^((p-3)/4) mod p.
 // (p-3)/4 = (2^223 - 1) * 2^223 + (2^222 - 1).
+//
+//ct:strict
+//go:noinline
 func fePowPMinus3Div4(dst, a *fieldElem) {
 	var t2, t3, t6, t12, t24, t48, t96, t192, t222, t223, out fieldElem
 	feSqr(&t2, a)
 	feMul(&t2, &t2, a) // 2^2 - 1
 	feSqr(&t3, &t2)
 	feMul(&t3, &t3, a) // 2^3 - 1
-	feSqrN(&t6, &t3, 3)
+	feSqr3(&t6, &t3)
 	feMul(&t6, &t6, &t3) // 2^6 - 1
-	feSqrN(&t12, &t6, 6)
+	feSqr6(&t12, &t6)
 	feMul(&t12, &t12, &t6) // 2^12 - 1
-	feSqrN(&t24, &t12, 12)
+	feSqr12(&t24, &t12)
 	feMul(&t24, &t24, &t12) // 2^24 - 1
-	feSqrN(&t48, &t24, 24)
+	feSqr24(&t48, &t24)
 	feMul(&t48, &t48, &t24) // 2^48 - 1
-	feSqrN(&t96, &t48, 48)
+	feSqr24(&t96, &t48)
+	feSqr24(&t96, &t96)
 	feMul(&t96, &t96, &t48) // 2^96 - 1
-	feSqrN(&t192, &t96, 96)
+	feSqr24(&t192, &t96)
+	feSqr24(&t192, &t192)
+	feSqr24(&t192, &t192)
+	feSqr24(&t192, &t192)
 	feMul(&t192, &t192, &t96) // 2^192 - 1
 	// 222 = 192 + 24 + 6
-	feSqrN(&t222, &t192, 24)
+	feSqr24(&t222, &t192)
 	feMul(&t222, &t222, &t24)
-	feSqrN(&t222, &t222, 6)
+	feSqr6(&t222, &t222)
 	feMul(&t222, &t222, &t6) // 2^222 - 1
 	// 223 = 222 + 1
 	feSqr(&t223, &t222)
 	feMul(&t223, &t223, a) // 2^223 - 1
 	// (2^223 - 1)*2^223 + (2^222 - 1)
-	feSqrN(&out, &t223, 223)
+	feSqr223(&out, &t223)
 	feMul(dst, &out, &t222)
+	clearFieldElem4(&t2, &t3, &t6, &t12)
+	clearFieldElem4(&t24, &t48, &t96, &t192)
+	clearFieldElem(&t222)
+	clearFieldElem(&t223)
+	clearFieldElem(&out)
 }
 
 // feInv sets dst = a^(p-2) mod p (0 maps to 0).
 // Uses p - 2 = 4 * ((p-3)/4) + 1.
+//
+//ct:strict
+//go:noinline
 func feInv(dst, a *fieldElem) {
 	var t fieldElem
 	fePowPMinus3Div4(&t, a)
 	feSqr(&t, &t)
 	feSqr(&t, &t)
 	feMul(dst, &t, a)
+	clearFieldElem(&t)
 }
 
 // feCanonicalize reduces dst into [0, p-1] in constant time.
@@ -176,6 +271,7 @@ func feCanonicalize(dst *fieldElem) {
 	for i := range 8 { // ct:public-loop
 		dst[i] = (t[i] & mask) | (dst[i] & inv)
 	}
+	clearFieldElem(&t)
 }
 
 // feToBytes encodes a field element canonically into 56 little-endian bytes.
@@ -196,6 +292,7 @@ func feToBytes(out *[56]byte, a *fieldElem) {
 		out[off+5] = byte((v >> 40) & 0xFF)
 		out[off+6] = byte((v >> 48) & 0xFF)
 	}
+	clearFieldElem(&t)
 }
 
 // feFromBytesStrict decodes 56 little-endian bytes into dst and returns 1 if the input
@@ -259,7 +356,9 @@ func feCSwap(a, b *fieldElem, swap uint8) {
 func feEqual(a, b *fieldElem) uint8 {
 	var diff fieldElem
 	feSub(&diff, a, b)
-	return feIsZero(&diff)
+	eq := feIsZero(&diff)
+	clearFieldElem(&diff)
+	return eq
 }
 
 // feIsZero returns 1 if a == 0 (mod p) and 0 otherwise in constant time.
@@ -273,6 +372,7 @@ func feIsZero(a *fieldElem) uint8 {
 	for i := range 8 { // ct:public-loop
 		acc |= t[i]
 	}
+	clearFieldElem(&t)
 	nonZero := (acc | (^acc + 1)) >> 63
 	return uint8((1 ^ nonZero) & 1)
 }

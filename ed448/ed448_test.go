@@ -96,11 +96,25 @@ func checkRFC8032DirectSign(t *testing.T, sk *ed448.PrivateKey, tc rfc8032Vec) [
 		}
 		return sig
 	}
-	sig, err := sk.SignMessage(msg, ctx)
+	sig, err := sk.SignWithContext(msg, ctx)
 	if err != nil {
-		t.Fatalf("SignMessage: %v", err)
+		t.Fatalf("SignWithContext: %v", err)
 	}
 	return sig
+}
+
+func checkRFC8032SignersMatch(t *testing.T, sk *ed448.PrivateKey, tc rfc8032Vec, opts *ed448.Options) {
+	t.Helper()
+	msg := mustHex(t, tc.msg)
+	wantSig := mustHex(t, tc.sig)
+	sigFromSigner, err := sk.Sign(rand.Reader, msg, opts)
+	if err != nil || !bytes.Equal(sigFromSigner, wantSig) {
+		t.Fatalf("Sign mismatch: err=%v\ngot:  %x\nwant: %x", err, sigFromSigner, wantSig)
+	}
+	sigFromMsgSigner, err := sk.SignMessage(rand.Reader, msg, opts)
+	if err != nil || !bytes.Equal(sigFromMsgSigner, wantSig) {
+		t.Fatalf("SignMessage mismatch: err=%v\ngot:  %x\nwant: %x", err, sigFromMsgSigner, wantSig)
+	}
 }
 
 func verifyRFC8032Vector(t *testing.T, tc rfc8032Vec) {
@@ -112,10 +126,7 @@ func verifyRFC8032Vector(t *testing.T, tc rfc8032Vec) {
 	defer sk.Destroy()
 
 	opts := &ed448.Options{PreHash: tc.preHash, Context: string(ctx)}
-	sigFromSigner, err := sk.Sign(rand.Reader, msg, opts)
-	if err != nil || !bytes.Equal(sigFromSigner, wantSig) {
-		t.Fatalf("Sign mismatch: err=%v\ngot:  %x\nwant: %x", err, sigFromSigner, wantSig)
-	}
+	checkRFC8032SignersMatch(t, sk, tc, opts)
 	sigDirect := checkRFC8032DirectSign(t, sk, tc)
 	if !bytes.Equal(sigDirect, wantSig) {
 		t.Fatalf("direct sign mismatch")
@@ -262,7 +273,7 @@ func TestSmallSubgroupAndNonCanonicalRejections(t *testing.T) {
 	defer sk.Destroy()
 	pk := sk.PublicKey()
 	msg := []byte("small-subgroup-and-canonical-check")
-	sig, err := sk.SignMessage(msg, nil)
+	sig, err := sk.SignWithContext(msg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,8 +296,12 @@ type signerOptFixture struct {
 func checkInvalidHashAndOpts(t *testing.T, f signerOptFixture) {
 	t.Helper()
 	var signer crypto.Signer = f.sk
+	var msgSigner crypto.MessageSigner = f.sk
 	if _, err := signer.Sign(nil, f.msg, crypto.SHA256); !errors.Is(err, pqc.ErrUnsupportedHash) {
 		t.Fatalf("Sign(SHA256) err = %v, want ErrUnsupportedHash", err)
+	}
+	if _, err := msgSigner.SignMessage(nil, f.msg, crypto.SHA256); !errors.Is(err, pqc.ErrUnsupportedHash) {
+		t.Fatalf("SignMessage(SHA256) err = %v, want ErrUnsupportedHash", err)
 	}
 	if _, err := signer.Sign(nil, f.msg, &ed448.Options{Hash: crypto.SHA512}); !errors.Is(err, pqc.ErrUnsupportedHash) {
 		t.Fatalf("Sign(Options{Hash:SHA512}) err = %v, want ErrUnsupportedHash", err)
@@ -297,13 +312,16 @@ func checkInvalidHashAndOpts(t *testing.T, f signerOptFixture) {
 	if _, err := signer.Sign(nil, f.msg, customZeroHashOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("Sign(customZeroHashOpts) err = %v, want ErrInvalidInput", err)
 	}
+	if _, err := msgSigner.SignMessage(nil, f.msg, customZeroHashOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("SignMessage(customZeroHashOpts) err = %v, want ErrInvalidInput", err)
+	}
 }
 
 func checkLongContextRejected(t *testing.T, f signerOptFixture) {
 	t.Helper()
 	longCtx := make([]byte, ed448.ContextMaxSize+1)
-	if _, err := f.sk.SignMessage(f.msg, longCtx); !errors.Is(err, pqc.ErrContextTooLong) {
-		t.Fatalf("SignMessage(longCtx) err = %v, want ErrContextTooLong", err)
+	if _, err := f.sk.SignWithContext(f.msg, longCtx); !errors.Is(err, pqc.ErrContextTooLong) {
+		t.Fatalf("SignWithContext(longCtx) err = %v, want ErrContextTooLong", err)
 	}
 	if _, err := f.sk.SignPreHash(f.msg, longCtx); !errors.Is(err, pqc.ErrContextTooLong) {
 		t.Fatalf("SignPreHash(longCtx) err = %v, want ErrContextTooLong", err)
@@ -311,8 +329,32 @@ func checkLongContextRejected(t *testing.T, f signerOptFixture) {
 	if _, err := f.sk.Sign(nil, f.msg, &ed448.Options{Context: string(longCtx)}); !errors.Is(err, pqc.ErrContextTooLong) {
 		t.Fatalf("Sign(longCtx) err = %v, want ErrContextTooLong", err)
 	}
+	if _, err := f.sk.SignMessage(nil, f.msg, &ed448.Options{Context: string(longCtx)}); !errors.Is(err, pqc.ErrContextTooLong) {
+		t.Fatalf("SignMessage(longCtx) err = %v, want ErrContextTooLong", err)
+	}
 	if err := f.pub.VerifyWithOptions(f.msg, f.sig, &ed448.Options{Context: string(longCtx)}); !errors.Is(err, pqc.ErrContextTooLong) {
 		t.Fatalf("VerifyWithOptions(longCtx) err = %v, want ErrContextTooLong", err)
+	}
+}
+
+func checkMessageSignerEquivalence(t *testing.T, sk *ed448.PrivateKey, msg, wantSig []byte) {
+	t.Helper()
+	var msgSigner crypto.MessageSigner = sk
+	s4, err := msgSigner.SignMessage(rand.Reader, msg, nil)
+	if err != nil || !bytes.Equal(wantSig, s4) {
+		t.Fatalf("SignMessage(nil) mismatch: err=%v", err)
+	}
+	s5, err := msgSigner.SignMessage(nil, msg, crypto.Hash(0))
+	if err != nil || !bytes.Equal(wantSig, s5) {
+		t.Fatalf("SignMessage(Hash(0)) mismatch: err=%v", err)
+	}
+	phOpts := &ed448.Options{PreHash: true, Context: "msg-signer-ph"}
+	sPh, err := msgSigner.SignMessage(rand.Reader, msg, phOpts)
+	if err != nil {
+		t.Fatalf("SignMessage(PreHash): %v", err)
+	}
+	if err := sk.PublicKey().VerifyWithOptions(msg, sPh, phOpts); err != nil {
+		t.Fatalf("VerifyWithOptions(SignMessage PreHash): %v", err)
 	}
 }
 
@@ -342,6 +384,7 @@ func TestCryptoSignerAndOptionsValidation(t *testing.T) {
 	if !bytes.Equal(s1, s2) || !bytes.Equal(s1, s3) {
 		t.Fatal("deterministic pure Ed448 signatures differed across equivalent opts")
 	}
+	checkMessageSignerEquivalence(t, sk, msg, s1)
 	pub, ok := signer.Public().(*ed448.PublicKey)
 	if !ok || !pub.Verify(msg, s1) {
 		t.Fatal("signer.Public() failed to verify signature")
@@ -397,10 +440,16 @@ func checkUninitPrivateKeyOpsEd448(t *testing.T) {
 	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("nilSK.Seed err = %v, want ErrInvalidKey", err)
 	}
-	if _, err := zeroSK.SignMessage([]byte("m"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.SignWithContext([]byte("m"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.SignWithContext err = %v, want ErrInvalidKey", err)
+	}
+	if _, err := nilSK.SignWithContext([]byte("m"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.SignWithContext err = %v, want ErrInvalidKey", err)
+	}
+	if _, err := zeroSK.SignMessage(nil, []byte("m"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.SignMessage err = %v, want ErrInvalidKey", err)
 	}
-	if _, err := nilSK.SignMessage([]byte("m"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := nilSK.SignMessage(nil, []byte("m"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("nilSK.SignMessage err = %v, want ErrInvalidKey", err)
 	}
 }
@@ -429,9 +478,9 @@ func checkEqualAndShortBuffers(t *testing.T, sk1 *ed448.PrivateKey) *ed448.Priva
 		sk1Clone.Destroy()
 		t.Fatalf("SeedTo short err = %v, want ErrShortBuffer", err)
 	}
-	if err := sk1.SignMessageTo(make([]byte, ed448.SignatureSize-1), []byte("m"), nil); !errors.Is(err, pqc.ErrShortBuffer) {
+	if err := sk1.SignWithContextTo(make([]byte, ed448.SignatureSize-1), []byte("m"), nil); !errors.Is(err, pqc.ErrShortBuffer) {
 		sk1Clone.Destroy()
-		t.Fatalf("SignMessageTo short err = %v, want ErrShortBuffer", err)
+		t.Fatalf("SignWithContextTo short err = %v, want ErrShortBuffer", err)
 	}
 	return sk1Clone
 }
@@ -450,7 +499,10 @@ func checkDestroyedKeyEd448(t *testing.T) {
 	if _, err := sk1.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Seed err = %v, want ErrKeyDestroyed", err)
 	}
-	if _, err := sk1.SignMessage([]byte("m"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk1.SignWithContext([]byte("m"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed SignWithContext err = %v, want ErrKeyDestroyed", err)
+	}
+	if _, err := sk1.SignMessage(nil, []byte("m"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed SignMessage err = %v, want ErrKeyDestroyed", err)
 	}
 	if _, err := sk1.SignPreHash([]byte("m"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
@@ -477,7 +529,7 @@ func TestZeroValueNilDestroyedAndConcurrency(t *testing.T) {
 	}
 	worker := func() {
 		for range 8 {
-			_, _ = sk.SignMessage([]byte("race"), nil)
+			_, _ = sk.SignWithContext([]byte("race"), nil)
 		}
 	}
 	var wg sync.WaitGroup

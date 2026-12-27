@@ -538,6 +538,11 @@ func verifyDestroyedAndExpandedOnlyPKCS8(t *testing.T) {
 	if _, err := x509key.MarshalPKCS8PrivateKey(c2); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed mldsaed448 err = %v, want ErrKeyDestroyed", err)
 	}
+	xsk, _ := x448.GenerateKey()
+	xsk.Destroy()
+	if _, err := x509key.MarshalPKCS8PrivateKey(xsk); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed x448 err = %v, want ErrKeyDestroyed", err)
+	}
 	esk, _ := ed448.GenerateKey()
 	esk.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(esk); !errors.Is(err, pqc.ErrKeyDestroyed) {
@@ -659,5 +664,44 @@ func verifyRFC10073MLDSAEd448(t *testing.T) {
 	sig, err := parsed.SignMessage(rand.Reader, []byte("rfc10073-ed448"), nil)
 	if err != nil || mldsaed448.Verify(c2.PublicKey(), []byte("rfc10073-ed448"), sig, nil) != nil {
 		t.Fatalf("Sign/Verify after PKCS#8 parse: %v", err)
+	}
+	verifyComposite448InvalidSPKIRejected(t, c2.PublicKey().Bytes())
+}
+
+func compositeInvalidEd448Suffixes(validEd []byte) [7][ed448.PublicKeySize]byte {
+	var out [7][ed448.PublicKeySize]byte
+	// 0: (0, 1) identity, 1: (0, p-1) order 2, 2: (+1, 0) order 4, 3: (-1, 0) order 4.
+	out[0][0] = 0x01
+	for i := range 56 {
+		out[1][i] = 0xFF
+		out[4][i] = 0xFF
+	}
+	out[1][0] = 0xFE
+	out[1][28] = 0xFE
+	out[2][56] = 0x80
+	// 4: y == p, 5: x == 0 with sign bit 1, 6: non-zero low bits in byte 56.
+	out[4][28] = 0xFE
+	out[5][0] = 0x01
+	out[5][56] = 0x80
+	copy(out[6][:], validEd)
+	out[6][56] |= 0x01
+	return out
+}
+
+func verifyComposite448InvalidSPKIRejected(t *testing.T, basePK []byte) {
+	t.Helper()
+	for i, badEd := range compositeInvalidEd448Suffixes(basePK[mldsa.MLDSA87PublicKeySize:]) {
+		raw := append([]byte(nil), basePK...)
+		copy(raw[mldsa.MLDSA87PublicKeySize:], badEd[:])
+		badSPKI, _ := asn1.Marshal(struct {
+			Algo pkix.AlgorithmIdentifier
+			PK   asn1.BitString
+		}{
+			Algo: pkix.AlgorithmIdentifier{Algorithm: x509key.OIDMLDSA87Ed448()},
+			PK:   asn1.BitString{Bytes: raw, BitLength: len(raw) * 8},
+		})
+		if _, err := x509key.ParsePKIXPublicKey(badSPKI); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatalf("composite Ed448 bad SPKI[%d] err = %v, want ErrInvalidKey", i, err)
+		}
 	}
 }

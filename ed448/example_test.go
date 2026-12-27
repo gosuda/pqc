@@ -16,11 +16,16 @@ func ExampleGenerateKey() {
 
 	msg := []byte("RFC 8032 Ed448 signature")
 	opts := &ed448.Options{Context: "example"}
-	sig, err := sk.Sign(rand.Reader, msg, opts)
+	sig, err := sk.SignMessage(rand.Reader, msg, opts)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(sk.PublicKey().VerifyWithOptions(msg, sig, opts) == nil)
+	ctxSig, err := sk.SignWithContext(msg, []byte("example"))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(sk.PublicKey().VerifyWithOptions(msg, sig, opts) == nil &&
+		sk.PublicKey().VerifyWithOptions(msg, ctxSig, opts) == nil)
 	// Output:
 	// true
 }

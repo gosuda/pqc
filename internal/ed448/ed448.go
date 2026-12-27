@@ -93,10 +93,14 @@ func pointAdd(dst, p, q *projPoint) {
 	feMul(&dst.z, &f, &g)
 }
 
+//ct:strict
+//go:noinline
 func clearProjPoint(p *projPoint) {
-	subtleext.ClearU64(p.x[:])
-	subtleext.ClearU64(p.y[:])
-	subtleext.ClearU64(p.z[:])
+	for i := range 8 { // ct:public-loop
+		p.x[i] = 0
+		p.y[i] = 0
+		p.z[i] = 0
+	}
 }
 
 // ed448WindowLookup selects tbl[nib] into out in constant time (tbl[0] is the identity point).

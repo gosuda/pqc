@@ -1,6 +1,8 @@
 package sntrup
 
 import (
+	"runtime"
+
 	"gosuda.org/pqc/conservative/internal/kernels"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 )
@@ -56,6 +58,7 @@ func r3Mul(p Parameters, out, f, g *[maxP]int8) {
 	for i := range n {
 		out[i] = f3ToI8(kernels.F3Freeze(fg[i]))
 	}
+	subtleext.ClearI16(fg[:])
 }
 
 func mulAccRow(fgCur []int32, fCur []int16, gi int16) {
@@ -93,8 +96,24 @@ func rqMulSmall(p Parameters, out, f *[maxP]int16, g *[maxP]int8) {
 	for i := range n {
 		out[i] = fqFreeze(p, fg[i])
 	}
-	clear(fg[:])
-	clear(fPad[:])
+	clearI32(fg[:])
+	subtleext.ClearI16(fPad[:])
+}
+
+//go:noinline
+func clearI32(s []int32) {
+	for i := range s {
+		s[i] = 0
+	}
+	runtime.KeepAlive(s)
+}
+
+//go:noinline
+func clearR3State(st *[r3Words]r3Lane) {
+	for i := range st {
+		st[i] = r3Lane{}
+	}
+	runtime.KeepAlive(st)
 }
 
 // sntrupRecipCheck is the audited declassification boundary for R3/Rq invertibility checks
@@ -119,6 +138,8 @@ type r3Coeffs struct {
 	gp0, gm0 uint64
 }
 
+//ct:strict
+//go:noinline
 func (c r3Coeffs) linComb(g, f [2]uint64) (uint64, uint64) {
 	gp, gm := g[0], g[1]
 	fp, fm := f[0], f[1]
@@ -131,6 +152,8 @@ func (c r3Coeffs) linComb(g, f [2]uint64) (uint64, uint64) {
 	return (s0 &^ s1) | (am & bm), (s1 &^ s0) | (ap & bp)
 }
 
+//ct:strict
+//go:noinline
 func r3DivStepCoeffs(lane0 r3Lane, delta int32) (int32, uint64, r3Coeffs) {
 	g0Init := int16(lane0.gp&1) - int16(lane0.gm&1)
 	packed := kernels.DivStepInner(delta, g0Init)
@@ -149,14 +172,13 @@ func r3DivStepCoeffs(lane0 r3Lane, delta int32) (int32, uint64, r3Coeffs) {
 	return delta, swapMask, c
 }
 
-func r3DivStepBit(lanes []r3Lane, delta int32) int32 {
-	if len(lanes) == 0 {
-		return delta
-	}
-	delta, swapMask, c := r3DivStepCoeffs(lanes[0], delta)
+//ct:strict
+//go:noinline
+func r3DivStepBit(st *[r3Words]r3Lane, delta int32) int32 {
+	delta, swapMask, c := r3DivStepCoeffs(st[0], delta)
 	var carryVP, carryVM uint64
-	for i := range lanes {
-		l := lanes[i]
+	for i := range 20 { // ct:public-loop
+		l := st[i]
 		vp := (l.vp << 1) | carryVP
 		vm := (l.vm << 1) | carryVM
 		carryVP, carryVM = l.vp>>63, l.vm>>63
@@ -173,13 +195,14 @@ func r3DivStepBit(lanes []r3Lane, delta int32) int32 {
 
 		ngp, ngm := c.linComb([2]uint64{gp, gm}, [2]uint64{fp, fm})
 		nrp, nrm := c.linComb([2]uint64{rp, rm}, [2]uint64{vp, vm})
-		lanes[i] = r3Lane{fp: fp, fm: fm, gp: ngp, gm: ngm, vp: vp, vm: vm, rp: nrp, rm: nrm}
+		st[i] = r3Lane{fp: fp, fm: fm, gp: ngp, gm: ngm, vp: vp, vm: vm, rp: nrp, rm: nrm}
 	}
 	var carryGP, carryGM uint64
-	for i := len(lanes) - 1; i >= 0; i-- {
-		gp, gm := lanes[i].gp, lanes[i].gm
-		lanes[i].gp = (gp >> 1) | carryGP
-		lanes[i].gm = (gm >> 1) | carryGM
+	for k := range 20 { // ct:public-loop
+		i := 19 - k
+		gp, gm := st[i].gp, st[i].gm
+		st[i].gp = (gp >> 1) | carryGP
+		st[i].gm = (gm >> 1) | carryGM
 		carryGP, carryGM = gp<<63, gm<<63
 	}
 	return delta
@@ -216,12 +239,12 @@ func r3Recip(p Parameters, out, in *[maxP]int8) bool {
 	var st [r3Words]r3Lane
 	words := initR3BitState(&st, in, n)
 	if words <= 0 || words > r3Words {
+		clearR3State(&st)
 		return false
 	}
-	lanes := st[:words]
 	delta := int32(1)
 	for range 2*n - 1 {
-		delta = r3DivStepBit(lanes, delta)
+		delta = r3DivStepBit(&st, delta)
 	}
 	f0 := int8(st[0].fp&1) - int8(st[0].fm&1)
 	for i := range n {
@@ -234,86 +257,13 @@ func r3Recip(p Parameters, out, in *[maxP]int8) bool {
 		}
 	}
 	ok := sntrupRecipCheck(delta)
-	clear(st[:])
+	clearR3State(&st)
 	return ok
-}
-
-type rqDivState struct {
-	f [maxP + 1]int16
-	g [maxP + 1]int16
-	v [maxP + 1]int16
-	r [maxP + 1]int16
-}
-
-func rqDivStep(p Parameters, st *rqDivState, delta int32) int32 {
-	n := p.p
-	if n <= 1 || n > maxP {
-		return delta
-	}
-	f, g, v, r := st.f[:n+1], st.g[:n+1], st.v[:n+1], st.r[:n+1]
-	for i := n; i >= 1; i-- {
-		v[i] = v[i-1]
-	}
-	v[0] = 0
-	packed := kernels.DivStepInner(delta, g[0])
-	swap := uint16((packed >> 31) & 1)
-	delta = int32(subtleext.ToI16(uint16(packed & 0xFFFF)))
-	swapMask := subtleext.ToI16(subtleext.SelectMaskU16(swap))
-	for i := range f {
-		df := (f[i] ^ g[i]) & swapMask
-		f[i] ^= df
-		g[i] ^= df
-		dv := (v[i] ^ r[i]) & swapMask
-		v[i] ^= dv
-		r[i] ^= dv
-	}
-	f0, g0 := int32(f[0]), int32(g[0])
-	for i := range f {
-		g[i] = fqFreeze(p, f0*int32(g[i])-g0*int32(f[i]))
-		r[i] = fqFreeze(p, f0*int32(r[i])-g0*int32(v[i]))
-	}
-	copy(g[:n], g[1:n+1])
-	g[n] = 0
-	return delta
 }
 
 // rqRecip3 computes out = (3*in)^(-1) in R/q via constant-time Bernstein-Yang JumpDivSteps.
 func rqRecip3(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
 	return rqRecip3Jump(p, out, in)
-}
-
-// rqRecip3Scalar computes out = (3*in)^(-1) in R/q via scalar divsteps (reference for JumpDivSteps tests).
-func rqRecip3Scalar(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
-	n := p.p
-	if n <= 1 || n > maxP {
-		return false
-	}
-	var st rqDivState
-	st.r[0] = 1
-	st.f[0] = 1
-	st.f[n-1] = -1
-	st.f[n] = -1
-	for i := range n {
-		if idx := uint(n - 1 - i); idx < maxP {
-			st.g[idx] = fqFreeze(p, 3*int32(in[i]))
-		}
-	}
-	delta := int32(1)
-	for range 2*n - 1 {
-		delta = rqDivStep(p, &st, delta)
-	}
-	scale := int32(fqRecip(p, st.f[0]))
-	for i := range n {
-		if idx := uint(n - 1 - i); idx < maxP {
-			out[i] = fqFreeze(p, scale*int32(st.v[idx]))
-		}
-	}
-	ok := sntrupRecipCheck(delta)
-	clear(st.f[:])
-	clear(st.g[:])
-	clear(st.v[:])
-	clear(st.r[:])
-	return ok
 }
 
 // roundPoly rounds each coefficient in R/q to the nearest multiple of 3.
@@ -393,6 +343,8 @@ func uint32Sort(x *[maxP]uint32, n int) {
 	}
 }
 
+//ct:strict
+//go:noinline
 func minmaxU32(a, b *uint32) {
 	va := *a
 	vb := *b
@@ -421,7 +373,7 @@ func shortFromList(p Parameters, out *[maxP]int8, list *[maxP]uint32) {
 	for i := range n {
 		out[i] = int8(sorted[i]&3) - 1
 	}
-	clear(sorted[:])
+	subtleext.ClearU32(sorted[:])
 }
 
 // smallFromList converts p uniform uint32 values into a small polynomial in {-1, 0, 1} per libntruprime.

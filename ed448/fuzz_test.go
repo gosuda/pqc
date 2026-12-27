@@ -13,9 +13,9 @@ func FuzzEd448PublicKeyAndVerify(f *testing.F) {
 	}
 	defer sk.Destroy()
 	validPK := sk.PublicKey().Bytes()
-	validSig, err := sk.SignMessage([]byte("seed"), []byte("ctx"))
+	validSig, err := sk.SignWithContext([]byte("seed"), []byte("ctx"))
 	if err != nil {
-		f.Fatalf("SignMessage: %v", err)
+		f.Fatalf("SignWithContext: %v", err)
 	}
 
 	f.Add(validPK, []byte("seed"), validSig)

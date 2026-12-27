@@ -111,12 +111,18 @@ func CopySlice(cond uint8, dst, src []byte) {
 }
 
 // ToI16 converts a two's-complement uint16 bit pattern to int16 in constant time.
+//
+//ct:strict
+//go:noinline
 func ToI16(u uint16) int16 {
 	half := int16((u & 0x8000) >> 1)
 	return int16(u&0x7FFF) - half - half
 }
 
 // ToI8 converts a two's-complement uint8 bit pattern to int8 in constant time.
+//
+//ct:strict
+//go:noinline
 func ToI8(u uint8) int8 {
 	half := int8((u & 0x80) >> 1)
 	return int8(u&0x7F) - half - half
@@ -210,6 +216,16 @@ func ClearU64(b []uint64) {
 func ClearI8(b []int8) {
 	clear(b)
 	runtime.KeepAlive(b)
+}
+
+// ClearI16 overwrites an int16 slice with zeros and marks it live.
+//
+//go:noinline
+func ClearI16(s []int16) {
+	for i := range s {
+		s[i] = 0
+	}
+	runtime.KeepAlive(s)
 }
 
 // ClearU16 overwrites a uint16 slice with zeros and marks it live.

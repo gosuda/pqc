@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/ed448"
 	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
+	"gosuda.org/pqc/sign/mldsa"
 )
 
 func TestCompositeMLDSA87Ed448RoundTripAndTamper(t *testing.T) {
@@ -165,5 +167,64 @@ func TestComposite448TestVectorsDigest(t *testing.T) {
 	}
 	if err := kemtest.VerifyMetaDigest("META.yml", got); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func badEd448PublicKeyCases(validEd []byte) []struct {
+	name string
+	raw  [ed448.PublicKeySize]byte
+} {
+	var idPt, order2Pt, order4PosPt, order4NegPt [ed448.PublicKeySize]byte
+	idPt[0] = 0x01
+	for i := range 56 {
+		order2Pt[i] = 0xFF
+	}
+	order2Pt[0] = 0xFE
+	order2Pt[28] = 0xFE
+	order4PosPt[56] = 0x80
+
+	var yEqP, yEqPPlus1, x0Sign1, badHighBits [ed448.PublicKeySize]byte
+	for i := range 56 {
+		yEqP[i] = 0xFF
+	}
+	yEqP[28] = 0xFE
+	for i := 28; i < 56; i++ {
+		yEqPPlus1[i] = 0xFF
+	}
+	x0Sign1[0] = 0x01
+	x0Sign1[56] = 0x80
+	copy(badHighBits[:], validEd)
+	badHighBits[56] |= 0x01
+
+	return []struct {
+		name string
+		raw  [ed448.PublicKeySize]byte
+	}{
+		{"torsion_identity_0_1", idPt},
+		{"torsion_order2_0_p_minus_1", order2Pt},
+		{"torsion_order4_plus1_0", order4PosPt},
+		{"torsion_order4_minus1_0", order4NegPt},
+		{"non_canonical_y_eq_p", yEqP},
+		{"non_canonical_y_eq_p_plus_1", yEqPPlus1},
+		{"non_canonical_x0_sign1", x0Sign1},
+		{"non_canonical_byte56_low_bits", badHighBits},
+	}
+}
+
+func TestComposite448InvalidEd448PublicKeyRejected(t *testing.T) {
+	sk, err := mldsaed448.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+	basePK := sk.PublicKey().Bytes()
+	validEd := basePK[mldsa.MLDSA87PublicKeySize:]
+
+	for _, tc := range badEd448PublicKeyCases(validEd) {
+		bad := append([]byte(nil), basePK...)
+		copy(bad[mldsa.MLDSA87PublicKeySize:], tc.raw[:])
+		if _, err := mldsaed448.NewPublicKey(bad); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatalf("NewPublicKey accepted %s: err = %v, want ErrInvalidKey", tc.name, err)
+		}
 	}
 }

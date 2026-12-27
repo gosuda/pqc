@@ -67,6 +67,9 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.MaxFramePayload > uint32(math.MaxInt32-frameHeaderSize-tagSz) { //nolint:gosec // tagSz is 32 or 48
+		return nil, pqc.ErrInvalidInput
+	}
 	var derived [SymKeySize + maxNoncePrefixSize]byte
 	if fips140.Enabled() {
 		xof := sha3.NewSHAKE256()

@@ -26,9 +26,10 @@ const (
 )
 
 var (
-	_ crypto.Signer     = (*PrivateKey)(nil)
-	_ crypto.PrivateKey = (*PrivateKey)(nil)
-	_ crypto.PublicKey  = (*PublicKey)(nil)
+	_ crypto.Signer        = (*PrivateKey)(nil)
+	_ crypto.MessageSigner = (*PrivateKey)(nil)
+	_ crypto.PrivateKey    = (*PrivateKey)(nil)
+	_ crypto.PublicKey     = (*PublicKey)(nil)
 	_ interface {
 		Public() crypto.PublicKey
 		Equal(crypto.PrivateKey) bool
@@ -175,7 +176,8 @@ func (pk *PublicKey) VerifyWithOptions(message, sig []byte, opts *Options) error
 	return nil
 }
 
-// PrivateKey is a thread-safe RFC 8032 Ed448 signing key implementing crypto.Signer.
+// PrivateKey is a thread-safe RFC 8032 Ed448 signing key implementing
+// crypto.Signer and crypto.MessageSigner.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -279,25 +281,32 @@ func (sk *PrivateKey) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) 
 	if ro.preHash {
 		return sk.SignPreHash(message, ctxBuf[:ctxLen])
 	}
-	return sk.SignMessage(message, ctxBuf[:ctxLen])
+	return sk.SignWithContext(message, ctxBuf[:ctxLen])
 }
 
-// SignMessage produces a pure RFC 8032 Ed448 signature over message with optional context (0..255 bytes).
-func (sk *PrivateKey) SignMessage(message, ctx []byte) ([]byte, error) {
+// SignMessage implements crypto.MessageSigner. Ed448 signatures are deterministic per RFC 8032,
+// so the random reader is unused. Pass nil, crypto.Hash(0), or *Options.
+func (sk *PrivateKey) SignMessage(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return sk.Sign(nil, message, opts)
+}
+
+// SignWithContext produces a pure RFC 8032 Ed448 signature over message with optional context (0..255 bytes).
+func (sk *PrivateKey) SignWithContext(message, ctx []byte) ([]byte, error) {
 	sig := make([]byte, SignatureSize)
-	if err := sk.SignMessageTo(sig, message, ctx); err != nil {
+	if err := sk.SignWithContextTo(sig, message, ctx); err != nil {
 		subtleext.ClearBytes(sig)
 		return nil, err
 	}
 	return sig, nil
 }
 
-// SignMessageTo writes a pure RFC 8032 Ed448 signature over message into dst without allocating.
-func (sk *PrivateKey) SignMessageTo(dst, message, ctx []byte) error {
+// SignWithContextTo writes a pure RFC 8032 Ed448 signature over message into dst without allocating.
+func (sk *PrivateKey) SignWithContextTo(dst, message, ctx []byte) error {
 	return sk.signTo(dst, message, ctx, false)
 }
 
 // SignPreHash produces an RFC 8032 Ed448ph signature over message with optional context (0..255 bytes).
+// It computes PH(message) = SHAKE256(message, 64) internally per RFC 8032 rather than accepting a precomputed digest.
 func (sk *PrivateKey) SignPreHash(message, ctx []byte) ([]byte, error) {
 	sig := make([]byte, SignatureSize)
 	if err := sk.SignPreHashTo(sig, message, ctx); err != nil {
@@ -308,6 +317,7 @@ func (sk *PrivateKey) SignPreHash(message, ctx []byte) ([]byte, error) {
 }
 
 // SignPreHashTo writes an RFC 8032 Ed448ph signature over message into dst without allocating.
+// It computes PH(message) = SHAKE256(message, 64) internally per RFC 8032 rather than accepting a precomputed digest.
 func (sk *PrivateKey) SignPreHashTo(dst, message, ctx []byte) error {
 	return sk.signTo(dst, message, ctx, true)
 }

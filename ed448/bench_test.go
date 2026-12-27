@@ -17,7 +17,7 @@ func BenchmarkEd448KeyGen(b *testing.B) {
 	}
 }
 
-func BenchmarkEd448SignMessageTo(b *testing.B) {
+func BenchmarkEd448SignWithContextTo(b *testing.B) {
 	sk, err := ed448.GenerateKey()
 	if err != nil {
 		b.Fatal(err)
@@ -28,7 +28,7 @@ func BenchmarkEd448SignMessageTo(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if err := sk.SignMessageTo(sig[:], msg, nil); err != nil {
+		if err := sk.SignWithContextTo(sig[:], msg, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -59,7 +59,7 @@ func BenchmarkEd448Verify(b *testing.B) {
 	defer sk.Destroy()
 	pk := sk.PublicKey()
 	msg := []byte("benchmark payload for RFC 8032 Ed448")
-	sig, err := sk.SignMessage(msg, nil)
+	sig, err := sk.SignWithContext(msg, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -95,11 +95,11 @@ func TestZeroAllocHotPath(t *testing.T) {
 		t.Fatalf("SeedTo allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
-		if err := sk.SignMessageTo(sig[:], msg, ctx); err != nil {
+		if err := sk.SignWithContextTo(sig[:], msg, ctx); err != nil {
 			t.Fatal(err)
 		}
 	}); allocs != 0 {
-		t.Fatalf("SignMessageTo allocs = %v, want 0", allocs)
+		t.Fatalf("SignWithContextTo allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
 		if err := sk.SignPreHashTo(phSig[:], msg, ctx); err != nil {

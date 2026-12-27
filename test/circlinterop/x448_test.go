@@ -248,3 +248,56 @@ func TestX448LowOrderRejectionParity(t *testing.T) {
 		}
 	}
 }
+
+func TestX448NonCanonicalAndEdgeScalarParity(t *testing.T) {
+	t.Parallel()
+
+	// Non-canonical u = 5 + p (mod 2^448) reduces to basepoint u = 5 (non-low-order).
+	// p = 2^448 - 2^224 - 1, so p + 5 = 4 + (2^224 - 1)*2^224.
+	uFivePlusP := mustHex56(t,
+		"04000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+	pkNonCanon, err := x448.NewPublicKey(uFivePlusP)
+	mustOK(t, err, "NewPublicKey(5+p)")
+
+	for i := range uint64(8) {
+		seed := deterministicBytes("x448-noncanon-5p", i, x448.SeedSize)
+		sk, err := x448.NewPrivateKey(seed)
+		mustOK(t, err, "NewPrivateKey")
+		ssPQC, err := sk.ECDH(pkNonCanon)
+		mustOK(t, err, "pqc ECDH(5+p)")
+		ssCircl := circlX448Shared(t, seed, uFivePlusP)
+		if !bytes.Equal(ssPQC, ssCircl) || !bytes.Equal(ssPQC, sk.PublicKey().Bytes()) {
+			sk.Destroy()
+			t.Fatalf("seed %d: u=5+p parity mismatch", i)
+		}
+		sk.Destroy()
+	}
+
+	// Edge scalar k = 4*L (already clamped: divisible by 4 and bit 447 set).
+	// KeyGen must match CIRCL (all-zero output) and ECDH against a valid peer must reject.
+	fourL := mustHex56(t,
+		"cc1361ad4a0ae38d543d1637ca09b38540da58bb266d3b11a78f28f3fdffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+	assertX448KeyGenParity(t, "edge-4L", fourL)
+
+	sk4L, err := x448.NewPrivateKey(fourL)
+	mustOK(t, err, "NewPrivateKey(4L)")
+	defer sk4L.Destroy()
+
+	peerSeed := deterministicBytes("x448-4l-peer", 0, x448.SeedSize)
+	peerSK, err := x448.NewPrivateKey(peerSeed)
+	mustOK(t, err, "peer NewPrivateKey")
+	defer peerSK.Destroy()
+
+	if _, err := sk4L.ECDH(peerSK.PublicKey()); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("k=4L ECDH err = %v, want ErrInvalidKey", err)
+	}
+	// CIRCL's Shared only checks the peer public key for low-order points (not the all-zero output),
+	// so verify raw ladder parity (all-zero shared secret) while pqc rejects all-zero output per RFC 7748.
+	var cPriv4L, cPeerPK, cSS, zeroKey circlx448.Key
+	copy(cPriv4L[:], fourL)
+	copy(cPeerPK[:], peerSK.PublicKey().Bytes())
+	_ = circlx448.Shared(&cSS, &cPriv4L, &cPeerPK)
+	if cSS != zeroKey {
+		t.Fatalf("circl Shared(k=4L, validPeer) = %x, want all-zero output", cSS[:])
+	}
+}

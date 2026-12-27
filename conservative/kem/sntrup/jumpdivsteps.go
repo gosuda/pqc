@@ -45,6 +45,9 @@ func makeFqCfg(p Parameters) fqCfg {
 
 // reduce64 reduces v (|v| <= 4e10) into [-q12, +q12] mod q in constant time without hardware DIV.
 // After step 1, |v| <= 43000 << 3.37e8, so step 2 lands strictly in [-q12, +q12].
+//
+//ct:strict
+//go:noinline
 func (c fqCfg) reduce64(v int64) int16 {
 	v -= ((v*c.m + (1 << 39)) >> 40) * c.q
 	qhat := (v*c.m + (1 << 39)) >> 40
@@ -52,6 +55,9 @@ func (c fqCfg) reduce64(v int64) int16 {
 }
 
 // nttReduce2P maps s in [0, 4*P) into [0, 2*P) without carry flags or branches.
+//
+//ct:strict
+//go:noinline
 func nttReduce2P(s uint64) uint64 {
 	d := s - nttTwoP
 	mask := uint64(0) - (d >> 63)
@@ -59,6 +65,9 @@ func nttReduce2P(s uint64) uint64 {
 }
 
 // nttSub2P maps u - v for u, v in [0, 2*P) into [0, 2*P) without carry flags or branches.
+//
+//ct:strict
+//go:noinline
 func nttSub2P(u, v uint64) uint64 {
 	d := u - v
 	mask := uint64(0) - (d >> 63)
@@ -66,6 +75,9 @@ func nttSub2P(u, v uint64) uint64 {
 }
 
 // nttCanon maps v in [0, 2*P) into [0, P) without branches.
+//
+//ct:strict
+//go:noinline
 func nttCanon(v uint64) uint64 {
 	d := v - nttP
 	mask := uint64(0) - (d >> 63)
@@ -74,6 +86,9 @@ func nttCanon(v uint64) uint64 {
 
 // nttMontMul computes (a * b * 2^(-64)) mod P in (0, 2*P) for a*b < 4*P^2 < P*2^64.
 // Exact for both (a, b in [0, 2*P)) and (a in [0, 4*P), b in [0, P)) with zero carry chains.
+//
+//ct:strict
+//go:noinline
 func nttMontMul(a, b uint64) uint64 {
 	hi, lo := bits.Mul64(a, b)
 	m := lo * nttPInv
@@ -81,6 +96,8 @@ func nttMontMul(a, b uint64) uint64 {
 	return hi - mHi + nttP
 }
 
+//ct:strict
+//go:noinline
 func i16ToNTT(v int16) uint64 {
 	v32 := int32(v)
 	sign := v32 >> 31
@@ -89,6 +106,8 @@ func i16ToNTT(v int16) uint64 {
 	return (abs & ^mask) | ((nttP - abs) & mask)
 }
 
+//ct:strict
+//go:noinline
 func nttToI64(x uint64) int64 {
 	x = nttCanon(x)
 	neg := 1 ^ ((x - nttHalfP) >> 63)
@@ -172,6 +191,19 @@ func initNTTCtx(ntt *nttCtx, maxN int) {
 	initNTTTwiddles(ntt.invTw, nttWI4096M, nttMaxN)
 }
 
+//ct:strict
+//go:noinline
+func nttButterflyFwd(u, v, tw uint64) (lo, hi uint64) {
+	return nttReduce2P(u + v), nttMontMul(u+nttTwoP-v, tw)
+}
+
+//ct:strict
+//go:noinline
+func nttButterflyInv(u, v, tw uint64) (lo, hi uint64) {
+	t := nttMontMul(v, tw)
+	return nttReduce2P(u + t), nttSub2P(u, t)
+}
+
 func nttStageFwd(a, tw []uint64, m int) {
 	if m < 4 || m > nttMaxN/2 {
 		return
@@ -187,9 +219,7 @@ func nttStageFwd(a, tw []uint64, m int) {
 		}
 		hi := rem[:m]
 		for j := range lo {
-			u, v := lo[j], hi[j]
-			lo[j] = nttReduce2P(u + v)
-			hi[j] = nttMontMul(u+nttTwoP-v, tws[j])
+			lo[j], hi[j] = nttButterflyFwd(lo[j], hi[j], tws[j])
 		}
 		a = rem[m:]
 	}
@@ -210,27 +240,48 @@ func nttStageInv(a, tw []uint64, m int) {
 		}
 		hi := rem[:m]
 		for j := range lo {
-			u := lo[j]
-			t := nttMontMul(hi[j], tws[j])
-			lo[j] = nttReduce2P(u + t)
-			hi[j] = nttSub2P(u, t)
+			lo[j], hi[j] = nttButterflyInv(lo[j], hi[j], tws[j])
 		}
 		a = rem[m:]
 	}
 }
 
+// nttR4BlockFwd fuses DIF stages m=2 and m=1 on one 4-element block in constant time.
+//
+//ct:strict
+//go:noinline
+func nttR4BlockFwd(a *[4]uint64) {
+	u0, u1, v0, v1 := a[0], a[1], a[2], a[3]
+	t0 := nttReduce2P(u0 + v0)
+	t1 := nttReduce2P(u1 + v1)
+	t2 := nttSub2P(u0, v0)
+	t3 := nttMontMul(u1+nttTwoP-v1, nttW4M)
+	a[0] = nttReduce2P(t0 + t1)
+	a[1] = nttSub2P(t0, t1)
+	a[2] = nttReduce2P(t2 + t3)
+	a[3] = nttSub2P(t2, t3)
+}
+
+// nttR4BlockInv fuses DIT stages m=1 and m=2 on one 4-element block in constant time.
+//
+//ct:strict
+//go:noinline
+func nttR4BlockInv(a *[4]uint64) {
+	a0, a1, a2, a3 := a[0], a[1], a[2], a[3]
+	t0 := nttReduce2P(a0 + a1)
+	t1 := nttSub2P(a0, a1)
+	t2 := nttReduce2P(a2 + a3)
+	t3 := nttMontMul(a2+nttTwoP-a3, nttWI4M)
+	a[0] = nttReduce2P(t0 + t2)
+	a[1] = nttReduce2P(t1 + t3)
+	a[2] = nttSub2P(t0, t2)
+	a[3] = nttSub2P(t1, t3)
+}
+
 // nttStageR4Fwd fuses DIF stages m=2 and m=1 into one 4-element pass (1 mul per 4 elements).
 func nttStageR4Fwd(a []uint64) {
 	for len(a) >= 4 {
-		u0, u1, v0, v1 := a[0], a[1], a[2], a[3]
-		t0 := nttReduce2P(u0 + v0)
-		t1 := nttReduce2P(u1 + v1)
-		t2 := nttSub2P(u0, v0)
-		t3 := nttMontMul(u1+nttTwoP-v1, nttW4M)
-		a[0] = nttReduce2P(t0 + t1)
-		a[1] = nttSub2P(t0, t1)
-		a[2] = nttReduce2P(t2 + t3)
-		a[3] = nttSub2P(t2, t3)
+		nttR4BlockFwd((*[4]uint64)(a[:4]))
 		a = a[4:]
 	}
 }
@@ -238,15 +289,7 @@ func nttStageR4Fwd(a []uint64) {
 // nttStageR4Inv fuses DIT stages m=1 and m=2 into one 4-element pass (1 mul per 4 elements).
 func nttStageR4Inv(a []uint64) {
 	for len(a) >= 4 {
-		a0, a1, a2, a3 := a[0], a[1], a[2], a[3]
-		t0 := nttReduce2P(a0 + a1)
-		t1 := nttSub2P(a0, a1)
-		t2 := nttReduce2P(a2 + a3)
-		t3 := nttMontMul(a2+nttTwoP-a3, nttWI4M)
-		a[0] = nttReduce2P(t0 + t2)
-		a[1] = nttReduce2P(t1 + t3)
-		a[2] = nttSub2P(t0, t2)
-		a[3] = nttSub2P(t1, t3)
+		nttR4BlockInv((*[4]uint64)(a[:4]))
 		a = a[4:]
 	}
 }
@@ -297,7 +340,7 @@ func loadPolyNTT(dst []uint64, src []int16) {
 	for i := range d {
 		d[i] = i16ToNTT(s[i])
 	}
-	clear(dst[n:])
+	subtleext.ClearU64(dst[n:])
 }
 
 func (c fqCfg) storePolyNTTScaled(dst []int16, src []uint64, logN uint8) {
@@ -352,62 +395,94 @@ func splitRQMat2(buf []int16, mLen int) (m rqMat2, rem []int16, ok bool) {
 	return m, rem, ok1 && ok2 && ok3 && ok4
 }
 
-func rqSwapSlices(a, b []int16, swapMask int16) {
-	n := min(len(a), len(b))
-	as, bs := a[:n], b[:n]
-	for i := range as {
-		d := (as[i] ^ bs[i]) & swapMask
-		as[i] ^= d
-		bs[i] ^= d
+type rqBaseState struct {
+	f [jumpDivBase]int16
+	g [jumpDivBase]int16
+	u [jumpDivBase + 1]int16
+	v [jumpDivBase + 1]int16
+	q [jumpDivBase + 1]int16
+	r [jumpDivBase + 1]int16
+}
+
+//ct:strict
+//go:noinline
+func rqSwap160(a, b *[jumpDivBase]int16, swapMask int16) {
+	for i := range 160 { // ct:public-loop
+		d := (a[i] ^ b[i]) & swapMask
+		a[i] ^= d
+		b[i] ^= d
 	}
 }
 
-func (c fqCfg) combSlice(dst, src []int16, fg0 [2]int64) {
-	n := min(len(dst), len(src))
-	d, s := dst[:n], src[:n]
+//ct:strict
+//go:noinline
+func rqSwap161(a, b *[jumpDivBase + 1]int16, swapMask int16) {
+	for i := range 161 { // ct:public-loop
+		d := (a[i] ^ b[i]) & swapMask
+		a[i] ^= d
+		b[i] ^= d
+	}
+}
+
+//ct:strict
+//go:noinline
+func (c fqCfg) rqComb160(dst, src *[jumpDivBase]int16, fg0 [2]int64) {
 	f0, g0 := fg0[0], fg0[1]
 	q, m, q12, q12i16 := c.q, c.m, c.q12, c.q12i16
-	for i := range d {
-		v := f0*int64(d[i]) - g0*int64(s[i])
+	for i := range 160 { // ct:public-loop
+		v := f0*int64(dst[i]) - g0*int64(src[i])
 		qhat := (v*m + (1 << 39)) >> 40
-		d[i] = int16((v-qhat*q+q12)&0x7FFF) - q12i16
+		dst[i] = int16((v-qhat*q+q12)&0x7FFF) - q12i16
 	}
 }
 
-func rqShiftUpOne(s []int16) {
-	if len(s) == 0 {
-		return
+//ct:strict
+//go:noinline
+func (c fqCfg) rqComb161(dst, src *[jumpDivBase + 1]int16, fg0 [2]int64) {
+	f0, g0 := fg0[0], fg0[1]
+	q, m, q12, q12i16 := c.q, c.m, c.q12, c.q12i16
+	for i := range 161 { // ct:public-loop
+		v := f0*int64(dst[i]) - g0*int64(src[i])
+		qhat := (v*m + (1 << 39)) >> 40
+		dst[i] = int16((v-qhat*q+q12)&0x7FFF) - q12i16
 	}
-	copy(s[1:], s)
+}
+
+//ct:strict
+//go:noinline
+func rqShiftUp161(s *[jumpDivBase + 1]int16) {
+	for k := range 160 { // ct:public-loop
+		s[160-k] = s[159-k]
+	}
 	s[0] = 0
 }
 
-func rqShiftDownOne(s []int16) {
-	n := len(s)
-	if n == 0 {
-		return
+//ct:strict
+//go:noinline
+func rqShiftDown160(s *[jumpDivBase]int16) {
+	for i := range 159 { // ct:public-loop
+		s[i] = s[i+1]
 	}
-	copy(s, s[1:])
-	s[n-1] = 0
+	s[159] = 0
 }
 
-func rqBaseStep(c fqCfg, fg [2][]int16, m rqMat2, delta int32) int32 {
-	f, g := fg[0], fg[1]
-	if len(f) == 0 || len(g) == 0 {
-		return delta
-	}
-	packed := kernels.DivStepInner(delta, g[0])
+//ct:strict
+//go:noinline
+func rqBaseStep(c fqCfg, st *rqBaseState, delta int32) int32 {
+	packed := kernels.DivStepInner(delta, st.g[0])
 	swap := uint16((packed >> 31) & 1)
 	delta = int32(subtleext.ToI16(uint16(packed & 0xFFFF)))
 	swapMask := subtleext.ToI16(subtleext.SelectMaskU16(swap))
-	rqSwapSlices(f, g, swapMask)
-	rqSwapSlices(m.u, m.q, swapMask)
-	rqSwapSlices(m.v, m.r, swapMask)
-	fg0 := [2]int64{int64(f[0]), int64(g[0])}
-	c.combSlice(g, f, fg0)
-	rqShiftDownOne(g)
-	c.combSlice(m.q, m.u, fg0)
-	c.combSlice(m.r, m.v, fg0)
+	rqSwap160(&st.f, &st.g, swapMask)
+	rqSwap161(&st.u, &st.q, swapMask)
+	rqSwap161(&st.v, &st.r, swapMask)
+	fg0 := [2]int64{int64(st.f[0]), int64(st.g[0])}
+	c.rqComb160(&st.g, &st.f, fg0)
+	rqShiftDown160(&st.g)
+	c.rqComb161(&st.q, &st.u, fg0)
+	c.rqComb161(&st.r, &st.v, fg0)
+	rqShiftUp161(&st.u)
+	rqShiftUp161(&st.v)
 	return delta
 }
 
@@ -419,35 +494,29 @@ func rqDivStepsBase(in rqJumpIn, m rqMat2) int32 {
 	if t <= 0 || t > jumpDivBase || len(in.f) < t || len(in.g) < t {
 		return delta
 	}
-	var fArr, gArr [jumpDivBase]int16
-	var uArr, vArr, qArr, rArr [jumpDivBase + 1]int16
-	copy(fArr[:t], in.f)
-	copy(gArr[:t], in.g)
-	uArr[0] = 1
-	rArr[0] = 1
+	var st rqBaseState
+	copy(st.f[:t], in.f)
+	copy(st.g[:t], in.g)
+	st.u[0] = 1
+	st.r[0] = 1
 
-	for step := range t {
-		fgLen := t - step
-		mLen := step + 1
-		mStep := rqMat2{u: uArr[:mLen], v: vArr[:mLen], q: qArr[:mLen], r: rArr[:mLen]}
-		delta = rqBaseStep(in.c, [2][]int16{fArr[:fgLen], gArr[:fgLen]}, mStep, delta)
-		rqShiftUpOne(uArr[:mLen+1])
-		rqShiftUpOne(vArr[:mLen+1])
+	for range t {
+		delta = rqBaseStep(in.c, &st, delta)
 	}
-	clear(m.u)
-	clear(m.v)
-	clear(m.q)
-	clear(m.r)
-	copy(m.u, uArr[:t+1])
-	copy(m.v, vArr[:t+1])
-	copy(m.q, qArr[:t+1])
-	copy(m.r, rArr[:t+1])
-	clear(fArr[:])
-	clear(gArr[:])
-	clear(uArr[:])
-	clear(vArr[:])
-	clear(qArr[:])
-	clear(rArr[:])
+	subtleext.ClearI16(m.u)
+	subtleext.ClearI16(m.v)
+	subtleext.ClearI16(m.q)
+	subtleext.ClearI16(m.r)
+	copy(m.u, st.u[:t+1])
+	copy(m.v, st.v[:t+1])
+	copy(m.q, st.q[:t+1])
+	copy(m.r, st.r[:t+1])
+	subtleext.ClearI16(st.f[:])
+	subtleext.ClearI16(st.g[:])
+	subtleext.ClearI16(st.u[:])
+	subtleext.ClearI16(st.v[:])
+	subtleext.ClearI16(st.q[:])
+	subtleext.ClearI16(st.r[:])
 	return delta
 }
 
@@ -641,7 +710,7 @@ func initRQJumpPolys(p Parameters, fBuf, gBuf *[2 * maxP]int16, in *[maxP]int8) 
 
 func clearNTTBufs(ntt *nttCtx) {
 	for i := range ntt.buf {
-		clear(ntt.buf[i])
+		subtleext.ClearU64(ntt.buf[i])
 	}
 }
 
@@ -664,6 +733,8 @@ func rqRecip3Jump(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
 	}
 	mOut, _, okM := splitRQMat2(outPool[:], t+1)
 	if !okM {
+		subtleext.ClearI16(fBuf[:])
+		subtleext.ClearI16(gBuf[:])
 		return false
 	}
 	maxN, _ := nextPow2(t + 1)
@@ -680,10 +751,10 @@ func rqRecip3Jump(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
 		}
 	}
 	ok := sntrupRecipCheck(delta)
-	clear(fBuf[:])
-	clear(gBuf[:])
-	clear(outPool[:])
-	clear(scratch[:])
+	subtleext.ClearI16(fBuf[:])
+	subtleext.ClearI16(gBuf[:])
+	subtleext.ClearI16(outPool[:])
+	subtleext.ClearI16(scratch[:])
 	clearNTTBufs(&ntt)
 	return ok
 }

@@ -32,6 +32,45 @@ var (
 	}
 )
 
+// clearScalar overwrites a 7-limb scalar with zeros in constant time.
+//
+//ct:strict
+//go:noinline
+func clearScalar(p *scalar) {
+	p[0], p[1], p[2], p[3] = 0, 0, 0, 0
+	p[4], p[5], p[6] = 0, 0, 0
+}
+
+// clearWords9 overwrites a 9-limb scratch array with zeros in constant time.
+//
+//ct:strict
+//go:noinline
+func clearWords9(p *[9]uint64) {
+	p[0], p[1], p[2], p[3] = 0, 0, 0, 0
+	p[4], p[5], p[6], p[7], p[8] = 0, 0, 0, 0, 0
+}
+
+// clearWords13 overwrites a 13-limb scratch array with zeros in constant time.
+//
+//ct:strict
+//go:noinline
+func clearWords13(p *[13]uint64) {
+	p[0], p[1], p[2], p[3] = 0, 0, 0, 0
+	p[4], p[5], p[6], p[7] = 0, 0, 0, 0
+	p[8], p[9], p[10], p[11], p[12] = 0, 0, 0, 0, 0
+}
+
+// clearWords15 overwrites a 15-limb scratch array with zeros in constant time.
+//
+//ct:strict
+//go:noinline
+func clearWords15(p *[15]uint64) {
+	p[0], p[1], p[2], p[3] = 0, 0, 0, 0
+	p[4], p[5], p[6], p[7] = 0, 0, 0, 0
+	p[8], p[9], p[10], p[11] = 0, 0, 0, 0
+	p[12], p[13], p[14] = 0, 0, 0
+}
+
 // scSubLOnce conditionally subtracts L if s >= L in constant time.
 //
 //ct:strict
@@ -48,6 +87,7 @@ func scSubLOnce(s *scalar) {
 	for i := range 7 { // ct:public-loop
 		s[i] = (diff[i] & mask) | (s[i] & inv)
 	}
+	clearScalar(&diff)
 }
 
 // scReduceWords reduces a 15-limb (<= 960-bit) unsigned integer modulo L in constant time.
@@ -101,16 +141,12 @@ func scReduceWords(dst *scalar, w *[15]uint64) {
 	dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6] = x3[0], x3[1], x3[2], x3[3], x3[4], x3[5], x3[6]
 	scSubLOnce(dst)
 	scSubLOnce(dst)
-	for i := range 9 { // ct:public-loop
-		hi1[i] = 0
-		hi2[i] = 0
-		hi3[i] = 0
-	}
-	for i := range 13 { // ct:public-loop
-		x1[i] = 0
-		x2[i] = 0
-		x3[i] = 0
-	}
+	clearWords9(&hi1)
+	clearWords9(&hi2)
+	clearWords9(&hi3)
+	clearWords13(&x1)
+	clearWords13(&x2)
+	clearWords13(&x3)
 }
 
 //ct:strict
@@ -147,9 +183,7 @@ func scReduce114(dst *scalar, src *[114]byte) {
 	}
 	w[14] = uint64(src[112]) | (uint64(src[113]) << 8)
 	scReduceWords(dst, &w)
-	for i := range 15 { // ct:public-loop
-		w[i] = 0
-	}
+	clearWords15(&w)
 }
 
 // scFrom57Clamped reduces a 57-byte clamped Ed448 private scalar modulo L.
@@ -164,9 +198,7 @@ func scFrom57(dst *scalar, src *[57]byte) {
 	}
 	w[7] = uint64(src[56])
 	scReduceWords(dst, &w)
-	for i := range 15 { // ct:public-loop
-		w[i] = 0
-	}
+	clearWords15(&w)
 }
 
 // scMulAdd sets dst = (a * b + c) mod L in constant time.
@@ -189,9 +221,7 @@ func scMulAdd(dst, a, b, c *scalar) {
 		scPropCarry15(&prod, uint64(i&15)+6, carry)
 	}
 	scReduceWords(dst, &prod)
-	for i := range 15 { // ct:public-loop
-		prod[i] = 0
-	}
+	clearWords15(&prod)
 }
 
 //ct:strict
@@ -282,8 +312,8 @@ func scReduce7(dst, src *scalar) {
 	scSubLOnce(&t)
 	for i := range 7 { // ct:public-loop
 		dst[i] = t[i]
-		t[i] = 0
 	}
+	clearScalar(&t)
 }
 
 // scDiv2ModL replaces canonical s (< L) with s * 2^-1 mod L in constant time.
@@ -343,7 +373,7 @@ func scCMov(dst, src *scalar, cond uint8) {
 //ct:strict
 //go:noinline
 func scFromClampedX448Div4(dst *scalar, k *[56]byte) {
-	var w [7]uint64
+	var w scalar
 	for i := range 7 { // ct:public-loop
 		off := i * 8
 		w[i] = binary.LittleEndian.Uint64(k[off : off+8])
@@ -352,7 +382,5 @@ func scFromClampedX448Div4(dst *scalar, k *[56]byte) {
 		dst[i] = (w[i] >> 2) | (w[i+1] << 62)
 	}
 	dst[6] = w[6] >> 2
-	for i := range 7 { // ct:public-loop
-		w[i] = 0
-	}
+	clearScalar(&w)
 }

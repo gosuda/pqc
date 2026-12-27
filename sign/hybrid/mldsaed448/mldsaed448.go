@@ -92,17 +92,22 @@ type PublicKey struct {
 }
 
 // NewPublicKey parses and validates a 2649-byte composite ML-DSA-87+Ed448 public key.
+// Non-canonical Ed448 encodings, off-curve points, and 4-torsion small-order points are rejected.
 func NewPublicKey(encoding []byte) (*PublicKey, error) {
 	if len(encoding) != PublicKeySize {
+		return nil, pqc.ErrInvalidKey
+	}
+	var edPub [ed448.PublicKeySize]byte
+	copy(edPub[:], encoding[mldsa.MLDSA87PublicKeySize:])
+	if !ed448.ValidatePublicKey(&edPub) {
 		return nil, pqc.ErrInvalidKey
 	}
 	pq, err := mldsa.NewPublicKey(mldsa.MLDSA87(), encoding[:mldsa.MLDSA87PublicKeySize])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	pk := &PublicKey{pq: pq, ok: true}
+	pk := &PublicKey{pq: pq, ed: edPub, ok: true}
 	copy(pk.raw[:], encoding)
-	copy(pk.ed[:], encoding[mldsa.MLDSA87PublicKeySize:])
 	return pk, nil
 }
 
