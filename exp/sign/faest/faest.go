@@ -56,25 +56,25 @@ func (p Parameters) voleCfg() voleith.Config {
 	case 1:
 		return voleith.Config{
 			Field:       voleith.Field128(),
-			Depths:      []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
+			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
 			WitnessBits: (16 + 40 + 160) * 8,
 		}
 	case 2:
 		return voleith.Config{
 			Field:       voleith.Field128(),
-			Depths:      []int{12, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11},
+			Depths:      []uint8{12, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11},
 			WitnessBits: (16 + 40 + 160) * 8,
 		}
 	case 3:
 		return voleith.Config{
 			Field:       voleith.Field192(),
-			Depths:      []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
+			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
 			WitnessBits: (24 + 32 + 2*12*16) * 8,
 		}
 	case 4:
 		return voleith.Config{
 			Field:       voleith.Field256(),
-			Depths:      []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
+			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
 			WitnessBits: (32 + 52 + 2*14*16) * 8,
 		}
 	default:
@@ -200,7 +200,7 @@ type PrivateKey struct {
 	// +checklocks:mu
 	destroyed bool
 	params    Parameters
-	pub       *PublicKey
+	pub       *PublicKey // zeroize:public
 	// +checklocks:mu
 	key []byte // AES key k
 	// +checklocks:mu
@@ -320,8 +320,8 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed || sk.pub == nil {
 		return
 	}
-	clearBytes(sk.key)
-	clearBytes(sk.x)
+	pqc.ClearBytes(sk.key)
+	pqc.ClearBytes(sk.x)
 	sk.key = nil
 	sk.x = nil
 	sk.destroyed = true

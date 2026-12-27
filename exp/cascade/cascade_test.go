@@ -577,3 +577,52 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 		t.Fatalf("zero Session Open = %v, want ErrInvalidKey", err)
 	}
 }
+
+func TestBYOBAliasChecks(t *testing.T) {
+	s := cascade.SuiteX448MLKEM1024AEGIS256()
+	alice := mustGenKeyPair(t, s, "alice")
+	bob := mustGenKeyPair(t, s, "bob")
+
+	initHS, err := cascade.NewInitiatorCIK(s, alice, bob.PublicKey())
+	if err != nil {
+		t.Fatalf("NewInitiatorCIK: %v", err)
+	}
+	defer initHS.Destroy()
+	respHS, err := cascade.NewResponderCIK(s, bob)
+	if err != nil {
+		t.Fatalf("NewResponderCIK: %v", err)
+	}
+	defer respHS.Destroy()
+
+	mustReadFlight(t, respHS, mustWriteFlight(t, initHS, nil, "F1"), "")
+	mustReadFlight(t, initHS, mustWriteFlight(t, respHS, nil, "F2"), "")
+	verifyCascadeSessionBYOB(t, mustSplitSession(t, initHS, "init"), mustSplitSession(t, respHS, "resp"))
+}
+
+func verifyCascadeSessionBYOB(t *testing.T, iSess, rSess *cascade.Session) {
+	t.Helper()
+	buf := make([]byte, 256)
+	copy(buf, "cascade-byob")
+	if _, err := iSess.AppendSeal(buf[:0], buf[:12], nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("Session.AppendSeal dst[:0] overlap plaintext err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := iSess.AppendSeal(buf[:0], []byte("pt"), buf[1:5]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("Session.AppendSeal dst[:0] overlap aad err = %v, want ErrInvalidInput", err)
+	}
+	prefixed, err := iSess.AppendSeal([]byte("PFX:"), []byte("cascade-byob"), []byte("aad"))
+	if err != nil {
+		t.Fatalf("disjoint Session.AppendSeal: %v", err)
+	}
+	frame := prefixed[4:]
+	copy(buf, frame)
+	if _, err := rSess.AppendOpen(buf[:0], buf[:len(frame)], []byte("aad")); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("Session.AppendOpen dst[:0] overlap frame err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := rSess.AppendOpen(buf[:0], frame, buf[:3]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("Session.AppendOpen dst[:0] overlap aad err = %v, want ErrInvalidInput", err)
+	}
+	out, err := rSess.AppendOpen([]byte("OUT:"), frame, []byte("aad"))
+	if err != nil || string(out) != "OUT:cascade-byob" {
+		t.Fatalf("disjoint Session.AppendOpen = (%q, %v)", out, err)
+	}
+}

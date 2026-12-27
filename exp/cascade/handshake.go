@@ -17,7 +17,7 @@ const (
 type stageKey struct {
 	key   [32]byte
 	nonce []byte
-	aad   [32]byte
+	aad   [32]byte // zeroize:public
 }
 
 func (k *stageKey) clear() {
@@ -62,17 +62,17 @@ type Handshake struct {
 	// +checklocks:mu
 	st transcriptState
 	// +checklocks:mu
-	localStatic *StaticKeyPair
+	localStatic *StaticKeyPair // zeroize:borrowed
 	// +checklocks:mu
-	remoteStatic *StaticPublicKey
+	remoteStatic *StaticPublicKey // zeroize:public
 	// +checklocks:mu
 	localEph0 classicalEph
 	// +checklocks:mu
-	localEphPQ []any
+	localEphPQ []any // zeroize:callback-destroy
 	// +checklocks:mu
-	remoteEph0 []byte
+	remoteEph0 []byte // zeroize:public
 	// +checklocks:mu
-	remoteEphPQ [][]byte
+	remoteEphPQ [][]byte // zeroize:public
 	// +checklocks:mu
 	i2r [32]byte
 	// +checklocks:mu
@@ -210,7 +210,7 @@ func (hs *Handshake) Destroy() {
 func (hs *Handshake) clearLocalEphPQLocked() {
 	for i, sk := range hs.localEphPQ {
 		if sk != nil && i < len(hs.suite.stages) {
-			hs.suite.stages[i].DestroyKey(sk)
+			hs.suite.stages[i].DestroyKey(sk) // zeroize:callback-destroy
 		}
 		hs.localEphPQ[i] = nil
 	}

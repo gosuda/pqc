@@ -40,3 +40,40 @@ func TestAnyOverlapAndInexactOverlap(t *testing.T) {
 		})
 	}
 }
+
+func TestProspectiveAppend(t *testing.T) {
+	buf := make([]byte, 32)
+	for i := range buf {
+		buf[i] = byte(i + 1)
+	}
+	noReuseCases := []struct {
+		name  string
+		dst   []byte
+		extra int
+	}{
+		{name: "extra_zero", dst: buf[:4], extra: 0},
+		{name: "extra_neg", dst: buf[:4], extra: -1},
+		{name: "insufficient_cap", dst: buf[:24], extra: 9},
+	}
+	for _, tc := range noReuseCases {
+		out, ok := slicealias.ProspectiveAppend(tc.dst, tc.extra)
+		if ok || out != nil {
+			t.Fatalf("%s: got (%v, %v), want (nil, false)", tc.name, out, ok)
+		}
+	}
+	verifyProspectiveReuse(t, buf)
+}
+
+func verifyProspectiveReuse(t *testing.T, buf []byte) {
+	t.Helper()
+	out, ok := slicealias.ProspectiveAppend(buf[:8], 16)
+	if !ok || len(out) != 16 {
+		t.Fatalf("sufficient cap: got (len=%d, %v), want (16, true)", len(out), ok)
+	}
+	if !slicealias.AnyOverlap(out, buf[8:24]) || slicealias.InexactOverlap(out, buf[8:24]) {
+		t.Fatalf("ProspectiveAppend region did not match exact buf[8:24]")
+	}
+	if slicealias.AnyOverlap(out, buf[:8]) || slicealias.AnyOverlap(out, buf[24:]) {
+		t.Fatalf("ProspectiveAppend region unexpectedly overlapped prefix or suffix")
+	}
+}

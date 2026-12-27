@@ -10,8 +10,8 @@ type Elem [4]uint64
 
 // Field describes GF(2^deg) for deg in {128, 192, 256}.
 type Field struct {
-	deg   int
-	words int
+	deg   uint16
+	words uint8
 	red   uint64
 	basis [8]Elem // alpha^0 .. alpha^7 where alpha is a root of x^8 + x^4 + x^3 + x + 1
 }
@@ -67,8 +67,8 @@ func Field256() Field {
 	}
 }
 
-func (f Field) BytesLen() int { return f.words * 8 }
-func (f Field) Bits() int     { return f.deg }
+func (f Field) BytesLen() int { return int(f.words) * 8 }
+func (f Field) Bits() int     { return int(f.deg) }
 
 func (f Field) Add(a, b Elem) Elem {
 	return Elem{a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]}
@@ -76,14 +76,16 @@ func (f Field) Add(a, b Elem) Elem {
 
 func (f Field) FromBytes(b []byte) Elem {
 	var e Elem
-	for i := range f.words {
+	w := int(f.words)
+	for i := range w {
 		e[i] = binary.LittleEndian.Uint64(b[i*8 : (i+1)*8])
 	}
 	return e
 }
 
 func (f Field) PutBytes(dst []byte, e Elem) {
-	for i := range f.words {
+	w := int(f.words)
+	for i := range w {
 		binary.LittleEndian.PutUint64(dst[i*8:(i+1)*8], e[i])
 	}
 }
@@ -91,7 +93,9 @@ func (f Field) PutBytes(dst []byte, e Elem) {
 func (f Field) Mul(a, b Elem) Elem {
 	var res Elem
 	x := a
-	for i := range f.deg {
+	deg := int(f.deg)
+	w := int(f.words)
+	for i := range deg {
 		bit := (b[i/64] >> (i & 63)) & 1
 		mask := -bit
 		res[0] ^= x[0] & mask
@@ -99,8 +103,8 @@ func (f Field) Mul(a, b Elem) Elem {
 		res[2] ^= x[2] & mask
 		res[3] ^= x[3] & mask
 
-		top := (x[f.words-1] >> 63) & 1
-		x = shiftLeft1(x, f.words)
+		top := (x[w-1] >> 63) & 1
+		x = shiftLeft1(x, w)
 		x[0] ^= f.red & (-top)
 	}
 	return res
@@ -143,10 +147,12 @@ func (f Field) LiftPowerBasis(tags []Elem) Elem {
 	var out Elem
 	var xPow Elem
 	xPow[0] = 1
-	for i := range f.deg {
+	deg := int(f.deg)
+	w := int(f.words)
+	for i := range deg {
 		out = f.Add(out, f.Mul(tags[i], xPow))
-		top := (xPow[f.words-1] >> 63) & 1
-		xPow = shiftLeft1(xPow, f.words)
+		top := (xPow[w-1] >> 63) & 1
+		xPow = shiftLeft1(xPow, w)
 		xPow[0] ^= f.red & (-top)
 	}
 	return out

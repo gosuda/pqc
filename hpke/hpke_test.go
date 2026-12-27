@@ -566,3 +566,65 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	var nilPSK *PSK
 	nilPSK.Destroy()
 }
+
+func setupHPKEPairForBYOB(t *testing.T) (*Sender, *Recipient) {
+	t.Helper()
+	sk, err := MLKEM1024().GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	t.Cleanup(sk.Destroy)
+	enc, sender, err := NewSender(sk.PublicKey(), HKDFSHA384(), AES256GCM(), []byte("byob-info"))
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	t.Cleanup(sender.Destroy)
+	rec, err := NewRecipient(enc, sk, HKDFSHA384(), AES256GCM(), []byte("byob-info"))
+	if err != nil {
+		t.Fatalf("NewRecipient: %v", err)
+	}
+	t.Cleanup(rec.Destroy)
+	return sender, rec
+}
+
+func TestBYOBAliasChecks(t *testing.T) {
+	sender, rec := setupHPKEPairForBYOB(t)
+
+	buf := make([]byte, 128)
+	copy(buf, "hello byob hpke")
+	ct, err := sender.AppendSeal(buf[:0], []byte("aad"), buf[:15])
+	if err != nil {
+		t.Fatalf("exact in-place AppendSeal: %v", err)
+	}
+	pt, err := rec.AppendOpen(buf[:0], []byte("aad"), ct)
+	if err != nil || string(pt) != "hello byob hpke" {
+		t.Fatalf("exact in-place AppendOpen = (%q, %v)", pt, err)
+	}
+
+	verifyHPKEBYOBRejections(t, sender, rec, buf)
+}
+
+func verifyHPKEBYOBRejections(t *testing.T, sender *Sender, rec *Recipient, buf []byte) {
+	t.Helper()
+	if _, err := sender.AppendSeal(buf[:0], nil, buf[1:16]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("inexact plaintext overlap err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := sender.AppendSeal(buf[:0], buf[4:12], []byte("pt")); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("aad overlap err = %v, want ErrInvalidInput", err)
+	}
+	validCT, err := sender.Seal([]byte("aad"), []byte("payload"))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	copy(buf[4:], validCT)
+	if _, err := rec.AppendOpen(buf[:0], []byte("aad"), buf[4:4+len(validCT)]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("inexact ciphertext overlap err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := rec.AppendOpen(buf[:0], buf[2:5], validCT); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("open aad overlap err = %v, want ErrInvalidInput", err)
+	}
+	prefixed, err := rec.AppendOpen(append([]byte("PRE:"), make([]byte, 0, 64)...), []byte("aad"), validCT)
+	if err != nil || string(prefixed) != "PRE:payload" {
+		t.Fatalf("disjoint prefixed AppendOpen = (%q, %v)", prefixed, err)
+	}
+}

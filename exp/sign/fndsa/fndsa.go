@@ -170,7 +170,7 @@ type PrivateKey struct {
 	// +checklocks:mu
 	destroyed bool
 	params    Parameters
-	pub       *PublicKey
+	pub       *PublicKey // zeroize:public
 	// +checklocks:mu
 	seed [seedSize]byte
 	// +checklocks:mu
@@ -283,7 +283,7 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed || sk.pub == nil {
 		return
 	}
-	clearBytes(sk.seed[:])
+	pqc.ClearBytes(sk.seed[:])
 	clearComplex128(sk.basis.b00)
 	clearComplex128(sk.basis.b01)
 	clearComplex128(sk.basis.b10)
@@ -532,19 +532,22 @@ func verifyNormBound(c, prod []uint16, s2 []int16, beta2 uint64) bool {
 
 //go:noinline
 func clearBytes(b []byte) {
-	clear(b)
-	runtime.KeepAlive(b)
+	pqc.ClearBytes(b)
 }
 
 //go:noinline
 func clearInt8(b []int8) {
-	clear(b)
+	for i := range b {
+		b[i] = 0
+	}
 	runtime.KeepAlive(b)
 }
 
 //go:noinline
 func clearComplex128(s []complex128) {
-	clear(s)
+	for i := range s {
+		s[i] = 0
+	}
 	runtime.KeepAlive(s)
 }
 

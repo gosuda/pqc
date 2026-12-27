@@ -384,8 +384,8 @@ type StaticKeyPair struct {
 	// +checklocks:mu
 	ecdhSK *ecdh.PrivateKey
 	// +checklocks:mu
-	stageSKs []any
-	pub      *StaticPublicKey
+	stageSKs []any            // zeroize:callback-destroy
+	pub      *StaticPublicKey // zeroize:public
 }
 
 // GenerateStaticKeyPair generates a fresh 32-byte master seed and expands all static stage keys.
@@ -532,7 +532,7 @@ func (kp *StaticKeyPair) Destroy() {
 	kp.ecdhSK = nil
 	for i, sk := range kp.stageSKs {
 		if sk != nil && i < len(kp.suite.stages) {
-			kp.suite.stages[i].DestroyKey(sk)
+			kp.suite.stages[i].DestroyKey(sk) // zeroize:callback-destroy
 		}
 		kp.stageSKs[i] = nil
 	}
@@ -681,7 +681,7 @@ func deriveP384KeyPair(ikm []byte) (*ecdh.PrivateKey, error) {
 type classicalEph struct {
 	x448SK *x448.PrivateKey
 	ecdhSK *ecdh.PrivateKey
-	pk     []byte
+	pk     []byte // zeroize:public
 }
 
 func validateClassicalPublicKey(c pqc.ClassicalKEMID, pk []byte) error {

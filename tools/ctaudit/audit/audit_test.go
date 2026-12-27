@@ -15,72 +15,29 @@ func TestRepoPassesAllGates(t *testing.T) {
 	ctx := context.Background()
 	root := filepath.Join("..", "..", "..")
 	consRoot := filepath.Join(root, "conservative")
-	bcePkgs := append([]string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
-		"./x448",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}, optionalGo127Pkgs()...)
-	allCorePkgs := append([]string{
-		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/cascade", "./internal/ed448",
-		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash",
-		"./x448",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",
-	}, optionalGo127Pkgs()...)
-	consBcePkgs := []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful/lms", "./sign/stateful/xmss",
-	}
-	zeroizePkgs := []string{
-		".",
-		"./x448",
-		"./internal/cascade", "./internal/boxaead",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key",
-	}
-	consZeroizePkgs := []string{
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss",
-		"./suite",
-	}
-	consAllPkgs := []string{
-		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
-		"./internal/cpu", "./internal/secretmem", "./internal/slicealias",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./sign/stateful/statefultest",
-		"./suite",
-	}
 	expRoot := filepath.Join(root, "exp")
-	expAllPkgs := []string{
-		".", "./internal/voleith", "./internal/sigtest", "./internal/slicealias", "./cascade",
-		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
-	}
+	pkgs := audit.DefaultRepoPackages()
 
-	assertAuditGates(t, ctx, repoGateCfg{root: root, bcePkgs: bcePkgs, allCorePkgs: allCorePkgs})
+	assertAuditGates(t, ctx, repoGateCfg{root: root, bcePkgs: pkgs.RootBCE, allCorePkgs: pkgs.RootAll})
 	gates := []struct {
 		name string
 		run  func() error
 	}{
-		{"CheckBCE(conservative)", func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) }},
-		{"CheckObjdump(conservative)", func() error { return audit.CheckObjdump(ctx, consRoot, consBcePkgs) }},
-		{"CheckFixedWidth(conservative)", func() error { return audit.CheckFixedWidth(ctx, consRoot, consBcePkgs) }},
-		{"CheckZeroizeObjdump(root)", func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) }},
-		{"CheckZeroizeObjdump(conservative)", func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) }},
-		{"CheckGlobals(conservative)", func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) }},
-		{"CheckGlobals(exp)", func() error { return audit.CheckGlobals(ctx, expRoot, expAllPkgs) }},
-		{"CheckNoPanic(root)", func() error { return audit.CheckNoPanic(ctx, root, allCorePkgs) }},
-		{"CheckNoPanic(conservative)", func() error { return audit.CheckNoPanic(ctx, consRoot, consAllPkgs) }},
-		{"CheckNoPanic(exp)", func() error { return audit.CheckNoPanic(ctx, expRoot, expAllPkgs) }},
+		{"CheckBCE(conservative)", func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) }},
+		{"CheckObjdump(conservative)", func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) }},
+		{"CheckFixedWidth(conservative)", func() error { return audit.CheckFixedWidth(ctx, consRoot, pkgs.ConservativeFW) }},
+		{"CheckFixedWidth(exp)", func() error { return audit.CheckFixedWidth(ctx, expRoot, pkgs.ExpFixedWidth) }},
+		{"CheckZeroizeObjdump(root)", func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) }},
+		{"CheckZeroizeObjdump(conservative)", func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, pkgs.ConservativeZero) }},
+		{"CheckZeroizeObjdump(exp)", func() error { return audit.CheckZeroizeObjdump(ctx, expRoot, pkgs.ExpZeroize) }},
+		{"CheckGlobals(conservative)", func() error { return audit.CheckGlobals(ctx, consRoot, pkgs.ConservativeAll) }},
+		{"CheckGlobals(exp)", func() error { return audit.CheckGlobals(ctx, expRoot, pkgs.ExpAll) }},
+		{"CheckNoPanic(root)", func() error { return audit.CheckNoPanic(ctx, root, pkgs.RootAll) }},
+		{"CheckNoPanic(conservative)", func() error { return audit.CheckNoPanic(ctx, consRoot, pkgs.ConservativeAll) }},
+		{"CheckNoPanic(exp)", func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) }},
 		{"CheckModuleIsolation", func() error { return audit.CheckModuleIsolation(ctx, root) }},
+		{"CheckUnsafeAllowlist", func() error { return audit.CheckUnsafeAllowlist(ctx, root) }},
+		{"CheckAsmSafety", func() error { return audit.CheckAsmSafety(ctx, root) }},
 		{"CheckDocs", func() error { return audit.CheckDocs(ctx, root) }},
 	}
 	for _, g := range gates {
@@ -564,5 +521,116 @@ func TestNegativeMorestackAndArm64Zeroize(t *testing.T) {
 		if err := audit.CheckObjdumpArch(ctx, dir, []string{"."}, "arm64"); err == nil || !strings.Contains(err.Error(), "zeroing stores eliminated by DSE") {
 			t.Fatalf("arm64 negative fixture %s err = %v, want DSE error", tc.name, err)
 		}
+	}
+}
+
+func TestNegativeUnsafeAllowlist(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	dirBad := makeTempModule(t, map[string]string{
+		"bad.go": "package ctneg\nimport \"unsafe\"\nfunc P(x *int) unsafe.Pointer { return unsafe.Pointer(x) }\n",
+	})
+	if err := audit.CheckUnsafeAllowlist(ctx, dirBad); err == nil || !strings.Contains(err.Error(), "unapproved production unsafe") {
+		t.Fatalf("unapproved unsafe import err = %v, want allowlist failure", err)
+	}
+
+	dirWinTag := makeTempModule(t, map[string]string{
+		"ok.go":          "package ctneg\nfunc OK() int { return 1 }\n",
+		"bad_windows.go": "//go:build windows\n\npackage ctneg\nimport \"unsafe\"\nfunc W(x *int) unsafe.Pointer { return unsafe.Pointer(x) }\n",
+	})
+	if err := audit.CheckUnsafeAllowlist(ctx, dirWinTag); err == nil || !strings.Contains(err.Error(), "bad_windows.go") {
+		t.Fatalf("windows-tagged unsafe import err = %v, want allowlist failure", err)
+	}
+}
+
+func TestNegativeAsmSafety(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		file    string
+		goStub  string
+		asmSrc  string
+		wantSub string
+	}{
+		{
+			name:    "oob-buffer-offset",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI\n\tMOVOU 8(DI), X0\n\tPXOR X0, X0\n\tRET\n",
+			wantSub: "exceeds dst buffer limit 16",
+		},
+		{
+			name:    "arm64-lr-zero-rsp-write",
+			file:    "bad_arm64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[8]uint64)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $32-8\n\tMOVD dst+0(FP), R0\n\tMOVD ZR, 0(RSP)\n\tRET\n",
+			wantSub: "0(RSP) is saved LR",
+		},
+		{
+			name:    "amd64-clobber-g-r14",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), R14\n\tRET\n",
+			wantSub: "clobbers reserved amd64 register R14",
+		},
+		{
+			name:    "amd64-missing-vzeroupper",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[32]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI\n\tVMOVDQU (DI), Y0\n\tVPXOR Y0, Y0, Y0\n\tRET\n",
+			wantSub: "without VZEROUPPER",
+		},
+		{
+			name:    "amd64-dirty-x15",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tMOVQ dst+0(FP), DI\n\tMOVOU (DI), X15\n\tRET\n",
+			wantSub: "Go zero register X15 non-zero",
+		},
+		{
+			name:    "fp-size-mismatch",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-16\n\tMOVQ dst+0(FP), DI\n\tRET\n",
+			wantSub: "Go stub requires 8 arg bytes",
+		},
+		{
+			name:    "forbidden-branch",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[16]byte)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-8\n\tJEQ done\n\tRET\n",
+			wantSub: "forbidden branch/call",
+		},
+		{
+			name:    "unwiped-secret-gp",
+			file:    "bad_amd64.s",
+			goStub:  "package ctneg\nfunc kAsm(dst *[8]uint64, b int16)\n",
+			asmSrc:  "TEXT ·kAsm(SB), NOSPLIT, $0-10\n\tMOVQ dst+0(FP), DI\n\tMOVWLSX b+8(FP), AX\n\tRET\n",
+			wantSub: "secret-bearing GP register(s) unwiped",
+		},
+	}
+	for _, tc := range cases {
+		dir := makeTempModule(t, map[string]string{
+			"stub.go": tc.goStub,
+			tc.file:   tc.asmSrc,
+		})
+		err := audit.CheckAsmSafety(ctx, dir)
+		if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+			t.Fatalf("CheckAsmSafety negative fixture %s err = %v, want substring %q", tc.name, err, tc.wantSub)
+		}
+	}
+}
+
+func TestNegativeZeroizeEmptyPkgFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := makeTempModule(t, map[string]string{
+		"empty.go": "package ctneg\nfunc Add(a, b int) int { return a + b }\n",
+	})
+	if err := audit.CheckZeroizeObjdumpArch(ctx, dir, []string{"."}, "amd64"); err == nil || !strings.Contains(err.Error(), "matched 0 destructors or clearing leaves") {
+		t.Fatalf("empty zeroize pkg err = %v, want fail-closed 0 destructors error", err)
 	}
 }

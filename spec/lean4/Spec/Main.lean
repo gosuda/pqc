@@ -1,6 +1,7 @@
 import Spec.MLKEM
 import Spec.MLDSA
 import Spec.Phase2
+import Spec.SliceAlias
 import Spec.ExportSMT
 import Spec.ExportCL
 import Spec.ExportGobra

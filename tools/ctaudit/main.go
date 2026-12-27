@@ -10,84 +10,6 @@ import (
 	"gosuda.org/pqc/tools/ctaudit/audit"
 )
 
-var (
-	bcePkgs = append([]string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
-		"./x448",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}, optionalGo127Pkgs()...)
-	fixedWidthPkgs = append([]string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
-		"./x448",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}, optionalGo127Pkgs()...)
-	objdumpPkgs = append([]string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/prehash", "./internal/ed448",
-		"./x448",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-	}, optionalGo127Pkgs()...)
-	zeroizePkgs = []string{
-		".",
-		"./x448",
-		"./internal/cascade", "./internal/boxaead",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key",
-	}
-	allCorePkgs = append([]string{
-		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/aegis256", "./internal/aesgcmsiv", "./internal/boxaead", "./internal/cascade", "./internal/ed448",
-		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash",
-		"./x448",
-		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh",
-		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
-		"./hpke", "./secretbox", "./sealbox", "./authbox", "./authbox/psk", "./x509key", "./registry",
-	}, optionalGo127Pkgs()...)
-
-	consBcePkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful/lms", "./sign/stateful/xmss",
-	}
-	consFixedWidthPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful/lms", "./sign/stateful/xmss",
-	}
-	consObjdumpPkgs = []string{
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful/lms", "./sign/stateful/xmss",
-	}
-	consZeroizePkgs = []string{
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss",
-		"./suite",
-	}
-	consAllPkgs = []string{
-		".",
-		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
-		"./internal/cpu", "./internal/secretmem", "./internal/slicealias",
-		"./kem/sntrup", "./kem/openssh", "./kem/hqc",
-		"./kem/frodo", "./kem/mceliece",
-		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./sign/stateful/statefultest",
-		"./suite",
-	}
-	expAllPkgs = []string{
-		".",
-		"./internal/voleith", "./internal/sigtest", "./internal/slicealias",
-		"./cascade",
-		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
-	}
-)
-
 func runCommand(ctx context.Context, args []string) error {
 	sub, root := args[0], args[1]
 	if sub == "meta" {
@@ -118,44 +40,49 @@ func runEdgegenCmd(root string) error {
 func runAuditCmd(ctx context.Context, sub, root string) error {
 	consRoot := filepath.Join(root, "conservative")
 	expRoot := filepath.Join(root, "exp")
+	pkgs := audit.DefaultRepoPackages()
 	handlers := map[string]func() error{
 		"check-bce": func() error {
 			return runChecks(
-				func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
-				func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
+				func() error { return audit.CheckBCE(ctx, root, pkgs.RootBCE) },
+				func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) },
 			)
 		},
 		"objdump": func() error {
 			return runChecks(
-				func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
-				func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
+				func() error { return audit.CheckObjdump(ctx, root, pkgs.RootObjdump) },
+				func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) },
 			)
 		},
 		"zeroize": func() error {
 			return runChecks(
-				func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) },
-				func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) },
+				func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) },
+				func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, pkgs.ConservativeZero) },
+				func() error { return audit.CheckZeroizeObjdump(ctx, expRoot, pkgs.ExpZeroize) },
 			)
 		},
 		"globals": func() error {
 			return runChecks(
-				func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
-				func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
-				func() error { return audit.CheckGlobals(ctx, expRoot, expAllPkgs) },
+				func() error { return audit.CheckGlobals(ctx, root, pkgs.RootAll) },
+				func() error { return audit.CheckGlobals(ctx, consRoot, pkgs.ConservativeAll) },
+				func() error { return audit.CheckGlobals(ctx, expRoot, pkgs.ExpAll) },
 			)
 		},
 		"fixedwidth": func() error {
 			return runChecks(
-				func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
-				func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
+				func() error { return audit.CheckFixedWidth(ctx, root, pkgs.RootFixedWidth) },
+				func() error { return audit.CheckFixedWidth(ctx, consRoot, pkgs.ConservativeFW) },
+				func() error { return audit.CheckFixedWidth(ctx, expRoot, pkgs.ExpFixedWidth) },
 			)
 		},
 		"isolation": func() error { return audit.CheckModuleIsolation(ctx, root) },
+		"unsafe":    func() error { return audit.CheckUnsafeAllowlist(ctx, root) },
+		"asm":       func() error { return audit.CheckAsmSafety(ctx, root) },
 		"nopanic": func() error {
 			return runChecks(
-				func() error { return audit.CheckNoPanic(ctx, root, allCorePkgs) },
-				func() error { return audit.CheckNoPanic(ctx, consRoot, consAllPkgs) },
-				func() error { return audit.CheckNoPanic(ctx, expRoot, expAllPkgs) },
+				func() error { return audit.CheckNoPanic(ctx, root, pkgs.RootAll) },
+				func() error { return audit.CheckNoPanic(ctx, consRoot, pkgs.ConservativeAll) },
+				func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) },
 			)
 		},
 		"docs": func() error { return audit.CheckDocs(ctx, root) },
@@ -180,22 +107,27 @@ func runChecks(fns ...func() error) error {
 func runAllAudits(ctx context.Context, root string) error {
 	consRoot := filepath.Join(root, "conservative")
 	expRoot := filepath.Join(root, "exp")
+	pkgs := audit.DefaultRepoPackages()
 	checks := []func() error{
-		func() error { return audit.CheckBCE(ctx, root, bcePkgs) },
-		func() error { return audit.CheckBCE(ctx, consRoot, consBcePkgs) },
-		func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
-		func() error { return audit.CheckObjdump(ctx, consRoot, consObjdumpPkgs) },
-		func() error { return audit.CheckZeroizeObjdump(ctx, root, zeroizePkgs) },
-		func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, consZeroizePkgs) },
-		func() error { return audit.CheckGlobals(ctx, root, allCorePkgs) },
-		func() error { return audit.CheckGlobals(ctx, consRoot, consAllPkgs) },
-		func() error { return audit.CheckGlobals(ctx, expRoot, expAllPkgs) },
-		func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
-		func() error { return audit.CheckFixedWidth(ctx, consRoot, consFixedWidthPkgs) },
+		func() error { return audit.CheckBCE(ctx, root, pkgs.RootBCE) },
+		func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) },
+		func() error { return audit.CheckObjdump(ctx, root, pkgs.RootObjdump) },
+		func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) },
+		func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) },
+		func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, pkgs.ConservativeZero) },
+		func() error { return audit.CheckZeroizeObjdump(ctx, expRoot, pkgs.ExpZeroize) },
+		func() error { return audit.CheckGlobals(ctx, root, pkgs.RootAll) },
+		func() error { return audit.CheckGlobals(ctx, consRoot, pkgs.ConservativeAll) },
+		func() error { return audit.CheckGlobals(ctx, expRoot, pkgs.ExpAll) },
+		func() error { return audit.CheckFixedWidth(ctx, root, pkgs.RootFixedWidth) },
+		func() error { return audit.CheckFixedWidth(ctx, consRoot, pkgs.ConservativeFW) },
+		func() error { return audit.CheckFixedWidth(ctx, expRoot, pkgs.ExpFixedWidth) },
 		func() error { return audit.CheckModuleIsolation(ctx, root) },
-		func() error { return audit.CheckNoPanic(ctx, root, allCorePkgs) },
-		func() error { return audit.CheckNoPanic(ctx, consRoot, consAllPkgs) },
-		func() error { return audit.CheckNoPanic(ctx, expRoot, expAllPkgs) },
+		func() error { return audit.CheckUnsafeAllowlist(ctx, root) },
+		func() error { return audit.CheckAsmSafety(ctx, root) },
+		func() error { return audit.CheckNoPanic(ctx, root, pkgs.RootAll) },
+		func() error { return audit.CheckNoPanic(ctx, consRoot, pkgs.ConservativeAll) },
+		func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) },
 		func() error { return audit.CheckDocs(ctx, root) },
 		func() error { return validateAllMetaFiles(root) },
 	}
@@ -228,7 +160,7 @@ func validateAllMetaFiles(root string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|zeroize|globals|fixedwidth|isolation|nopanic|docs|meta|edgegen|all> <repo-root>\n")
+		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|zeroize|globals|fixedwidth|isolation|unsafe|asm|nopanic|docs|meta|edgegen|all> <repo-root>\n")
 		os.Exit(2)
 	}
 	if err := runCommand(context.Background(), os.Args[1:]); err != nil {

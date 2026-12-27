@@ -51,6 +51,7 @@ func emitSNTRUPPolyMulAcc16AMD64(buf *bytes.Buffer) {
 	for r := range 4 {
 		fmt.Fprintf(buf, "\tVPXOR Y%d, Y%d, Y%d\n", r, r, r)
 	}
+	buf.WriteString("\tXORQ AX, AX\n")
 	buf.WriteString("\tVZEROUPPER\n")
 	buf.WriteString("\tRET\n\n")
 }
@@ -104,10 +105,13 @@ func emitX448FoldAndCarryAMD64(buf *bytes.Buffer) {
 	}
 	buf.WriteString("\tMOVQ 0(DI), AX\n\tMOVQ AX, CX\n\tSHRQ $56, CX\n\tANDQ R15, AX\n\tMOVQ AX, 0(DI)\n\tADDQ CX, 8(DI)\n")
 	buf.WriteString("\tMOVQ 32(DI), AX\n\tMOVQ AX, CX\n\tSHRQ $56, CX\n\tANDQ R15, AX\n\tMOVQ AX, 32(DI)\n\tADDQ CX, 40(DI)\n")
-	// Wipe stack frame.
+	// Wipe stack frame and secret-bearing GP registers.
 	buf.WriteString("\tXORQ AX, AX\n")
 	for off := 0; off < 240; off += 8 {
 		fmt.Fprintf(buf, "\tMOVQ AX, %d(SP)\n", off)
+	}
+	for _, reg := range []string{"CX", "DX", "R8", "R9", "R15"} {
+		fmt.Fprintf(buf, "\tXORQ %s, %s\n", reg, reg)
 	}
 	buf.WriteString("\tRET\n\n")
 }

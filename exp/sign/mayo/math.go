@@ -274,7 +274,7 @@ func (ls *linSys) eliminate(pivRow, col int) {
 	}
 }
 
-func (ls *linSys) extractSolution(pivCols []int, isPivot []bool, freeVals []byte) []byte {
+func (ls *linSys) extractSolution(pivCols []int32, isPivot []bool, freeVals []byte) []byte {
 	x := make([]byte, ls.cols)
 	for c := range ls.cols {
 		if !isPivot[c] {
@@ -296,7 +296,7 @@ func (ls *linSys) extractSolution(pivCols []int, isPivot []bool, freeVals []byte
 // solveUnderdetermined solves A * x = rhs over GF(16) where A is m x cols (cols >= m).
 func solveUnderdetermined(ls *linSys, freeVals []byte) ([]byte, bool) {
 	defer clearBytes(ls.aug)
-	pivCols := make([]int, ls.m)
+	pivCols := make([]int32, ls.m)
 	isPivot := make([]bool, ls.cols)
 	row := 0
 	for col := 0; col < ls.cols && row < ls.m; col++ {
@@ -306,7 +306,7 @@ func solveUnderdetermined(ls *linSys, freeVals []byte) ([]byte, bool) {
 		}
 		ls.normalizePivot(row, found, col)
 		ls.eliminate(row, col)
-		pivCols[row] = col
+		pivCols[row] = int32(col)
 		isPivot[col] = true
 		row++
 	}

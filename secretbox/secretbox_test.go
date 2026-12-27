@@ -410,3 +410,62 @@ func readAllStream(data []byte, key *secretbox.Key, aad []byte) error {
 	_, err = io.ReadAll(sr)
 	return err
 }
+
+func TestBYOBAliasChecks(t *testing.T) {
+	key, err := secretbox.GenerateKey(secretbox.SuiteAEGIS256CMT())
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer key.Destroy()
+
+	buf := make([]byte, 256)
+	copy(buf, "secretbox-byob")
+	verifySecretBoxBYOB(t, key, buf)
+	verifyDeterministicBYOB(t, buf)
+}
+
+func verifySecretBoxBYOB(t *testing.T, key *secretbox.Key, buf []byte) {
+	t.Helper()
+	if _, err := secretbox.AppendSeal(buf[:0], key, buf[:14], nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("AppendSeal dst[:0] overlap plaintext err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := secretbox.AppendSeal(buf[:0], key, []byte("pt"), buf[2:8]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("AppendSeal dst[:0] overlap aad err = %v, want ErrInvalidInput", err)
+	}
+	ct, err := secretbox.AppendSeal([]byte("HDR:"), key, []byte("secretbox-byob"), []byte("aad"))
+	if err != nil || !bytes.HasPrefix(ct, []byte("HDR:")) {
+		t.Fatalf("disjoint AppendSeal = (%x, %v)", ct, err)
+	}
+	rawCT := ct[4:]
+	copy(buf, rawCT)
+	if _, err := secretbox.AppendOpen(buf[:0], key, buf[:len(rawCT)], []byte("aad")); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("AppendOpen dst[:0] overlap ciphertext err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := secretbox.AppendOpen(buf[:0], key, rawCT, buf[:3]); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("AppendOpen dst[:0] overlap aad err = %v, want ErrInvalidInput", err)
+	}
+	pt, err := secretbox.AppendOpen([]byte("OUT:"), key, rawCT, []byte("aad"))
+	if err != nil || string(pt) != "OUT:secretbox-byob" {
+		t.Fatalf("disjoint AppendOpen = (%q, %v)", pt, err)
+	}
+}
+
+func verifyDeterministicBYOB(t *testing.T, buf []byte) {
+	t.Helper()
+	detKey, err := secretbox.GenerateDeterministicKey()
+	if err != nil {
+		t.Fatalf("GenerateDeterministicKey: %v", err)
+	}
+	defer detKey.Destroy()
+	if _, err := detKey.AppendSeal(buf[:0], buf[:14], nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("DeterministicKey.AppendSeal overlap err = %v, want ErrInvalidInput", err)
+	}
+	detCT, err := detKey.Seal([]byte("det-pt"), []byte("det-aad"))
+	if err != nil {
+		t.Fatalf("DeterministicKey.Seal: %v", err)
+	}
+	copy(buf, detCT)
+	if _, err := detKey.AppendOpen(buf[:0], buf[:len(detCT)], []byte("det-aad")); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("DeterministicKey.AppendOpen overlap err = %v, want ErrInvalidInput", err)
+	}
+}

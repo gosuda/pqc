@@ -7,9 +7,9 @@ import (
 
 func testFieldConfigs() []Config {
 	return []Config{
-		{Field: Field128(), Depths: []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8}, WitnessBits: 24},
-		{Field: Field192(), Depths: []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8}, WitnessBits: 24},
-		{Field: Field256(), Depths: []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8}, WitnessBits: 24},
+		{Field: Field128(), Depths: []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8}, WitnessBits: 24},
+		{Field: Field192(), Depths: []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8}, WitnessBits: 24},
+		{Field: Field256(), Depths: []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8}, WitnessBits: 24},
 	}
 }
 

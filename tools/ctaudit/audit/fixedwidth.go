@@ -178,9 +178,16 @@ func allowedCursorFieldsForStruct(structName string) map[string]bool {
 		return map[string]bool{"rawLen": true, "dkLen": true, "skLen": true}
 	case "wots4xState":
 		return map[string]bool{"n": true}
+	case "ggmTree", "ggmCtx", "treeOpen":
+		return map[string]bool{"depth": true, "sec": true, "comLen": true, "tIdx": true, "hidden": true}
+	case "bitWriter", "bitReader":
+		return map[string]bool{"bitPos": true, "maxBits": true}
+	case "p3EntryArgs", "linSys", "colShiftTarget":
+		return map[string]bool{"a": true, "b": true, "m": true, "cols": true, "stride": true, "totalCols": true}
 	case "paramSpec", "Parameters":
 		return map[string]bool{
-			"k": true, "l": true, "n": true, "h": true, "d": true, "hp": true, "a": true, "m": true,
+			"k": true, "l": true, "n": true, "h": true, "d": true, "hp": true, "a": true, "m": true, "o": true, "v": true,
+			"keyBytes": true, "blocks": true, "rounds": true, "ksSBoxes": true,
 			"p": true, "q": true, "w": true, "q12": true, "t": true, "mt": true, "ls": true,
 			"n1": true, "n2": true, "rmMult": true, "delta": true, "wr": true, "we": true,
 			"dBits": true, "extBits": true, "levels": true, "otsLen": true, "fullH": true, "layers": true, "treeH": true, "idxBytes": true,

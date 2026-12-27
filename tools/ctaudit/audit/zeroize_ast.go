@@ -205,6 +205,7 @@ func isRawClearExempt(sym string) bool {
 		"/internal/subtleext.Clear",
 		"/internal/keccak.(*Sponge).Zeroize",
 		"/internal/keccak.(*State4x).Zeroize",
+		"/internal/keccak.(*Sponge4x).Zeroize",
 		"/internal/aegis256.(*Cipher).Clear",
 		"/internal/aegis256.(*state).clear",
 		"/internal/aesgcmsiv.(*Cipher).Clear",
@@ -365,16 +366,42 @@ func (s *destructorBodyScanner) visitAssign(node *ast.AssignStmt) {
 }
 
 func (s *destructorBodyScanner) recordAssignPair(lhs, rhs ast.Expr) {
-	if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
-		if fName := extractRecvField(s.recvName, rhs, s.localToField); fName != "" {
-			s.localToField[id.Name] = fName
-		}
+	s.recordLocalAlias(lhs, rhs)
+	fName := extractRecvField(s.recvName, lhs, s.localToField)
+	if fName == "" {
+		return
 	}
-	if rhsID, ok := rhs.(*ast.Ident); ok && rhsID.Name == "nil" {
-		if fName := extractRecvField(s.recvName, lhs, s.localToField); fName != "" {
-			s.res.nilAssigned[fName] = true
-		}
+	if isNilIdent(rhs) {
+		s.res.nilAssigned[fName] = true
 	}
+	if isRawClearExempt(s.sym) && isZeroValueRHS(rhs) {
+		s.res.cleared[fName] = true
+	}
+}
+
+func (s *destructorBodyScanner) recordLocalAlias(lhs, rhs ast.Expr) {
+	id, ok := lhs.(*ast.Ident)
+	if !ok || id.Name == "_" {
+		return
+	}
+	if fName := extractRecvField(s.recvName, rhs, s.localToField); fName != "" {
+		s.localToField[id.Name] = fName
+	}
+}
+
+func isNilIdent(expr ast.Expr) bool {
+	id, ok := expr.(*ast.Ident)
+	return ok && id.Name == "nil"
+}
+
+func isZeroValueRHS(rhs ast.Expr) bool {
+	if lit, ok := rhs.(*ast.BasicLit); ok && lit.Kind == token.INT && lit.Value == "0" {
+		return true
+	}
+	if comp, ok := rhs.(*ast.CompositeLit); ok && len(comp.Elts) == 0 {
+		return true
+	}
+	return false
 }
 
 func (s *destructorBodyScanner) visitCall(node *ast.CallExpr) {

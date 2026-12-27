@@ -14,7 +14,7 @@ type pendingRatchet struct {
 	ratchetID uint32
 	initBody  []byte
 	eph0      classicalEph
-	ephPQ     []any
+	ephPQ     []any // zeroize:callback-destroy
 }
 
 func (pr *pendingRatchet) clear(stages []StageKEM) {
@@ -23,7 +23,7 @@ func (pr *pendingRatchet) clear(stages []StageKEM) {
 	pr.eph0.destroy()
 	for i, sk := range pr.ephPQ {
 		if sk != nil && i < len(stages) {
-			stages[i].DestroyKey(sk)
+			stages[i].DestroyKey(sk) // zeroize:callback-destroy
 		}
 		pr.ephPQ[i] = nil
 	}

@@ -62,6 +62,7 @@ func emitSNTRUPPolyMulAcc16ARM64(buf *bytes.Buffer) {
 	for r := range 12 {
 		fmt.Fprintf(buf, "\tVEOR V%d.B16, V%d.B16, V%d.B16\n", r, r, r)
 	}
+	buf.WriteString("\tMOVD ZR, R2\n")
 	buf.WriteString("\tRET\n\n")
 }
 
@@ -134,6 +135,9 @@ func emitX448CarryAndWipeARM64(buf *bytes.Buffer, base int) {
 	buf.WriteString("\tMOVD 40(R0), R4\n\tADD R9, R4, R4\n\tMOVD R4, 40(R0)\n")
 	for off := 0; off < 240; off += 8 {
 		fmt.Fprintf(buf, "\tMOVD ZR, %d(RSP)\n", base+off)
+	}
+	for _, reg := range []string{"R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10"} {
+		fmt.Fprintf(buf, "\tMOVD ZR, %s\n", reg)
 	}
 	buf.WriteString("\tRET\n\n")
 }

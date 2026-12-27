@@ -224,7 +224,7 @@ type PrivateKey struct {
 	// +checklocks:mu
 	destroyed bool
 	params    Parameters
-	pub       *PublicKey
+	pub       *PublicKey // zeroize:public
 	// +checklocks:mu
 	seed [seedSKSize]byte
 	// +checklocks:mu
@@ -330,9 +330,9 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed || sk.pub == nil {
 		return
 	}
-	clearBytes(sk.seed[:])
-	clearBytes(sk.oil)
-	clearBytes(sk.lMat)
+	pqc.ClearBytes(sk.seed[:])
+	pqc.ClearBytes(sk.oil)
+	pqc.ClearBytes(sk.lMat)
 	sk.oil = nil
 	sk.lMat = nil
 	sk.destroyed = true

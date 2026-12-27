@@ -56,20 +56,20 @@ func (p Parameters) voleCfg() voleith.Config {
 	case 1:
 		return voleith.Config{
 			Field:       voleith.Field128(),
-			Depths:      []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
-			WitnessBits: (p.n + p.blocks*p.t) * 8,
+			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
+			WitnessBits: uint32((p.n + p.blocks*p.t) * 8), //nolint:gosec // bounded parameter dimensions
 		}
 	case 2:
 		return voleith.Config{
 			Field:       voleith.Field192(),
-			Depths:      []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
-			WitnessBits: (p.n + p.blocks*p.t) * 8,
+			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
+			WitnessBits: uint32((p.n + p.blocks*p.t) * 8), //nolint:gosec // bounded parameter dimensions
 		}
 	case 3:
 		return voleith.Config{
 			Field:       voleith.Field256(),
-			Depths:      []int{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
-			WitnessBits: (p.n + p.blocks*p.t) * 8,
+			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
+			WitnessBits: uint32((p.n + p.blocks*p.t) * 8), //nolint:gosec // bounded parameter dimensions
 		}
 	default:
 		return voleith.Config{}
@@ -140,9 +140,9 @@ func sampleSecretVector(p Parameters, seedSK []byte) (seedH, xVec, locCoeffs []b
 	defer clearBytes(randBuf)
 
 	for blk := range p.blocks {
-		perm := make([]int, bLen)
+		perm := make([]int32, bLen)
 		for i := range bLen {
-			perm[i] = i
+			perm[i] = int32(i)
 		}
 		// Fisher-Yates shuffle to select t distinct positions in block.
 		for i := range p.t {
@@ -152,7 +152,7 @@ func sampleSecretVector(p Parameters, seedSK []byte) (seedH, xVec, locCoeffs []b
 		}
 		roots := make([]byte, p.t)
 		for i := range p.t {
-			pos := perm[i]
+			pos := int(perm[i])
 			// Sample non-zero GF(256) value in 1..255.
 			var val byte
 			for val == 0 {
@@ -383,7 +383,7 @@ type PrivateKey struct {
 	// +checklocks:mu
 	destroyed bool
 	params    Parameters
-	pub       *PublicKey
+	pub       *PublicKey // zeroize:public
 	// +checklocks:mu
 	seed [seedSKSize]byte
 	// +checklocks:mu
@@ -489,8 +489,8 @@ func (sk *PrivateKey) Destroy() {
 	if sk.destroyed || sk.pub == nil {
 		return
 	}
-	clearBytes(sk.seed[:])
-	clearBytes(sk.witness)
+	pqc.ClearBytes(sk.seed[:])
+	pqc.ClearBytes(sk.witness)
 	sk.witness = nil
 	sk.destroyed = true
 }
@@ -626,7 +626,7 @@ func clearBytes(b []byte) {
 }
 
 //go:noinline
-func clearInts(s []int) {
+func clearInts(s []int32) {
 	clear(s)
 	runtime.KeepAlive(s)
 }

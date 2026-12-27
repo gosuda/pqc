@@ -19,14 +19,14 @@ const (
 // Config defines the VOLEitH parameters for a signature scheme.
 type Config struct {
 	Field       Field
-	Depths      []int // GGM tree depths summing to Field.Bits()
-	WitnessBits int   // Number of witness bits (must be multiple of 8)
+	Depths      []uint8 // GGM tree depths summing to Field.Bits()
+	WitnessBits uint32  // Number of witness bits (must be multiple of 8)
 }
 
 func (c Config) secBytes() int       { return c.Field.BytesLen() }
 func (c Config) comBytes() int       { return 2 * c.Field.BytesLen() }
-func (c Config) witnessBytes() int   { return c.WitnessBits / 8 }
-func (c Config) totalVoleBits() int  { return c.WitnessBits + c.Field.Bits() }
+func (c Config) witnessBytes() int   { return int(c.WitnessBits) / 8 }
+func (c Config) totalVoleBits() int  { return int(c.WitnessBits) + c.Field.Bits() }
 func (c Config) totalVoleBytes() int { return c.totalVoleBits() / 8 }
 
 // ProofSize returns the exact byte length of a serialized VOLEitH + QuickSilver proof.
@@ -36,7 +36,7 @@ func (c Config) ProofSize() int {
 	voleB := c.totalVoleBytes()
 	sumDepths := 0
 	for _, d := range c.Depths {
-		sumDepths += d
+		sumDepths += int(d)
 	}
 	// iv(sec) + dCorr(witnessBytes) + c_1..c_{tau-1}((tau-1)*voleB) + a1Tilde(sec) + chall2(sec) + tau*(com) + sumDepths*sec
 	return sec + c.witnessBytes() + (len(c.Depths)-1)*voleB + sec + sec + len(c.Depths)*com + sumDepths*sec
@@ -462,7 +462,8 @@ func setupProverTrees(cfg Config, rho []byte) (iv []byte, trees []ggmTree, u0 []
 	rootBuf := make([]byte, sec)
 	defer clearBytes(rootBuf)
 
-	for tIdx, d := range cfg.Depths {
+	for tIdx, dU8 := range cfg.Depths {
+		d := int(dU8)
 		_, _ = xof.Read(rootBuf)
 		tr := g.buildTree(tIdx, d, rootBuf)
 		trees[tIdx] = tr
@@ -602,7 +603,8 @@ func reconstructAllTrees(cfg Config, in verifyTreesIn) ([]byte, [][]byte) {
 	qCols := make([][]byte, 0, cfg.Field.Bits())
 	bitOff := 0
 	off := 0
-	for tIdx, d := range cfg.Depths {
+	for tIdx, dU8 := range cfg.Depths {
+		d := int(dU8)
 		hidden := extractTreeDelta(in.chall2, bitOff, d)
 		hiddenCom := in.openData[off : off+g.comLen]
 		off += g.comLen
