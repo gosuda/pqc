@@ -38,10 +38,10 @@ func VerifyGoSSAFunctionalSemantics(fn *ssa.Function, ks KernelSpec) error {
 	}); handled {
 		return err
 	}
-	switch ks.Name {
-	case "GF2XorBlock8PureGo", "GF2XorBlock8":
+	switch ks.ResolvedArrayKind() {
+	case "gf2_xor8":
 		return evalGF2Xor8SSA(fn)
-	case "KeccakF1600Round":
+	case "keccak_round":
 		return evalKeccakRoundSSA(fn)
 	default:
 		return fmt.Errorf("no functional semantics oracle registered for kernel %q", ks.Name)
@@ -84,7 +84,10 @@ func evalScalarOracleByName(name string, eval scalarEvalFunc) (bool, error) {
 	if handled, err := evalMLDSAScalarOracle(name, eval); handled {
 		return true, err
 	}
-	return evalPhase2ScalarOracle(name, eval)
+	if handled, err := evalPhase2ScalarOracle(name, eval); handled {
+		return true, err
+	}
+	return evalPhase3ScalarOracle(name, eval)
 }
 
 var mlkemScalarOracles = map[string]func(scalarEvalFunc) error{
@@ -110,23 +113,6 @@ func evalMLKEMScalarOracle(name string, eval scalarEvalFunc) (bool, error) {
 		return false, nil
 	}
 	return true, fn(eval)
-}
-
-func checkMLKEMPack12PairOracle(eval scalarEvalFunc) error {
-	samples := [][2]int64{
-		{0, 0}, {1, 0}, {0, 1}, {255, 256}, {1664, 1665}, {3328, 3328}, {3328, 0}, {0, 3328}, {1234, 2345},
-	}
-	for _, s := range samples {
-		got, err := eval(s[0], s[1])
-		if err != nil {
-			return err
-		}
-		want := (s[0] & 0xFFF) | ((s[1] & 0xFFF) << 12)
-		if got != want {
-			return fmt.Errorf("MLKEMPack12Pair(%d,%d) = %#x, want %#x", s[0], s[1], got, want)
-		}
-	}
-	return nil
 }
 
 func evalMLDSAScalarOracle(name string, eval scalarEvalFunc) (bool, error) {
@@ -227,6 +213,9 @@ func evalScalarUnOp(ins *ssa.UnOp, vals map[ssa.Value]int64) error {
 
 func concreteVal(v ssa.Value, vals map[ssa.Value]int64) (int64, error) {
 	if c, ok := constInt64(v); ok {
+		return c, nil
+	}
+	if c, ok := constUint64AsInt64(v); ok {
 		return c, nil
 	}
 	if val, ok := vals[v]; ok {

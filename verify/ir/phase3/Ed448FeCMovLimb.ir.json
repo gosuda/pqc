@@ -1,0 +1,102 @@
+{
+  "name": "Ed448FeCMovLimb",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "dst",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "src",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "cond",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 1
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "z64",
+      "op": "const",
+      "type": "uint64"
+    },
+    {
+      "dst": "one64",
+      "op": "const",
+      "type": "uint64",
+      "imm": 1
+    },
+    {
+      "dst": "bit",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "cond",
+        "one64"
+      ]
+    },
+    {
+      "dst": "mask",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "bit"
+      ]
+    },
+    {
+      "dst": "inv",
+      "op": "not",
+      "type": "uint64",
+      "args": [
+        "mask"
+      ]
+    },
+    {
+      "dst": "sPart",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "src",
+        "mask"
+      ]
+    },
+    {
+      "dst": "dPart",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "dst",
+        "inv"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "sPart",
+        "dPart"
+      ]
+    }
+  ]
+}

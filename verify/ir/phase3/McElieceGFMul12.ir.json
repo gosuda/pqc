@@ -1,0 +1,1191 @@
+{
+  "name": "McElieceGFMul12",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "a",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 4095
+      }
+    },
+    {
+      "name": "b",
+      "type": "uint16",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 4095
+      }
+    }
+  ],
+  "return_type": "uint16",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "a32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "a"
+      ]
+    },
+    {
+      "dst": "b32",
+      "op": "cast",
+      "type": "uint32",
+      "args": [
+        "b"
+      ]
+    },
+    {
+      "dst": "zero32",
+      "op": "const",
+      "type": "uint32"
+    },
+    {
+      "dst": "one32",
+      "op": "const",
+      "type": "uint32",
+      "imm": 1
+    },
+    {
+      "dst": "poly",
+      "op": "const",
+      "type": "uint32",
+      "imm": 4105
+    },
+    {
+      "dst": "p0",
+      "op": "const",
+      "type": "uint32"
+    },
+    {
+      "dst": "bt0",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "b32",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk0",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt0"
+      ]
+    },
+    {
+      "dst": "tm0",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "a32",
+        "mk0"
+      ]
+    },
+    {
+      "dst": "p1",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p0",
+        "tm0"
+      ]
+    },
+    {
+      "dst": "bsh1",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "ash1",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "bt1",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh1",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk1",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt1"
+      ]
+    },
+    {
+      "dst": "tm1",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash1",
+        "mk1"
+      ]
+    },
+    {
+      "dst": "p2",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p1",
+        "tm1"
+      ]
+    },
+    {
+      "dst": "bsh2",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 2
+    },
+    {
+      "dst": "ash2",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 2
+    },
+    {
+      "dst": "bt2",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh2",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk2",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt2"
+      ]
+    },
+    {
+      "dst": "tm2",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash2",
+        "mk2"
+      ]
+    },
+    {
+      "dst": "p3",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p2",
+        "tm2"
+      ]
+    },
+    {
+      "dst": "bsh3",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 3
+    },
+    {
+      "dst": "ash3",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 3
+    },
+    {
+      "dst": "bt3",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh3",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk3",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt3"
+      ]
+    },
+    {
+      "dst": "tm3",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash3",
+        "mk3"
+      ]
+    },
+    {
+      "dst": "p4",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p3",
+        "tm3"
+      ]
+    },
+    {
+      "dst": "bsh4",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 4
+    },
+    {
+      "dst": "ash4",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 4
+    },
+    {
+      "dst": "bt4",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh4",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk4",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt4"
+      ]
+    },
+    {
+      "dst": "tm4",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash4",
+        "mk4"
+      ]
+    },
+    {
+      "dst": "p5",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p4",
+        "tm4"
+      ]
+    },
+    {
+      "dst": "bsh5",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 5
+    },
+    {
+      "dst": "ash5",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 5
+    },
+    {
+      "dst": "bt5",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh5",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk5",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt5"
+      ]
+    },
+    {
+      "dst": "tm5",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash5",
+        "mk5"
+      ]
+    },
+    {
+      "dst": "p6",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p5",
+        "tm5"
+      ]
+    },
+    {
+      "dst": "bsh6",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 6
+    },
+    {
+      "dst": "ash6",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 6
+    },
+    {
+      "dst": "bt6",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh6",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk6",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt6"
+      ]
+    },
+    {
+      "dst": "tm6",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash6",
+        "mk6"
+      ]
+    },
+    {
+      "dst": "p7",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p6",
+        "tm6"
+      ]
+    },
+    {
+      "dst": "bsh7",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "ash7",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "bt7",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh7",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk7",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt7"
+      ]
+    },
+    {
+      "dst": "tm7",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash7",
+        "mk7"
+      ]
+    },
+    {
+      "dst": "p8",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p7",
+        "tm7"
+      ]
+    },
+    {
+      "dst": "bsh8",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 8
+    },
+    {
+      "dst": "ash8",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 8
+    },
+    {
+      "dst": "bt8",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh8",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk8",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt8"
+      ]
+    },
+    {
+      "dst": "tm8",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash8",
+        "mk8"
+      ]
+    },
+    {
+      "dst": "p9",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p8",
+        "tm8"
+      ]
+    },
+    {
+      "dst": "bsh9",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 9
+    },
+    {
+      "dst": "ash9",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 9
+    },
+    {
+      "dst": "bt9",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh9",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk9",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt9"
+      ]
+    },
+    {
+      "dst": "tm9",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash9",
+        "mk9"
+      ]
+    },
+    {
+      "dst": "p10",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p9",
+        "tm9"
+      ]
+    },
+    {
+      "dst": "bsh10",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 10
+    },
+    {
+      "dst": "ash10",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 10
+    },
+    {
+      "dst": "bt10",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh10",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk10",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt10"
+      ]
+    },
+    {
+      "dst": "tm10",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash10",
+        "mk10"
+      ]
+    },
+    {
+      "dst": "p11",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p10",
+        "tm10"
+      ]
+    },
+    {
+      "dst": "bsh11",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "b32"
+      ],
+      "imm": 11
+    },
+    {
+      "dst": "ash11",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "a32"
+      ],
+      "imm": 11
+    },
+    {
+      "dst": "bt11",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "bsh11",
+        "one32"
+      ]
+    },
+    {
+      "dst": "mk11",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "bt11"
+      ]
+    },
+    {
+      "dst": "tm11",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "ash11",
+        "mk11"
+      ]
+    },
+    {
+      "dst": "p12",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p11",
+        "tm11"
+      ]
+    },
+    {
+      "dst": "hb22",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "p12"
+      ],
+      "imm": 22
+    },
+    {
+      "dst": "rm22",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb22"
+      ]
+    },
+    {
+      "dst": "psh22",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 10
+    },
+    {
+      "dst": "pm22",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh22",
+        "rm22"
+      ]
+    },
+    {
+      "dst": "r22",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "p12",
+        "pm22"
+      ]
+    },
+    {
+      "dst": "hb21",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r22"
+      ],
+      "imm": 21
+    },
+    {
+      "dst": "rm21",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb21"
+      ]
+    },
+    {
+      "dst": "psh21",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 9
+    },
+    {
+      "dst": "pm21",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh21",
+        "rm21"
+      ]
+    },
+    {
+      "dst": "r21",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r22",
+        "pm21"
+      ]
+    },
+    {
+      "dst": "hb20",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r21"
+      ],
+      "imm": 20
+    },
+    {
+      "dst": "rm20",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb20"
+      ]
+    },
+    {
+      "dst": "psh20",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 8
+    },
+    {
+      "dst": "pm20",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh20",
+        "rm20"
+      ]
+    },
+    {
+      "dst": "r20",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r21",
+        "pm20"
+      ]
+    },
+    {
+      "dst": "hb19",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r20"
+      ],
+      "imm": 19
+    },
+    {
+      "dst": "rm19",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb19"
+      ]
+    },
+    {
+      "dst": "psh19",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "pm19",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh19",
+        "rm19"
+      ]
+    },
+    {
+      "dst": "r19",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r20",
+        "pm19"
+      ]
+    },
+    {
+      "dst": "hb18",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r19"
+      ],
+      "imm": 18
+    },
+    {
+      "dst": "rm18",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb18"
+      ]
+    },
+    {
+      "dst": "psh18",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 6
+    },
+    {
+      "dst": "pm18",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh18",
+        "rm18"
+      ]
+    },
+    {
+      "dst": "r18",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r19",
+        "pm18"
+      ]
+    },
+    {
+      "dst": "hb17",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r18"
+      ],
+      "imm": 17
+    },
+    {
+      "dst": "rm17",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb17"
+      ]
+    },
+    {
+      "dst": "psh17",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 5
+    },
+    {
+      "dst": "pm17",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh17",
+        "rm17"
+      ]
+    },
+    {
+      "dst": "r17",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r18",
+        "pm17"
+      ]
+    },
+    {
+      "dst": "hb16",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r17"
+      ],
+      "imm": 16
+    },
+    {
+      "dst": "rm16",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb16"
+      ]
+    },
+    {
+      "dst": "psh16",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 4
+    },
+    {
+      "dst": "pm16",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh16",
+        "rm16"
+      ]
+    },
+    {
+      "dst": "r16",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r17",
+        "pm16"
+      ]
+    },
+    {
+      "dst": "hb15",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r16"
+      ],
+      "imm": 15
+    },
+    {
+      "dst": "rm15",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb15"
+      ]
+    },
+    {
+      "dst": "psh15",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 3
+    },
+    {
+      "dst": "pm15",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh15",
+        "rm15"
+      ]
+    },
+    {
+      "dst": "r15",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r16",
+        "pm15"
+      ]
+    },
+    {
+      "dst": "hb14",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r15"
+      ],
+      "imm": 14
+    },
+    {
+      "dst": "rm14",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb14"
+      ]
+    },
+    {
+      "dst": "psh14",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 2
+    },
+    {
+      "dst": "pm14",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh14",
+        "rm14"
+      ]
+    },
+    {
+      "dst": "r14",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r15",
+        "pm14"
+      ]
+    },
+    {
+      "dst": "hb13",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r14"
+      ],
+      "imm": 13
+    },
+    {
+      "dst": "rm13",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb13"
+      ]
+    },
+    {
+      "dst": "psh13",
+      "op": "shl",
+      "type": "uint32",
+      "args": [
+        "poly"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "pm13",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "psh13",
+        "rm13"
+      ]
+    },
+    {
+      "dst": "r13",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r14",
+        "pm13"
+      ]
+    },
+    {
+      "dst": "hb12",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "r13"
+      ],
+      "imm": 12
+    },
+    {
+      "dst": "rm12",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "zero32",
+        "hb12"
+      ]
+    },
+    {
+      "dst": "pm12",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "poly",
+        "rm12"
+      ]
+    },
+    {
+      "dst": "r12",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "r13",
+        "pm12"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "r12"
+      ]
+    }
+  ]
+}

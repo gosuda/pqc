@@ -90,7 +90,7 @@ lean4:
 	else \
 		if grep -rnw "sorry" spec/lean4/Spec >/dev/null 2>&1; then echo "lean4: found sorry in spec/lean4/Spec" >&2; exit 1; fi; \
 		if grep -rnE "^[[:space:]]*axiom[[:space:]]" spec/lean4/Spec >/dev/null 2>&1; then echo "lean4: found axiom in spec/lean4/Spec" >&2; exit 1; fi; \
-		test -s spec/generated/scalar_mvp.smt2 && test -s spec/generated/scalar_mvp.cl && test -s spec/generated/phase2_scalar.smt2 && test -s spec/generated/phase2_scalar.cl; \
+		test -s spec/generated/scalar_mvp.smt2 && test -s spec/generated/scalar_mvp.cl && test -s spec/generated/phase2_scalar.smt2 && test -s spec/generated/phase2_scalar.cl && test -s spec/generated/phase3_scalar.smt2; \
 		echo "lean4: lake not in PATH; verified 0 sorry/axiom and non-empty committed spec/generated artifacts"; \
 	fi'
 
@@ -100,7 +100,7 @@ lean4-ci:
 	lake clean; \
 	OUT="$$(lake build 2>&1)" || { printf "%s\n" "$$OUT"; exit 1; }; \
 	printf "%s\n" "$$OUT"; \
-	printf "%s\n" "$$OUT" | python3 -c "import re,sys; allowed={\"propext\",\"Classical.choice\",\"Quot.sound\",\"Lean.ofReduceBool\",\"Lean.trustCompiler\"}; text=sys.stdin.read(); deps=list(re.finditer(r\"depends on axioms: \[([^\]]*)\]\", text)); none=list(re.finditer(r\"does not depend on any axioms\", text)); total=len(deps)+len(none); sys.exit(f\"expected >= 76 #print axioms lines, got {total}\") if total < 76 else None; bad=[a for m in deps for a in re.findall(r\"[A-Za-z0-9_.]+\", m.group(1)) if a not in allowed]; sys.exit(f\"disallowed Lean axioms: {sorted(set(bad))}\") if bad else None"; \
+	printf "%s\n" "$$OUT" | python3 -c "import re,sys; allowed={\"propext\",\"Classical.choice\",\"Quot.sound\",\"Lean.ofReduceBool\",\"Lean.trustCompiler\"}; text=sys.stdin.read(); deps=list(re.finditer(r\"depends on axioms: \[([^\]]*)\]\", text)); none=list(re.finditer(r\"does not depend on any axioms\", text)); total=len(deps)+len(none); sys.exit(f\"expected >= 114 #print axioms lines, got {total}\") if total < 114 else None; bad=[a for m in deps for a in re.findall(r\"[A-Za-z0-9_.]+\", m.group(1)) if a not in allowed]; sys.exit(f\"disallowed Lean axioms: {sorted(set(bad))}\") if bad else None"; \
 	lake exe export_artifacts'
 
 audit-reproduce:

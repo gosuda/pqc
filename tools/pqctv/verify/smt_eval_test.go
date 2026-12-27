@@ -489,3 +489,72 @@ func TestPhase2SMTEvaluatorAndNegativeTamperDetection(t *testing.T) {
 		t.Fatal("tampered spec_hqc_barrett_57637 multiplier unexpectedly passed SMT evaluator")
 	}
 }
+
+type smtSpecCase struct {
+	name string
+	args []*big.Int
+	want uint64
+}
+
+func runSMTSpecCases(defs map[string]smtFuncDef, cases []smtSpecCase) error {
+	for _, tc := range cases {
+		v, err := invokeSMTSpec(defs, tc.name, tc.args...)
+		if err != nil {
+			return fmt.Errorf("%s eval: %w", tc.name, err)
+		}
+		if v.val.Uint64() != tc.want {
+			return fmt.Errorf("%s = %#x, want %#x", tc.name, v.val.Uint64(), tc.want)
+		}
+	}
+	return nil
+}
+
+func checkPhase3SMTSpecs(smtSrc string) error {
+	defs, err := parseSMTDefs(smtSrc)
+	if err != nil {
+		return err
+	}
+	a := new(big.Int).SetUint64(0x1122334455667788)
+	b := new(big.Int).SetUint64(0x99aabbccddeeff00)
+	z := big.NewInt(0)
+	cases := []smtSpecCase{
+		{name: "spec_x448_cswap_limb", args: []*big.Int{a, b, z}, want: 0x1122334455667788},
+		{name: "spec_x448_cswap_limb", args: []*big.Int{a, b, big.NewInt(1)}, want: 0x99aabbccddeeff00},
+		{name: "spec_x448_clamp_low", args: []*big.Int{big.NewInt(0xFF)}, want: 0xFC},
+		{name: "spec_x448_clamp_high", args: []*big.Int{big.NewInt(0x05)}, want: 0x85},
+		{name: "spec_ed448_fe_cmov_limb", args: []*big.Int{a, b, big.NewInt(1)}, want: 0x99aabbccddeeff00},
+		{name: "spec_ed448_window_select_mask", args: []*big.Int{big.NewInt(7), big.NewInt(7)}, want: ^uint64(0)},
+		{name: "spec_ed448_window_select_mask", args: []*big.Int{big.NewInt(7), big.NewInt(8)}, want: 0},
+		{name: "spec_aegis_xtime", args: []*big.Int{big.NewInt(0x80)}, want: 0x1B},
+		{name: "spec_aegis_xtime", args: []*big.Int{big.NewInt(0x57)}, want: 0xAE},
+		{name: "spec_polyval_mul_step_lo", args: []*big.Int{big.NewInt(1), z, z, z, z}, want: 0},
+		{name: "spec_polyval_mul_step_hi", args: []*big.Int{big.NewInt(1), z, z, z, z}, want: 0xE100000000000000},
+		{name: "spec_mceliece_gf_mul12", args: []*big.Int{big.NewInt(0x0800), big.NewInt(0x0002)}, want: 0x0009},
+		{name: "spec_mceliece_gf_mul13", args: []*big.Int{big.NewInt(0x1000), big.NewInt(0x0002)}, want: 0x001B},
+		{name: "spec_mceliece_benes_swap_step", args: []*big.Int{big.NewInt(0x1234), big.NewInt(0x5678), big.NewInt(1)}, want: 0x5678},
+		{name: "spec_mceliece_bm_select_mask", args: []*big.Int{big.NewInt(5), big.NewInt(4), big.NewInt(4)}, want: 0xFFFFFFFF},
+		{name: "spec_mceliece_bm_select_mask", args: []*big.Int{big.NewInt(5), big.NewInt(6), big.NewInt(4)}, want: 0},
+	}
+	return runSMTSpecCases(defs, cases)
+}
+
+func TestPhase3SMTEvaluatorAndNegativeTamperDetection(t *testing.T) {
+	smtPath := filepath.Join("..", "..", "..", "spec", "generated", "phase3_scalar.smt2")
+	raw, err := os.ReadFile(smtPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", smtPath, err)
+	}
+	smtText := string(raw)
+	if err := checkPhase3SMTSpecs(smtText); err != nil {
+		t.Fatalf("phase3_scalar.smt2 semantic check failed: %v", err)
+	}
+
+	tamperedGF12 := strings.Replace(smtText, "#x00001009", "#x0000100b", 11)
+	if err := checkPhase3SMTSpecs(tamperedGF12); err == nil {
+		t.Fatal("tampered spec_mceliece_gf_mul12 unexpectedly passed SMT evaluator")
+	}
+	tamperedPolyval := strings.Replace(smtText, "#xe100000000000000", "#xe200000000000000", 1)
+	if err := checkPhase3SMTSpecs(tamperedPolyval); err == nil {
+		t.Fatal("tampered spec_polyval_mul_step_hi unexpectedly passed SMT evaluator")
+	}
+}

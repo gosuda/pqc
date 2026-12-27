@@ -1,0 +1,110 @@
+{
+  "name": "Ed448WindowSelectMask",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "nibble",
+      "type": "uint8",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 15
+      }
+    },
+    {
+      "name": "idx",
+      "type": "uint8",
+      "label": "public",
+      "range": {
+        "min": 0,
+        "max": 15
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "n64",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "nibble"
+      ]
+    },
+    {
+      "dst": "i64",
+      "op": "cast",
+      "type": "uint64",
+      "args": [
+        "idx"
+      ]
+    },
+    {
+      "dst": "diff",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "n64",
+        "i64"
+      ]
+    },
+    {
+      "dst": "z64",
+      "op": "const",
+      "type": "uint64"
+    },
+    {
+      "dst": "negDiff",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "diff"
+      ]
+    },
+    {
+      "dst": "orVal",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "diff",
+        "negDiff"
+      ]
+    },
+    {
+      "dst": "nz",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "orVal"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "one64",
+      "op": "const",
+      "type": "uint64",
+      "imm": 1
+    },
+    {
+      "dst": "eq",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "one64",
+        "nz"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "eq"
+      ]
+    }
+  ]
+}

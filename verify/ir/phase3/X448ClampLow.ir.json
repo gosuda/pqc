@@ -1,0 +1,35 @@
+{
+  "name": "X448ClampLow",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "b0",
+      "type": "uint8",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 255
+      }
+    }
+  ],
+  "return_type": "uint8",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "mask",
+      "op": "const",
+      "type": "uint8",
+      "imm": 252
+    },
+    {
+      "dst": "res",
+      "op": "and",
+      "type": "uint8",
+      "args": [
+        "b0",
+        "mask"
+      ]
+    }
+  ]
+}

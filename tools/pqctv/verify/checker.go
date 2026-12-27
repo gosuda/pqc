@@ -56,23 +56,28 @@ type repoVerifySession struct {
 	scalarPreconds map[string][]bigInterval
 }
 
-// VerifyRepo validates every kernel in verify/pqctv.yml and verify/pqctv_phase2.yml across all
-// StandardTargets, emits Go-SSA-to-SMT equivalence and 2-hypersafety VCs across every target,
-// lifts C23 LLVM IR to QF_BV + checks UB-absence/equivalence, and runs UBSan parity.
+type repoManifestEntry struct {
+	file     string
+	driver   string
+	required bool
+}
+
+// VerifyRepo validates every kernel in verify/pqctv.yml, verify/pqctv_phase2.yml, and
+// verify/pqctv_phase3.yml across all StandardTargets, emits Go-SSA-to-SMT equivalence and
+// 2-hypersafety VCs across every target, lifts C23 LLVM IR to QF_BV + checks UB-absence/equivalence,
+// and runs UBSan parity.
 func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Report, error) {
-	manifests := []struct {
-		file   string
-		driver string
-	}{
-		{filepath.Join("verify", "pqctv.yml"), cHarnessDriverSrc},
-		{filepath.Join("verify", "pqctv_phase2.yml"), phase2CHarnessDriverSrc},
+	manifests := []repoManifestEntry{
+		{file: filepath.Join("verify", "pqctv.yml"), driver: cHarnessDriverSrc, required: true},
+		{file: filepath.Join("verify", "pqctv_phase2.yml"), driver: phase2CHarnessDriverSrc},
+		{file: filepath.Join("verify", "pqctv_phase3.yml"), driver: phase3CHarnessDriverSrc},
 	}
 	var total Report
 	total.CheckedTargets = len(StandardTargets)
 	for _, mf := range manifests {
 		path := filepath.Join(repoRoot, mf.file)
 		if _, err := os.Stat(path); err != nil {
-			if mf.file != filepath.Join("verify", "pqctv.yml") && os.IsNotExist(err) {
+			if !mf.required && os.IsNotExist(err) {
 				continue
 			}
 			return Report{}, err

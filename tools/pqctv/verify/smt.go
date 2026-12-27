@@ -100,19 +100,20 @@ func emitArrayKernelSMT(fn *ssa.Function, ks KernelSpec, specSMTRaw []byte, tgt 
 	writeFlatByteMemHelpers(&buf, tgt.WordBits, tgt.BigEndian)
 	buf.Write(specSMTRaw)
 	buf.WriteByte('\n')
-	if ks.Name == "GF2XorBlock8PureGo" || ks.Name == "GF2XorBlock8" {
+	switch ks.ResolvedArrayKind() {
+	case "gf2_xor8":
 		if err := writeGF2SMTCheck(&buf, ks.SMTSpec, env, tgt.WordBits); err != nil {
 			return "", err
 		}
 		return buf.String(), nil
-	}
-	if ks.Name == "KeccakF1600Round" {
+	case "keccak_round":
 		if err := writeKeccakSMTCheck(&buf, ks.SMTSpec, env, tgt.WordBits); err != nil {
 			return "", err
 		}
 		return buf.String(), nil
+	default:
+		return "", fmt.Errorf("no array SMT obligation defined for %s", ks.Name)
 	}
-	return "", fmt.Errorf("no array SMT obligation defined for %s", ks.Name)
 }
 
 func writeFlatByteMemHelpers(buf *bytes.Buffer, wordBits int, bigEndian bool) {

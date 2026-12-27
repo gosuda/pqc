@@ -14,12 +14,29 @@ type KernelSpec struct {
 	GoFunc         string
 	CSymbol        string
 	SMTSpec        string
+	ArrayKind      string
 	SecretArgs     []string
 	PublicArgs     []string
 	Preconds       []string
 	DisjointPtrs   [][2]string
 	TierBUnsafe    bool
 	WrapAllowedOps []string
+}
+
+// ResolvedArrayKind returns the explicit array_kind if configured, falling back to
+// backward-compatible kernel name classification for legacy manifests.
+func (ks KernelSpec) ResolvedArrayKind() string {
+	if ks.ArrayKind != "" {
+		return ks.ArrayKind
+	}
+	switch ks.Name {
+	case "GF2XorBlock8PureGo", "GF2XorBlock8":
+		return "gf2_xor8"
+	case "KeccakF1600Round":
+		return "keccak_round"
+	default:
+		return ""
+	}
 }
 
 // Manifest holds the parsed verify/pqctv.yml verification contract.
@@ -116,6 +133,8 @@ func applyKernelStringField(cur *KernelSpec, key, val string) bool {
 		cur.CSymbol = val
 	case "smt_spec":
 		cur.SMTSpec = val
+	case "array_kind":
+		cur.ArrayKind = val
 	case "tier_b_unsafe":
 		cur.TierBUnsafe = val == "true"
 	default:
@@ -150,11 +169,21 @@ func validateManifest(m Manifest) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("pqctv: manifest defines zero kernels")
 	}
 	for _, k := range m.Kernels {
-		if k.Name == "" || k.GoPkg == "" || k.GoFunc == "" {
-			return Manifest{}, fmt.Errorf("pqctv: incomplete kernel entry %+v", k)
+		if err := validateKernelSpec(k); err != nil {
+			return Manifest{}, err
 		}
 	}
 	return m, nil
+}
+
+func validateKernelSpec(k KernelSpec) error {
+	if k.Name == "" || k.GoPkg == "" || k.GoFunc == "" {
+		return fmt.Errorf("pqctv: incomplete kernel entry %+v", k)
+	}
+	if k.ArrayKind != "" && k.ArrayKind != "gf2_xor8" && k.ArrayKind != "keccak_round" {
+		return fmt.Errorf("pqctv: unsupported array_kind %q for kernel %s", k.ArrayKind, k.Name)
+	}
+	return nil
 }
 
 func trimYAMLVal(s string) string {

@@ -345,6 +345,20 @@ func generateAll(root string) error {
 	if err != nil {
 		return fmt.Errorf("resolve root: %w", err)
 	}
+	if err := generatePhase1(cleanRoot); err != nil {
+		return err
+	}
+	if err := generatePhase2(cleanRoot); err != nil {
+		return err
+	}
+	if err := generatePhase3(cleanRoot); err != nil {
+		return err
+	}
+	_, err = generateProtocols(cleanRoot, filepath.Join(cleanRoot, "spec", "protocol"))
+	return err
+}
+
+func generatePhase1(cleanRoot string) error {
 	kernels := buildMVPPhase0Kernels()
 	if err := writeGeneratedGo(cleanRoot, kernels); err != nil {
 		return err
@@ -352,9 +366,10 @@ func generateAll(root string) error {
 	if err := writeGeneratedAsm(cleanRoot); err != nil {
 		return err
 	}
-	if err := writeGeneratedIR(cleanRoot, kernels); err != nil {
-		return err
-	}
+	return writeGeneratedIR(cleanRoot, kernels)
+}
+
+func generatePhase2(cleanRoot string) error {
 	p2Kernels := buildPhase2ConservativeKernels()
 	x448Kernels := buildRootX448Kernels()
 	if err := writeGeneratedRootX448Go(cleanRoot, x448Kernels); err != nil {
@@ -369,11 +384,52 @@ func generateAll(root string) error {
 	irKernels := make([]ir.Kernel, 0, len(p2Kernels)+len(x448Kernels))
 	irKernels = append(irKernels, p2Kernels...)
 	irKernels = append(irKernels, x448Kernels...)
-	if err := writeGeneratedPhase2IR(cleanRoot, irKernels); err != nil {
+	return writeGeneratedPhase2IR(cleanRoot, irKernels)
+}
+
+func generatePhase3(cleanRoot string) error {
+	p3Root := buildPhase3RootKernels()
+	p3Cons := buildPhase3ConservativeKernels()
+	if err := writeGeneratedPureGoFile(filepath.Join(cleanRoot, "internal", "kernels"), "phase3_gen.go", p3Root); err != nil {
 		return err
 	}
-	_, err = generateProtocols(cleanRoot, filepath.Join(cleanRoot, "spec", "protocol"))
-	return err
+	if err := writeGeneratedPureGoFile(filepath.Join(cleanRoot, "conservative", "internal", "kernels"), "phase3_gen.go", p3Cons); err != nil {
+		return err
+	}
+	allP3 := make([]ir.Kernel, 0, len(p3Root)+len(p3Cons))
+	allP3 = append(allP3, p3Root...)
+	allP3 = append(allP3, p3Cons...)
+	return writeGeneratedIRDir(filepath.Join(cleanRoot, "verify", "ir", "phase3"), allP3)
+}
+
+func writeGeneratedPureGoFile(outDir, filename string, kernels []ir.Kernel) error {
+	if err := os.MkdirAll(outDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return fmt.Errorf("mkdir %s: %w", outDir, err)
+	}
+	pureSrc, err := emit.PureGo("kernels", kernels)
+	if err != nil {
+		return fmt.Errorf("emit %s: %w", filename, err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, filename), pureSrc, 0o600); err != nil { //nolint:gosec // CLI generator output
+		return fmt.Errorf("write %s: %w", filename, err)
+	}
+	return nil
+}
+
+func writeGeneratedIRDir(irDir string, kernels []ir.Kernel) error {
+	if err := os.MkdirAll(irDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return fmt.Errorf("mkdir %s: %w", irDir, err)
+	}
+	for _, k := range kernels {
+		raw, err := k.MarshalCanonical()
+		if err != nil {
+			return fmt.Errorf("marshal ir %s: %w", k.Name, err)
+		}
+		if err := os.WriteFile(filepath.Join(irDir, k.Name+".ir.json"), raw, 0o600); err != nil { //nolint:gosec // CLI generator output
+			return fmt.Errorf("write ir %s: %w", k.Name, err)
+		}
+	}
+	return nil
 }
 
 func writeGeneratedRootX448Go(cleanRoot string, kernels []ir.Kernel) error {
@@ -589,5 +645,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "pqcgen: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("pqcgen: generated %d MVP kernels, %d Phase 2 kernels, and cascaded protocols\n", len(buildMVPPhase0Kernels()), len(buildPhase2ConservativeKernels()))
+	fmt.Printf("pqcgen: generated %d MVP kernels, %d Phase 2 kernels, %d Phase 3 kernels, and cascaded protocols\n",
+		len(buildMVPPhase0Kernels()), len(buildPhase2ConservativeKernels()), len(buildPhase3RootKernels())+len(buildPhase3ConservativeKernels()))
 }

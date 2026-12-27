@@ -64,12 +64,13 @@ const (
 
 // Inst represents one SSA instruction in a straight-line or unrolled kernel body.
 type Inst struct {
-	Dst  string   `json:"dst,omitempty"`
-	Op   OpKind   `json:"op"`
-	Type Type     `json:"type"`
-	Args []string `json:"args,omitempty"`
-	Imm  int64    `json:"imm,omitempty"`
-	Idx  int      `json:"idx,omitempty"`
+	Dst    string   `json:"dst,omitempty"`
+	Op     OpKind   `json:"op"`
+	Type   Type     `json:"type"`
+	Args   []string `json:"args,omitempty"`
+	Imm    int64    `json:"imm,omitempty"`
+	ImmU64 uint64   `json:"imm_u64,omitempty"`
+	Idx    int      `json:"idx,omitempty"`
 }
 
 // Kernel defines a canonical, JSON-serializable micro-kernel IR unit.

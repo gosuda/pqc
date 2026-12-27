@@ -1,0 +1,35 @@
+{
+  "name": "X448ClampHigh",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "b55",
+      "type": "uint8",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 255
+      }
+    }
+  ],
+  "return_type": "uint8",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "hi",
+      "op": "const",
+      "type": "uint8",
+      "imm": 128
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint8",
+      "args": [
+        "b55",
+        "hi"
+      ]
+    }
+  ]
+}

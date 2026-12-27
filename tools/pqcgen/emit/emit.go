@@ -151,10 +151,18 @@ func writePureGoInst(buf *bytes.Buffer, inst ir.Inst) error {
 	return writePureGoSpecialInst(buf, inst)
 }
 
+func writePureGoConst(buf *bytes.Buffer, inst ir.Inst) {
+	if inst.ImmU64 != 0 {
+		fmt.Fprintf(buf, "\t%s := %s(%#x)\n", inst.Dst, inst.Type, inst.ImmU64)
+		return
+	}
+	fmt.Fprintf(buf, "\t%s := %s(%d)\n", inst.Dst, inst.Type, inst.Imm)
+}
+
 func writePureGoSpecialInst(buf *bytes.Buffer, inst ir.Inst) error {
 	switch inst.Op {
 	case ir.OpConst:
-		fmt.Fprintf(buf, "\t%s := %s(%d)\n", inst.Dst, inst.Type, inst.Imm)
+		writePureGoConst(buf, inst)
 	case ir.OpShl:
 		fmt.Fprintf(buf, "\t%s := %s << %d\n", inst.Dst, inst.Args[0], inst.Imm)
 	case ir.OpAShr, ir.OpLShr:

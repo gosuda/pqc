@@ -170,7 +170,7 @@ func EmitLLVMArrayKernelSMT(fn *LLVMFunc, ks KernelSpec, specSMTRaw []byte) (str
 	if err != nil {
 		return "", fmt.Errorf("@%s mem2reg: %w", fn.Name, err)
 	}
-	sizes, err := arrayParamSizesForKernel(ks.Name)
+	sizes, err := arrayParamSizesForKernel(ks)
 	if err != nil {
 		return "", err
 	}
@@ -186,14 +186,14 @@ func EmitLLVMArrayKernelSMT(fn *LLVMFunc, ks KernelSpec, specSMTRaw []byte) (str
 	return finishLLVMArraySMT(&buf, ks, ctx)
 }
 
-func arrayParamSizesForKernel(kName string) (map[int]int, error) {
-	switch kName {
-	case "GF2XorBlock8", "GF2XorBlock8PureGo":
+func arrayParamSizesForKernel(ks KernelSpec) (map[int]int, error) {
+	switch ks.ResolvedArrayKind() {
+	case "gf2_xor8":
 		return map[int]int{0: 8, 1: 8}, nil
-	case "KeccakF1600Round":
+	case "keccak_round":
 		return map[int]int{0: 25}, nil
 	default:
-		return nil, fmt.Errorf("no LLVM array SMT shape for %s", kName)
+		return nil, fmt.Errorf("no LLVM array SMT shape for %s", ks.Name)
 	}
 }
 
@@ -296,11 +296,12 @@ func finishLLVMArraySMT(buf *bytes.Buffer, ks KernelSpec, ctx *llvmArrSMTCtx) (s
 		buf.WriteByte('\n')
 	}
 	var failConds []string
-	if ks.Name == "GF2XorBlock8" || ks.Name == "GF2XorBlock8PureGo" {
+	switch ks.ResolvedArrayKind() {
+	case "gf2_xor8":
 		for i, expr := range ctx.state[0] {
 			failConds = append(failConds, fmt.Sprintf("(not (= %s (%s cp0_%d cp1_%d)))", expr, ks.SMTSpec, i, i))
 		}
-	} else {
+	case "keccak_round":
 		var args []string
 		for i := range 25 {
 			args = append(args, fmt.Sprintf("cp0_%d", i))
@@ -308,6 +309,8 @@ func finishLLVMArraySMT(buf *bytes.Buffer, ks KernelSpec, ctx *llvmArrSMTCtx) (s
 		args = append(args, "cp_1")
 		args = append(args, ctx.state[0]...)
 		failConds = append(failConds, fmt.Sprintf("(not (%s %s))", ks.SMTSpec, strings.Join(args, " ")))
+	default:
+		return "", fmt.Errorf("no LLVM array SMT obligation for %s", ks.Name)
 	}
 	failConds = append(failConds, ctx.ubs...)
 	if len(failConds) == 1 {
@@ -325,13 +328,14 @@ func VerifyLLVMArraySemantics(fn *LLVMFunc, ks KernelSpec) error {
 	if err != nil {
 		return err
 	}
-	if ks.Name == "GF2XorBlock8" || ks.Name == "GF2XorBlock8PureGo" {
+	switch ks.ResolvedArrayKind() {
+	case "gf2_xor8":
 		return evalLLVMGF2Xor8(promoted)
-	}
-	if ks.Name == "KeccakF1600Round" {
+	case "keccak_round":
 		return evalLLVMKeccak24(promoted)
+	default:
+		return fmt.Errorf("no concrete LLVM array oracle for %s", ks.Name)
 	}
-	return fmt.Errorf("no concrete LLVM array oracle for %s", ks.Name)
 }
 
 func evalLLVMGF2Xor8(fn *LLVMFunc) error {

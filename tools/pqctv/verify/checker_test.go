@@ -20,8 +20,39 @@ func TestVerifyRepoMVP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyRepo failed: %v", err)
 	}
-	if rep.CheckedKernels != 40 || rep.CheckedTargets != 5 || rep.EmittedQueries != 471 || rep.CHarnessIRPath == "" {
+	if rep.CheckedKernels != 52 || rep.CheckedTargets != 5 || rep.EmittedQueries != 610 || rep.CHarnessIRPath == "" {
 		t.Fatalf("unexpected report: %+v", rep)
+	}
+}
+
+func TestArrayKindDispatchAndValidation(t *testing.T) {
+	_, fnCustomGF2 := loadFixturePkgAndFunc(t,
+		"package negfix\nfunc CustomXor8(dst, src *[8]uint64) { dst[0]^=src[0]; dst[1]^=src[1]; dst[2]^=src[2]; dst[3]^=src[3]; dst[4]^=src[4]; dst[5]^=src[5]; dst[6]^=src[6]; dst[7]^=src[7] }",
+		"CustomXor8", "amd64")
+	ks := verify.KernelSpec{
+		Name:      "CustomXor8",
+		ArrayKind: "gf2_xor8",
+		SMTSpec:   "spec_gf2_xor_lane",
+	}
+	if err := verify.VerifyGoSSAFunctionalSemantics(fnCustomGF2, ks); err != nil {
+		t.Fatalf("VerifyGoSSAFunctionalSemantics(CustomXor8 with array_kind=gf2_xor8): %v", err)
+	}
+	specRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "generated", "scalar_mvp.smt2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := verify.EmitKernelSMT(fnCustomGF2, ks, specRaw)
+	if err != nil || !strings.Contains(q, "(set-logic QF_ABV)") {
+		t.Fatalf("EmitKernelSMT(CustomXor8 with array_kind=gf2_xor8) failed: err=%v", err)
+	}
+
+	tmp := filepath.Join(t.TempDir(), "bad_array_kind.yml")
+	badManifest := "version: 1\nkernels:\n  - name: BadArr\n    go_pkg: example.com/x\n    go_func: BadArr\n    array_kind: unknown_shape\n"
+	if err := os.WriteFile(tmp, []byte(badManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verify.ParseManifest(tmp); err == nil {
+		t.Fatal("ParseManifest unexpectedly accepted unknown array_kind")
 	}
 }
 

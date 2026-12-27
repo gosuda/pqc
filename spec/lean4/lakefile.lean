@@ -8,7 +8,7 @@ package «pqc_spec» where
 
 @[default_target]
 lean_lib «Spec» where
-  roots := #[`Spec.Scalar, `Spec.MLKEM, `Spec.MLDSA, `Spec.Phase2, `Spec.SliceAlias, `Spec.ExportSMT, `Spec.ExportCL, `Spec.ExportGobra, `Spec.ExportPhase2]
+  roots := #[`Spec.Scalar, `Spec.MLKEM, `Spec.MLDSA, `Spec.Phase2, `Spec.SliceAlias, `Spec.X448, `Spec.Ed448, `Spec.AEAD, `Spec.McEliece, `Spec.ExportSMT, `Spec.ExportCL, `Spec.ExportGobra, `Spec.ExportPhase2, `Spec.ExportPhase3]
 
 lean_exe «export_artifacts» where
   root := `Spec.Main

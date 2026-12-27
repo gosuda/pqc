@@ -1,0 +1,121 @@
+{
+  "name": "McElieceBMSelectMask",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "discrepancy",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "twoL",
+      "type": "uint32",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    },
+    {
+      "name": "n",
+      "type": "uint32",
+      "label": "public",
+      "range": {
+        "min": 0,
+        "max": 65535
+      }
+    }
+  ],
+  "return_type": "uint32",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "z32",
+      "op": "const",
+      "type": "uint32"
+    },
+    {
+      "dst": "one32",
+      "op": "const",
+      "type": "uint32",
+      "imm": 1
+    },
+    {
+      "dst": "negD",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "z32",
+        "discrepancy"
+      ]
+    },
+    {
+      "dst": "orD",
+      "op": "or",
+      "type": "uint32",
+      "args": [
+        "discrepancy",
+        "negD"
+      ]
+    },
+    {
+      "dst": "dNZ",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "orD"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "diff",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "n",
+        "twoL"
+      ]
+    },
+    {
+      "dst": "borrow",
+      "op": "lshr",
+      "type": "uint32",
+      "args": [
+        "diff"
+      ],
+      "imm": 31
+    },
+    {
+      "dst": "le",
+      "op": "xor",
+      "type": "uint32",
+      "args": [
+        "one32",
+        "borrow"
+      ]
+    },
+    {
+      "dst": "both",
+      "op": "and",
+      "type": "uint32",
+      "args": [
+        "dNZ",
+        "le"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "sub",
+      "type": "uint32",
+      "args": [
+        "z32",
+        "both"
+      ]
+    }
+  ]
+}

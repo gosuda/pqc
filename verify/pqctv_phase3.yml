@@ -1,0 +1,112 @@
+version: 1
+spec_smt: spec/generated/phase3_scalar.smt2
+c_harness: verify/c_harness/phase3_scalar.c
+kernels:
+  - name: X448CSwapLimb
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: X448CSwapLimb
+    c_symbol: p3_c_x448_cswap_limb
+    smt_spec: spec_x448_cswap_limb
+    secret_args: [a, b, swap]
+    public_args: []
+    preconds: ["0 <= a <= 18446744073709551615", "0 <= b <= 18446744073709551615", "0 <= swap <= 1"]
+    wrap_allowed_ops: ["sub:uint64"]
+  - name: X448ClampLow
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: X448ClampLow
+    c_symbol: p3_c_x448_clamp_low
+    smt_spec: spec_x448_clamp_low
+    secret_args: [b0]
+    public_args: []
+    preconds: ["0 <= b0 <= 255"]
+    wrap_allowed_ops: []
+  - name: X448ClampHigh
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: X448ClampHigh
+    c_symbol: p3_c_x448_clamp_high
+    smt_spec: spec_x448_clamp_high
+    secret_args: [b55]
+    public_args: []
+    preconds: ["0 <= b55 <= 255"]
+    wrap_allowed_ops: []
+  - name: Ed448FeCMovLimb
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Ed448FeCMovLimb
+    c_symbol: p3_c_ed448_fe_cmov_limb
+    smt_spec: spec_ed448_fe_cmov_limb
+    secret_args: [dst, src, cond]
+    public_args: []
+    preconds: ["0 <= dst <= 18446744073709551615", "0 <= src <= 18446744073709551615", "0 <= cond <= 1"]
+    wrap_allowed_ops: ["sub:uint64"]
+  - name: Ed448WindowSelectMask
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: Ed448WindowSelectMask
+    c_symbol: p3_c_ed448_window_select_mask
+    smt_spec: spec_ed448_window_select_mask
+    secret_args: [nibble]
+    public_args: [idx]
+    preconds: ["0 <= nibble <= 15", "0 <= idx <= 15"]
+    wrap_allowed_ops: ["sub:uint64"]
+  - name: AEGISXTime
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: AEGISXTime
+    c_symbol: p3_c_aegis_xtime
+    smt_spec: spec_aegis_xtime
+    secret_args: [b]
+    public_args: []
+    preconds: ["0 <= b <= 255"]
+    wrap_allowed_ops: ["sub:uint16"]
+  - name: PolyvalMulStepLo
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: PolyvalMulStepLo
+    c_symbol: p3_c_polyval_mul_step_lo
+    smt_spec: spec_polyval_mul_step_lo
+    secret_args: [zlo, zhi, alo, ahi, bit]
+    public_args: []
+    preconds: ["0 <= zlo <= 18446744073709551615", "0 <= zhi <= 18446744073709551615", "0 <= alo <= 18446744073709551615", "0 <= ahi <= 18446744073709551615", "0 <= bit <= 1"]
+    wrap_allowed_ops: ["sub:uint64", "shl:uint64"]
+  - name: PolyvalMulStepHi
+    go_pkg: gosuda.org/pqc/internal/kernels
+    go_func: PolyvalMulStepHi
+    c_symbol: p3_c_polyval_mul_step_hi
+    smt_spec: spec_polyval_mul_step_hi
+    secret_args: [zlo, zhi, alo, ahi, bit]
+    public_args: []
+    preconds: ["0 <= zlo <= 18446744073709551615", "0 <= zhi <= 18446744073709551615", "0 <= alo <= 18446744073709551615", "0 <= ahi <= 18446744073709551615", "0 <= bit <= 1"]
+    wrap_allowed_ops: ["sub:uint64"]
+  - name: McElieceGFMul12
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: McElieceGFMul12
+    c_symbol: p3_c_mceliece_gf_mul12
+    smt_spec: spec_mceliece_gf_mul12
+    secret_args: [a, b]
+    public_args: []
+    preconds: ["0 <= a <= 4095", "0 <= b <= 4095"]
+    wrap_allowed_ops: ["sub:uint32"]
+  - name: McElieceGFMul13
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: McElieceGFMul13
+    c_symbol: p3_c_mceliece_gf_mul13
+    smt_spec: spec_mceliece_gf_mul13
+    secret_args: [a, b]
+    public_args: []
+    preconds: ["0 <= a <= 8191", "0 <= b <= 8191"]
+    wrap_allowed_ops: ["sub:uint32"]
+  - name: McElieceBenesSwapStep
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: McElieceBenesSwapStep
+    c_symbol: p3_c_mceliece_benes_swap_step
+    smt_spec: spec_mceliece_benes_swap_step
+    secret_args: [a, b, cond]
+    public_args: []
+    preconds: ["0 <= a <= 18446744073709551615", "0 <= b <= 18446744073709551615", "0 <= cond <= 1"]
+    wrap_allowed_ops: ["sub:uint64"]
+  - name: McElieceBMSelectMask
+    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_func: McElieceBMSelectMask
+    c_symbol: p3_c_mceliece_bm_select_mask
+    smt_spec: spec_mceliece_bm_select_mask
+    secret_args: [discrepancy, twoL]
+    public_args: [n]
+    preconds: ["0 <= discrepancy <= 65535", "0 <= twoL <= 65535", "0 <= n <= 65535"]
+    wrap_allowed_ops: ["sub:uint32"]

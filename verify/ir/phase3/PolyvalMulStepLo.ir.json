@@ -1,0 +1,148 @@
+{
+  "name": "PolyvalMulStepLo",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "zlo",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "zhi",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "alo",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "ahi",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max_u64": 18446744073709551615
+      }
+    },
+    {
+      "name": "bit",
+      "type": "uint64",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 1
+      }
+    }
+  ],
+  "return_type": "uint64",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "z64",
+      "op": "const",
+      "type": "uint64"
+    },
+    {
+      "dst": "one64",
+      "op": "const",
+      "type": "uint64",
+      "imm": 1
+    },
+    {
+      "dst": "b0",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "bit",
+        "one64"
+      ]
+    },
+    {
+      "dst": "bitMask",
+      "op": "sub",
+      "type": "uint64",
+      "args": [
+        "z64",
+        "b0"
+      ]
+    },
+    {
+      "dst": "aLoM",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "alo",
+        "bitMask"
+      ]
+    },
+    {
+      "dst": "aHiM",
+      "op": "and",
+      "type": "uint64",
+      "args": [
+        "ahi",
+        "bitMask"
+      ]
+    },
+    {
+      "dst": "tlo",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "zlo",
+        "aLoM"
+      ]
+    },
+    {
+      "dst": "thi",
+      "op": "xor",
+      "type": "uint64",
+      "args": [
+        "zhi",
+        "aHiM"
+      ]
+    },
+    {
+      "dst": "tloSh",
+      "op": "lshr",
+      "type": "uint64",
+      "args": [
+        "tlo"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "thiSh",
+      "op": "shl",
+      "type": "uint64",
+      "args": [
+        "thi"
+      ],
+      "imm": 63
+    },
+    {
+      "dst": "res",
+      "op": "or",
+      "type": "uint64",
+      "args": [
+        "tloSh",
+        "thiSh"
+      ]
+    }
+  ]
+}

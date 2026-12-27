@@ -1,0 +1,92 @@
+{
+  "name": "AEGISXTime",
+  "package": "kernels",
+  "params": [
+    {
+      "name": "b",
+      "type": "uint8",
+      "label": "secret",
+      "range": {
+        "min": 0,
+        "max": 255
+      }
+    }
+  ],
+  "return_type": "uint8",
+  "return_expr": "res",
+  "emit_unsafe": false,
+  "body": [
+    {
+      "dst": "b16",
+      "op": "cast",
+      "type": "uint16",
+      "args": [
+        "b"
+      ]
+    },
+    {
+      "dst": "hi",
+      "op": "lshr",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 7
+    },
+    {
+      "dst": "z16",
+      "op": "const",
+      "type": "uint16"
+    },
+    {
+      "dst": "mask",
+      "op": "sub",
+      "type": "uint16",
+      "args": [
+        "z16",
+        "hi"
+      ]
+    },
+    {
+      "dst": "sh",
+      "op": "shl",
+      "type": "uint16",
+      "args": [
+        "b16"
+      ],
+      "imm": 1
+    },
+    {
+      "dst": "poly",
+      "op": "const",
+      "type": "uint16",
+      "imm": 27
+    },
+    {
+      "dst": "red",
+      "op": "and",
+      "type": "uint16",
+      "args": [
+        "poly",
+        "mask"
+      ]
+    },
+    {
+      "dst": "out16",
+      "op": "xor",
+      "type": "uint16",
+      "args": [
+        "sh",
+        "red"
+      ]
+    },
+    {
+      "dst": "res",
+      "op": "cast",
+      "type": "uint8",
+      "args": [
+        "out16"
+      ]
+    }
+  ]
+}
