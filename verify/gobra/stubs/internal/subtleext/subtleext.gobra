@@ -2,9 +2,11 @@
 package subtleext
 
 ensures res == 0 || res == 1
+decreases
 pure func IsZeroU8(v uint8) (res uint8)
 
 ensures res == 0 || res == 1
+decreases
 pure func IsNonZeroU32(v uint32) (res uint8)
 
 requires acc(dst) && acc(src, 1/2)
@@ -24,4 +26,5 @@ ensures  acc(a)
 func Clear32(a *[32]byte)
 
 ensures res == v
+decreases
 pure func DeclassifyBool(v bool, reason string) (res bool)

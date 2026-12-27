@@ -9,43 +9,57 @@ def scalarGobraStubs : String :=
   "package kernels\n\n" ++
   "requires -109084672 <= a && a < 109084672\n" ++
   "ensures  -3329 < r && r < 3329\n" ++
+  "decreases\n" ++
   "pure func MontgomeryReduce(a int32) (r int16)\n\n" ++
   "ensures -1664 <= r && r <= 1664\n" ++
+  "decreases\n" ++
   "pure func BarrettReduce(a int16) (r int16)\n\n" ++
   "ensures 0 <= r && r < 3329\n" ++
+  "decreases\n" ++
   "pure func MLKEMCanonicalize(a int16) (r uint16)\n\n" ++
   "requires 0 <= t0 && t0 < 3329 && 0 <= t1 && t1 < 3329\n" ++
   "ensures  0 <= r && r < 16777216\n" ++
+  "decreases\n" ++
   "pure func MLKEMPack12Pair(t0, t1 uint16) (r uint32)\n\n" ++
   "requires 0 <= x && x < 3329\n" ++
   "ensures  0 <= r && r < 2\n" ++
+  "decreases\n" ++
   "pure func Compress1(x uint16) (r uint8)\n\n" ++
   "requires 0 <= y && y < 2\n" ++
   "ensures  r == 0 || r == 1665\n" ++
+  "decreases\n" ++
   "pure func Decompress1(y uint8) (r uint16)\n\n" ++
   "requires 0 <= x && x < 3329\n" ++
   "ensures  0 <= r && r < 16\n" ++
+  "decreases\n" ++
   "pure func Compress4(x uint16) (r uint8)\n\n" ++
   "requires 0 <= y && y < 16\n" ++
   "ensures  0 <= r && r < 3329\n" ++
+  "decreases\n" ++
   "pure func Decompress4(y uint8) (r uint16)\n\n" ++
   "requires 0 <= x && x < 3329\n" ++
   "ensures  0 <= r && r < 32\n" ++
+  "decreases\n" ++
   "pure func Compress5(x uint16) (r uint8)\n\n" ++
   "requires 0 <= y && y < 32\n" ++
   "ensures  0 <= r && r < 3329\n" ++
+  "decreases\n" ++
   "pure func Decompress5(y uint8) (r uint16)\n\n" ++
   "requires 0 <= x && x < 3329\n" ++
   "ensures  0 <= r && r < 1024\n" ++
+  "decreases\n" ++
   "pure func Compress10(x uint16) (r uint16)\n\n" ++
   "requires 0 <= y && y < 1024\n" ++
   "ensures  0 <= r && r < 3329\n" ++
+  "decreases\n" ++
   "pure func Decompress10(y uint16) (r uint16)\n\n" ++
   "requires 0 <= x && x < 3329\n" ++
   "ensures  0 <= r && r < 2048\n" ++
+  "decreases\n" ++
   "pure func Compress11(x uint16) (r uint16)\n\n" ++
   "requires 0 <= y && y < 2048\n" ++
   "ensures  0 <= r && r < 3329\n" ++
+  "decreases\n" ++
   "pure func Decompress11(y uint16) (r uint16)\n\n" ++
   "requires acc(f) && forall i int :: 0 <= i && i < 256 ==> -3329 < f[i] && f[i] < 3329\n" ++
   "ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -1664 <= f[i] && f[i] <= 1664\n" ++
@@ -72,12 +86,15 @@ def scalarGobraStubs : String :=
   "func MLKEMPolyDecode12(dst *[256]int16, src *[384]byte) (ok uint8)\n\n" ++
   "requires -17996808470921216 <= a && a < 17996808470921216\n" ++
   "ensures  -8380417 < r && r < 8380417\n" ++
+  "decreases\n" ++
   "pure func MLDSAMontgomeryReduce(a int64) (r int32)\n\n" ++
   "requires a <= 2143289343\n" ++
   "ensures  -6283009 <= r && r <= 6283008\n" ++
+  "decreases\n" ++
   "pure func MLDSAReduce32(a int32) (r int32)\n\n" ++
   "requires a <= 2143289343\n" ++
   "ensures  0 <= r && r < 8380417\n" ++
+  "decreases\n" ++
   "pure func MLDSAFreeze(a int32) (r uint32)\n\n" ++
   "requires 0 <= a && a < 8380417\n" ++
   "ensures  0 <= a1 && a1 < 1024 && -4095 <= a0 && a0 <= 4096\n" ++
@@ -90,9 +107,11 @@ def scalarGobraStubs : String :=
   "func MLDSADecompose261888(r uint32) (r1 uint32, r0 int32)\n\n" ++
   "requires 0 <= hint && hint <= 1 && 0 <= r && r < 8380417\n" ++
   "ensures  0 <= res && res < 44\n" ++
+  "decreases\n" ++
   "pure func MLDSAUseHint95232(hint uint8, r uint32) (res uint32)\n\n" ++
   "requires 0 <= hint && hint <= 1 && 0 <= r && r < 8380417\n" ++
   "ensures  0 <= res && res < 16\n" ++
+  "decreases\n" ++
   "pure func MLDSAUseHint261888(hint uint8, r uint32) (res uint32)\n\n" ++
   "requires acc(f) && forall i int :: 0 <= i && i < 256 ==> -8380417 < f[i] && f[i] < 8380417\n" ++
   "ensures  acc(f) && forall i int :: 0 <= i && i < 256 ==> -75423753 <= f[i] && f[i] <= 75423753\n" ++
@@ -107,6 +126,7 @@ def scalarGobraStubs : String :=
   "ensures  forall i int :: 0 <= i && i < 256 ==> old(dst[i]) - 8380417 < dst[i] && dst[i] < old(dst[i]) + 8380417\n" ++
   "func MLDSAPointwiseMontAccum(dst, a, b *[256]int32)\n\n" ++
   "requires hi < 36028797018963968 && carryIn < 4611686018427387904\n" ++
+  "decreases\n" ++
   "pure func X448CarryStep(lo, hi, carryIn uint64) (r uint64)\n\n" ++
   "requires acc(dst) && acc(src) && dst != src\n" ++
   "ensures  acc(dst) && acc(src)\n" ++

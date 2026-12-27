@@ -13,12 +13,18 @@ type RangeState struct {
 	Initialized bool
 }
 
-/*@ pure @*/
+/*@
+pure
+decreases
+@*/
 func ValidRangeState(st RangeState) bool {
 	return !st.Initialized || st.NextIndex <= st.MaxIndex
 }
 
-/*@ pure @*/
+/*@
+pure
+decreases
+@*/
 func LeaseMatches(st RangeState, reqLo, reqHi uint64) bool {
 	return st.Initialized && st.HasLease && st.LeaseLo == reqLo && st.LeaseHi == reqHi
 }

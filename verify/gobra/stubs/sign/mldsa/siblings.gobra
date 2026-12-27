@@ -145,6 +145,7 @@ requires acc(w)
 ensures  acc(w)
 func clearW1(w *[256]uint32)
 
+decreases
 pure func ctEqualZeroI32(v int32) bool
 
 requires forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/2)

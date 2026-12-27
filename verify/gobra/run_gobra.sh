@@ -166,7 +166,7 @@ for rel, min_fns, min_loops in verified_files:
             fn_count += 1
             fn = m.group(1)
             header = "\n".join(lines[max(0, idx - 26):idx])
-            has_pure = "/*@ pure @*/" in header
+            has_pure = ("/*@ pure @*/" in header) or ("/*@\npure\n" in header and "@*/" in header) or ("/*@ pure\n" in header and "@*/" in header)
             has_req_ens = "/*@" in header and "requires" in header and "ensures" in header and "@*/" in header
             if not (has_pure or has_req_ens):
                 raise SystemExit(f"missing /*@ ... @*/ Gobra contract on {fn} in {rel}")

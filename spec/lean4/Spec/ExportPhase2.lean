@@ -423,33 +423,45 @@ def phase2GobraStubs : String :=
   "// Do not edit by hand; validated against Layer 2 pqctv and Layer 3 CryptoLine.\n" ++
   "package kernels\n\n" ++
   "ensures -1 <= r && r <= 1\n" ++
+  "decreases\n" ++
   "pure func F3Freeze(a int16) (r int16)\n\n" ++
   "requires -33554432 <= a && a <= 33554432\n" ++
   "ensures  -2295 <= r && r <= 2295\n" ++
+  "decreases\n" ++
   "pure func FqFreeze4591(a int32) (r int16)\n\n" ++
   "requires -33554432 <= a && a <= 33554432\n" ++
   "ensures  -3588 <= r && r <= 3588\n" ++
+  "decreases\n" ++
   "pure func FqFreeze7177(a int32) (r int16)\n\n" ++
   "requires -33554432 <= a && a <= 33554432\n" ++
   "ensures  -3939 <= r && r <= 3939\n" ++
+  "decreases\n" ++
   "pure func FqFreeze7879(a int32) (r int16)\n\n" ++
   "requires -4096 <= delta && delta <= 4096 && -4096 <= g0 && g0 <= 4096\n" ++
+  "decreases\n" ++
   "pure func DivStepInner(delta int32, g0 int16) (r uint32)\n\n" ++
+  "decreases\n" ++
   "pure func HQCGFMul(a, b uint8) (r uint8)\n\n" ++
   "requires x < 16777216\n" ++
   "ensures  r < 17669\n" ++
+  "decreases\n" ++
   "pure func HQCBarrettReduce17669(x uint32) (r uint16)\n\n" ++
   "requires x < 16777216\n" ++
   "ensures  r < 35851\n" ++
+  "decreases\n" ++
   "pure func HQCBarrettReduce35851(x uint32) (r uint16)\n\n" ++
   "requires x < 16777216\n" ++
   "ensures  r < 57637\n" ++
+  "decreases\n" ++
   "pure func HQCBarrettReduce57637(x uint32) (r uint16)\n\n" ++
   "requires -16383 <= a && a <= 16383 && -16383 <= b && b <= 16383\n" ++
+  "decreases\n" ++
   "pure func HQCRMHadamardStep(a, b int16) (r uint32)\n\n" ++
   "requires cand < 65536 && existing < 65536 && found <= 1\n" ++
   "ensures  r <= 1\n" ++
+  "decreases\n" ++
   "pure func HQCCTDupCheckStep(cand, existing, found uint32) (r uint32)\n\n" ++
+  "decreases\n" ++
   "pure func FrodoMAC4x8Lane(sum, a0, b0, a1, b1, a2, b2, a3, b3 uint16) (r uint16)\n\n" ++
   "requires acc(dst) && acc(src) && dst != src\n" ++
   "ensures  acc(dst) && acc(src)\n" ++

@@ -124,10 +124,10 @@ proc decompress1 (uint8 y) =
   true && y <u 2@uint8
 }
   vpc y16@uint16 y;
-  and bit@uint16 y16 1@uint16;
-  assert true && bit = y16;
-  assume (bit = y16) && true;
-  mul r@uint16 bit 1665@uint16;
+  and bit0@uint16 y16 1@uint16;
+  assert true && bit0 = y16;
+  assume (bit0 = y16) && true;
+  mul r@uint16 bit0 1665@uint16;
 {
   (r = y * 1665) && r <u 3329@uint16
 }

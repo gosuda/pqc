@@ -132,12 +132,18 @@ func sliceRange(b []byte, lo, hi int) (res []byte) {
 	return b[lo:hi]
 }
 
-/*@ pure @*/
+/*@
+pure
+decreases
+@*/
 func validDKLayout(spec paramSpec, dkLen int) bool {
 	return spec.k >= 2 && spec.k <= maxK && spec.dkPKELen == 384*spec.k && spec.pkSize == 384*spec.k+32 && dkLen >= spec.dkPKELen+spec.pkSize+64
 }
 
-/*@ pure @*/
+/*@
+pure
+decreases
+@*/
 func validPKESpec(spec paramSpec) bool {
 	return spec.k >= 2 && spec.k <= maxK && (spec.du == 10 || spec.du == 11) && (spec.dv == 4 || spec.dv == 5)
 }

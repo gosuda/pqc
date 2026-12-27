@@ -184,11 +184,11 @@ if mode == "scalar":
     for idx, kind in enumerate(specs):
         if kind == "S":
             vname = f"s_arg{idx}"
-            decl_lines.append(f"{regs[idx]}<64> := nondet as {vname}")
+            decl_lines.append(f"{regs[idx]}<64> := secret as {vname}")
             secret_names.append(vname)
         elif kind == "P":
             vname = f"p_arg{idx}"
-            decl_lines.append(f"{regs[idx]}<64> := nondet as {vname}")
+            decl_lines.append(f"{regs[idx]}<64> := public as {vname}")
             public_names.append(vname)
         else:
             raise SystemExit(f"unsupported scalar arg_spec kind {kind!r} in {argspec!r}")
@@ -217,26 +217,22 @@ else:
         if kind == "S":
             expected_secret_bytes += nbytes
         prefix = "s" if kind == "S" else "p"
+        sec_kw = "secret" if kind == "S" else "public"
         target_list = secret_names if kind == "S" else public_names
         while off + 8 <= nbytes:
             vname = f"{prefix}_b{idx}_{off}"
-            decl_lines.append(f"@[{buf_addr + off:#x}, 8] := nondet as {vname}")
+            decl_lines.append(f"@[{buf_addr + off:#x}, 8] := {sec_kw} as {vname}")
             target_list.append(vname)
             if kind == "S":
                 tainted_bytes += 8
             off += 8
         while off < nbytes:
             vname = f"{prefix}_b{idx}_{off}"
-            decl_lines.append(f"@[{buf_addr + off:#x}, 1] := nondet as {vname}")
+            decl_lines.append(f"@[{buf_addr + off:#x}, 1] := {sec_kw} as {vname}")
             target_list.append(vname)
             if kind == "S":
                 tainted_bytes += 1
             off += 1
-
-if secret_names:
-    decl_lines.append("secret global " + ", ".join(secret_names))
-if public_names:
-    decl_lines.append("public global " + ", ".join(public_names))
 
 hook_lines = []
 if pkg in ("./sign/mldsa", "./conservative/kem/sntrup"):
@@ -249,12 +245,9 @@ if pkg in ("./sign/mldsa", "./conservative/kem/sntrup"):
     # trace1_cond == d_bit == trace2_cond while exploring both 0 and 1 across all call sites),
     # and return d_bit using standard Binsec DBA concatenation (0<56> :: d_bit).
     hook_lines.append("@[0x61001000, 8] := 0<64>")
-    pub_declass_names = []
     for slot in range(64):
         vname = f"pub_declass_{slot}"
-        hook_lines.append(f"@[{0x61000000 + slot:#x}, 1] := nondet as {vname}")
-        pub_declass_names.append(vname)
-    hook_lines.append("public global " + ", ".join(pub_declass_names))
+        hook_lines.append(f"@[{0x61000000 + slot:#x}, 1] := public as {vname}")
     hook_lines.append(f"replace {declass_addr} by")
     hook_lines.append("  d_idx<64> := @[0x61001000, 8]")
     hook_lines.append("  assert (d_idx <u 64<64>)")

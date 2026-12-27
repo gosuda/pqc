@@ -36,18 +36,27 @@ func sliceRange(b []byte, lo, hi int) (res []byte) {
 	return b[lo:hi]
 }
 
-/*@ pure @*/
+/*@
+pure
+decreases
+@*/
 func validDims(spec paramSpec) bool {
 	return spec.k >= 4 && spec.k <= maxK && spec.l >= 4 && spec.l <= maxL
 }
 
-/*@ pure @*/
+/*@
+pure
+decreases
+@*/
 func validSigBounds(spec paramSpec) bool {
 	return spec.beta >= 0 && spec.omega >= 0 && spec.omega <= 128 &&
 		spec.polyZBytes >= 0 && spec.polyZBytes <= 640
 }
 
-/*@ pure @*/
+/*@
+pure
+decreases
+@*/
 func validSigSpec(spec paramSpec) bool {
 	return validDims(spec) && validSigBounds(spec) &&
 		spec.ctildeBytes >= 0 && spec.ctildeBytes <= 64 &&

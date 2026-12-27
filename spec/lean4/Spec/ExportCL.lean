@@ -126,10 +126,10 @@ def scalarCryptoLine : String :=
   "  true && y <u 2@uint8\n" ++
   "}\n" ++
   "  vpc y16@uint16 y;\n" ++
-  "  and bit@uint16 y16 1@uint16;\n" ++
-  "  assert true && bit = y16;\n" ++
-  "  assume (bit = y16) && true;\n" ++
-  "  mul r@uint16 bit 1665@uint16;\n" ++
+  "  and bit0@uint16 y16 1@uint16;\n" ++
+  "  assert true && bit0 = y16;\n" ++
+  "  assume (bit0 = y16) && true;\n" ++
+  "  mul r@uint16 bit0 1665@uint16;\n" ++
   "{\n" ++
   "  (r = y * 1665) && r <u 3329@uint16\n" ++
   "}\n\n" ++
