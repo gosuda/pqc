@@ -14,14 +14,14 @@ const maxK = 4
 type poly = [256]int16
 
 /*@
-requires acc(dst) && acc(a, 1/2) && acc(b, 1/2)
+requires acc(dst) && acc(a, 1/4) && acc(b, 1/4)
 requires forall i int :: 0 <= i && i < 256 ==> -16383 <= a[i] && a[i] <= 16383 && -16383 <= b[i] && b[i] <= 16383
-ensures  acc(dst) && acc(a, 1/2) && acc(b, 1/2)
+ensures  acc(dst) && acc(a, 1/4) && acc(b, 1/4)
 ensures  forall i int :: 0 <= i && i < 256 ==> -1664 <= dst[i] && dst[i] <= 1664
 @*/
 
 func polyAdd(dst, a, b *poly) {
-	//@ invariant 0 <= i && i <= 256 && acc(dst) && acc(a, 1/2) && acc(b, 1/2)
+	//@ invariant 0 <= i && i <= 256 && acc(dst) && acc(a, 1/4) && acc(b, 1/4)
 	//@ invariant forall k int :: 0 <= k && k < 256 ==> -16383 <= a[k] && a[k] <= 16383 && -16383 <= b[k] && b[k] <= 16383
 	//@ invariant forall k int :: 0 <= k && k < i ==> -1664 <= dst[k] && dst[k] <= 1664
 	for i := 0; i < 256; {
@@ -31,14 +31,14 @@ func polyAdd(dst, a, b *poly) {
 }
 
 /*@
-requires acc(dst) && acc(b, 1/2)
+requires acc(dst) && acc(b, 1/4)
 requires forall i int :: 0 <= i && i < 256 ==> -16383 <= dst[i] && dst[i] <= 16383 && -16383 <= b[i] && b[i] <= 16383
-ensures  acc(dst) && acc(b, 1/2)
+ensures  acc(dst) && acc(b, 1/4)
 ensures  forall i int :: 0 <= i && i < 256 ==> -1664 <= dst[i] && dst[i] <= 1664
 @*/
 
 func polyAddInPlace(dst, b *poly) {
-	//@ invariant 0 <= i && i <= 256 && acc(dst) && acc(b, 1/2)
+	//@ invariant 0 <= i && i <= 256 && acc(dst) && acc(b, 1/4)
 	//@ invariant forall k int :: i <= k && k < 256 ==> -16383 <= dst[k] && dst[k] <= 16383
 	//@ invariant forall k int :: 0 <= k && k < 256 ==> -16383 <= b[k] && b[k] <= 16383
 	//@ invariant forall k int :: 0 <= k && k < i ==> -1664 <= dst[k] && dst[k] <= 1664
@@ -49,14 +49,14 @@ func polyAddInPlace(dst, b *poly) {
 }
 
 /*@
-requires acc(dst) && acc(a, 1/2)
+requires acc(dst) && acc(a, 1/4)
 requires forall i int :: 0 <= i && i < 256 ==> -16383 <= dst[i] && dst[i] <= 16383 && -16383 <= a[i] && a[i] <= 16383
-ensures  acc(dst) && acc(a, 1/2)
+ensures  acc(dst) && acc(a, 1/4)
 ensures  forall i int :: 0 <= i && i < 256 ==> -1664 <= dst[i] && dst[i] <= 1664
 @*/
 
 func polySubFromInPlace(dst, a *poly) {
-	//@ invariant 0 <= i && i <= 256 && acc(dst) && acc(a, 1/2)
+	//@ invariant 0 <= i && i <= 256 && acc(dst) && acc(a, 1/4)
 	//@ invariant forall k int :: i <= k && k < 256 ==> -16383 <= dst[k] && dst[k] <= 16383
 	//@ invariant forall k int :: 0 <= k && k < 256 ==> -16383 <= a[k] && a[k] <= 16383
 	//@ invariant forall k int :: 0 <= k && k < i ==> -1664 <= dst[k] && dst[k] <= 1664
@@ -207,6 +207,32 @@ func sampleCBDVec(sigma *[32]byte, opts cbdVecOpts, out *[maxK]poly) uint8 {
 }
 
 /*@
+requires 2 <= spec.k && spec.k <= maxK && acc(row, 1/4) && acc(s, 1/4) && acc(eRow, 1/4) && acc(out)
+requires forall j int, n int :: 0 <= j && j < spec.k && 0 <= n && n < 256 ==> -3328 <= row[j][n] && row[j][n] <= 3328 && -3328 <= s[j][n] && s[j][n] <= 3328
+requires forall n int :: 0 <= n && n < 256 ==> -1664 <= eRow[n] && eRow[n] <= 1664
+ensures  acc(row, 1/4) && acc(s, 1/4) && acc(eRow, 1/4) && acc(out)
+ensures  forall n int :: 0 <= n && n < 256 ==> -1664 <= out[n] && out[n] <= 1664
+@*/
+
+func (spec paramSpec) matRowDotAdd(row, s *[maxK]poly, eRow, out *poly) {
+	k := spec.k
+	if k < 2 || k > maxK {
+		return
+	}
+	var sum /*@ @ @*/ poly
+	//@ invariant 0 <= j && j <= k && acc(row, 1/4) && acc(s, 1/4) && acc(&sum)
+	//@ invariant forall c int, n int :: 0 <= c && c < k && 0 <= n && n < 256 ==> -3328 <= row[c][n] && row[c][n] <= 3328 && -3328 <= s[c][n] && s[c][n] <= 3328
+	//@ invariant forall n int :: 0 <= n && n < 256 ==> -1664 <= sum[n] && sum[n] <= 1664
+	for j := 0; j < k; {
+		kernels.MLKEMBaseMulAccum((*[256]int16)(&sum), (*[256]int16)(&row[j]), (*[256]int16)(&s[j]))
+		j++
+	}
+	kernels.MLKEMToMont((*[256]int16)(&sum))
+	polyAdd(out, &sum, eRow)
+	clearPoly(&sum)
+}
+
+/*@
 requires 2 <= spec.k && spec.k <= maxK && acc(matA, 1/2) && acc(s, 1/2) && acc(e, 1/2) && acc(tHat)
 requires forall i int, j int, n int :: 0 <= i && i < spec.k && 0 <= j && j < spec.k && 0 <= n && n < 256 ==> -3328 <= matA[i][j][n] && matA[i][j][n] <= 3328
 requires forall j int, n int :: 0 <= j && j < spec.k && 0 <= n && n < 256 ==> -3328 <= s[j][n] && s[j][n] <= 3328 && -1664 <= e[j][n] && e[j][n] <= 1664
@@ -219,26 +245,14 @@ func (spec paramSpec) matVecMulKeyGen(matA *[maxK][maxK]poly, s, e, tHat *[maxK]
 	if k < 2 || k > maxK {
 		return
 	}
-	var sum /*@ @ @*/ poly
-	//@ invariant 0 <= i && i <= k && acc(matA, 1/2) && acc(s, 1/2) && acc(e, 1/2) && acc(tHat) && acc(&sum)
+	//@ invariant 0 <= i && i <= k && acc(matA, 1/2) && acc(s, 1/2) && acc(e, 1/2) && acc(tHat)
 	//@ invariant forall r int, c int, n int :: 0 <= r && r < k && 0 <= c && c < k && 0 <= n && n < 256 ==> -3328 <= matA[r][c][n] && matA[r][c][n] <= 3328
 	//@ invariant forall c int, n int :: 0 <= c && c < k && 0 <= n && n < 256 ==> -3328 <= s[c][n] && s[c][n] <= 3328 && -1664 <= e[c][n] && e[c][n] <= 1664
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -1664 <= tHat[r][n] && tHat[r][n] <= 1664
 	for i := 0; i < k; {
-		sum = poly{}
-		//@ invariant 0 <= j && j <= k && acc(matA, 1/2) && acc(s, 1/2) && acc(&sum)
-		//@ invariant forall r int, c int, n int :: 0 <= r && r < k && 0 <= c && c < k && 0 <= n && n < 256 ==> -3328 <= matA[r][c][n] && matA[r][c][n] <= 3328
-		//@ invariant forall c int, n int :: 0 <= c && c < k && 0 <= n && n < 256 ==> -3328 <= s[c][n] && s[c][n] <= 3328
-		//@ invariant forall n int :: 0 <= n && n < 256 ==> -1664 <= sum[n] && sum[n] <= 1664
-		for j := 0; j < k; {
-			kernels.MLKEMBaseMulAccum((*[256]int16)(&sum), (*[256]int16)(&matA[i][j]), (*[256]int16)(&s[j]))
-			j++
-		}
-		kernels.MLKEMToMont((*[256]int16)(&sum))
-		polyAdd(&tHat[i], &sum, &e[i])
+		spec.matRowDotAdd(&matA[i], s, &e[i], &tHat[i])
 		i++
 	}
-	clearPoly(&sum)
 }
 
 /*@
@@ -287,10 +301,10 @@ func kpkeKeyGen(spec paramSpec, d *[32]byte, ekOut, dkPKEOut []byte) {
 }
 
 /*@
-requires 2 <= k && k <= maxK && acc(a, 1/2) && acc(b, 1/2) && acc(out)
+requires 2 <= k && k <= maxK && acc(a, 1/4) && acc(b, 1/4) && acc(out)
 requires forall n int :: 0 <= n && n < 256 ==> -16383 <= out[n] && out[n] <= 16383
 requires forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> -4095 <= a[i][n] && a[i][n] <= 4095 && -3328 <= b[i][n] && b[i][n] <= 3328
-ensures  acc(a, 1/2) && acc(b, 1/2) && acc(out)
+ensures  acc(a, 1/4) && acc(b, 1/4) && acc(out)
 ensures  forall n int :: 0 <= n && n < 256 ==> -3328 <= out[n] && out[n] <= 3328
 @*/
 
@@ -298,7 +312,7 @@ func innerProdINTT(a, b *[maxK]poly, k int, out *poly) {
 	if k < 2 || k > maxK {
 		return
 	}
-	//@ invariant 0 <= i && i <= k && acc(a, 1/2) && acc(b, 1/2) && acc(out)
+	//@ invariant 0 <= i && i <= k && acc(a, 1/4) && acc(b, 1/4) && acc(out)
 	//@ invariant forall r int, n int :: 0 <= r && r < k && 0 <= n && n < 256 ==> -4095 <= a[r][n] && a[r][n] <= 4095 && -3328 <= b[r][n] && b[r][n] <= 3328
 	//@ invariant forall n int :: 0 <= n && n < 256 ==> -16383 <= out[n] && out[n] <= 16383
 	for i := 0; i < k; {
@@ -312,11 +326,11 @@ func innerProdINTT(a, b *[maxK]poly, k int, out *poly) {
 requires (spec.k == 2 || spec.k == 3 || spec.k == 4) && (spec.eta1 == 2 || spec.eta1 == 3)
 requires (spec.du == 10 || spec.du == 11) && (spec.dv == 4 || spec.dv == 5)
 requires len(ek) == 384*spec.k+32 && len(ctOut) == 32*spec.du*spec.k+32*spec.dv
-requires acc(m, 1/2) && acc(r, 1/2)
-requires forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/2)
+requires acc(m, 1/4) && acc(r, 1/4)
+requires forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/4)
 requires forall i int :: 0 <= i && i < len(ctOut) ==> acc(&ctOut[i])
-ensures  acc(m, 1/2) && acc(r, 1/2)
-ensures  forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/2)
+ensures  acc(m, 1/4) && acc(r, 1/4)
+ensures  forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/4)
 ensures  forall i int :: 0 <= i && i < len(ctOut) ==> acc(&ctOut[i])
 @*/
 
@@ -331,7 +345,7 @@ func (spec paramSpec) kpkeEncrypt(ek []byte, m, r *[32]byte, ctOut []byte) {
 	var e1 /*@ @ @*/ [maxK]poly
 	decodePolyVec12(&tHat, ek, k)
 	var rho /*@ @ @*/ [32]byte
-	copy(rho[:], sliceRange(ek, 384*k, 384*k+32) /*@, perm(1/2) @*/)
+	copy(rho[:], sliceRange(ek, 384*k, 384*k+32) /*@, perm(1/8) @*/)
 
 	var matAT /*@ @ @*/ [maxK][maxK]poly
 	sampleMatrixA(&rho, k, true, &matAT)
@@ -391,11 +405,11 @@ func (spec paramSpec) encryptU(matAT *[maxK][maxK]poly, y, e1 *[maxK]poly, uOut 
 /*@
 requires (spec.k == 2 || spec.k == 3 || spec.k == 4) && (spec.du == 10 || spec.du == 11) && (spec.dv == 4 || spec.dv == 5)
 requires len(dkPKE) == 384*spec.k && len(ct) == 32*spec.du*spec.k+32*spec.dv && acc(mOut)
-requires forall i int :: 0 <= i && i < len(dkPKE) ==> acc(&dkPKE[i], 1/2)
-requires forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/2)
+requires forall i int :: 0 <= i && i < len(dkPKE) ==> acc(&dkPKE[i], 1/4)
+requires forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/4)
 ensures  acc(mOut)
-ensures  forall i int :: 0 <= i && i < len(dkPKE) ==> acc(&dkPKE[i], 1/2)
-ensures  forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/2)
+ensures  forall i int :: 0 <= i && i < len(dkPKE) ==> acc(&dkPKE[i], 1/4)
+ensures  forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/4)
 @*/
 
 func kpkeDecrypt(spec paramSpec, dkPKE, ct []byte, mOut *[32]byte) {
@@ -408,7 +422,7 @@ func kpkeDecrypt(spec paramSpec, dkPKE, ct []byte, mOut *[32]byte) {
 	var u /*@ @ @*/ [maxK]poly
 	decodePolyVec12(&sHat, dkPKE, k)
 	//@ invariant 0 <= i && i <= k && acc(&sHat) && acc(&u)
-	//@ invariant forall idx int :: 0 <= idx && idx < len(ct) ==> acc(&ct[idx], 1/2)
+	//@ invariant forall idx int :: 0 <= idx && idx < len(ct) ==> acc(&ct[idx], 1/4)
 	//@ invariant forall r int, n int :: 0 <= r && r < k && 0 <= n && n < 256 ==> 0 <= sHat[r][n] && sHat[r][n] < 4096
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -1664 <= u[r][n] && u[r][n] <= 1664
 	for i := 0; i < k; {
@@ -454,12 +468,15 @@ func keyGenInternal(spec paramSpec, seed *[SeedSize]byte, ekOut, dkOut []byte) {
 	copy(sliceRange(dkOut, spec.dkPKELen, hOff), ekOut /*@, perm(1/4) @*/)
 	h /*@ @ @*/ := keccak.SumSHA3256(ekOut)
 	copy(sliceRange(dkOut, hOff, hOff+32), h[:] /*@, perm(1/4) @*/)
-	//@ invariant 0 <= idx && idx <= 32 && acc(seed, 1/2) && forall k int :: 0 <= k && k < len(dkOut) ==> acc(&dkOut[k])
+	var z /*@ @ @*/ [32]byte
+	//@ invariant 0 <= idx && idx <= 32 && acc(&z) && acc(seed, 1/2)
 	for idx := 0; idx < 32; {
-		dkOut[hOff+32+idx] = seed[32+idx]
+		z[idx] = seed[32+idx]
 		idx++
 	}
+	copy(sliceRange(dkOut, hOff+32, hOff+64), z[:] /*@, perm(1/4) @*/)
 	subtleext.Clear32(&d)
+	subtleext.Clear32(&z)
 }
 
 /*@
@@ -489,10 +506,10 @@ func (spec paramSpec) encapsInternal(ek []byte, m *[32]byte, ssOut *[SharedKeySi
 }
 
 /*@
-requires forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/2)
-requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/2)
-ensures  forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/2)
-ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/2)
+requires forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/4)
+requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/4)
+ensures  forall i int :: 0 <= i && i < len(a) ==> acc(&a[i], 1/4)
+ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/4)
 @*/
 
 func ctDiffBytes(a, b []byte) uint8 {
@@ -501,8 +518,8 @@ func ctDiffBytes(a, b []byte) uint8 {
 	}
 	var diff byte
 	//@ invariant 0 <= i && i <= len(a) && len(a) == len(b)
-	//@ invariant forall k int :: 0 <= k && k < len(a) ==> acc(&a[k], 1/2)
-	//@ invariant forall k int :: 0 <= k && k < len(b) ==> acc(&b[k], 1/2)
+	//@ invariant forall k int :: 0 <= k && k < len(a) ==> acc(&a[k], 1/4)
+	//@ invariant forall k int :: 0 <= k && k < len(b) ==> acc(&b[k], 1/4)
 	for i := 0; i < len(a) && i < len(b); {
 		diff |= a[i] ^ b[i]
 		i++
@@ -535,8 +552,8 @@ func decapsInternal(spec paramSpec, dk, ct []byte, ssOut *[SharedKeySize]byte) {
 	kpkeDecrypt(spec, dkPKEBuf, ct, &mPrime)
 
 	var gIn /*@ @ @*/ [64]byte
-	copy(gIn[:32], mPrime[:] /*@, perm(1/2) @*/)
-	copy(gIn[32:], h /*@, perm(1/2) @*/)
+	copy(gIn[:32], mPrime[:] /*@, perm(1/4) @*/)
+	copy(gIn[32:], h /*@, perm(1/4) @*/)
 	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
 
 	var kPrime /*@ @ @*/ [32]byte

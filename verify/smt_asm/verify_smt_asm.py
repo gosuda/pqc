@@ -866,7 +866,7 @@ def detect_solvers(require_solvers: bool) -> list[tuple[str, list[str]]]:
     bw = shutil.which("bitwuzla")
     z3 = shutil.which("z3")
     if bw:
-        found.append(("bitwuzla", [bw, "--smt2"]))
+        found.append(("bitwuzla", [bw]))
     if z3:
         found.append(("z3", [z3, "-in"]))
     if require_solvers and len(found) < 2:

@@ -185,14 +185,27 @@ class _SimdCLBuilder:
         self.barrett_prod: dict[str, tuple[str, int]] = {}
         self.mont_diff: dict[str, tuple[str, str, int]] = {}
         self.wide_prod: dict[str, tuple[str, str]] = {}
-        # Symbolic mod-q linear forms (var -> {input_var: coeff mod q}) for per-layer NTT/INTT cuts.
+        # Symbolic mod-q linear forms (var -> {input_var: coeff mod q}) and conservative signed
+        # interval bounds (var -> (lo, hi)) for per-layer NTT/INTT ecut + rcut directives.
         self.lin: dict[str, dict[str, int] | None] = {}
+        self.rng: dict[str, tuple[int, int]] = {}
+        for p, (lo, hi) in zip(spec.params, spec.in_bounds):
+            for i in range(256):
+                self.rng[f"{p}_{i}"] = (lo, hi)
         if len(spec.params) == 1:
             p0 = spec.params[0]
             for i in range(256):
                 self.lin[f"{p0}_{i}"] = {f"{p0}_{i}": 1}
         self._dst_written: set[int] = set()
         self._const_val: dict[str, int] = {}
+
+    def _get_rng(self, tok: str) -> tuple[int, int] | None:
+        if tok in self.rng:
+            return self.rng[tok]
+        cv = self._cval(tok)
+        if cv is not None:
+            return (cv, cv)
+        return None
 
     def fresh(self, prefix: str = "s") -> str:
         self.tmp_id += 1
@@ -317,6 +330,26 @@ class _SimdCLBuilder:
             eqs.append(f"eqmod ({v}) ({_linear_comb_expr(terms)}) ({self.q})")
         self.emit(f"(* Layer {self.cut_count} algebraic cut for {self.spec.proc_name} *)")
         self.emit(f"ecut and [{', '.join(eqs)}];")
+        ty = self.spec.elem_type
+        min_v = -(1 << (self.elem_bits - 1))
+        max_v = (1 << (self.elem_bits - 1)) - 1
+        rpreds: list[str] = []
+        for v in slots:
+            iv = self._get_rng(v)
+            if iv is None:
+                rpreds = []
+                break
+            lo, hi = iv
+            if lo < min_v or hi > max_v:
+                rpreds = []
+                break
+            lo_s = f"({lo})@{ty}" if lo < 0 else f"{lo}@{ty}"
+            hi_s = f"({hi})@{ty}" if hi < 0 else f"{hi}@{ty}"
+            rpreds.append(f"{lo_s} <=s {v}")
+            rpreds.append(f"{v} <=s {hi_s}")
+        if rpreds:
+            self.emit(f"(* Layer {self.cut_count} range cut for {self.spec.proc_name} *)")
+            self.emit(f"rcut and [{', '.join(rpreds)}];")
 
     def add_sub_signed(self, op: str, a: list[str], b: list[str], bits: int) -> list[str]:
         ty = f"sint{bits}"
@@ -340,6 +373,7 @@ class _SimdCLBuilder:
                 self.emit(f"assert true && {res32} = {diff32};")
                 self.emit(f"assume ({res} = {x} - {qhat} * {q_c}) && true;")
                 self.lin[res] = self.lin.get(x)
+                self.rng[res] = (-1664, 1664)
                 out.append(res)
                 continue
 
@@ -358,6 +392,7 @@ class _SimdCLBuilder:
                     self.lin[res] = self._lin_scale(px, (c_py * self.r_inv) % self.q)
                 elif c_px is not None:
                     self.lin[res] = self._lin_scale(py, (c_px * self.r_inv) % self.q)
+                self.rng[res] = (-3328, 3328)
                 out.append(res)
                 continue
 
@@ -368,6 +403,12 @@ class _SimdCLBuilder:
                 if self._cval(ya) == self.q or self._cval(yb) == self.q:
                     self.mont_diff[v] = (x, y, self.q)
             self.lin[v] = self._lin_add(x, y, 1 if op == "add" else -1)
+            rx, ry = self._get_rng(x), self._get_rng(y)
+            if rx is not None and ry is not None:
+                if op == "add":
+                    self.rng[v] = (rx[0] + ry[0], rx[1] + ry[1])
+                else:
+                    self.rng[v] = (rx[0] - ry[1], rx[1] - ry[0])
             out.append(v)
         return out
 
@@ -441,6 +482,7 @@ class _SimdCLBuilder:
                         self.lin[hi] = self._lin_scale(px, (c_py * self.r_inv) % self.q)
                     elif c_px is not None:
                         self.lin[hi] = self._lin_scale(py, (c_px * self.r_inv) % self.q)
+                    self.rng[hi] = (-(self.q - 1), self.q - 1)
                 out.append(hi)
             else:
                 sh, disc, hi, lo, res = (self.fresh() for _ in range(5))
@@ -458,6 +500,9 @@ class _SimdCLBuilder:
             self.emit(f"vpc {ex}@sint{out_bits} {x};")
             if x in self.lin:
                 self.lin[ex] = self.lin[x]
+            rx = self._get_rng(x)
+            if rx is not None:
+                self.rng[ex] = rx
             cx = self._cval(x)
             if cx is not None:
                 self._const_val[ex] = cx

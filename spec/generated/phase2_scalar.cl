@@ -338,8 +338,8 @@ proc hqc_ct_dup_check_step (uint32 cand, uint32 existing, uint32 found) =
   or orVal@uint32 diff negDiff;
   spl nz1@uint1 nzLo@uint31 orVal 31;
   vpc nz@uint32 nz1;
-  xor eq@uint32 1@uint32 nz;
-  or res@uint32 found eq;
+  xor isEq@uint32 1@uint32 nz;
+  or res@uint32 found isEq;
 {
   true
   &&

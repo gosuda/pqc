@@ -8,16 +8,16 @@ import (
 // Layer 1 Gobra-subset FIPS 203 polynomial compression, decompression, and 12-bit vector codecs.
 
 /*@
-requires len(dst) == 320 && acc(p, 1/2)
+requires len(dst) == 320 && acc(p, 1/8)
 requires forall k int :: 0 <= k && k < 320 ==> acc(&dst[k])
-ensures  acc(p, 1/2) && forall k int :: 0 <= k && k < 320 ==> acc(&dst[k])
+ensures  acc(p, 1/8) && forall k int :: 0 <= k && k < 320 ==> acc(&dst[k])
 @*/
 
 func compressPolyU10(dst []byte, p *poly) {
 	if len(dst) < 320 {
 		return
 	}
-	//@ invariant 0 <= i && i <= 64 && acc(p, 1/2)
+	//@ invariant 0 <= i && i <= 64 && acc(p, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < 320 ==> acc(&dst[k])
 	for i := 0; i < 64; {
 		c0 := kernels.Compress10(kernels.MLKEMCanonicalize(p[4*i]))
@@ -36,8 +36,8 @@ func compressPolyU10(dst []byte, p *poly) {
 
 /*@
 requires acc(dst) && len(src) == 320
-requires forall k int :: 0 <= k && k < 320 ==> acc(&src[k], 1/2)
-ensures  acc(dst) && forall k int :: 0 <= k && k < 320 ==> acc(&src[k], 1/2)
+requires forall k int :: 0 <= k && k < 320 ==> acc(&src[k], 1/8)
+ensures  acc(dst) && forall k int :: 0 <= k && k < 320 ==> acc(&src[k], 1/8)
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329
 @*/
 
@@ -46,7 +46,7 @@ func decompressPolyU10(dst *poly, src []byte) {
 		return
 	}
 	//@ invariant 0 <= i && i <= 64 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < 320 ==> acc(&src[k], 1/2)
+	//@ invariant forall k int :: 0 <= k && k < 320 ==> acc(&src[k], 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 4*i ==> 0 <= dst[n] && dst[n] < 3329
 	for i := 0; i < 64; {
 		var c /*@ @ @*/ [4]uint16
@@ -60,20 +60,20 @@ func decompressPolyU10(dst *poly, src []byte) {
 }
 
 /*@
-requires len(dst) == 352 && acc(p, 1/2)
+requires len(dst) == 352 && acc(p, 1/8)
 requires forall k int :: 0 <= k && k < 352 ==> acc(&dst[k])
-ensures  acc(p, 1/2) && forall k int :: 0 <= k && k < 352 ==> acc(&dst[k])
+ensures  acc(p, 1/8) && forall k int :: 0 <= k && k < 352 ==> acc(&dst[k])
 @*/
 
 func compressPolyU11(dst []byte, p *poly) {
 	if len(dst) < 352 {
 		return
 	}
-	//@ invariant 0 <= i && i <= 32 && acc(p, 1/2)
+	//@ invariant 0 <= i && i <= 32 && acc(p, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < 352 ==> acc(&dst[k])
 	for i := 0; i < 32; {
 		var c /*@ @ @*/ [8]uint16
-		//@ invariant 0 <= j && j <= 8 && acc(p, 1/2) && acc(&c)
+		//@ invariant 0 <= j && j <= 8 && acc(p, 1/8) && acc(&c)
 		for j := 0; j < 8; {
 			c[j] = kernels.Compress11(kernels.MLKEMCanonicalize(p[8*i+j]))
 			j++
@@ -84,9 +84,9 @@ func compressPolyU11(dst []byte, p *poly) {
 }
 
 /*@
-requires len(dst) == 11 && acc(c, 1/2)
+requires len(dst) == 11 && acc(c, 1/8)
 requires forall k int :: 0 <= k && k < 11 ==> acc(&dst[k])
-ensures  acc(c, 1/2) && forall k int :: 0 <= k && k < 11 ==> acc(&dst[k])
+ensures  acc(c, 1/8) && forall k int :: 0 <= k && k < 11 ==> acc(&dst[k])
 @*/
 
 func pack11Block(dst []byte, c *[8]uint16) {
@@ -108,8 +108,8 @@ func pack11Block(dst []byte, c *[8]uint16) {
 
 /*@
 requires acc(dst) && len(src) == 352
-requires forall k int :: 0 <= k && k < 352 ==> acc(&src[k], 1/2)
-ensures  acc(dst) && forall k int :: 0 <= k && k < 352 ==> acc(&src[k], 1/2)
+requires forall k int :: 0 <= k && k < 352 ==> acc(&src[k], 1/8)
+ensures  acc(dst) && forall k int :: 0 <= k && k < 352 ==> acc(&src[k], 1/8)
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329
 @*/
 
@@ -118,7 +118,7 @@ func decompressPolyU11(dst *poly, src []byte) {
 		return
 	}
 	//@ invariant 0 <= i && i <= 32 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < 352 ==> acc(&src[k], 1/2)
+	//@ invariant forall k int :: 0 <= k && k < 352 ==> acc(&src[k], 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 8*i ==> 0 <= dst[n] && dst[n] < 3329
 	for i := 0; i < 32; {
 		var c /*@ @ @*/ [8]uint16
@@ -136,8 +136,8 @@ func decompressPolyU11(dst *poly, src []byte) {
 
 /*@
 requires (du == 10 && len(dst) == 320) || (du == 11 && len(dst) == 352)
-requires acc(u, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
-ensures  acc(u, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+requires acc(u, 1/8) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+ensures  acc(u, 1/8) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 @*/
 
 func compressPolyU(dst []byte, u *poly, du int) {
@@ -150,8 +150,8 @@ func compressPolyU(dst []byte, u *poly, du int) {
 
 /*@
 requires acc(dst) && ((du == 10 && len(src) == 320) || (du == 11 && len(src) == 352))
-requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
-ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
+ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329
 @*/
 
@@ -165,8 +165,8 @@ func decompressPolyU(dst *poly, src []byte, du int) {
 
 /*@
 requires (dv == 4 && len(dst) == 128) || (dv == 5 && len(dst) == 160)
-requires acc(p, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
-ensures  acc(p, 1/2) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+requires acc(p, 1/8) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+ensures  acc(p, 1/8) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 @*/
 
 func compressPolyV(dst []byte, p *poly, dv int) {
@@ -177,7 +177,7 @@ func compressPolyV(dst []byte, p *poly, dv int) {
 	if len(dst) < 128 {
 		return
 	}
-	//@ invariant 0 <= i && i <= 128 && acc(p, 1/2)
+	//@ invariant 0 <= i && i <= 128 && acc(p, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < 128 ==> acc(&dst[k])
 	for i := 0; i < 128; {
 		c0 := kernels.Compress4(kernels.MLKEMCanonicalize(p[2*i]))
@@ -188,20 +188,20 @@ func compressPolyV(dst []byte, p *poly, dv int) {
 }
 
 /*@
-requires len(dst) == 160 && acc(p, 1/2)
+requires len(dst) == 160 && acc(p, 1/8)
 requires forall k int :: 0 <= k && k < 160 ==> acc(&dst[k])
-ensures  acc(p, 1/2) && forall k int :: 0 <= k && k < 160 ==> acc(&dst[k])
+ensures  acc(p, 1/8) && forall k int :: 0 <= k && k < 160 ==> acc(&dst[k])
 @*/
 
 func compressPolyV5(dst []byte, p *poly) {
 	if len(dst) < 160 {
 		return
 	}
-	//@ invariant 0 <= i && i <= 32 && acc(p, 1/2)
+	//@ invariant 0 <= i && i <= 32 && acc(p, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < 160 ==> acc(&dst[k])
 	for i := 0; i < 32; {
 		var c [8]uint8
-		//@ invariant 0 <= j && j <= 8 && acc(p, 1/2)
+		//@ invariant 0 <= j && j <= 8 && acc(p, 1/8)
 		for j := 0; j < 8; {
 			c[j] = kernels.Compress5(kernels.MLKEMCanonicalize(p[8*i+j]))
 			j++
@@ -218,8 +218,8 @@ func compressPolyV5(dst []byte, p *poly) {
 
 /*@
 requires acc(dst) && ((dv == 4 && len(src) == 128) || (dv == 5 && len(src) == 160))
-requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
-ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/2)
+requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
+ensures  acc(dst) && forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329
 @*/
 
@@ -232,7 +232,7 @@ func decompressPolyV(dst *poly, src []byte, dv int) {
 		return
 	}
 	//@ invariant 0 <= i && i <= 128 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < 128 ==> acc(&src[k], 1/2)
+	//@ invariant forall k int :: 0 <= k && k < 128 ==> acc(&src[k], 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 2*i ==> 0 <= dst[n] && dst[n] < 3329
 	for i := 0; i < 128; {
 		c0, c1 := unpack4Pair(src[i])
@@ -244,8 +244,8 @@ func decompressPolyV(dst *poly, src []byte, dv int) {
 
 /*@
 requires acc(dst) && len(src) == 160
-requires forall k int :: 0 <= k && k < 160 ==> acc(&src[k], 1/2)
-ensures  acc(dst) && forall k int :: 0 <= k && k < 160 ==> acc(&src[k], 1/2)
+requires forall k int :: 0 <= k && k < 160 ==> acc(&src[k], 1/8)
+ensures  acc(dst) && forall k int :: 0 <= k && k < 160 ==> acc(&src[k], 1/8)
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329
 @*/
 
@@ -254,7 +254,7 @@ func decompressPolyV5(dst *poly, src []byte) {
 		return
 	}
 	//@ invariant 0 <= i && i <= 32 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < 160 ==> acc(&src[k], 1/2)
+	//@ invariant forall k int :: 0 <= k && k < 160 ==> acc(&src[k], 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 8*i ==> 0 <= dst[n] && dst[n] < 3329
 	for i := 0; i < 32; {
 		var c /*@ @ @*/ [8]uint8
@@ -271,15 +271,15 @@ func decompressPolyV5(dst *poly, src []byte) {
 }
 
 /*@
-requires acc(dst) && acc(p, 1/2)
-ensures  acc(dst) && acc(p, 1/2)
+requires acc(dst) && acc(p, 1/8)
+ensures  acc(dst) && acc(p, 1/8)
 @*/
 
 func encodeMsg(dst *[32]byte, p *poly) {
-	//@ invariant 0 <= i && i <= 32 && acc(dst) && acc(p, 1/2)
+	//@ invariant 0 <= i && i <= 32 && acc(dst) && acc(p, 1/8)
 	for i := 0; i < 32; {
 		var b uint8
-		//@ invariant 0 <= j && j <= 8 && acc(p, 1/2)
+		//@ invariant 0 <= j && j <= 8 && acc(p, 1/8)
 		for j := 0; j < 8; {
 			bit := kernels.Compress1(kernels.MLKEMCanonicalize(p[8*i+j]))
 			b |= bit << uint(j)
@@ -291,17 +291,17 @@ func encodeMsg(dst *[32]byte, p *poly) {
 }
 
 /*@
-requires acc(dst) && acc(m, 1/2)
-ensures  acc(dst) && acc(m, 1/2)
+requires acc(dst) && acc(m, 1/8)
+ensures  acc(dst) && acc(m, 1/8)
 ensures  forall i int :: 0 <= i && i < 256 ==> 0 <= dst[i] && dst[i] < 3329
 @*/
 
 func decodeMsg(dst *poly, m *[32]byte) {
-	//@ invariant 0 <= i && i <= 32 && acc(dst) && acc(m, 1/2)
+	//@ invariant 0 <= i && i <= 32 && acc(dst) && acc(m, 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 8*i ==> 0 <= dst[n] && dst[n] < 3329
 	for i := 0; i < 32; {
 		b := m[i]
-		//@ invariant 0 <= j && j <= 8 && acc(dst) && acc(m, 1/2)
+		//@ invariant 0 <= j && j <= 8 && acc(dst) && acc(m, 1/8)
 		//@ invariant forall n int :: 0 <= n && n < 8*i+j ==> 0 <= dst[n] && dst[n] < 3329
 		for j := 0; j < 8; {
 			dst[8*i+j] = int16(kernels.Decompress1(extractBit(b, uint(j)))) //nolint:gosec // 0 or 1665
@@ -312,8 +312,8 @@ func decodeMsg(dst *poly, m *[32]byte) {
 }
 
 /*@
-requires forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
-ensures  forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/2)
+requires forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/8)
+ensures  forall i int :: 0 <= i && i < len(src) ==> acc(&src[i], 1/8)
 @*/
 
 func validatePolyVec12Canonical(k int, src []byte) bool {
@@ -324,7 +324,7 @@ func validatePolyVec12Canonical(k int, src []byte) bool {
 	var blk /*@ @ @*/ [384]byte
 	var ok uint8 = 1
 	//@ invariant 0 <= i && i <= k && acc(&tmp) && acc(&blk)
-	//@ invariant forall j int :: 0 <= j && j < len(src) ==> acc(&src[j], 1/2)
+	//@ invariant forall j int :: 0 <= j && j < len(src) ==> acc(&src[j], 1/8)
 	for i := 0; i < k; {
 		off := 384 * i
 		if off < 0 || off+384 > len(src) {
@@ -342,8 +342,8 @@ func validatePolyVec12Canonical(k int, src []byte) bool {
 }
 
 /*@
-requires forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/2)
-ensures  forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/2)
+requires forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/8)
+ensures  forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/8)
 @*/
 
 func validateEKCanonical(k int, ek []byte) bool {
@@ -354,9 +354,9 @@ func validateEKCanonical(k int, ek []byte) bool {
 }
 
 /*@
-requires 2 <= k && k <= maxK && acc(v, 1/2) && len(dst) >= 384*k
+requires 2 <= k && k <= maxK && acc(v, 1/8) && len(dst) >= 384*k
 requires forall i int :: 0 <= i && i < 384*k ==> acc(&dst[i])
-ensures  acc(v, 1/2) && forall i int :: 0 <= i && i < 384*k ==> acc(&dst[i])
+ensures  acc(v, 1/8) && forall i int :: 0 <= i && i < 384*k ==> acc(&dst[i])
 @*/
 
 func encodePolyVec12(dst []byte, v *[maxK]poly, k int) {
@@ -364,11 +364,11 @@ func encodePolyVec12(dst []byte, v *[maxK]poly, k int) {
 		return
 	}
 	var blk /*@ @ @*/ [384]byte
-	//@ invariant 0 <= i && i <= k && acc(v, 1/2) && acc(&blk)
+	//@ invariant 0 <= i && i <= k && acc(v, 1/8) && acc(&blk)
 	//@ invariant forall j int :: 0 <= j && j < 384*k ==> acc(&dst[j])
 	for i := 0; i < k; {
 		kernels.MLKEMPolyEncode12(&blk, (*[256]int16)(&v[i]))
-		copy(sliceRange(dst, 384*i, 384*i+384), blk[:] /*@, perm(1/2) @*/)
+		copy(sliceRange(dst, 384*i, 384*i+384), blk[:] /*@, perm(1/8) @*/)
 		i++
 	}
 	subtleext.ClearBytes(blk[:])
@@ -376,8 +376,8 @@ func encodePolyVec12(dst []byte, v *[maxK]poly, k int) {
 
 /*@
 requires 2 <= k && k <= maxK && acc(dst) && len(src) >= 384*k
-requires forall i int :: 0 <= i && i < 384*k ==> acc(&src[i], 1/2)
-ensures  acc(dst) && forall i int :: 0 <= i && i < 384*k ==> acc(&src[i], 1/2)
+requires forall i int :: 0 <= i && i < 384*k ==> acc(&src[i], 1/8)
+ensures  acc(dst) && forall i int :: 0 <= i && i < 384*k ==> acc(&src[i], 1/8)
 ensures  forall r int, n int :: 0 <= r && r < k && 0 <= n && n < 256 ==> 0 <= dst[r][n] && dst[r][n] < 4096
 @*/
 
@@ -387,10 +387,10 @@ func decodePolyVec12(dst *[maxK]poly, src []byte, k int) {
 	}
 	var blk /*@ @ @*/ [384]byte
 	//@ invariant 0 <= i && i <= k && acc(dst) && acc(&blk)
-	//@ invariant forall j int :: 0 <= j && j < 384*k ==> acc(&src[j], 1/2)
+	//@ invariant forall j int :: 0 <= j && j < 384*k ==> acc(&src[j], 1/8)
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> 0 <= dst[r][n] && dst[r][n] < 4096
 	for i := 0; i < k; {
-		copy(blk[:], sliceRange(src, 384*i, 384*i+384) /*@, perm(1/2) @*/)
+		copy(blk[:], sliceRange(src, 384*i, 384*i+384) /*@, perm(1/8) @*/)
 		kernels.MLKEMPolyDecode12((*[256]int16)(&dst[i]), &blk)
 		i++
 	}

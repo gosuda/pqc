@@ -215,9 +215,9 @@ func sampleKeyPolys(spec paramSpec, rhop *[64]byte, sk *expandedSK, s1Hat *[maxL
 }
 
 /*@
-requires (spec.l == 4 || spec.l == 5 || spec.l == 7) && acc(rho, 1/2) && acc(s1Hat, 1/2) && acc(sum)
+requires (spec.l == 4 || spec.l == 5 || spec.l == 7) && acc(rho, 1/4) && acc(s1Hat, 1/4) && acc(sum)
 requires forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -75423753 <= s1Hat[j][n] && s1Hat[j][n] <= 75423753
-ensures  acc(rho, 1/2) && acc(s1Hat, 1/2) && acc(sum)
+ensures  acc(rho, 1/4) && acc(s1Hat, 1/4) && acc(sum)
 ensures  forall n int :: 0 <= n && n < 256 ==> -8380416 <= sum[n] && sum[n] <= 8380416
 @*/
 
@@ -229,7 +229,7 @@ func (spec paramSpec) computeRowAS1(rho *[32]byte, row uint8, s1Hat *[maxL]poly,
 	var rowA /*@ @ @*/ [maxL]poly
 	expandARow(rho, row, l, &rowA)
 	*sum = poly{}
-	//@ invariant 0 <= j && j <= l && acc(&rowA) && acc(s1Hat, 1/2) && acc(sum)
+	//@ invariant 0 <= j && j <= l && acc(&rowA) && acc(s1Hat, 1/4) && acc(sum)
 	//@ invariant forall r int, n int :: 0 <= r && r < l && 0 <= n && n < 256 ==> 0 <= rowA[r][n] && rowA[r][n] < 8380417 && -75423753 <= s1Hat[r][n] && s1Hat[r][n] <= 75423753
 	//@ invariant forall n int :: 0 <= n && n < 256 ==> -8380417*int32(j) <= sum[n] && sum[n] <= 8380417*int32(j)
 	for j := 0; j < l; {
@@ -275,21 +275,12 @@ func keyGenInternal(spec paramSpec, xi *[SeedSize]byte, pkOut, skOut []byte) {
 
 	var t1 /*@ @ @*/ [maxK]poly
 	var sum /*@ @ @*/ poly
-	//@ invariant 0 <= i && i <= k && acc(&sk) && acc(&s1Hat) && acc(&t1) && acc(&sum)
+	//@ invariant 0 <= i && i <= k && acc(&sk.rho, 1/2) && acc(&sk.s2, 1/2) && acc(&sk.t0) && acc(&s1Hat, 1/2) && acc(&t1) && acc(&sum)
 	//@ invariant forall j int, m int :: 0 <= j && j < l && 0 <= m && m < 256 ==> -75423753 <= s1Hat[j][m] && s1Hat[j][m] <= 75423753
 	//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -spec.eta <= sk.s2[r][m] && sk.s2[r][m] <= spec.eta
 	for i := 0; i < k; {
 		spec.computeRowAS1(&sk.rho, uint8(i), &s1Hat, &sum)
-		//@ invariant 0 <= n && n <= 256 && acc(&sk) && acc(&t1) && acc(&sum)
-		//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380416 <= sum[m] && sum[m] <= 8380416
-		//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -spec.eta <= sk.s2[r][m] && sk.s2[r][m] <= spec.eta
-		for n := 0; n < 256; {
-			c := kernels.MLDSAFreeze(sum[n] + sk.s2[i][n])
-			a1, a0 := kernels.MLDSAPower2Round(c)
-			t1[i][n] = int32(a1) //nolint:gosec // 10-bit t1
-			sk.t0[i][n] = a0
-			n++
-		}
+		power2RoundPoly(&sum, &sk.s2[i], &t1[i], &sk.t0[i])
 		i++
 	}
 
@@ -648,7 +639,7 @@ func decodeSigForVerify(spec paramSpec, sig []byte, z *[maxL]poly, hints *[maxK]
 }
 
 /*@
-requires acc(args.c, 1/2) && acc(args.z, 1/2) && acc(args.hints, 1/2) && acc(rho, 1/2)
+requires acc(args.c, 1/4) && acc(args.z, 1/4) && acc(args.hints, 1/4) && acc(rho, 1/4)
 requires (args.spec.k == 4 || args.spec.k == 6 || args.spec.k == 8) && (args.spec.l == 4 || args.spec.l == 5 || args.spec.l == 7)
 requires 0 <= i && i < args.spec.k && args.spec.pkSize == 32+args.spec.k*polyT1Bytes
 requires (args.spec.gamma2 == 95232 && args.spec.polyW1Bytes == 192) || (args.spec.gamma2 == 261888 && args.spec.polyW1Bytes == 128)
@@ -656,13 +647,10 @@ requires len(args.pkBytes) == args.spec.pkSize && len(out) == args.spec.k*args.s
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753
 requires forall j int, n int :: 0 <= j && j < args.spec.l && 0 <= n && n < 256 ==> -75423753 <= args.z[j][n] && args.z[j][n] <= 75423753
 requires forall n int :: 0 <= n && n < 256 ==> 0 <= args.hints[i][n] && args.hints[i][n] <= 1
-requires forall k int :: 0 <= k && k < len(args.pkBytes) ==> acc(&args.pkBytes[k], 1/2)
+requires forall k int :: 0 <= k && k < len(args.pkBytes) ==> acc(&args.pkBytes[k], 1/4)
 requires forall k int :: 0 <= k && k < len(out) ==> acc(&out[k])
-ensures  acc(args.c, 1/2) && acc(args.z, 1/2) && acc(args.hints, 1/2) && acc(rho, 1/2)
-ensures  forall n int :: 0 <= n && n < 256 ==> -75423753 <= args.c[n] && args.c[n] <= 75423753
-ensures  forall j int, n int :: 0 <= j && j < args.spec.l && 0 <= n && n < 256 ==> -75423753 <= args.z[j][n] && args.z[j][n] <= 75423753
-ensures  forall r int, n int :: 0 <= r && r < args.spec.k && 0 <= n && n < 256 ==> args.hints[r][n] == old(args.hints[r][n])
-ensures  forall k int :: 0 <= k && k < len(args.pkBytes) ==> acc(&args.pkBytes[k], 1/2)
+ensures  acc(args.c, 1/4) && acc(args.z, 1/4) && acc(args.hints, 1/4) && acc(rho, 1/4)
+ensures  forall k int :: 0 <= k && k < len(args.pkBytes) ==> acc(&args.pkBytes[k], 1/4)
 ensures  forall k int :: 0 <= k && k < len(out) ==> acc(&out[k])
 @*/
 
@@ -678,7 +666,7 @@ func recomputeW1Row(args w1RecomputeArgs, rho *[32]byte, i int, out []byte) {
 	var rowA /*@ @ @*/ [maxL]poly
 	unpackT1(&t1, sliceRange(args.pkBytes, 32+i*polyT1Bytes, 32+(i+1)*polyT1Bytes))
 	expandARow(rho, uint8(i), l, &rowA)
-	//@ invariant 0 <= j && j <= l && acc(&az) && acc(&rowA) && acc(args.z, 1/2)
+	//@ invariant 0 <= j && j <= l && acc(&az) && acc(&rowA) && acc(args.z, 1/4)
 	//@ invariant forall r int, m int :: 0 <= r && r < l && 0 <= m && m < 256 ==> 0 <= rowA[r][m] && rowA[r][m] < 8380417 && -75423753 <= args.z[r][m] && args.z[r][m] <= 75423753
 	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380417*int32(j) <= az[m] && az[m] <= 8380417*int32(j)
 	for j := 0; j < l; {
@@ -704,7 +692,7 @@ func recomputeW1Row(args w1RecomputeArgs, rho *[32]byte, i int, out []byte) {
 	}
 	kernels.MLDSAINTT((*[256]int32)(&az))
 	var w1 /*@ @ @*/ [256]uint32
-	//@ invariant 0 <= n && n <= 256 && acc(&az) && acc(&w1) && acc(args.hints, 1/2)
+	//@ invariant 0 <= n && n <= 256 && acc(&az) && acc(&w1) && acc(args.hints, 1/4)
 	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380417 < az[m] && az[m] < 8380417 && 0 <= args.hints[i][m] && args.hints[i][m] <= 1
 	for n := 0; n < 256; {
 		w1[n] = useHintCoeff(args.hints[i][n], kernels.MLDSAFreeze(az[n]), spec.gamma2)

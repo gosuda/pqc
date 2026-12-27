@@ -156,8 +156,9 @@ elif [ "$REQUIRE_TOOLS" -eq 1 ]; then
   exit 1
 fi
 
-BINSEC_JOBS="${BINSEC_JOBS:-8}"
+BINSEC_JOBS="${BINSEC_JOBS:-4}"
 BINSEC_TIMEOUT="${BINSEC_TIMEOUT:-120}"
+BINSEC_SEQ=0
 BINSEC_QUEUE="$TMP/binsec_jobs.txt"
 : > "$BINSEC_QUEUE"
 
@@ -259,7 +260,8 @@ PY
       echo "binsec FAIL: symbol $sym not found in $elf ($arch)" >&2
       exit 1
     fi
-    local script="$TMP/checkct_${arch}_${mode}_$(echo "$sym" | tr -cs 'A-Za-z0-9' '_').ini"
+    BINSEC_SEQ=$((BINSEC_SEQ + 1))
+    local script="$TMP/checkct_${BINSEC_SEQ}_${arch}_${mode}_$(echo "$sym" | tr -cs 'A-Za-z0-9' '_').ini"
     python3 - "$ROOT/verify/binsec/checkct_${arch}.ini" "$script" "$arch" "$mode" "$addr" "$argspec" "$pkg" "$declass_addr" <<'PY'
 import sys
 from pathlib import Path

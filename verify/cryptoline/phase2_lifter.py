@@ -405,6 +405,20 @@ class _X448LifterState:
         self.shl8_vars: set[str] = set()
         self.mul_cache: dict[tuple[str, str], tuple[str, str]] = {}  # (a, b) -> (hi, lo)
         self.mull_count = 0
+        self.want_mulls = 36 if is_sqr else 64
+        self.hi_base = 8 if arch == "amd64" else 16
+        self.rcut1_emitted = False
+        self.rcut2_emitted = False
+
+    def emit_rcut_slots(self, count: int, upper_shift: int, label: str) -> None:
+        preds = []
+        limit = 1 << upper_shift
+        for k in range(count):
+            off = self.hi_base + 16 * k
+            v = self.read_mem("sp", off)
+            preds.append(f"{v} <u {limit}@uint64")
+        self.emit(f"(* {label} range cut *)")
+        self.emit(f"rcut and [{', '.join(preds)}];")
 
     def fresh(self, prefix: str) -> str:
         self.uid += 1
@@ -442,6 +456,13 @@ class _X448LifterState:
                 self.dirty_stack.discard(off)
             else:
                 self.dirty_stack.add(off)
+            if (
+                not self.rcut1_emitted
+                and self.mull_count == self.want_mulls
+                and off == self.hi_base + 16 * 14
+            ):
+                self.rcut1_emitted = True
+                self.emit_rcut_slots(15, 52, "schoolbook partial products")
 
     def read_mem(self, base: str, off: int) -> str:
         key = (base, off)
@@ -508,6 +529,9 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             else:
                 regs[dst] = val
                 ptrs.pop(dst, None)
+                if not st.rcut2_emitted and st.rcut1_emitted and val == f"{MASK56}@uint64":
+                    st.rcut2_emitted = True
+                    st.emit_rcut_slots(8, 54, "folded 8-limb accumulators")
         elif op == "XORQ":
             if ops[0] == ops[1]:
                 regs[ops[1]] = "0@uint64"
@@ -647,6 +671,9 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             else:
                 regs[dst] = read_reg_or_imm(src)
                 ptrs.pop(dst, None)
+                if not st.rcut2_emitted and st.rcut1_emitted and regs[dst] == f"{MASK56}@uint64":
+                    st.rcut2_emitted = True
+                    st.emit_rcut_slots(8, 54, "folded 8-limb accumulators")
         elif op == "MUL":
             _, lo = st.emit_mull_pair(regs[ops[0]], regs[ops[1]])
             regs[ops[2]] = lo

@@ -350,8 +350,8 @@ def phase2ScalarCryptoLine : String :=
   "  or orVal@uint32 diff negDiff;\n" ++
   "  spl nz1@uint1 nzLo@uint31 orVal 31;\n" ++
   "  vpc nz@uint32 nz1;\n" ++
-  "  xor eq@uint32 1@uint32 nz;\n" ++
-  "  or res@uint32 found eq;\n" ++
+  "  xor isEq@uint32 1@uint32 nz;\n" ++
+  "  or res@uint32 found isEq;\n" ++
   "{\n" ++
   "  true\n" ++
   "  &&\n" ++

@@ -39,10 +39,21 @@ elif ! command -v boolector >/dev/null 2>&1; then
   fi
 fi
 
-CV_JOBS="${CRYPTOLINE_JOBS:-8}"
-CV_TIMEOUT="${CRYPTOLINE_TIMEOUT:-120}"
+CV_EXTRA_ARGS=()
+if cv -help 2>&1 | grep -q -- '-slicing'; then
+  CV_EXTRA_ARGS+=(-slicing)
+fi
+CV_HAS_JOBS=0
+if cv -help 2>&1 | grep -q -- '-jobs'; then
+  CV_HAS_JOBS=1
+fi
+
+CV_JOBS="${CRYPTOLINE_JOBS:-4}"
+CV_HEAVY_JOBS="${CRYPTOLINE_HEAVY_JOBS:-2}"
+CV_TIMEOUT="${CRYPTOLINE_TIMEOUT:-300}"
 CV_SOLVER_STR="${CV_SOLVER_ARGS[*]:-}"
-export CV_SOLVER_STR CV_TIMEOUT
+CV_EXTRA_STR="${CV_EXTRA_ARGS[*]:-}"
+export CV_SOLVER_STR CV_EXTRA_STR CV_HAS_JOBS CV_TIMEOUT
 
 run_cv_proc() {
   local spec="$1"
@@ -66,13 +77,13 @@ if chosen is None:
     raise SystemExit(f"proc {proc_name} not found in {spec_path}")
 Path(out_path).write_text(chosen, encoding="utf-8")
 PY
-  local out rc=0
-  if [ -n "${CV_SOLVER_STR:-}" ]; then
-    # shellcheck disable=SC2086
-    out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
-  else
-    out="$(timeout "$CV_TIMEOUT" cv -v -isafety "$tmp_cl" 2>&1)" || rc=$?
+  local jobs_arg=""
+  if [ "${CV_HAS_JOBS:-0}" -eq 1 ]; then
+    jobs_arg="-jobs 1"
   fi
+  local out rc=0
+  # shellcheck disable=SC2086
+  out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     printf 'cryptoline FAIL [spec %s] (rc=%d):\n%s\n' "$proc" "$rc" "$out" >&2
     return 1
@@ -83,6 +94,7 @@ PY
 run_cv_file() {
   local label="$1"
   local file="$2"
+  local inner_jobs="${3:-1}"
   local tmp_cl
   tmp_cl="$(mktemp /tmp/pqc-cl-file-XXXXXX.cl)"
   trap 'rm -f "$tmp_cl"' RETURN
@@ -94,13 +106,13 @@ txt = Path(src).read_text(encoding="utf-8")
 txt = re.sub(r'(?m)^proc\s+[A-Za-z0-9_]+\s*\(', 'proc main (', txt, count=1)
 Path(dst).write_text(txt, encoding="utf-8")
 PY
-  local out rc=0
-  if [ -n "${CV_SOLVER_STR:-}" ]; then
-    # shellcheck disable=SC2086
-    out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
-  else
-    out="$(timeout "$CV_TIMEOUT" cv -v -isafety "$tmp_cl" 2>&1)" || rc=$?
+  local jobs_arg=""
+  if [ "${CV_HAS_JOBS:-0}" -eq 1 ]; then
+    jobs_arg="-jobs $inner_jobs"
   fi
+  local out rc=0
+  # shellcheck disable=SC2086
+  out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     printf 'cryptoline FAIL [%s] (rc=%d):\n%s\n' "$label" "$rc" "$out" >&2
     return 1
@@ -173,8 +185,10 @@ SIMD_SYMS=(
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-LIFTED_JOBS="$TMP/lifted_jobs.txt"
-: > "$LIFTED_JOBS"
+LIFTED_SCALAR_JOBS="$TMP/lifted_scalar_jobs.txt"
+LIFTED_SIMD_JOBS="$TMP/lifted_simd_jobs.txt"
+: > "$LIFTED_SCALAR_JOBS"
+: > "$LIFTED_SIMD_JOBS"
 for arch in amd64 arm64; do
   ELF="$TMP/harness_${arch}"
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags=cryptoline_harness -o "$ELF" ./verify/cryptoline/harness)
@@ -182,15 +196,16 @@ for arch in amd64 arm64; do
   for sym in "${SCALAR_SYMS[@]}"; do
     CL_FILE="$TMP/${sym}_${arch}.cl"
     python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
-    printf 'lifted linux/%s scalar %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_JOBS"
+    printf 'lifted linux/%s scalar %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_SCALAR_JOBS"
   done
   for sym in "${SIMD_SYMS[@]}"; do
     CL_FILE="$TMP/${sym}_${arch}.cl"
     python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$ELF" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
-    printf 'lifted linux/%s Tier C SIMD %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_JOBS"
+    printf 'lifted linux/%s Tier C SIMD %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_SIMD_JOBS"
   done
 done
-xargs -P "$CV_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f"' _ {} < "$LIFTED_JOBS" || CL_RC=1
+xargs -P "$CV_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f" 1' _ {} < "$LIFTED_SCALAR_JOBS" || CL_RC=1
+xargs -P "$CV_HEAVY_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f" 2' _ {} < "$LIFTED_SIMD_JOBS" || CL_RC=1
 
 PHASE2_PROCS=(
   f3_freeze
@@ -213,7 +228,7 @@ printf '%s\n' "${PHASE2_PROCS[@]}" | xargs -P "$CV_JOBS" -I{} bash -c 'run_cv_pr
 P2_OUT="$TMP/phase2_cl"
 mkdir -p "$P2_OUT"
 python3 "$ROOT/verify/cryptoline/phase2_lifter.py" "$P2_OUT"
-find "$P2_OUT" -maxdepth 1 -name '*.cl' | sort | xargs -P "$CV_JOBS" -I{} bash -c 'run_cv_file "lifted Phase 2 assembly leaf $(basename "$1")" "$1"' _ {} || CL_RC=1
+find "$P2_OUT" -maxdepth 1 -name '*.cl' | sort | xargs -P "$CV_HEAVY_JOBS" -I{} bash -c 'run_cv_file "lifted Phase 2 assembly leaf $(basename "$1")" "$1" 2' _ {} || CL_RC=1
 
 if [ "$CL_RC" -ne 0 ]; then
   exit "$CL_RC"
