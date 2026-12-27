@@ -2,7 +2,7 @@
 
 This repository is split into three Go modules with different stability and side-channel rules:
 
-- `gosuda.org/pqc`: finalized NIST standards, root `x448`, and the frozen `WireVersion = 0x01` serial cascaded boxes.
+- `gosuda.org/pqc`: finalized NIST standards, root `x448` and `ed448`, and the frozen `WireVersion = 0x01` serial cascaded boxes.
 - `gosuda.org/pqc/conservative`: non-lattice KEMs (HQC v5.1, FrodoKEM, Classic McEliece, Streamlined NTRU Prime) and stateful hash-based signatures. HQC-5 suites carry `FlagProvisionalSpec` until NIST publishes FIPS 207.
 - `gosuda.org/pqc/exp`: stays at `v0` for `CascadePQS` ([cascade-pqs-spec.md](docs/cascade-pqs-spec.md)) and tracking implementations of FIPS 206 / NIST Round 3 signatures. Don't put `exp` into services that require wire compatibility or constant-time execution.
 
@@ -32,9 +32,9 @@ CI runs six formal proof jobs live on every commit (Lean 4, Gobra, `pqctv` + `sm
 | L3 (CryptoLine) | Algebraic `amd64` AVX2 and `arm64` NEON assembly leaves | Machine-code algebraic and range proofs over linked Linux ELFs in `verify/cryptoline/` | Python lifters, CryptoLine, Singular, Bitwuzla |
 | L3 (`smt-asm`) | Non-algebraic `amd64`/`arm64` assembly in `internal/aegis256` and `internal/keccak` 4-way | Bit-exact `QF_UFBV` AES-round and `QF_BV` Keccak + `.rodata` RC proofs over linked ELFs | `verify/smt_asm/verify_smt_asm.py`, Bitwuzla, Z3 |
 | L4 (ProVerif) | Protocol specs in `spec/protocol/*.yml` (CascadeIES, CascadePQS, HPKE, authbox STREAM, hybrid combiners, AEAD CMT-4) | Symbolic proofs of secrecy, auth, FS, PCS, key commitment, and PSK Stage 0 gating | ProVerif, symbolic Dolev-Yao model |
-| Binary CT & safety | Linux `amd64`/`arm64` ELFs across root and `conservative` | `Binsec/Rel` bounded 2-hypersafety (`verify/binsec/`) plus `tools/ctaudit` (`objdump`, `asm-safety`, `unsafe-allowlist`, `zeroize`, `check-bce`, `nopanic`) | `Binsec/Rel`, `ctaudit`, microarchitectural leaks mitigated via `dudect` and `WithDataIndependentTiming` |
+| Binary CT & safety | Linux `amd64`/`arm64` ELFs across root and `conservative` | `Binsec/Rel` bounded 2-hypersafety (`verify/binsec/`) plus `tools/ctaudit` (`objdump`, `asm`, `unsafe`, `zeroize`, `check-bce`, `nopanic`) | `Binsec/Rel`, `ctaudit`, microarchitectural leaks mitigated via `dudect` and `WithDataIndependentTiming` |
 | Parsers & non-lifted arches | Untrusted decoders plus `386`, `riscv64`, BE `s390x`/`ppc64`, `wasip1/wasm` | `scripts/fuzz_parsers.sh`, L2 32/64-bit LE/BE SSA proofs, cross-arch KAT digests | Backend miscompiles caught against `META.yml` `testvectors-sha256` |
-| End-to-end & C parity | Full schemes and stateful signing persistence | `META.yml` KATs, C23/UBSan `cgodiff`, `test/diffuzz`, LMS/XMSS crash-durability tests | Full-scheme end-to-end ITP proofs (including SHAKE) are out of scope |
+| End-to-end & interop parity | Full schemes and stateful signing persistence | `META.yml` KATs, C23/UBSan `cgodiff`, `test/diffuzz`, isolated Cloudflare CIRCL suite (`test/circlinterop`), LMS/XMSS crash-durability tests | Full-scheme end-to-end ITP proofs (including SHAKE) are out of scope |
 | Experimental (`exp`) | `exp/cascade`, `exp/sign/*`, `exp/internal/voleith` | Unit tests, KATs, `-race` fuzzing, Gobra + ProVerif for `exp/cascade`, `ctaudit` hygiene/zeroize, parser fuzzing | `exp/sign/*` is excluded from L0-L3, `Binsec/Rel`, and `ctaudit objdump` and is NOT constant-time |
 
 The `GOEXPERIMENT=simd` Go 1.27 code paths aren't lifted by CryptoLine or `verify/smt_asm/`. They are checked by `ctaudit zeroize`, KATs, and differential tests against the pure-Go backend.

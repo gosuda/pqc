@@ -31,6 +31,7 @@ jobs:
             conservative/go.sum
             exp/go.sum
             test/diffuzz/go.sum
+            test/circlinterop/go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
@@ -62,13 +63,15 @@ jobs:
           export PATH="$HOME/.local/pqc-linters:$PATH"
           sloplint check .
 
-      - name: Run strict gglint across all 7 modules
+      - name: Run strict gglint across all 8 modules
         run: |
           export PATH="$HOME/.local/pqc-linters:$PATH"
           for d in . conservative exp test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit; do
             echo "=== gglint $d ==="
             (cd "$d" && gglint run -mode strict ./...)
           done
+          echo "=== gglint test/circlinterop ==="
+          (cd test/circlinterop && GOWORK=off gglint run -mode strict ./...)
 
       - name: Enforce 100% Tier 1/2 GoDoc coverage (ctaudit docs)
         run: |
@@ -116,6 +119,7 @@ jobs:
             conservative/go.sum
             exp/go.sum
             test/diffuzz/go.sum
+            test/circlinterop/go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
@@ -137,6 +141,12 @@ jobs:
         run: |
           cd test/diffuzz
           CGO_ENABLED=1 CC=clang go test -tags=diffuzz,pqckat ./...
+
+      - name: Cloudflare CIRCL bit-level interoperability tests
+        run: |
+          cd test/circlinterop
+          GOWORK=off CGO_ENABLED=0 go test -count=1 ./...
+          GOWORK=off CGO_ENABLED=0 go test -count=1 -tags=purego ./...
 
       - name: FIPS 140 mode tests
         run: |
@@ -211,6 +221,7 @@ jobs:
             conservative/go.sum
             exp/go.sum
             test/diffuzz/go.sum
+            test/circlinterop/go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
@@ -372,7 +383,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/pqctv_phase3.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/aes_*_gen.s', 'internal/keccak/perm4x_*_gen.s', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/pqctv_phase3.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'tools/pqctv/**') }}
 
       - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -395,7 +406,7 @@ jobs:
       - name: Run full audit reproduction bundle
         run: |
           export PATH="$HOME/.local/pqc-solvers:$PATH"
-          ./scripts/reproduce_audit.sh --out audit-bundle
+          ./scripts/reproduce_audit.sh --skip-pqctv --skip-smt-asm --out audit-bundle
           cat audit-bundle/audit-summary.txt
 
       - name: Emit pqctv LIVE_PROVED receipt
@@ -468,6 +479,7 @@ jobs:
             make lean4-ci
           fi
           git diff --exit-code spec/generated/ verify/gobra/stubs/
+          test -z "$(git status --porcelain -- spec/generated/ verify/gobra/stubs/)"
           mkdir -p receipts
           TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
           cat > receipts/audit-receipt-lean4.json <<EOF
@@ -524,7 +536,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-proverif-verified
-          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'exp/cascade/protocol_gen.go') }}
+          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'exp/cascade/protocol_gen.go') }}
 
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
@@ -534,6 +546,7 @@ jobs:
           proverif -help 2>&1 | grep -q "2\.05"
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
           git diff --exit-code internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/
+          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/)"
           if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
             echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             cat "$HOME/.cache/pqc-proverif-verified/report.txt"
@@ -731,7 +744,7 @@ jobs:
           cat > "$HOME/.local/pqc-binsec/binsec" <<SH
           #!/usr/bin/env bash
           set -euo pipefail
-          exec docker run --rm -v "\$PWD:\$PWD" -v /tmp:/tmp -w "\$PWD" "$BINSEC_IMAGE" binsec "\$@"
+          exec docker run --rm --memory=3g --memory-swap=3g -v "\$PWD:\$PWD" -v /tmp:/tmp -w "\$PWD" "$BINSEC_IMAGE" binsec "\$@"
           SH
           chmod 0755 "$HOME/.local/pqc-binsec/binsec"
 
@@ -740,7 +753,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-verified
-          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/lms/**', 'conservative/sign/stateful/xmss/**') }}
+          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'ed448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/kemtest/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/**') }}
 
       - name: Run live Binsec/Rel verifier (binsec-ci)
         run: |

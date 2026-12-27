@@ -1,6 +1,6 @@
 # GoSuda Post Quantum Library
 
-Post-quantum cryptography for Go: NIST standards, root X448, and key-committing serial cascaded boxes.
+Post-quantum cryptography for Go: NIST standards, root X448/Ed448, and key-committing serial cascaded boxes.
 
 `gosuda.org/pqc` provides Go services with finalized NIST primitives alongside high-level boxes (`secretbox`, `sealbox`, `authbox`, `authbox/psk`) so application code doesn't have to glue KEMs, transcripts, and AEADs together manually. We kept non-lattice conservative schemes and experimental drafts in separate Go modules so standard binaries only link what they import.
 
@@ -81,7 +81,7 @@ func main() {
 
 The root module avoids 256-bit curves in its high-level box defaults. `sealbox`, `authbox`, and `authbox/psk` run a serial cascaded header over `X448`, `P-384`, or `P-521` followed by `ML-KEM-1024`, then encrypt the payload once under a key-committing AEAD (`AEGIS-256-CMT`, `XChaCha20-Poly1305-CTX`, `AES-256-GCM-CTX`, or `AES-256-GCM-SIV-CTX`).
 
-Standalone primitives live under `x448`, `kem/mlkem` (FIPS 203), `sign/mldsa` (FIPS 204), `sign/slhdsa` (all 12 FIPS 205 sets), and RFC 10073 composite signers (`sign/hybrid/mldsaed448` and `sign/hybrid/mldsaed25519`). We kept `kem/hybrid/xwing`, `kem/hybrid/mlkemecdh`, and `hpke` (RFC 9180bis) for external wire interop. Key serialization lives in `x509key` (strict DER/PEM for RFC 8410, 5958, 9881, and 9935), and `registry` provides explicit suite dispatch with no `init()` side effects.
+Standalone primitives live under `x448`, `ed448` (RFC 8032 Ed448 and Ed448ph), `kem/mlkem` (FIPS 203), `sign/mldsa` (FIPS 204), `sign/slhdsa` (all 12 FIPS 205 sets), and RFC 10073 composite signers (`sign/hybrid/mldsaed448` and `sign/hybrid/mldsaed25519`). We kept `kem/hybrid/xwing`, `kem/hybrid/mlkemecdh`, and `hpke` (RFC 9180bis) for external wire interop. Key serialization lives in `x509key` (strict DER/PEM for RFC 8410, 5958, 9881, and 9935), and `registry` provides explicit suite dispatch with no `init()` side effects.
 
 ### Conservative module (`gosuda.org/pqc/conservative`)
 
