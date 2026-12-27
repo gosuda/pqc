@@ -644,14 +644,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/pqc-cryptoline
-          key: pqc-cryptoline-4e56a0bd-bw0.11.1-linux-x86_64-ubuntu24.04
+          key: pqc-cryptoline-4e56a0bd-bw0.11.1-linux-x86_64-ubuntu24.04-v2
           save-always: true
 
       - name: Build pinned CryptoLine (cv) and install Bitwuzla 0.11.1
         if: steps.cache-cryptoline.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.local/pqc-cryptoline"
+          mkdir -p "$HOME/.local/pqc-cryptoline/lib"
           sudo apt-get install -y --no-install-recommends build-essential cmake git m4 opam pkg-config bubblewrap
           TMPD="$(mktemp -d)"
           trap 'rm -rf "$TMPD"' EXIT
@@ -674,6 +674,7 @@ jobs:
           if [ -f "$TMPD/cryptoline/_build/default/cv_cec.exe" ]; then
             install -m 0755 "$TMPD/cryptoline/_build/default/cv_cec.exe" "$HOME/.local/pqc-cryptoline/cv_cec"
           fi
+          find "$OPAM_SWITCH_PREFIX/lib" -maxdepth 3 \( -name 'lib*.so' -o -name 'lib*.so.*' \) -exec cp -a {} "$HOME/.local/pqc-cryptoline/lib/" \;
 
       - name: Cache CryptoLine verification results
         id: cache-cryptoline-proofs
@@ -686,6 +687,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-cryptoline:$PATH"
+          export LD_LIBRARY_PATH="$HOME/.local/pqc-cryptoline/lib:${LD_LIBRARY_PATH:-}"
           export CV_FLAGS="-qfbv_solver bitwuzla"
           export CRYPTOLINE_JOBS=4
           export CRYPTOLINE_HEAVY_JOBS=2
