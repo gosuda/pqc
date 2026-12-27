@@ -1083,4 +1083,1496 @@ theorem sntrupR3LinComb_gf3_all_lanes (k : Nat) (gp gm fp fm fp0 fm0 gp0 gm0 : B
 
 #print axioms sntrupR3LinComb_gf3_all_lanes
 
+-- =============================================================================
+-- 6. Cyclic NTT / INTT algebraic correctness over Z / P Z (N = 2048 and N = 4096)
+-- =============================================================================
+
+def nttPInt : Int := Int.ofNat nttPNat
+
+-- Primitive 4096-th and 2048-th roots of unity mod P and their inverses, matching
+-- conservative/kem/sntrup/ntt_twiddles.go (sntrupNTTFwdTw / sntrupNTTInvTw) and
+-- conservative/kem/sntrup/jumpdivsteps.go.
+def nttW4096Nat : Nat := 2462668184272348822
+def nttWI4096Nat : Nat := 2574970085829798175
+def nttW2048Nat : Nat := (nttW4096Nat * nttW4096Nat) % nttPNat
+def nttWI2048Nat : Nat := (nttWI4096Nat * nttWI4096Nat) % nttPNat
+def nttW4Nat : Nat := 4446668614610668978
+def nttWI4Nat : Nat := 165017326507307599
+
+def nttInv4096Nat : Nat := 4610560041230008321
+def nttInv2048Nat : Nat := 4609434141342040065
+
+-- Public Montgomery constants matching jumpdivsteps.go and ntt_twiddles.go.
+def nttRModPNat : Nat := 0x00000047fffffffc
+def nttR3ModPNat : Nat := 0x32F96D91F99B8BBF
+def nttW4MNat : Nat := 0x17368EC9F48D7899
+def nttWI4MNat : Nat := 0x28C971240B728768
+def nttW4096MNat : Nat := 0x30c6396dc05cbb19
+def nttWI4096MNat : Nat := 0x24f7405de7c874f0
+
+def nttPow (x : Int) : Nat → Int
+  | 0 => 1
+  | k + 1 => (x * nttPow x k) % nttPInt
+
+def nttSum (n : Nat) (g : Nat → Int) : Int :=
+  match n with
+  | 0 => 0
+  | k + 1 => (nttSum k g + g k) % nttPInt
+
+def nttBitRev : Nat → Nat → Nat
+  | 0, _ => 0
+  | k + 1, x => nttBitRev k (x / 2) + (x % 2) * 2 ^ k
+
+def liftFin {N : Nat} (hN : 0 < N) (f : Fin N → Int) (i : Nat) : Int :=
+  f ⟨i % N, Nat.mod_lt i hN⟩
+
+-- Gentleman-Sande (DIF) forward butterfly matching nttButterflyFwd in jumpdivsteps.go.
+def sntrupGSButterfly (u v tw : Int) : Int × Int :=
+  ((u + v) % nttPInt, ((u - v) * tw) % nttPInt)
+
+-- Cooley-Tukey (DIT) inverse butterfly matching nttButterflyInv in jumpdivsteps.go.
+def sntrupCTButterfly (u v twInv : Int) : Int × Int :=
+  ((u + v * twInv) % nttPInt, (u - v * twInv) % nttPInt)
+
+-- Fused radix-4 forward block (stages m = 2 and m = 1) matching nttR4BlockFwd in jumpdivsteps.go.
+def sntrupR4BlockFwd (u0 u1 v0 v1 : Int) : Int × Int × Int × Int :=
+  let t0 := (u0 + v0) % nttPInt
+  let t1 := (u1 + v1) % nttPInt
+  let t2 := (u0 - v0) % nttPInt
+  let t3 := ((u1 - v1) * Int.ofNat nttW4Nat) % nttPInt
+  ((t0 + t1) % nttPInt, (t0 - t1) % nttPInt, (t2 + t3) % nttPInt, (t2 - t3) % nttPInt)
+
+-- Fused radix-4 inverse block (stages m = 1 and m = 2) matching nttR4BlockInv in jumpdivsteps.go.
+def sntrupR4BlockInv (a0 a1 a2 a3 : Int) : Int × Int × Int × Int :=
+  let t0 := (a0 + a1) % nttPInt
+  let t1 := (a0 - a1) % nttPInt
+  let t2 := (a2 + a3) % nttPInt
+  let t3 := ((a2 - a3) * Int.ofNat nttWI4Nat) % nttPInt
+  ((t0 + t2) % nttPInt, (t1 + t3) % nttPInt, (t0 - t2) % nttPInt, (t1 - t3) % nttPInt)
+
+-- Single DIF forward layer s (0 <= s < L) for N = 2^L with half-length m = 2^(L - 1 - s).
+-- Twiddle at offset j in [0, m) is w^(j * 2^s), matching sntrupNTTFwdTw[m + j].
+def sntrupDIFLayer (L s : Nat) (w : Int) (f : Nat → Int) (idx : Nat) : Int :=
+  let m := 2 ^ (L - 1 - s)
+  let j := idx % (2 * m)
+  if j < m then
+    (f idx + f (idx + m)) % nttPInt
+  else
+    let j' := j - m
+    ((f (idx - m) - f idx) * nttPow w (j' * 2 ^ s)) % nttPInt
+
+-- Single DIT inverse layer s (0 <= s < L) for N = 2^L with half-length m = 2^(L - 1 - s).
+-- Twiddle at offset j in [0, m) is wi^(j * 2^s), matching sntrupNTTInvTw[m + j].
+def sntrupDITLayer (L s : Nat) (wi : Int) (f : Nat → Int) (idx : Nat) : Int :=
+  let m := 2 ^ (L - 1 - s)
+  let j := idx % (2 * m)
+  if j < m then
+    (f idx + f (idx + m) * nttPow wi (j * 2 ^ s)) % nttPInt
+  else
+    let j' := j - m
+    (f (idx - m) - f idx * nttPow wi (j' * 2 ^ s)) % nttPInt
+
+-- Apply DIF stages 0, 1, ..., k - 1 (from m = 2^(L-1) down to m = 2^(L-k)).
+def sntrupDIFStages (L : Nat) (w : Int) : Nat → (Nat → Int) → (Nat → Int)
+  | 0, f => f
+  | k + 1, f => sntrupDIFLayer L k w (sntrupDIFStages L w k f)
+
+-- Apply DIT stages k - 1 down to 0 (from m = 2^(L-k) up to m = 2^(L-1)).
+def sntrupDITStages (L : Nat) (wi : Int) : Nat → (Nat → Int) → (Nat → Int)
+  | 0, f => f
+  | k + 1, f => sntrupDITStages L wi k (sntrupDITLayer L k wi f)
+
+def sntrupDFT (N : Nat) (w : Int) (f : Nat → Int) (r : Nat) : Int :=
+  nttSum N fun j => f j * nttPow w (r * j)
+
+def sntrupCyclicConv (N : Nat) (a b : Nat → Int) (k : Nat) : Int :=
+  nttSum N fun j => a j * b ((k + N - j % N) % N)
+
+private theorem pos2048 : 0 < 2048 := by decide
+private theorem pos4096 : 0 < 4096 := by decide
+
+def sntrupNTT2048 (f : Fin 2048 → Int) (k : Fin 2048) : Int :=
+  sntrupDIFStages 11 (Int.ofNat nttW2048Nat) 11 (liftFin pos2048 f) k.val
+
+def sntrupINTT2048 (f : Fin 2048 → Int) (i : Fin 2048) : Int :=
+  (sntrupDITStages 11 (Int.ofNat nttWI2048Nat) 11 (liftFin pos2048 f) i.val *
+    Int.ofNat nttInv2048Nat) % nttPInt
+
+def sntrupNTT4096 (f : Fin 4096 → Int) (k : Fin 4096) : Int :=
+  sntrupDIFStages 12 (Int.ofNat nttW4096Nat) 12 (liftFin pos4096 f) k.val
+
+def sntrupINTT4096 (f : Fin 4096 → Int) (i : Fin 4096) : Int :=
+  (sntrupDITStages 12 (Int.ofNat nttWI4096Nat) 12 (liftFin pos4096 f) i.val *
+    Int.ofNat nttInv4096Nat) % nttPInt
+
+def sntrupPointwiseMul2048 (a b : Fin 2048 → Int) (k : Fin 2048) : Int :=
+  (a k * b k) % nttPInt
+
+def sntrupPointwiseMul4096 (a b : Fin 4096 → Int) (k : Fin 4096) : Int :=
+  (a k * b k) % nttPInt
+
+-- Private algebraic helpers over Z / P Z.
+
+private theorem nttPow_mod (a b : Int) (hab : a % nttPInt = b % nttPInt) (m : Nat) :
+    nttPow a m % nttPInt = nttPow b m % nttPInt := by
+  induction m with
+  | zero => rfl
+  | succ k ih =>
+    simp only [nttPow, Int.emod_emod]
+    rw [Int.mul_emod a, Int.mul_emod b, hab, ih]
+
+private theorem nttPow_add (r : Int) (a b : Nat) :
+    nttPow r (a + b) % nttPInt = (nttPow r a * nttPow r b) % nttPInt := by
+  induction a with
+  | zero =>
+    rw [Nat.zero_add]
+    simp only [nttPow, Int.one_mul]
+  | succ k ih =>
+    rw [Nat.succ_add]
+    simp only [nttPow, Int.emod_emod]
+    rw [Int.mul_emod r (nttPow r (k + b)), ih, ← Int.mul_emod, ← Int.mul_assoc]
+    rw [Int.mul_emod ((r * nttPow r k) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+
+private theorem nttPow_mul (r : Int) (a b : Nat) :
+    nttPow r (a * b) % nttPInt = nttPow (nttPow r a) b % nttPInt := by
+  induction b with
+  | zero => simp only [Nat.mul_zero, nttPow]
+  | succ k ih =>
+    rw [Nat.mul_succ, Nat.add_comm (a * k) a, nttPow_add]
+    simp only [nttPow, Int.emod_emod]
+    rw [Int.mul_emod (nttPow r a) (nttPow r (a * k)), ih, ← Int.mul_emod]
+
+private theorem nttPow_even (z r : Int) (hsq : (z * z) % nttPInt = r % nttPInt) (m : Nat) :
+    nttPow z (2 * m) % nttPInt = nttPow r m % nttPInt := by
+  induction m with
+  | zero => rfl
+  | succ k ih =>
+    have h2 : 2 * (k + 1) = (2 * k + 1) + 1 := by omega
+    rw [h2]
+    simp only [nttPow, Int.emod_emod]
+    rw [Int.mul_emod z ((z * nttPow z (2 * k)) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+    rw [← Int.mul_assoc, Int.mul_emod (z * z), hsq, ih, ← Int.mul_emod]
+
+private theorem nttPow_one (m : Nat) : nttPow 1 m % nttPInt = 1 := by
+  induction m with
+  | zero => decide
+  | succ k ih =>
+    simp only [nttPow, Int.emod_emod, Int.one_mul]
+    exact ih
+
+private theorem nttPow_neg_one_odd (t : Nat) :
+    nttPow (-1) (2 * t + 1) % nttPInt = (-1) % nttPInt := by
+  induction t with
+  | zero => decide
+  | succ k ih =>
+    have h2 : 2 * (k + 1) + 1 = (2 * k + 1) + 2 := by omega
+    have hsq : nttPow (-1) 2 % nttPInt = 1 := by decide
+    rw [h2, nttPow_add, Int.mul_emod, ih, hsq, Int.mul_one, Int.emod_emod]
+
+private theorem nttPow_mul_inv (w wi : Int) (hinv : (w * wi) % nttPInt = 1) (e : Nat) :
+    (nttPow w e * nttPow wi e) % nttPInt = 1 := by
+  induction e with
+  | zero =>
+    simp only [nttPow]
+    decide
+  | succ k ih =>
+    simp only [nttPow]
+    rw [Int.mul_emod ((w * nttPow w k) % nttPInt), Int.emod_emod, Int.emod_emod, ← Int.mul_emod]
+    have hre : (w * nttPow w k) * (wi * nttPow wi k) = (w * wi) * (nttPow w k * nttPow wi k) := by
+      rw [Int.mul_assoc, Int.mul_left_comm (nttPow w k) wi (nttPow wi k), ← Int.mul_assoc]
+    rw [hre, Int.mul_emod (w * wi), hinv, ih]
+    decide
+
+private theorem nttPow_full_one_of_half_neg_one {e : Nat} {r : Int}
+    (hhalf : nttPow r (2 ^ e) % nttPInt = (-1) % nttPInt) :
+    nttPow r (2 ^ (e + 1)) % nttPInt = 1 := by
+  have h2 : 2 ^ (e + 1) = 2 ^ e + 2 ^ e := by
+    have hp := Nat.pow_succ 2 e
+    omega
+  rw [h2, nttPow_add, Int.mul_emod, hhalf, ← Int.mul_emod]
+  decide
+
+private theorem nttPow_mod_period {r : Int} {N : Nat}
+    (_hN : 0 < N) (hper : nttPow r N % nttPInt = 1) (k : Nat) :
+    nttPow r (k % N) % nttPInt = nttPow r k % nttPInt := by
+  have hdm : k = k % N + N * (k / N) := by
+    have h := Nat.div_add_mod k N
+    omega
+  have hk : nttPow r k % nttPInt = nttPow r (k % N + N * (k / N)) % nttPInt := by
+    rw [← hdm]
+  rw [hk, nttPow_add, Int.mul_emod (nttPow r (k % N)), nttPow_mul]
+  have h1 : nttPow r N % nttPInt = (1 : Int) % nttPInt := by rw [hper]; decide
+  rw [nttPow_mod _ 1 h1, nttPow_one, Int.mul_one, Int.emod_emod]
+
+private theorem nttPow_ne_one_of_half_neg_one (e : Nat) (r : Int)
+    (hhalf : nttPow r (2 ^ e) % nttPInt = (-1) % nttPInt)
+    (k : Nat) (hk0 : 0 < k) (hkle : k < 2 ^ (e + 1)) :
+    nttPow r k % nttPInt ≠ 1 := by
+  induction e generalizing r k with
+  | zero =>
+    have h2 : 2 ^ 1 = 2 := rfl
+    have hk1 : k = 1 := by omega
+    subst hk1
+    have h1 : 2 ^ 0 = 1 := rfl
+    rw [h1] at hhalf
+    rw [hhalf]
+    decide
+  | succ e ih =>
+    by_cases heven : k % 2 = 0
+    · have hk_eq : k = 2 * (k / 2) := by omega
+      have hk0' : 0 < k / 2 := by omega
+      have hpow : 2 ^ (e + 2) = 2 * 2 ^ (e + 1) := by
+        rw [Nat.pow_succ, Nat.mul_comm]
+      have hkle' : k / 2 < 2 ^ (e + 1) := by omega
+      have hhalf' : nttPow (nttPow r 2) (2 ^ e) % nttPInt = (-1) % nttPInt := by
+        rw [← nttPow_mul, Nat.mul_comm 2 (2 ^ e), ← Nat.pow_succ]
+        exact hhalf
+      rw [hk_eq, nttPow_mul]
+      exact ih (nttPow r 2) hhalf' (k / 2) hk0' hkle'
+    · intro h1
+      have hk_eq : k = 2 * (k / 2) + 1 := by omega
+      have h1' : nttPow r k % nttPInt = (1 : Int) % nttPInt := by rw [h1]; decide
+      have hmul1 : nttPow r (k * 2 ^ (e + 1)) % nttPInt = 1 := by
+        rw [nttPow_mul, nttPow_mod _ 1 h1', nttPow_one]
+      have hmul2 : nttPow r (k * 2 ^ (e + 1)) % nttPInt = (-1) % nttPInt := by
+        rw [Nat.mul_comm, nttPow_mul, nttPow_mod _ (-1) hhalf, hk_eq, nttPow_neg_one_odd]
+      rw [hmul1] at hmul2
+      have hne : (1 : Int) ≠ (-1) % nttPInt := by decide
+      exact hne hmul2
+
+private theorem nttPow_distinct_lt_pow2 (e : Nat) (r : Int)
+    (hhalf : nttPow r (2 ^ e) % nttPInt = (-1) % nttPInt)
+    (a b : Nat) (hab : a < b) (hb : b < 2 ^ (e + 1)) :
+    nttPow r a % nttPInt ≠ nttPow r b % nttPInt := by
+  intro heq
+  have hfull : nttPow r (2 ^ (e + 1)) % nttPInt = 1 := nttPow_full_one_of_half_neg_one hhalf
+  let c := 2 ^ (e + 1) - a
+  let d := b - a
+  have hac : a + c = 2 ^ (e + 1) := by omega
+  have hbc : b + c = 2 ^ (e + 1) + d := by omega
+  have hd0 : 0 < d := by omega
+  have hdlt : d < 2 ^ (e + 1) := by omega
+  have hmul : nttPow r (a + c) % nttPInt = nttPow r (b + c) % nttPInt := by
+    rw [nttPow_add, nttPow_add, Int.mul_emod (nttPow r a), Int.mul_emod (nttPow r b), heq]
+  rw [hac, hbc, hfull, nttPow_add, Int.mul_emod (nttPow r (2 ^ (e + 1))), hfull,
+    Int.one_mul, Int.emod_emod] at hmul
+  exact nttPow_ne_one_of_half_neg_one e r hhalf d hd0 hdlt hmul.symm
+
+private theorem nttW4096_half_neg_one :
+    nttPow (Int.ofNat nttW4096Nat) (2 ^ 11) % nttPInt = (-1) % nttPInt := by
+  have s1 : nttPow 2462668184272348822 2048 % nttPInt = nttPow 3117988034827192157 1024 % nttPInt :=
+    nttPow_even 2462668184272348822 3117988034827192157 (by decide) 1024
+  have s2 : nttPow 3117988034827192157 1024 % nttPInt = nttPow 4532495299229587596 512 % nttPInt :=
+    nttPow_even 3117988034827192157 4532495299229587596 (by decide) 512
+  have s3 : nttPow 4532495299229587596 512 % nttPInt = nttPow 4415938960043164648 256 % nttPInt :=
+    nttPow_even 4532495299229587596 4415938960043164648 (by decide) 256
+  have s4 : nttPow 4415938960043164648 256 % nttPInt = nttPow 763137916175280961 128 % nttPInt :=
+    nttPow_even 4415938960043164648 763137916175280961 (by decide) 128
+  have s5 : nttPow 763137916175280961 128 % nttPInt = nttPow 1225119396442491183 64 % nttPInt :=
+    nttPow_even 763137916175280961 1225119396442491183 (by decide) 64
+  have s6 : nttPow 1225119396442491183 64 % nttPInt = nttPow 2614620971477356819 32 % nttPInt :=
+    nttPow_even 1225119396442491183 2614620971477356819 (by decide) 32
+  have s7 : nttPow 2614620971477356819 32 % nttPInt = nttPow 2885839737250956760 16 % nttPInt :=
+    nttPow_even 2614620971477356819 2885839737250956760 (by decide) 16
+  have s8 : nttPow 2885839737250956760 16 % nttPInt = nttPow 2100913635431973278 8 % nttPInt :=
+    nttPow_even 2885839737250956760 2100913635431973278 (by decide) 8
+  have s9 : nttPow 2100913635431973278 8 % nttPInt = nttPow 2043176325378052321 4 % nttPInt :=
+    nttPow_even 2100913635431973278 2043176325378052321 (by decide) 4
+  have s10 : nttPow 2043176325378052321 4 % nttPInt = nttPow 4446668614610668978 2 % nttPInt :=
+    nttPow_even 2043176325378052321 4446668614610668978 (by decide) 2
+  have s11 : nttPow 4446668614610668978 2 % nttPInt = (-1) % nttPInt := by decide
+  change nttPow 2462668184272348822 2048 % nttPInt = (-1) % nttPInt
+  rw [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11]
+
+private theorem nttW2048_half_neg_one :
+    nttPow (Int.ofNat nttW2048Nat) (2 ^ 10) % nttPInt = (-1) % nttPInt := by
+  have hsq : (Int.ofNat nttW4096Nat * Int.ofNat nttW4096Nat) % nttPInt =
+      Int.ofNat nttW2048Nat % nttPInt := by decide
+  have hev := nttPow_even (Int.ofNat nttW4096Nat) (Int.ofNat nttW2048Nat) hsq 1024
+  have h2048 : 2 * 1024 = 2 ^ 11 := by decide
+  have h1024 : 1024 = 2 ^ 10 := by decide
+  rw [h2048] at hev
+  rw [← h1024, ← hev]
+  exact nttW4096_half_neg_one
+
+private theorem nttW4096_pow1024_eq_w4 :
+    nttPow (Int.ofNat nttW4096Nat) 1024 % nttPInt = Int.ofNat nttW4Nat := by
+  have s1 : nttPow 2462668184272348822 1024 % nttPInt = nttPow 3117988034827192157 512 % nttPInt :=
+    nttPow_even 2462668184272348822 3117988034827192157 (by decide) 512
+  have s2 : nttPow 3117988034827192157 512 % nttPInt = nttPow 4532495299229587596 256 % nttPInt :=
+    nttPow_even 3117988034827192157 4532495299229587596 (by decide) 256
+  have s3 : nttPow 4532495299229587596 256 % nttPInt = nttPow 4415938960043164648 128 % nttPInt :=
+    nttPow_even 4532495299229587596 4415938960043164648 (by decide) 128
+  have s4 : nttPow 4415938960043164648 128 % nttPInt = nttPow 763137916175280961 64 % nttPInt :=
+    nttPow_even 4415938960043164648 763137916175280961 (by decide) 64
+  have s5 : nttPow 763137916175280961 64 % nttPInt = nttPow 1225119396442491183 32 % nttPInt :=
+    nttPow_even 763137916175280961 1225119396442491183 (by decide) 32
+  have s6 : nttPow 1225119396442491183 32 % nttPInt = nttPow 2614620971477356819 16 % nttPInt :=
+    nttPow_even 1225119396442491183 2614620971477356819 (by decide) 16
+  have s7 : nttPow 2614620971477356819 16 % nttPInt = nttPow 2885839737250956760 8 % nttPInt :=
+    nttPow_even 2614620971477356819 2885839737250956760 (by decide) 8
+  have s8 : nttPow 2885839737250956760 8 % nttPInt = nttPow 2100913635431973278 4 % nttPInt :=
+    nttPow_even 2885839737250956760 2100913635431973278 (by decide) 4
+  have s9 : nttPow 2100913635431973278 4 % nttPInt = nttPow 2043176325378052321 2 % nttPInt :=
+    nttPow_even 2100913635431973278 2043176325378052321 (by decide) 2
+  have s10 : nttPow 2043176325378052321 2 % nttPInt = Int.ofNat nttW4Nat := by decide
+  change nttPow 2462668184272348822 1024 % nttPInt = Int.ofNat nttW4Nat
+  rw [s1, s2, s3, s4, s5, s6, s7, s8, s9, s10]
+
+private theorem nttWI4096_pow1024_eq_wi4 :
+    nttPow (Int.ofNat nttWI4096Nat) 1024 % nttPInt = Int.ofNat nttWI4Nat := by
+  have hinv : (Int.ofNat nttW4096Nat * Int.ofNat nttWI4096Nat) % nttPInt = 1 := by decide
+  have hp0 := nttPow_mul_inv (Int.ofNat nttW4096Nat) (Int.ofNat nttWI4096Nat) hinv 1024
+  have hp : (Int.ofNat nttW4Nat * nttPow (Int.ofNat nttWI4096Nat) 1024) % nttPInt = 1 := by
+    rw [Int.mul_emod (Int.ofNat nttW4Nat)]
+    have hw4m : Int.ofNat nttW4Nat % nttPInt = Int.ofNat nttW4Nat := by decide
+    rw [hw4m, ← nttW4096_pow1024_eq_w4, ← Int.mul_emod]
+    exact hp0
+  have hw4inv : (Int.ofNat nttWI4Nat * Int.ofNat nttW4Nat) % nttPInt = 1 := by decide
+  have h1 : (Int.ofNat nttWI4Nat * (Int.ofNat nttW4Nat * nttPow (Int.ofNat nttWI4096Nat) 1024)) % nttPInt =
+      Int.ofNat nttWI4Nat % nttPInt := by
+    rw [Int.mul_emod (Int.ofNat nttWI4Nat), hp, Int.mul_one, Int.emod_emod]
+  rw [← Int.mul_assoc, Int.mul_emod (Int.ofNat nttWI4Nat * Int.ofNat nttW4Nat), hw4inv,
+    Int.one_mul, Int.emod_emod] at h1
+  have hwi4mod : Int.ofNat nttWI4Nat % nttPInt = Int.ofNat nttWI4Nat := by decide
+  rw [h1, hwi4mod]
+
+theorem sntrupNTT_w4096_order :
+    nttPow (Int.ofNat nttW4096Nat) 2048 % nttPInt = Int.ofNat (nttPNat - 1) ∧
+      nttPow (Int.ofNat nttW4096Nat) 4096 % nttPInt = 1 := by
+  have hneg : (-1 : Int) % nttPInt = Int.ofNat (nttPNat - 1) := by decide
+  have h2048 : (2 ^ 11 : Nat) = 2048 := by decide
+  have h4096 : (2 ^ (11 + 1) : Nat) = 4096 := by decide
+  constructor
+  · have h := nttW4096_half_neg_one
+    rw [h2048, hneg] at h
+    exact h
+  · have h := nttPow_full_one_of_half_neg_one nttW4096_half_neg_one
+    rw [h4096] at h
+    exact h
+
+#print axioms sntrupNTT_w4096_order
+
+theorem sntrupNTT_w2048_order :
+    nttPow (Int.ofNat nttW2048Nat) 1024 % nttPInt = Int.ofNat (nttPNat - 1) ∧
+      nttPow (Int.ofNat nttW2048Nat) 2048 % nttPInt = 1 := by
+  have hneg : (-1 : Int) % nttPInt = Int.ofNat (nttPNat - 1) := by decide
+  have h1024 : (2 ^ 10 : Nat) = 1024 := by decide
+  have h2048 : (2 ^ (10 + 1) : Nat) = 2048 := by decide
+  constructor
+  · have h := nttW2048_half_neg_one
+    rw [h1024, hneg] at h
+    exact h
+  · have h := nttPow_full_one_of_half_neg_one nttW2048_half_neg_one
+    rw [h2048] at h
+    exact h
+
+#print axioms sntrupNTT_w2048_order
+
+private theorem nttW2048_pow512_eq_w4 :
+    nttPow (Int.ofNat nttW2048Nat) 512 % nttPInt = Int.ofNat nttW4Nat := by
+  have hsq : (Int.ofNat nttW4096Nat * Int.ofNat nttW4096Nat) % nttPInt =
+      Int.ofNat nttW2048Nat % nttPInt := by decide
+  have hev := nttPow_even (Int.ofNat nttW4096Nat) (Int.ofNat nttW2048Nat) hsq 512
+  rw [← hev]
+  exact nttW4096_pow1024_eq_w4
+
+private theorem nttWI2048_pow512_eq_wi4 :
+    nttPow (Int.ofNat nttWI2048Nat) 512 % nttPInt = Int.ofNat nttWI4Nat := by
+  have hsq : (Int.ofNat nttWI4096Nat * Int.ofNat nttWI4096Nat) % nttPInt =
+      Int.ofNat nttWI2048Nat % nttPInt := by decide
+  have hev := nttPow_even (Int.ofNat nttWI4096Nat) (Int.ofNat nttWI2048Nat) hsq 512
+  rw [← hev]
+  exact nttWI4096_pow1024_eq_wi4
+
+theorem sntrupNTT_roots_inv_and_mont :
+    (nttW4096Nat * nttWI4096Nat) % nttPNat = 1 ∧
+      (nttW2048Nat * nttWI2048Nat) % nttPNat = 1 ∧
+      (4096 * nttInv4096Nat) % nttPNat = 1 ∧
+      nttInv4096Nat = nttPNat - ((nttPNat - 1) >>> 12) ∧
+      (2048 * nttInv2048Nat) % nttPNat = 1 ∧
+      nttInv2048Nat = nttPNat - ((nttPNat - 1) >>> 11) ∧
+      (nttW4096Nat * 2 ^ 64) % nttPNat = nttW4096MNat ∧
+      (nttWI4096Nat * 2 ^ 64) % nttPNat = nttWI4096MNat ∧
+      (nttW4Nat * 2 ^ 64) % nttPNat = nttW4MNat ∧
+      (nttWI4Nat * 2 ^ 64) % nttPNat = nttWI4MNat ∧
+      2 ^ 64 % nttPNat = nttRModPNat ∧
+      2 ^ 192 % nttPNat = nttR3ModPNat ∧
+      nttPow (Int.ofNat nttW4096Nat) 1024 % nttPInt = Int.ofNat nttW4Nat ∧
+      nttPow (Int.ofNat nttWI4096Nat) 1024 % nttPInt = Int.ofNat nttWI4Nat ∧
+      nttPow (Int.ofNat nttW2048Nat) 512 % nttPInt = Int.ofNat nttW4Nat ∧
+      nttPow (Int.ofNat nttWI2048Nat) 512 % nttPInt = Int.ofNat nttWI4Nat := by
+  refine ⟨by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide, by decide, by decide,
+    nttW4096_pow1024_eq_w4, nttWI4096_pow1024_eq_wi4,
+    nttW2048_pow512_eq_w4, nttWI2048_pow512_eq_wi4⟩
+
+#print axioms sntrupNTT_roots_inv_and_mont
+
+theorem sntrupNTT_mont_scale_cancel (N invN c s scale res : Nat)
+    (hInv : (N * invN) % nttPNat = 1)
+    (hScale : (scale * 2 ^ 64) % nttPNat = (invN * nttR3ModPNat) % nttPNat)
+    (hPt : (s * 2 ^ 64) % nttPNat = (N * c) % nttPNat)
+    (hRes : (res * 2 ^ 64) % nttPNat = (s * scale) % nttPNat) :
+    res % nttPNat = c % nttPNat := by
+  have hR3 : nttR3ModPNat % nttPNat = (2 ^ 64 * (2 ^ 64 * 2 ^ 64)) % nttPNat := by decide
+  have hrInv : (1152921465952141636 * 2 ^ 64) % nttPNat = 1 := by decide
+  have hStep : (res * (2 ^ 64 * (2 ^ 64 * 2 ^ 64))) % nttPNat =
+      (c * (2 ^ 64 * (2 ^ 64 * 2 ^ 64))) % nttPNat := by
+    have h1 : (res * (2 ^ 64 * (2 ^ 64 * 2 ^ 64))) % nttPNat =
+        ((s * scale) * (2 ^ 64 * 2 ^ 64)) % nttPNat := by
+      rw [← Nat.mul_assoc, Nat.mul_mod (res * 2 ^ 64), hRes, ← Nat.mul_mod (s * scale)]
+    rw [h1]
+    have h2 : s * scale * (2 ^ 64 * 2 ^ 64) = (s * 2 ^ 64) * (scale * 2 ^ 64) := by ac_rfl
+    rw [h2, Nat.mul_mod (s * 2 ^ 64), hPt, hScale, ← Nat.mul_mod]
+    have h3 : (N * c) * (invN * nttR3ModPNat) = (N * invN) * (c * nttR3ModPNat) := by ac_rfl
+    rw [h3, Nat.mul_mod (N * invN), hInv, Nat.one_mul, Nat.mod_mod]
+    rw [Nat.mul_mod c nttR3ModPNat, hR3, ← Nat.mul_mod]
+  have hCancel : ∀ x y : Nat, (x * 2 ^ 64) % nttPNat = (y * 2 ^ 64) % nttPNat →
+      x % nttPNat = y % nttPNat := by
+    intro x y hxy
+    have hx : (x * (2 ^ 64 * 1152921465952141636)) % nttPNat =
+        (y * (2 ^ 64 * 1152921465952141636)) % nttPNat := by
+      rw [← Nat.mul_assoc, ← Nat.mul_assoc, Nat.mul_mod (x * 2 ^ 64), Nat.mul_mod (y * 2 ^ 64), hxy]
+    rw [Nat.mul_comm (2 ^ 64) 1152921465952141636, Nat.mul_mod x, Nat.mul_mod y, hrInv,
+      Nat.mul_one, Nat.mul_one, Nat.mod_mod, Nat.mod_mod] at hx
+    exact hx
+  apply hCancel
+  apply hCancel
+  apply hCancel
+  have hL : res * 2 ^ 64 * 2 ^ 64 * 2 ^ 64 = res * (2 ^ 64 * (2 ^ 64 * 2 ^ 64)) := by ac_rfl
+  have hR : c * 2 ^ 64 * 2 ^ 64 * 2 ^ 64 = c * (2 ^ 64 * (2 ^ 64 * 2 ^ 64)) := by ac_rfl
+  rw [hL, hR]
+  exact hStep
+
+#print axioms sntrupNTT_mont_scale_cancel
+
+theorem sntrupNTT_w4096_powers_distinct (i j : Fin 4096) (hij : i ≠ j) :
+    nttPow (Int.ofNat nttW4096Nat) i.val % nttPInt ≠
+      nttPow (Int.ofNat nttW4096Nat) j.val % nttPInt := by
+  have hne : i.val ≠ j.val := fun h => hij (Fin.ext h)
+  by_cases hlt : i.val < j.val
+  · exact nttPow_distinct_lt_pow2 11 (Int.ofNat nttW4096Nat) nttW4096_half_neg_one i.val j.val hlt j.isLt
+  · have hgt : j.val < i.val := by omega
+    intro heq
+    exact nttPow_distinct_lt_pow2 11 (Int.ofNat nttW4096Nat) nttW4096_half_neg_one j.val i.val hgt i.isLt heq.symm
+
+#print axioms sntrupNTT_w4096_powers_distinct
+
+theorem sntrupNTT_w2048_powers_distinct (i j : Fin 2048) (hij : i ≠ j) :
+    nttPow (Int.ofNat nttW2048Nat) i.val % nttPInt ≠
+      nttPow (Int.ofNat nttW2048Nat) j.val % nttPInt := by
+  have hne : i.val ≠ j.val := fun h => hij (Fin.ext h)
+  by_cases hlt : i.val < j.val
+  · exact nttPow_distinct_lt_pow2 10 (Int.ofNat nttW2048Nat) nttW2048_half_neg_one i.val j.val hlt j.isLt
+  · have hgt : j.val < i.val := by omega
+    intro heq
+    exact nttPow_distinct_lt_pow2 10 (Int.ofNat nttW2048Nat) nttW2048_half_neg_one j.val i.val hgt i.isLt heq.symm
+
+#print axioms sntrupNTT_w2048_powers_distinct
+
+-- Butterfly algebraic inversion and linearity over Z / P Z.
+
+theorem sntrupGS_CT_butterfly_inversion (u v tw twInv : Int)
+    (htw : (tw * twInv) % nttPInt = 1) :
+    let p := sntrupGSButterfly u v tw
+    let g := sntrupCTButterfly p.1 p.2 twInv
+    g.1 % nttPInt = (2 * u) % nttPInt ∧ g.2 % nttPInt = (2 * v) % nttPInt := by
+  simp only [sntrupGSButterfly, sntrupCTButterfly]
+  have hmul : (((u - v) * tw) % nttPInt * twInv) % nttPInt = (u - v) % nttPInt := by
+    rw [Int.mul_emod ((u - v) * tw % nttPInt), Int.emod_emod, ← Int.mul_emod]
+    rw [Int.mul_assoc (u - v) tw twInv, Int.mul_emod (u - v), htw, Int.mul_one, Int.emod_emod]
+  constructor
+  · rw [Int.emod_emod, Int.add_emod ((u + v) % nttPInt), Int.emod_emod, hmul, ← Int.add_emod]
+    have h1 : (u + v) + (u - v) = 2 * u := by omega
+    rw [h1]
+  · rw [Int.emod_emod, Int.sub_emod ((u + v) % nttPInt), Int.emod_emod, hmul, ← Int.sub_emod]
+    have h2 : (u + v) - (u - v) = 2 * v := by omega
+    rw [h2]
+
+#print axioms sntrupGS_CT_butterfly_inversion
+
+theorem sntrupCT_GS_butterfly_inversion (u v tw twInv : Int)
+    (htw : (tw * twInv) % nttPInt = 1) :
+    let p := sntrupCTButterfly u v twInv
+    let g := sntrupGSButterfly p.1 p.2 tw
+    g.1 % nttPInt = (2 * u) % nttPInt ∧ g.2 % nttPInt = (2 * v) % nttPInt := by
+  simp only [sntrupGSButterfly, sntrupCTButterfly]
+  constructor
+  · rw [Int.emod_emod, Int.add_emod, Int.emod_emod, Int.emod_emod, ← Int.add_emod]
+    have h1 : (u + v * twInv) + (u - v * twInv) = 2 * u := by omega
+    rw [h1]
+  · rw [Int.emod_emod, Int.mul_emod, Int.sub_emod, Int.emod_emod, Int.emod_emod,
+      ← Int.sub_emod, ← Int.mul_emod]
+    have hdiff : (u + v * twInv) - (u - v * twInv) = (2 * v) * twInv := by
+      have h2v : (2 : Int) * v = v + v := by omega
+      rw [h2v, Int.add_mul]
+      omega
+    rw [hdiff, Int.mul_assoc (2 * v) twInv tw, Int.mul_comm twInv tw,
+      Int.mul_emod (2 * v), htw, Int.mul_one, Int.emod_emod]
+
+#print axioms sntrupCT_GS_butterfly_inversion
+
+theorem sntrupGSButterfly_linear (u1 v1 u2 v2 tw : Int) :
+    let p1 := sntrupGSButterfly u1 v1 tw
+    let p2 := sntrupGSButterfly u2 v2 tw
+    let ps := sntrupGSButterfly (u1 + u2) (v1 + v2) tw
+    ps.1 % nttPInt = (p1.1 + p2.1) % nttPInt ∧ ps.2 % nttPInt = (p1.2 + p2.2) % nttPInt := by
+  simp only [sntrupGSButterfly]
+  constructor
+  · rw [Int.emod_emod, ← Int.add_emod]
+    have h : (u1 + u2) + (v1 + v2) = (u1 + v1) + (u2 + v2) := by omega
+    rw [h]
+  · rw [Int.emod_emod, ← Int.add_emod]
+    have h : ((u1 + u2) - (v1 + v2)) * tw = (u1 - v1) * tw + (u2 - v2) * tw := by
+      rw [← Int.add_mul]
+      congr 1
+      omega
+    rw [h]
+
+#print axioms sntrupGSButterfly_linear
+
+theorem sntrupCTButterfly_linear (u1 v1 u2 v2 twInv : Int) :
+    let p1 := sntrupCTButterfly u1 v1 twInv
+    let p2 := sntrupCTButterfly u2 v2 twInv
+    let ps := sntrupCTButterfly (u1 + u2) (v1 + v2) twInv
+    ps.1 % nttPInt = (p1.1 + p2.1) % nttPInt ∧ ps.2 % nttPInt = (p1.2 + p2.2) % nttPInt := by
+  simp only [sntrupCTButterfly]
+  constructor
+  · rw [Int.emod_emod, ← Int.add_emod]
+    have h : (u1 + u2) + (v1 + v2) * twInv = (u1 + v1 * twInv) + (u2 + v2 * twInv) := by
+      rw [Int.add_mul]
+      omega
+    rw [h]
+  · rw [Int.emod_emod, ← Int.add_emod]
+    have h : (u1 + u2) - (v1 + v2) * twInv = (u1 - v1 * twInv) + (u2 - v2 * twInv) := by
+      rw [Int.add_mul]
+      omega
+    rw [h]
+
+#print axioms sntrupCTButterfly_linear
+
+-- Equivalence of fused radix-4 blocks (nttR4BlockFwd / nttR4BlockInv) to bottom two stages.
+
+theorem sntrupR4BlockFwd_eq_two_stages (u0 u1 v0 v1 : Int) :
+    let b0 := sntrupGSButterfly u0 v0 1
+    let b1 := sntrupGSButterfly u1 v1 (Int.ofNat nttW4Nat)
+    let c0 := sntrupGSButterfly b0.1 b1.1 1
+    let c1 := sntrupGSButterfly b0.2 b1.2 1
+    let r := sntrupR4BlockFwd u0 u1 v0 v1
+    r.1 % nttPInt = c0.1 % nttPInt ∧
+      r.2.1 % nttPInt = c0.2 % nttPInt ∧
+      r.2.2.1 % nttPInt = c1.1 % nttPInt ∧
+      r.2.2.2 % nttPInt = c1.2 % nttPInt := by
+  dsimp only [sntrupR4BlockFwd, sntrupGSButterfly]
+  simp only [Int.mul_one, Int.emod_emod]
+  exact ⟨trivial, trivial, trivial, trivial⟩
+
+#print axioms sntrupR4BlockFwd_eq_two_stages
+
+theorem sntrupR4BlockInv_eq_two_stages (a0 a1 a2 a3 : Int) :
+    let b0 := sntrupCTButterfly a0 a1 1
+    let b1 := sntrupCTButterfly a2 a3 1
+    let c0 := sntrupCTButterfly b0.1 b1.1 1
+    let c1 := sntrupCTButterfly b0.2 b1.2 (Int.ofNat nttWI4Nat)
+    let r := sntrupR4BlockInv a0 a1 a2 a3
+    r.1 % nttPInt = c0.1 % nttPInt ∧
+      r.2.1 % nttPInt = c1.1 % nttPInt ∧
+      r.2.2.1 % nttPInt = c0.2 % nttPInt ∧
+      r.2.2.2 % nttPInt = c1.2 % nttPInt := by
+  dsimp only [sntrupR4BlockInv, sntrupCTButterfly]
+  have hm : ((a2 - a3) * Int.ofNat nttWI4Nat) % nttPInt =
+      ((a2 - a3) % nttPInt * Int.ofNat nttWI4Nat) % nttPInt := by
+    rw [Int.mul_emod ((a2 - a3) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+  simp only [Int.mul_one, Int.emod_emod]
+  refine ⟨trivial, ?_, trivial, ?_⟩
+  · rw [Int.add_emod ((a0 - a1) % nttPInt), Int.add_emod ((a0 - a1) % nttPInt), ← hm]
+    simp only [Int.emod_emod]
+  · rw [Int.sub_emod ((a0 - a1) % nttPInt), Int.sub_emod ((a0 - a1) % nttPInt), ← hm]
+    simp only [Int.emod_emod]
+
+#print axioms sntrupR4BlockInv_eq_two_stages
+
+theorem sntrupR4Block_inversion (u0 u1 v0 v1 : Int) :
+    let f := sntrupR4BlockFwd u0 u1 v0 v1
+    let g := sntrupR4BlockInv f.1 f.2.1 f.2.2.1 f.2.2.2
+    g.1 % nttPInt = (4 * u0) % nttPInt ∧
+      g.2.1 % nttPInt = (4 * u1) % nttPInt ∧
+      g.2.2.1 % nttPInt = (4 * v0) % nttPInt ∧
+      g.2.2.2 % nttPInt = (4 * v1) % nttPInt := by
+  have hw4 : (Int.ofNat nttW4Nat * Int.ofNat nttWI4Nat) % nttPInt = 1 := by decide
+  have h1 : ((1 : Int) * 1) % nttPInt = 1 := by decide
+  let t0 := (u0 + v0) % nttPInt
+  let t1 := (u1 + v1) % nttPInt
+  let t2 := (u0 - v0) % nttPInt
+  let t3 := ((u1 - v1) * Int.ofNat nttW4Nat) % nttPInt
+  have hc0 := sntrupGS_CT_butterfly_inversion t0 t1 1 1 h1
+  have hc1 := sntrupGS_CT_butterfly_inversion t2 t3 1 1 h1
+  simp only [sntrupGSButterfly, sntrupCTButterfly, Int.mul_one, Int.emod_emod] at hc0 hc1
+  have ht01 : ((t0 + t1) % nttPInt + (t0 - t1) % nttPInt) % nttPInt = (2 * (u0 + v0)) % nttPInt := by
+    rw [hc0.1]
+    simp only [t0]
+    rw [Int.mul_emod 2, Int.emod_emod, ← Int.mul_emod]
+  have ht02 : ((t0 + t1) % nttPInt - (t0 - t1) % nttPInt) % nttPInt = (2 * (u1 + v1)) % nttPInt := by
+    rw [hc0.2]
+    simp only [t1]
+    rw [Int.mul_emod 2, Int.emod_emod, ← Int.mul_emod]
+  have ht21 : ((t2 + t3) % nttPInt + (t2 - t3) % nttPInt) % nttPInt = (2 * (u0 - v0)) % nttPInt := by
+    rw [hc1.1]
+    simp only [t2]
+    rw [Int.mul_emod 2, Int.emod_emod, ← Int.mul_emod]
+  have ht22 : (((t2 + t3) % nttPInt - (t2 - t3) % nttPInt) % nttPInt * Int.ofNat nttWI4Nat) % nttPInt =
+      (2 * (u1 - v1)) % nttPInt := by
+    rw [Int.mul_emod (((t2 + t3) % nttPInt - (t2 - t3) % nttPInt) % nttPInt), Int.emod_emod, hc1.2]
+    simp only [t3]
+    rw [← Int.mul_emod, Int.mul_emod (2 * _), Int.mul_emod 2, Int.emod_emod, ← Int.mul_emod 2, ← Int.mul_emod]
+    have hre : 2 * ((u1 - v1) * Int.ofNat nttW4Nat) * Int.ofNat nttWI4Nat =
+        (2 * (u1 - v1)) * (Int.ofNat nttW4Nat * Int.ofNat nttWI4Nat) := by ac_rfl
+    rw [hre, Int.mul_emod (2 * (u1 - v1)), hw4, Int.mul_one, Int.emod_emod]
+  have h1a : (((t0 + t1) % nttPInt + (t0 - t1) % nttPInt) % nttPInt +
+      ((t2 + t3) % nttPInt + (t2 - t3) % nttPInt) % nttPInt) % nttPInt = (4 * u0) % nttPInt := by
+    rw [Int.add_emod, Int.emod_emod, Int.emod_emod, ht01, ht21, ← Int.add_emod]
+    congr 1; omega
+  have h1b : (((t0 + t1) % nttPInt - (t0 - t1) % nttPInt) % nttPInt +
+      (((t2 + t3) % nttPInt - (t2 - t3) % nttPInt) % nttPInt * Int.ofNat nttWI4Nat) % nttPInt) % nttPInt = (4 * u1) % nttPInt := by
+    rw [Int.add_emod, Int.emod_emod, Int.emod_emod, ht02, ht22, ← Int.add_emod]
+    congr 1; omega
+  have h1c : (((t0 + t1) % nttPInt + (t0 - t1) % nttPInt) % nttPInt -
+      ((t2 + t3) % nttPInt + (t2 - t3) % nttPInt) % nttPInt) % nttPInt = (4 * v0) % nttPInt := by
+    rw [Int.sub_emod, Int.emod_emod, Int.emod_emod, ht01, ht21, ← Int.sub_emod]
+    congr 1; omega
+  have h1d : (((t0 + t1) % nttPInt - (t0 - t1) % nttPInt) % nttPInt -
+      (((t2 + t3) % nttPInt - (t2 - t3) % nttPInt) % nttPInt * Int.ofNat nttWI4Nat) % nttPInt) % nttPInt = (4 * v1) % nttPInt := by
+    rw [Int.sub_emod, Int.emod_emod, Int.emod_emod, ht02, ht22, ← Int.sub_emod]
+    congr 1; omega
+  dsimp only [sntrupR4BlockFwd, sntrupR4BlockInv]
+  simp only [Int.emod_emod]
+  have ht22' : (((t2 + t3) % nttPInt - (t2 - t3) % nttPInt) * Int.ofNat nttWI4Nat) % nttPInt =
+      (((t2 + t3) % nttPInt - (t2 - t3) % nttPInt) % nttPInt * Int.ofNat nttWI4Nat) % nttPInt := by
+    rw [Int.mul_emod ((_ - _) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+  refine ⟨h1a, ?_, h1c, ?_⟩
+  · rw [ht22']; exact h1b
+  · rw [ht22']; exact h1d
+
+#print axioms sntrupR4Block_inversion
+
+-- Generic multi-layer algebraic inversion, DFT evaluation, and cyclic convolution over Z / P Z.
+
+private theorem nttSum_congr (n : Nat) (g1 g2 : Nat → Int)
+    (h : ∀ m : Nat, m < n → g1 m % nttPInt = g2 m % nttPInt) :
+    nttSum n g1 % nttPInt = nttSum n g2 % nttPInt := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    simp only [nttSum, Int.emod_emod]
+    rw [Int.add_emod (nttSum k g1), Int.add_emod (nttSum k g2)]
+    rw [ih (fun m hm => h m (by omega)), h k (by omega)]
+
+private theorem nttSum_scale_left (n : Nat) (c : Int) (g : Nat → Int) :
+    nttSum n (fun m => c * g m) % nttPInt = (c * nttSum n g) % nttPInt := by
+  induction n with
+  | zero => simp [nttSum]
+  | succ k ih =>
+    simp only [nttSum, Int.emod_emod]
+    rw [Int.add_emod (nttSum k (fun m => c * g m)), ih, ← Int.add_emod, ← Int.mul_add]
+    rw [Int.mul_emod c ((nttSum k g + g k) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+
+private theorem nttSum_scale_right (n : Nat) (c : Int) (g : Nat → Int) :
+    nttSum n (fun m => g m * c) % nttPInt = (nttSum n g * c) % nttPInt := by
+  have h1 : nttSum n (fun m => g m * c) % nttPInt = nttSum n (fun m => c * g m) % nttPInt :=
+    nttSum_congr n _ _ fun m _ => by rw [Int.mul_comm]
+  rw [h1, nttSum_scale_left, Int.mul_comm]
+
+private theorem nttSum_add (n : Nat) (g1 g2 : Nat → Int) :
+    nttSum n (fun m => g1 m + g2 m) % nttPInt = (nttSum n g1 + nttSum n g2) % nttPInt := by
+  induction n with
+  | zero => simp [nttSum]
+  | succ k ih =>
+    simp only [nttSum, Int.emod_emod]
+    rw [Int.add_emod (nttSum k _), ih, ← Int.add_emod]
+    rw [Int.add_emod ((nttSum k g1 + g1 k) % nttPInt), Int.emod_emod, Int.emod_emod, ← Int.add_emod]
+    congr 1; omega
+
+private theorem nttSum_sub (n : Nat) (g1 g2 : Nat → Int) :
+    nttSum n (fun m => g1 m - g2 m) % nttPInt = (nttSum n g1 - nttSum n g2) % nttPInt := by
+  induction n with
+  | zero => simp [nttSum]
+  | succ k ih =>
+    simp only [nttSum, Int.emod_emod]
+    rw [Int.add_emod (nttSum k _), ih, ← Int.add_emod]
+    rw [Int.sub_emod ((nttSum k g1 + g1 k) % nttPInt), Int.emod_emod, Int.emod_emod, ← Int.sub_emod]
+    congr 1; omega
+
+private theorem nttSum_double (n : Nat) (g : Nat → Int) :
+    nttSum (2 * n) g % nttPInt =
+      (nttSum n (fun m => g (2 * m)) + nttSum n (fun m => g (2 * m + 1))) % nttPInt := by
+  induction n with
+  | zero => simp [nttSum]
+  | succ k ih =>
+    have h2 : 2 * (k + 1) = (2 * k + 1) + 1 := by omega
+    rw [h2]
+    simp only [nttSum, Int.emod_emod]
+    rw [Int.add_emod ((nttSum (2 * k) g + g (2 * k)) % nttPInt), Int.emod_emod]
+    rw [Int.add_emod (nttSum (2 * k) g), ih]
+    rw [← Int.add_emod (nttSum k (fun m => g (2 * m)) + nttSum k (fun m => g (2 * m + 1))) (g (2 * k))]
+    rw [← Int.add_emod, ← Int.add_emod]
+    congr 1; omega
+
+private theorem nttSum_split (a b : Nat) (g : Nat → Int) :
+    nttSum (a + b) g % nttPInt = (nttSum a g + nttSum b (fun k => g (a + k))) % nttPInt := by
+  induction b with
+  | zero => simp [nttSum]
+  | succ k ih =>
+    rw [Nat.add_succ]
+    simp only [nttSum, Int.emod_emod]
+    rw [Int.add_emod (nttSum (a + k) g), ih, ← Int.add_emod]
+    rw [Int.add_emod (nttSum a g) ((nttSum k _ + _) % nttPInt), Int.emod_emod, ← Int.add_emod]
+    congr 1; omega
+
+private theorem nttSum_comm (m n : Nat) (g : Nat → Nat → Int) :
+    nttSum m (fun i => nttSum n (fun j => g i j)) % nttPInt =
+      nttSum n (fun j => nttSum m (fun i => g i j)) % nttPInt := by
+  induction m with
+  | zero =>
+    simp only [nttSum]
+    symm
+    have hz : nttSum n (fun _ => (0 : Int)) % nttPInt = 0 := by
+      induction n with
+      | zero => rfl
+      | succ k ih =>
+        simp only [nttSum, Int.emod_emod, Int.add_zero]
+        exact ih
+    exact hz
+  | succ k ih =>
+    simp only [nttSum, Int.emod_emod]
+    rw [Int.add_emod (nttSum k _), ih, ← Int.add_emod]
+    rw [← nttSum_add]
+    exact nttSum_congr n _ _ fun j _ => by simp only [nttSum, Int.emod_emod]
+
+private theorem nttSum_shift_mod (N j : Nat) (hj : j < N) (g : Nat → Int) :
+    nttSum N (fun k => g ((k + N - j) % N)) % nttPInt = nttSum N g % nttPInt := by
+  have hsplit1 : N = j + (N - j) := by omega
+  have hsplit2 : N = (N - j) + j := by omega
+  have hL : nttSum N (fun k => g ((k + N - j) % N)) % nttPInt =
+      (nttSum j (fun k => g ((k + N - j) % N)) + nttSum (N - j) (fun k => g ((j + k + N - j) % N))) % nttPInt := by
+    have h := nttSum_split j (N - j) (fun k => g ((k + N - j) % N))
+    rw [← hsplit1] at h
+    exact h
+  have hR : nttSum N g % nttPInt = (nttSum (N - j) g + nttSum j (fun k => g ((N - j) + k))) % nttPInt := by
+    have h := nttSum_split (N - j) j g
+    rw [← hsplit2] at h
+    exact h
+  have hp1 : nttSum j (fun k => g ((k + N - j) % N)) % nttPInt =
+      nttSum j (fun k => g ((N - j) + k)) % nttPInt := by
+    apply nttSum_congr
+    intro k hk
+    have hmod : (k + N - j) % N = (N - j) + k := by
+      have h1 : k + N - j = (N - j) + k := by omega
+      rw [h1]
+      exact Nat.mod_eq_of_lt (by omega)
+    rw [hmod]
+  have hp2 : nttSum (N - j) (fun k => g ((j + k + N - j) % N)) % nttPInt =
+      nttSum (N - j) g % nttPInt := by
+    apply nttSum_congr
+    intro k hk
+    have hmod : (j + k + N - j) % N = k := by
+      have h1 : j + k + N - j = k + N := by omega
+      rw [h1, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+    rw [hmod]
+  rw [hL, hR, Int.add_emod, hp1, hp2, ← Int.add_emod, Int.add_comm]
+
+private theorem sntrupDIFLayer_congr (L s : Nat) (w : Int) (a b : Nat → Int)
+    (hs : s < L)
+    (hab : ∀ i : Nat, i < 2 ^ L → a i % nttPInt = b i % nttPInt)
+    (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDIFLayer L s w a idx % nttPInt = sntrupDIFLayer L s w b idx % nttPInt := by
+  simp only [sntrupDIFLayer]
+  have hm_pos : 0 < 2 ^ (L - 1 - s) := Nat.pow_pos (by decide)
+  have h2m_dvd : 2 * 2 ^ (L - 1 - s) ∣ 2 ^ L := by
+    have hpow : 2 ^ L = 2 ^ (L - 1 - s) * 2 ^ (s + 1) := by
+      rw [← Nat.pow_add]
+      congr 1; omega
+    have h2 : 2 ^ (s + 1) = 2 * 2 ^ s := by rw [Nat.pow_succ, Nat.mul_comm]
+    refine ⟨2 ^ s, ?_⟩
+    rw [hpow, h2]; ac_rfl
+  rcases h2m_dvd with ⟨q, hq⟩
+  split
+  · rename_i hlt
+    have hpartner : idx + 2 ^ (L - 1 - s) < 2 ^ L := by
+      have hdm := Nat.div_add_mod idx (2 * 2 ^ (L - 1 - s))
+      have hqlt : idx / (2 * 2 ^ (L - 1 - s)) < q := by
+        by_cases hc : idx / (2 * 2 ^ (L - 1 - s)) < q
+        · exact hc
+        · have hge : q ≤ idx / (2 * 2 ^ (L - 1 - s)) := by omega
+          have hm := Nat.mul_le_mul_left (2 * 2 ^ (L - 1 - s)) hge
+          omega
+      have hle : (idx / (2 * 2 ^ (L - 1 - s)) + 1) ≤ q := by omega
+      have hmul := Nat.mul_le_mul_left (2 * 2 ^ (L - 1 - s)) hle
+      rw [Nat.mul_add, Nat.mul_one] at hmul
+      omega
+    rw [Int.emod_emod, Int.emod_emod, Int.add_emod (a idx), Int.add_emod (b idx),
+      hab idx hidx, hab _ hpartner]
+  · rename_i hge
+    have hpartner : idx - 2 ^ (L - 1 - s) < 2 ^ L := Nat.lt_of_le_of_lt (Nat.sub_le _ _) hidx
+    rw [Int.emod_emod, Int.emod_emod, Int.mul_emod (a _ - a idx), Int.mul_emod (b _ - b idx),
+      Int.sub_emod (a _), Int.sub_emod (b _), hab _ hpartner, hab idx hidx]
+
+private theorem sntrupDITLayer_congr (L s : Nat) (wi : Int) (a b : Nat → Int)
+    (hs : s < L)
+    (hab : ∀ i : Nat, i < 2 ^ L → a i % nttPInt = b i % nttPInt)
+    (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDITLayer L s wi a idx % nttPInt = sntrupDITLayer L s wi b idx % nttPInt := by
+  simp only [sntrupDITLayer]
+  have h2m_dvd : 2 * 2 ^ (L - 1 - s) ∣ 2 ^ L := by
+    have hpow : 2 ^ L = 2 ^ (L - 1 - s) * 2 ^ (s + 1) := by
+      rw [← Nat.pow_add]
+      congr 1; omega
+    have h2 : 2 ^ (s + 1) = 2 * 2 ^ s := by rw [Nat.pow_succ, Nat.mul_comm]
+    refine ⟨2 ^ s, ?_⟩
+    rw [hpow, h2]; ac_rfl
+  rcases h2m_dvd with ⟨q, hq⟩
+  split
+  · rename_i hlt
+    have hpartner : idx + 2 ^ (L - 1 - s) < 2 ^ L := by
+      have hdm := Nat.div_add_mod idx (2 * 2 ^ (L - 1 - s))
+      have hqlt : idx / (2 * 2 ^ (L - 1 - s)) < q := by
+        by_cases hc : idx / (2 * 2 ^ (L - 1 - s)) < q
+        · exact hc
+        · have hge' : q ≤ idx / (2 * 2 ^ (L - 1 - s)) := by omega
+          have hm := Nat.mul_le_mul_left (2 * 2 ^ (L - 1 - s)) hge'
+          omega
+      have hle : (idx / (2 * 2 ^ (L - 1 - s)) + 1) ≤ q := by omega
+      have hmul := Nat.mul_le_mul_left (2 * 2 ^ (L - 1 - s)) hle
+      rw [Nat.mul_add, Nat.mul_one] at hmul
+      omega
+    rw [Int.emod_emod, Int.emod_emod, Int.add_emod (a idx), Int.add_emod (b idx),
+      Int.mul_emod (a _), Int.mul_emod (b _), hab idx hidx, hab _ hpartner]
+  · rename_i hge
+    have hpartner : idx - 2 ^ (L - 1 - s) < 2 ^ L := Nat.lt_of_le_of_lt (Nat.sub_le _ _) hidx
+    rw [Int.emod_emod, Int.emod_emod, Int.sub_emod (a _), Int.sub_emod (b _),
+      Int.mul_emod (a idx), Int.mul_emod (b idx), hab _ hpartner, hab idx hidx]
+
+private theorem sntrupDIFLayer_scale (L s : Nat) (w c : Int) (a : Nat → Int) (idx : Nat) :
+    sntrupDIFLayer L s w (fun i => c * a i) idx % nttPInt =
+      (c * sntrupDIFLayer L s w a idx) % nttPInt := by
+  simp only [sntrupDIFLayer]
+  split
+  · rw [Int.emod_emod, ← Int.mul_add, Int.mul_emod c ((a idx + a _) % nttPInt),
+      Int.emod_emod, ← Int.mul_emod]
+  · rw [Int.emod_emod, ← Int.mul_sub, Int.mul_assoc c,
+      Int.mul_emod c (((a _ - a idx) * _) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+
+private theorem sntrupDITLayer_scale (L s : Nat) (wi c : Int) (a : Nat → Int) (idx : Nat) :
+    sntrupDITLayer L s wi (fun i => c * a i) idx % nttPInt =
+      (c * sntrupDITLayer L s wi a idx) % nttPInt := by
+  simp only [sntrupDITLayer]
+  split
+  · rw [Int.emod_emod, Int.mul_assoc c (a _), ← Int.mul_add,
+      Int.mul_emod c ((a idx + _) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+  · rw [Int.emod_emod, Int.mul_assoc c (a idx), ← Int.mul_sub,
+      Int.mul_emod c ((a _ - _) % nttPInt), Int.emod_emod, ← Int.mul_emod]
+
+private theorem sntrupDIFStages_congr (L k : Nat) (hk : k ≤ L) (w : Int) (a b : Nat → Int)
+    (hab : ∀ i : Nat, i < 2 ^ L → a i % nttPInt = b i % nttPInt)
+    (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDIFStages L w k a idx % nttPInt = sntrupDIFStages L w k b idx % nttPInt := by
+  induction k generalizing idx with
+  | zero => exact hab idx hidx
+  | succ k ih =>
+    simp only [sntrupDIFStages]
+    exact sntrupDIFLayer_congr L k w _ _ (by omega) (fun i hi => ih (by omega) i hi) idx hidx
+
+private theorem sntrupDITStages_congr (L k : Nat) (hk : k ≤ L) (wi : Int) (a b : Nat → Int)
+    (hab : ∀ i : Nat, i < 2 ^ L → a i % nttPInt = b i % nttPInt)
+    (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDITStages L wi k a idx % nttPInt = sntrupDITStages L wi k b idx % nttPInt := by
+  induction k generalizing a b idx with
+  | zero => exact hab idx hidx
+  | succ k ih =>
+    simp only [sntrupDITStages]
+    exact ih (by omega) _ _
+      (fun i hi => sntrupDITLayer_congr L k wi a b (by omega) hab i hi) idx hidx
+
+private theorem sntrupDITStages_scale (L k : Nat) (hk : k ≤ L) (wi c : Int) (a : Nat → Int)
+    (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDITStages L wi k (fun i => c * a i) idx % nttPInt =
+      (c * sntrupDITStages L wi k a idx) % nttPInt := by
+  induction k generalizing a idx with
+  | zero => rfl
+  | succ k ih =>
+    simp only [sntrupDITStages]
+    rw [sntrupDITStages_congr L k (by omega) wi _ (fun i => c * sntrupDITLayer L k wi a i)
+      (fun i _ => sntrupDITLayer_scale L k wi c a i) idx hidx]
+    exact ih (by omega) (sntrupDITLayer L k wi a) idx hidx
+
+private theorem sntrupDIFStages_scale (L k : Nat) (hk : k ≤ L) (w c : Int) (a : Nat → Int)
+    (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDIFStages L w k (fun i => c * a i) idx % nttPInt =
+      (c * sntrupDIFStages L w k a idx) % nttPInt := by
+  induction k generalizing idx with
+  | zero => rfl
+  | succ k ih =>
+    simp only [sntrupDIFStages]
+    rw [sntrupDIFLayer_congr L k w _ (fun i => c * sntrupDIFStages L w k a i) (by omega)
+      (fun i hi => ih (by omega) i hi) idx hidx]
+    exact sntrupDIFLayer_scale L k w c _ idx
+
+private theorem mod_2m_partner_lo {idx m : Nat} (hlt : idx % (2 * m) < m) :
+    (idx + m) % (2 * m) = idx % (2 * m) + m ∧ ¬((idx + m) % (2 * m) < m) ∧
+      (idx + m) - m = idx := by
+  have h1 : idx + m = 2 * m * (idx / (2 * m)) + (idx % (2 * m) + m) := by
+    have hdm := Nat.div_add_mod idx (2 * m)
+    omega
+  have hmod : (idx + m) % (2 * m) = idx % (2 * m) + m := by
+    rw [h1, Nat.mul_add_mod, Nat.mod_eq_of_lt (by omega)]
+  exact ⟨hmod, by omega, by omega⟩
+
+private theorem mod_2m_partner_hi {idx m : Nat} (hm : 0 < m) (hge : ¬(idx % (2 * m) < m)) :
+    (idx - m) % (2 * m) = idx % (2 * m) - m ∧ (idx - m) % (2 * m) < m ∧
+      (idx - m) + m = idx := by
+  have hdm := Nat.div_add_mod idx (2 * m)
+  have hrem_lt : idx % (2 * m) < 2 * m := Nat.mod_lt idx (by omega)
+  have h1 : idx - m = 2 * m * (idx / (2 * m)) + (idx % (2 * m) - m) := by omega
+  have hmod : (idx - m) % (2 * m) = idx % (2 * m) - m := by
+    rw [h1, Nat.mul_add_mod, Nat.mod_eq_of_lt (by omega)]
+  exact ⟨hmod, by omega, by omega⟩
+
+private theorem sntrupDITLayer_DIFLayer_cancel (L s : Nat) (w wi : Int)
+    (hinv : (w * wi) % nttPInt = 1) (f : Nat → Int) (idx : Nat) :
+    sntrupDITLayer L s wi (sntrupDIFLayer L s w f) idx % nttPInt = (2 * f idx) % nttPInt := by
+  simp only [sntrupDITLayer]
+  have hm : 0 < 2 ^ (L - 1 - s) := Nat.pow_pos (by decide)
+  by_cases hlt : idx % (2 * 2 ^ (L - 1 - s)) < 2 ^ (L - 1 - s)
+  · simp only [hlt, ite_true, sntrupDIFLayer]
+    have hp := mod_2m_partner_lo hlt
+    rw [hp.1]
+    have hnot : ¬ (idx % (2 * 2 ^ (L - 1 - s)) + 2 ^ (L - 1 - s) < 2 ^ (L - 1 - s)) := by omega
+    simp only [hnot, ite_false, hp.2.2]
+    have hj : idx % (2 * 2 ^ (L - 1 - s)) + 2 ^ (L - 1 - s) - 2 ^ (L - 1 - s) =
+        idx % (2 * 2 ^ (L - 1 - s)) := by omega
+    rw [hj]
+    have hbf := (sntrupGS_CT_butterfly_inversion (f idx) (f (idx + 2 ^ (L - 1 - s)))
+      (nttPow w (idx % (2 * 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow wi (idx % (2 * 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow_mul_inv w wi hinv _)).1
+    simp only [sntrupGSButterfly, sntrupCTButterfly] at hbf
+    exact hbf
+  · simp only [hlt, ite_false, sntrupDIFLayer]
+    have hp := mod_2m_partner_hi hm hlt
+    rw [hp.1]
+    have hlt2 : idx % (2 * 2 ^ (L - 1 - s)) - 2 ^ (L - 1 - s) < 2 ^ (L - 1 - s) := by
+      have hrem : idx % (2 * 2 ^ (L - 1 - s)) < 2 * 2 ^ (L - 1 - s) := Nat.mod_lt _ (by omega)
+      omega
+    simp only [hlt2, ite_true, hp.2.2]
+    have hbf := (sntrupGS_CT_butterfly_inversion (f (idx - 2 ^ (L - 1 - s))) (f idx)
+      (nttPow w ((idx % (2 * 2 ^ (L - 1 - s)) - 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow wi ((idx % (2 * 2 ^ (L - 1 - s)) - 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow_mul_inv w wi hinv _)).2
+    simp only [sntrupGSButterfly, sntrupCTButterfly] at hbf
+    exact hbf
+
+private theorem sntrupDIFLayer_DITLayer_cancel (L s : Nat) (w wi : Int)
+    (hinv : (w * wi) % nttPInt = 1) (f : Nat → Int) (idx : Nat) :
+    sntrupDIFLayer L s w (sntrupDITLayer L s wi f) idx % nttPInt = (2 * f idx) % nttPInt := by
+  simp only [sntrupDIFLayer]
+  have hm : 0 < 2 ^ (L - 1 - s) := Nat.pow_pos (by decide)
+  by_cases hlt : idx % (2 * 2 ^ (L - 1 - s)) < 2 ^ (L - 1 - s)
+  · simp only [hlt, ite_true, sntrupDITLayer]
+    have hp := mod_2m_partner_lo hlt
+    rw [hp.1]
+    have hnot : ¬ (idx % (2 * 2 ^ (L - 1 - s)) + 2 ^ (L - 1 - s) < 2 ^ (L - 1 - s)) := by omega
+    simp only [hnot, ite_false, hp.2.2]
+    have hj : idx % (2 * 2 ^ (L - 1 - s)) + 2 ^ (L - 1 - s) - 2 ^ (L - 1 - s) =
+        idx % (2 * 2 ^ (L - 1 - s)) := by omega
+    rw [hj]
+    have hbf := (sntrupCT_GS_butterfly_inversion (f idx) (f (idx + 2 ^ (L - 1 - s)))
+      (nttPow w (idx % (2 * 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow wi (idx % (2 * 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow_mul_inv w wi hinv _)).1
+    simp only [sntrupGSButterfly, sntrupCTButterfly] at hbf
+    exact hbf
+  · simp only [hlt, ite_false, sntrupDITLayer]
+    have hp := mod_2m_partner_hi hm hlt
+    rw [hp.1]
+    have hlt2 : idx % (2 * 2 ^ (L - 1 - s)) - 2 ^ (L - 1 - s) < 2 ^ (L - 1 - s) := by
+      have hrem : idx % (2 * 2 ^ (L - 1 - s)) < 2 * 2 ^ (L - 1 - s) := Nat.mod_lt _ (by omega)
+      omega
+    simp only [hlt2, ite_true, hp.2.2]
+    have hbf := (sntrupCT_GS_butterfly_inversion (f (idx - 2 ^ (L - 1 - s))) (f idx)
+      (nttPow w ((idx % (2 * 2 ^ (L - 1 - s)) - 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow wi ((idx % (2 * 2 ^ (L - 1 - s)) - 2 ^ (L - 1 - s)) * 2 ^ s))
+      (nttPow_mul_inv w wi hinv _)).2
+    simp only [sntrupGSButterfly, sntrupCTButterfly] at hbf
+    exact hbf
+
+private theorem sntrupDIT_DIF_stages_cancel (L k : Nat) (hk : k ≤ L) (w wi : Int)
+    (hinv : (w * wi) % nttPInt = 1) (f : Nat → Int) (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDITStages L wi k (sntrupDIFStages L w k f) idx % nttPInt =
+      (Int.ofNat (2 ^ k) * f idx) % nttPInt := by
+  induction k generalizing idx with
+  | zero => simp [sntrupDITStages, sntrupDIFStages]
+  | succ k ih =>
+    simp only [sntrupDITStages, sntrupDIFStages]
+    rw [sntrupDITStages_congr L k (by omega) wi _ (fun i => 2 * sntrupDIFStages L w k f i)
+      (fun i _ => sntrupDITLayer_DIFLayer_cancel L k w wi hinv _ i) idx hidx]
+    rw [sntrupDITStages_scale L k (by omega) wi 2 _ idx hidx]
+    rw [Int.mul_emod 2, ih (by omega) idx hidx, ← Int.mul_emod, ← Int.mul_assoc]
+    have hpow : (2 : Int) * Int.ofNat (2 ^ k) = Int.ofNat (2 ^ (k + 1)) := by
+      have hp : 2 ^ (k + 1) = 2 * 2 ^ k := by rw [Nat.pow_succ, Nat.mul_comm]
+      rw [hp]
+      rfl
+    rw [hpow]
+
+private theorem sntrupDIF_DIT_stages_cancel (L k : Nat) (hk : k ≤ L) (w wi : Int)
+    (hinv : (w * wi) % nttPInt = 1) (f : Nat → Int) (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDIFStages L w k (sntrupDITStages L wi k f) idx % nttPInt =
+      (Int.ofNat (2 ^ k) * f idx) % nttPInt := by
+  induction k generalizing f idx with
+  | zero => simp [sntrupDITStages, sntrupDIFStages]
+  | succ k ih =>
+    simp only [sntrupDITStages, sntrupDIFStages]
+    rw [sntrupDIFLayer_congr L k w _ (fun i => Int.ofNat (2 ^ k) * sntrupDITLayer L k wi f i) (by omega)
+      (fun i hi => ih (by omega) (sntrupDITLayer L k wi f) i hi) idx hidx]
+    rw [sntrupDIFLayer_scale L k w (Int.ofNat (2 ^ k)) _ idx]
+    rw [Int.mul_emod (Int.ofNat (2 ^ k)), sntrupDIFLayer_DITLayer_cancel L k w wi hinv f idx,
+      ← Int.mul_emod, ← Int.mul_assoc]
+    have hpow : Int.ofNat (2 ^ k) * (2 : Int) = Int.ofNat (2 ^ (k + 1)) := by
+      have hp : 2 ^ (k + 1) = 2 ^ k * 2 := Nat.pow_succ 2 k
+      rw [hp]
+      rfl
+    rw [hpow]
+
+-- Stage invariant for DIF NTT leading directly to the DFT evaluation identity.
+private def sntrupDIFStageSpec (L : Nat) (w : Int) (s : Nat) (f : Nat → Int) (idx : Nat) : Int :=
+  let M := 2 ^ (L - s)
+  let b := idx / M
+  let j := idx % M
+  let r := nttBitRev s b
+  nttSum (2 ^ s) fun t => f (j + t * M) * nttPow w (r * (j + t * M))
+
+private theorem sntrupDIFStageSpec_zero (L : Nat) (w : Int) (f : Nat → Int)
+    (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDIFStageSpec L w 0 f idx % nttPInt = f idx % nttPInt := by
+  simp only [sntrupDIFStageSpec, Nat.sub_zero, Nat.pow_zero, nttBitRev, Nat.zero_mul,
+    nttSum, nttPow, Int.zero_add, Int.mul_one, Int.emod_emod]
+  rw [Nat.mod_eq_of_lt hidx, Nat.add_zero]
+
+private theorem sntrupDIFStageSpec_step (L s : Nat) (hs : s < L) (w : Int)
+    (hhalf : nttPow w (2 ^ (L - 1)) % nttPInt = (-1) % nttPInt)
+    (f : Nat → Int) (idx : Nat) (_hidx : idx < 2 ^ L) :
+    sntrupDIFLayer L s w (sntrupDIFStageSpec L w s f) idx % nttPInt =
+      sntrupDIFStageSpec L w (s + 1) f idx % nttPInt := by
+  have hm_pos : 0 < 2 ^ (L - 1 - s) := Nat.pow_pos (by decide)
+  have hM_eq : 2 ^ (L - s) = 2 * 2 ^ (L - 1 - s) := by
+    have hsub : L - s = (L - 1 - s) + 1 := by omega
+    rw [hsub, Nat.pow_succ, Nat.mul_comm]
+  have hM1_eq : 2 ^ (L - (s + 1)) = 2 ^ (L - 1 - s) := by
+    congr 1; omega
+  have h2s_eq : 2 ^ (s + 1) = 2 * 2 ^ s := by
+    rw [Nat.pow_succ, Nat.mul_comm]
+  have hfull : nttPow w (2 ^ L) % nttPInt = 1 := by
+    have hL : 2 ^ ((L - 1) + 1) = 2 ^ L := by congr 1; omega
+    have h := nttPow_full_one_of_half_neg_one hhalf
+    rw [hL] at h
+    exact h
+  let m := 2 ^ (L - 1 - s)
+  let b := idx / (2 * m)
+  simp only [sntrupDIFLayer, sntrupDIFStageSpec, hM_eq, hM1_eq, h2s_eq]
+  change (if idx % (2 * m) < m then
+      (nttSum (2 ^ s) (fun t => f (idx % (2 * m) + t * (2 * m)) *
+          nttPow w (nttBitRev s (idx / (2 * m)) * (idx % (2 * m) + t * (2 * m)))) +
+       nttSum (2 ^ s) (fun t => f ((idx + m) % (2 * m) + t * (2 * m)) *
+          nttPow w (nttBitRev s ((idx + m) / (2 * m)) * ((idx + m) % (2 * m) + t * (2 * m))))) % nttPInt
+    else
+      ((nttSum (2 ^ s) (fun t => f ((idx - m) % (2 * m) + t * (2 * m)) *
+          nttPow w (nttBitRev s ((idx - m) / (2 * m)) * ((idx - m) % (2 * m) + t * (2 * m)))) -
+        nttSum (2 ^ s) (fun t => f (idx % (2 * m) + t * (2 * m)) *
+          nttPow w (nttBitRev s (idx / (2 * m)) * (idx % (2 * m) + t * (2 * m))))) *
+       nttPow w ((idx % (2 * m) - m) * 2 ^ s)) % nttPInt) % nttPInt =
+    nttSum (2 * 2 ^ s) (fun t => f (idx % m + t * m) * nttPow w (nttBitRev (s + 1) (idx / m) * (idx % m + t * m))) % nttPInt
+  by_cases hlt : idx % (2 * m) < m
+  · simp only [hlt, ite_true, Int.emod_emod]
+    have hdm := Nat.div_add_mod idx (2 * m)
+    have hidx_m : idx = m * (2 * b) + idx % (2 * m) := by
+      have hcomm : 2 * m * b = m * (2 * b) := by ac_rfl
+      rw [← hcomm]
+      exact hdm.symm
+    have hdiv_m : idx / m = 2 * b := by
+      have h := Nat.mul_add_div hm_pos (2 * b) (idx % (2 * m))
+      rw [Nat.div_eq_of_lt hlt, Nat.add_zero] at h
+      rw [← h]
+      exact congrArg (· / m) hidx_m
+    have hmod_m : idx % m = idx % (2 * m) := by
+      have h := Nat.mul_add_mod m (2 * b) (idx % (2 * m))
+      rw [Nat.mod_eq_of_lt hlt] at h
+      rw [← h]
+      exact congrArg (· % m) hidx_m
+    have hp_div : (idx + m) / (2 * m) = b := by
+      have h1 : idx + m = 2 * m * b + (idx % (2 * m) + m) := by dsimp only [b]; omega
+      have hlt2 : idx % (2 * m) + m < 2 * m := by omega
+      rw [h1, Nat.mul_add_div (by omega : 0 < 2 * m), Nat.div_eq_of_lt hlt2, Nat.add_zero]
+    have hp_mod : (idx + m) % (2 * m) = idx % (2 * m) + m := (mod_2m_partner_lo hlt).1
+    have hrev : nttBitRev (s + 1) (2 * b) = nttBitRev s b := by
+      simp only [nttBitRev]
+      have h1 : (2 * b) / 2 = b := by omega
+      have h2 : (2 * b) % 2 = 0 := by omega
+      rw [h1, h2, Nat.zero_mul, Nat.add_zero]
+    rw [hdiv_m, hmod_m, hp_div, hp_mod, hrev, nttSum_double]
+    rw [Int.add_emod (nttSum (2 ^ s) _), Int.add_emod (nttSum (2 ^ s) _)]
+    congr 1
+    congr 1
+    · apply nttSum_congr
+      intro t _
+      have he : idx % (2 * m) + t * (2 * m) = idx % (2 * m) + 2 * t * m := by
+        congr 1; ac_rfl
+      rw [he]
+    · apply nttSum_congr
+      intro t _
+      have he : idx % (2 * m) + m + t * (2 * m) = idx % (2 * m) + (2 * t + 1) * m := by
+        rw [Nat.add_mul (2 * t) 1 m, Nat.one_mul]
+        have : t * (2 * m) = 2 * t * m := by ac_rfl
+        omega
+      rw [he]
+  · simp only [hlt, ite_false, Int.emod_emod]
+    have hdm := Nat.div_add_mod idx (2 * m)
+    have hrem_lt : idx % (2 * m) < 2 * m := Nat.mod_lt idx (by omega)
+    let j' := idx % (2 * m) - m
+    have hj'_lt : j' < m := by omega
+    have hidx_m : idx = m * (2 * b + 1) + j' := by
+      have hcomm : m * (2 * b + 1) = 2 * m * b + m := by
+        rw [Nat.mul_add, Nat.mul_one]
+        have : m * (2 * b) = 2 * m * b := by ac_rfl
+        omega
+      dsimp only [b, j'] at hcomm ⊢
+      omega
+    have hdiv_m : idx / m = 2 * b + 1 := by
+      rw [hidx_m, Nat.mul_add_div hm_pos, Nat.div_eq_of_lt hj'_lt, Nat.add_zero]
+    have hmod_m : idx % m = j' := by
+      rw [hidx_m, Nat.mul_add_mod, Nat.mod_eq_of_lt hj'_lt]
+    have hp_div : (idx - m) / (2 * m) = b := by
+      have h1 : idx - m = 2 * m * b + j' := by dsimp only [b, j']; omega
+      have hlt2 : j' < 2 * m := by omega
+      rw [h1, Nat.mul_add_div (by omega : 0 < 2 * m), Nat.div_eq_of_lt hlt2, Nat.add_zero]
+    have hp_mod : (idx - m) % (2 * m) = j' := (mod_2m_partner_hi hm_pos hlt).1
+    have hrev : nttBitRev (s + 1) (2 * b + 1) = nttBitRev s b + 2 ^ s := by
+      simp only [nttBitRev]
+      have h1 : (2 * b + 1) / 2 = b := by omega
+      have h2 : (2 * b + 1) % 2 = 1 := by omega
+      rw [h1, h2, Nat.one_mul]
+    have hsm_half : 2 ^ s * m = 2 ^ (L - 1) := by
+      dsimp only [m]
+      rw [← Nat.pow_add]
+      congr 1; omega
+    have hsm_full : 2 ^ s * (2 * m) = 2 ^ L := by
+      have h1 : 2 ^ s * (2 * m) = 2 * (2 ^ s * m) := by rw [Nat.mul_left_comm]
+      rw [h1, hsm_half, ← Nat.mul_comm (2 ^ (L - 1)) 2, ← Nat.pow_succ]
+      congr 1; omega
+    rw [hdiv_m, hmod_m, hp_div, hp_mod, hrev, nttSum_double]
+    rw [Int.sub_mul, Int.sub_emod, ← nttSum_scale_right, ← nttSum_scale_right, ← Int.sub_emod]
+    have hsub_to_add : ∀ x y : Int, (x - y) % nttPInt = (x + (-y)) % nttPInt := by
+      intro x y; rw [Int.sub_eq_add_neg]
+    rw [hsub_to_add]
+    have hneg_sum : ∀ g : Nat → Int, (-nttSum (2 ^ s) g) % nttPInt =
+        nttSum (2 ^ s) (fun t => (-1) * g t) % nttPInt := by
+      intro g
+      rw [nttSum_scale_left, Int.neg_mul, Int.one_mul]
+    rw [Int.add_emod _ (- _), hneg_sum, ← Int.add_emod]
+    rw [Int.add_emod (nttSum (2 ^ s) _), Int.add_emod (nttSum (2 ^ s) _)]
+    congr 1
+    congr 1
+    · apply nttSum_congr
+      intro t _
+      have hi_eq : j' + t * (2 * m) = j' + 2 * t * m := by
+        congr 1; rw [← Nat.mul_assoc, Nat.mul_comm t 2]
+      rw [hi_eq, Int.mul_assoc, Int.mul_emod (f _), Int.mul_emod (f _)]
+      congr 1
+      congr 1
+      change (nttPow w (nttBitRev s b * (j' + 2 * t * m)) * nttPow w (j' * 2 ^ s)) % nttPInt =
+        nttPow w ((nttBitRev s b + 2 ^ s) * (j' + 2 * t * m)) % nttPInt
+      rw [← nttPow_add]
+      have hexp : (nttBitRev s b + 2 ^ s) * (j' + 2 * t * m) =
+          (nttBitRev s b * (j' + 2 * t * m) + j' * 2 ^ s) + 2 ^ L * t := by
+        rw [Nat.add_mul, Nat.mul_add (2 ^ s) j' (2 * t * m)]
+        have h1 : 2 ^ s * (2 * t * m) = 2 ^ L * t := by
+          rw [← hsm_full]
+          have h2 : 2 * t * m = (2 * m) * t := by rw [Nat.mul_assoc, Nat.mul_comm t m, ← Nat.mul_assoc]
+          rw [h2, ← Nat.mul_assoc]
+        rw [h1, Nat.mul_comm (2 ^ s) j']
+        omega
+      rw [hexp, nttPow_add w (nttBitRev s b * (j' + 2 * t * m) + j' * 2 ^ s) (2 ^ L * t),
+        Int.mul_emod _ (nttPow w (2 ^ L * t)), nttPow_mul]
+      have h1 : nttPow w (2 ^ L) % nttPInt = (1 : Int) % nttPInt := by rw [hfull]; decide
+      rw [nttPow_mod _ 1 h1, nttPow_one, Int.mul_one, Int.emod_emod]
+    · apply nttSum_congr
+      intro t _
+      have hi_eq : idx % (2 * m) + t * (2 * m) = j' + (2 * t + 1) * m := by
+        rw [Nat.add_mul (2 * t) 1 m, Nat.one_mul, ← Nat.mul_assoc t 2 m, Nat.mul_comm t 2]
+        omega
+      rw [hi_eq]
+      have hre : (-1 : Int) * (f (j' + (2 * t + 1) * m) *
+          nttPow w (nttBitRev s b * (j' + (2 * t + 1) * m)) * nttPow w (j' * 2 ^ s)) =
+          f (j' + (2 * t + 1) * m) *
+          ((nttPow w (nttBitRev s b * (j' + (2 * t + 1) * m)) * nttPow w (j' * 2 ^ s)) * (-1)) := by
+        rw [Int.mul_assoc (f _), Int.mul_left_comm (-1) (f _), Int.mul_comm (-1)]
+      rw [hre, Int.mul_emod (f _), Int.mul_emod (f _)]
+      congr 1
+      congr 1
+      have hexp : (nttBitRev s b + 2 ^ s) * (j' + (2 * t + 1) * m) =
+          (nttBitRev s b * (j' + (2 * t + 1) * m) + j' * 2 ^ s) + 2 ^ (L - 1) * (2 * t + 1) := by
+        rw [Nat.add_mul, Nat.mul_add (2 ^ s) j' ((2 * t + 1) * m)]
+        have h1 : 2 ^ s * ((2 * t + 1) * m) = 2 ^ (L - 1) * (2 * t + 1) := by
+          rw [← hsm_half, Nat.mul_comm (2 * t + 1) m, ← Nat.mul_assoc]
+        rw [h1, Nat.mul_comm (2 ^ s) j']
+        omega
+      rw [hexp, nttPow_add, Int.mul_emod _ (nttPow w (2 ^ (L - 1) * (2 * t + 1))), nttPow_mul]
+      rw [nttPow_mod _ (-1) hhalf, nttPow_neg_one_odd, nttPow_add, Int.mul_emod (_ * _)]
+
+private theorem sntrupDIFStages_eq_spec (L s : Nat) (hs : s ≤ L) (w : Int)
+    (hhalf : nttPow w (2 ^ (L - 1)) % nttPInt = (-1) % nttPInt)
+    (f : Nat → Int) (idx : Nat) (hidx : idx < 2 ^ L) :
+    sntrupDIFStages L w s f idx % nttPInt = sntrupDIFStageSpec L w s f idx % nttPInt := by
+  induction s generalizing idx with
+  | zero =>
+    simp only [sntrupDIFStages]
+    exact (sntrupDIFStageSpec_zero L w f idx hidx).symm
+  | succ s ih =>
+    simp only [sntrupDIFStages]
+    rw [sntrupDIFLayer_congr L s w _ _ (by omega) (fun i hi => ih (by omega) i hi) idx hidx]
+    exact sntrupDIFStageSpec_step L s (by omega) w hhalf f idx hidx
+
+private theorem sntrupDIFStages_eq_dft (L : Nat) (w : Int)
+    (hhalf : nttPow w (2 ^ (L - 1)) % nttPInt = (-1) % nttPInt)
+    (f : Nat → Int) (k : Nat) (hk : k < 2 ^ L) :
+    sntrupDIFStages L w L f k % nttPInt = sntrupDFT (2 ^ L) w f (nttBitRev L k) % nttPInt := by
+  rw [sntrupDIFStages_eq_spec L L (Nat.le_refl L) w hhalf f k hk]
+  simp only [sntrupDIFStageSpec, sntrupDFT, Nat.sub_self, Nat.pow_zero, Nat.div_one,
+    Nat.mod_one, Nat.zero_add, Nat.mul_one]
+
+private theorem sntrupDFT_cyclicConv (N : Nat) (hN : 0 < N) (w : Int)
+    (hper : nttPow w N % nttPInt = 1) (a b : Nat → Int) (r : Nat) :
+    sntrupDFT N w (sntrupCyclicConv N a b) r % nttPInt =
+      (sntrupDFT N w a r * sntrupDFT N w b r) % nttPInt := by
+  simp only [sntrupDFT, sntrupCyclicConv]
+  have h1 : nttSum N (fun k => nttSum N (fun j => a j * b ((k + N - j % N) % N)) * nttPow w (r * k)) % nttPInt =
+      nttSum N (fun k => nttSum N (fun j => a j * b ((k + N - j % N) % N) * nttPow w (r * k))) % nttPInt := by
+    apply nttSum_congr
+    intro k _
+    exact (nttSum_scale_right N (nttPow w (r * k)) _).symm
+  rw [h1, nttSum_comm]
+  have h2 : nttSum N (fun j => nttSum N (fun k => a j * b ((k + N - j % N) % N) * nttPow w (r * k))) % nttPInt =
+      nttSum N (fun j => (a j * nttPow w (r * j)) * nttSum N (fun l => b l * nttPow w (r * l))) % nttPInt := by
+    apply nttSum_congr
+    intro j hj
+    have hjmod : j % N = j := Nat.mod_eq_of_lt hj
+    have hinner1 : nttSum N (fun k => a j * b ((k + N - j % N) % N) * nttPow w (r * k)) % nttPInt =
+        (a j * nttSum N (fun k => b ((k + N - j) % N) * nttPow w (r * k))) % nttPInt := by
+      rw [← nttSum_scale_left]
+      apply nttSum_congr
+      intro k _
+      rw [hjmod, Int.mul_assoc]
+    rw [hinner1]
+    have hinner2 : nttSum N (fun k => b ((k + N - j) % N) * nttPow w (r * k)) % nttPInt =
+        (nttPow w (r * j) * nttSum N (fun l => b l * nttPow w (r * l))) % nttPInt := by
+      have hshift := nttSum_shift_mod N j hj (fun l => b l * nttPow w (r * (l + j)))
+      have heq1 : nttSum N (fun k => b ((k + N - j) % N) * nttPow w (r * k)) % nttPInt =
+          nttSum N (fun k => b ((k + N - j) % N) * nttPow w (r * ((k + N - j) % N + j))) % nttPInt := by
+        apply nttSum_congr
+        intro k hk
+        rw [Int.mul_emod (b _), Int.mul_emod (b _)]
+        congr 1
+        have hkm : ((k + N - j) % N + j) % N = k % N := by
+          rw [Nat.add_mod, Nat.mod_mod, ← Nat.add_mod]
+          have hadd : k + N - j + j = k + N := by omega
+          rw [hadd, Nat.add_mod_right]
+        have hrm : (r * ((k + N - j) % N + j)) % N = (r * k) % N := by
+          rw [Nat.mul_mod, hkm, ← Nat.mul_mod]
+        rw [← nttPow_mod_period hN hper (r * k), ← nttPow_mod_period hN hper (r * ((k + N - j) % N + j)), hrm]
+      rw [heq1, hshift, ← nttSum_scale_left]
+      apply nttSum_congr
+      intro l _
+      rw [Nat.mul_add, Nat.add_comm (r * l) (r * j), Int.mul_left_comm (nttPow w (r * j)) (b l)]
+      rw [Int.mul_emod (b l), Int.mul_emod (b l), nttPow_add]
+    rw [Int.mul_emod (a j), hinner2, ← Int.mul_emod, ← Int.mul_assoc]
+  rw [h2, nttSum_scale_right]
+
+-- =============================================================================
+-- 7. Main 2048-point (11-layer) and 4096-point (12-layer) SNTRUP NTT theorems
+-- =============================================================================
+
+-- Parametric wrappers over abstract (L, N) so the kernel never unfolds 2^L stages.
+private theorem sntrupINTT_NTT_gen (L N : Nat) (hN : N = 2 ^ L) (hpos : 0 < N)
+    (w wi invN : Int) (hinv : (w * wi) % nttPInt = 1)
+    (hNinv : (Int.ofNat (2 ^ L) * invN) % nttPInt = 1)
+    (f : Fin N → Int) (i : Fin N) :
+    ((sntrupDITStages L wi L
+        (liftFin hpos (fun k : Fin N => sntrupDIFStages L w L (liftFin hpos f) k.val)) i.val *
+      invN) % nttPInt) % nttPInt = f i % nttPInt := by
+  have hiL : i.val < 2 ^ L := by rw [← hN]; exact i.isLt
+  have hlift : ∀ j : Nat, j < 2 ^ L →
+      liftFin hpos (fun k : Fin N => sntrupDIFStages L w L (liftFin hpos f) k.val) j % nttPInt =
+      sntrupDIFStages L w L (liftFin hpos f) j % nttPInt := by
+    intro j hj
+    have hjN : j < N := by rw [hN]; exact hj
+    simp only [liftFin, Nat.mod_eq_of_lt hjN]
+  rw [Int.emod_emod, Int.mul_emod _ invN]
+  rw [sntrupDITStages_congr L L (Nat.le_refl L) wi _ _ hlift i.val hiL]
+  rw [sntrupDIT_DIF_stages_cancel L L (Nat.le_refl L) w wi hinv _ i.val hiL]
+  rw [← Int.mul_emod]
+  have hre : Int.ofNat (2 ^ L) * liftFin hpos f i.val * invN =
+      liftFin hpos f i.val * (Int.ofNat (2 ^ L) * invN) := by ac_rfl
+  rw [hre, Int.mul_emod (liftFin hpos f i.val), hNinv, Int.mul_one, Int.emod_emod]
+  simp only [liftFin, Nat.mod_eq_of_lt i.isLt]
+
+private theorem sntrupNTT_INTT_gen (L N : Nat) (hN : N = 2 ^ L) (hpos : 0 < N)
+    (w wi invN : Int) (hinv : (w * wi) % nttPInt = 1)
+    (hNinv : (invN * Int.ofNat (2 ^ L)) % nttPInt = 1)
+    (f : Fin N → Int) (i : Fin N) :
+    sntrupDIFStages L w L
+      (liftFin hpos (fun k : Fin N => (sntrupDITStages L wi L (liftFin hpos f) k.val * invN) % nttPInt))
+      i.val % nttPInt = f i % nttPInt := by
+  have hiL : i.val < 2 ^ L := by rw [← hN]; exact i.isLt
+  have hlift : ∀ j : Nat, j < 2 ^ L →
+      liftFin hpos (fun k : Fin N => (sntrupDITStages L wi L (liftFin hpos f) k.val * invN) % nttPInt) j % nttPInt =
+      (invN * sntrupDITStages L wi L (liftFin hpos f) j) % nttPInt := by
+    intro j hj
+    have hjN : j < N := by rw [hN]; exact hj
+    simp only [liftFin, Nat.mod_eq_of_lt hjN, Int.emod_emod, Int.mul_comm]
+  rw [sntrupDIFStages_congr L L (Nat.le_refl L) w _ _ hlift i.val hiL]
+  rw [sntrupDIFStages_scale L L (Nat.le_refl L) w invN _ i.val hiL]
+  rw [Int.mul_emod invN,
+    sntrupDIF_DIT_stages_cancel L L (Nat.le_refl L) w wi hinv _ i.val hiL,
+    ← Int.mul_emod, ← Int.mul_assoc, Int.mul_emod (invN * Int.ofNat (2 ^ L)),
+    hNinv, Int.one_mul, Int.emod_emod]
+  simp only [liftFin, Nat.mod_eq_of_lt i.isLt]
+
+private theorem sntrupNTT_cyclic_conv_gen (L N : Nat) (hN : N = 2 ^ L) (hpos : 0 < N)
+    (w wi invN : Int) (hinv : (w * wi) % nttPInt = 1)
+    (hNinv : (Int.ofNat (2 ^ L) * invN) % nttPInt = 1)
+    (hhalf : nttPow w (2 ^ (L - 1)) % nttPInt = (-1) % nttPInt)
+    (hper : nttPow w N % nttPInt = 1)
+    (a b : Fin N → Int) (k : Fin N) :
+    ((sntrupDITStages L wi L
+        (liftFin hpos (fun j : Fin N =>
+          (sntrupDIFStages L w L (liftFin hpos a) j.val *
+           sntrupDIFStages L w L (liftFin hpos b) j.val) % nttPInt)) k.val *
+      invN) % nttPInt) % nttPInt =
+      sntrupCyclicConv N (liftFin hpos a) (liftFin hpos b) k.val % nttPInt := by
+  let conv : Fin N → Int :=
+    fun j => sntrupCyclicConv N (liftFin hpos a) (liftFin hpos b) j.val
+  have hdft_gen : ∀ (g : Fin N → Int) (j : Fin N),
+      sntrupDIFStages L w L (liftFin hpos g) j.val % nttPInt =
+      sntrupDFT N w (liftFin hpos g) (nttBitRev L j.val) % nttPInt := by
+    intro g j
+    have hjL : j.val < 2 ^ L := by rw [← hN]; exact j.isLt
+    have h := sntrupDIFStages_eq_dft L w hhalf (liftFin hpos g) j.val hjL
+    rw [← hN] at h
+    exact h
+  have hpt : ∀ j : Nat, j < 2 ^ L →
+      liftFin hpos (fun idx : Fin N =>
+        (sntrupDIFStages L w L (liftFin hpos a) idx.val *
+         sntrupDIFStages L w L (liftFin hpos b) idx.val) % nttPInt) j % nttPInt =
+      liftFin hpos (fun idx : Fin N => sntrupDIFStages L w L (liftFin hpos conv) idx.val) j % nttPInt := by
+    intro j hj
+    have hjN : j < N := by rw [hN]; exact hj
+    let jf : Fin N := ⟨j, hjN⟩
+    have hlj : ∀ (g : Fin N → Int), liftFin hpos g j = g jf := by
+      intro g; simp only [liftFin, jf, Nat.mod_eq_of_lt hjN]
+    rw [hlj, hlj]
+    simp only [Int.emod_emod]
+    rw [Int.mul_emod, hdft_gen a jf, hdft_gen b jf, ← Int.mul_emod, hdft_gen conv jf]
+    have hconvLift : ∀ m : Nat, m < N →
+        liftFin hpos conv m % nttPInt =
+        sntrupCyclicConv N (liftFin hpos a) (liftFin hpos b) m % nttPInt := by
+      intro m hm; simp only [liftFin, conv, Nat.mod_eq_of_lt hm]
+    have hdftCon : sntrupDFT N w (liftFin hpos conv) (nttBitRev L jf.val) % nttPInt =
+        sntrupDFT N w (sntrupCyclicConv N (liftFin hpos a) (liftFin hpos b)) (nttBitRev L jf.val) % nttPInt := by
+      simp only [sntrupDFT]
+      apply nttSum_congr
+      intro m hm
+      rw [Int.mul_emod, Int.mul_emod (sntrupCyclicConv N _ _ m), hconvLift m hm]
+    rw [hdftCon, sntrupDFT_cyclicConv N hpos w hper]
+  have hkL : k.val < 2 ^ L := by rw [← hN]; exact k.isLt
+  have hEq : ((sntrupDITStages L wi L
+        (liftFin hpos (fun j : Fin N =>
+          (sntrupDIFStages L w L (liftFin hpos a) j.val *
+           sntrupDIFStages L w L (liftFin hpos b) j.val) % nttPInt)) k.val *
+      invN) % nttPInt) % nttPInt =
+      ((sntrupDITStages L wi L
+        (liftFin hpos (fun j : Fin N => sntrupDIFStages L w L (liftFin hpos conv) j.val)) k.val *
+      invN) % nttPInt) % nttPInt := by
+    rw [Int.emod_emod, Int.emod_emod, Int.mul_emod _ invN, Int.mul_emod _ invN]
+    rw [sntrupDITStages_congr L L (Nat.le_refl L) wi _ _ hpt k.val hkL]
+  rw [hEq]
+  exact sntrupINTT_NTT_gen L N hN hpos w wi invN hinv hNinv conv k
+
+theorem sntrupINTT2048_sntrupNTT2048 (f : Fin 2048 → Int) (i : Fin 2048) :
+    sntrupINTT2048 (sntrupNTT2048 f) i % nttPInt = f i % nttPInt :=
+  sntrupINTT_NTT_gen 11 2048 rfl pos2048
+    (Int.ofNat nttW2048Nat) (Int.ofNat nttWI2048Nat) (Int.ofNat nttInv2048Nat)
+    (by decide) (by decide) f i
+
+#print axioms sntrupINTT2048_sntrupNTT2048
+
+theorem sntrupNTT2048_sntrupINTT2048 (f : Fin 2048 → Int) (i : Fin 2048) :
+    sntrupNTT2048 (sntrupINTT2048 f) i % nttPInt = f i % nttPInt :=
+  sntrupNTT_INTT_gen 11 2048 rfl pos2048
+    (Int.ofNat nttW2048Nat) (Int.ofNat nttWI2048Nat) (Int.ofNat nttInv2048Nat)
+    (by decide) (by decide) f i
+
+#print axioms sntrupNTT2048_sntrupINTT2048
+
+theorem sntrupINTT4096_sntrupNTT4096 (f : Fin 4096 → Int) (i : Fin 4096) :
+    sntrupINTT4096 (sntrupNTT4096 f) i % nttPInt = f i % nttPInt :=
+  sntrupINTT_NTT_gen 12 4096 rfl pos4096
+    (Int.ofNat nttW4096Nat) (Int.ofNat nttWI4096Nat) (Int.ofNat nttInv4096Nat)
+    (by decide) (by decide) f i
+
+#print axioms sntrupINTT4096_sntrupNTT4096
+
+theorem sntrupNTT4096_sntrupINTT4096 (f : Fin 4096 → Int) (i : Fin 4096) :
+    sntrupNTT4096 (sntrupINTT4096 f) i % nttPInt = f i % nttPInt :=
+  sntrupNTT_INTT_gen 12 4096 rfl pos4096
+    (Int.ofNat nttW4096Nat) (Int.ofNat nttWI4096Nat) (Int.ofNat nttInv4096Nat)
+    (by decide) (by decide) f i
+
+#print axioms sntrupNTT4096_sntrupINTT4096
+
+theorem sntrupNTT2048_eq_dft (f : Fin 2048 → Int) (k : Fin 2048) :
+    sntrupNTT2048 f k % nttPInt =
+      sntrupDFT 2048 (Int.ofNat nttW2048Nat) (liftFin pos2048 f) (nttBitRev 11 k.val) % nttPInt := by
+  have h2048 : (2 ^ 11 : Nat) = 2048 := rfl
+  have h := sntrupDIFStages_eq_dft 11 (Int.ofNat nttW2048Nat) nttW2048_half_neg_one (liftFin pos2048 f) k.val k.isLt
+  rw [h2048] at h
+  exact h
+
+#print axioms sntrupNTT2048_eq_dft
+
+theorem sntrupNTT4096_eq_dft (f : Fin 4096 → Int) (k : Fin 4096) :
+    sntrupNTT4096 f k % nttPInt =
+      sntrupDFT 4096 (Int.ofNat nttW4096Nat) (liftFin pos4096 f) (nttBitRev 12 k.val) % nttPInt := by
+  have h4096 : (2 ^ 12 : Nat) = 4096 := rfl
+  have h := sntrupDIFStages_eq_dft 12 (Int.ofNat nttW4096Nat) nttW4096_half_neg_one (liftFin pos4096 f) k.val k.isLt
+  rw [h4096] at h
+  exact h
+
+#print axioms sntrupNTT4096_eq_dft
+
+theorem sntrupNTT2048_cyclic_convolution (a b : Fin 2048 → Int) (k : Fin 2048) :
+    sntrupINTT2048 (sntrupPointwiseMul2048 (sntrupNTT2048 a) (sntrupNTT2048 b)) k % nttPInt =
+      sntrupCyclicConv 2048 (liftFin pos2048 a) (liftFin pos2048 b) k.val % nttPInt :=
+  sntrupNTT_cyclic_conv_gen 11 2048 rfl pos2048
+    (Int.ofNat nttW2048Nat) (Int.ofNat nttWI2048Nat) (Int.ofNat nttInv2048Nat)
+    (by decide) (by decide) nttW2048_half_neg_one sntrupNTT_w2048_order.2 a b k
+
+#print axioms sntrupNTT2048_cyclic_convolution
+
+theorem sntrupNTT4096_cyclic_convolution (a b : Fin 4096 → Int) (k : Fin 4096) :
+    sntrupINTT4096 (sntrupPointwiseMul4096 (sntrupNTT4096 a) (sntrupNTT4096 b)) k % nttPInt =
+      sntrupCyclicConv 4096 (liftFin pos4096 a) (liftFin pos4096 b) k.val % nttPInt :=
+  sntrupNTT_cyclic_conv_gen 12 4096 rfl pos4096
+    (Int.ofNat nttW4096Nat) (Int.ofNat nttWI4096Nat) (Int.ofNat nttInv4096Nat)
+    (by decide) (by decide) nttW4096_half_neg_one sntrupNTT_w4096_order.2 a b k
+
+#print axioms sntrupNTT4096_cyclic_convolution
+
 end Spec.SNTRUPNTT
