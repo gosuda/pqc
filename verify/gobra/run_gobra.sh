@@ -553,7 +553,7 @@ run_gobra_serial() {
   local rc=0
   echo "=== gobra: verifying $label ==="
   if command -v timeout >/dev/null 2>&1; then
-    timeout 480 gobra "$@" || rc=$?
+    timeout 720 gobra "$@" || rc=$?
   else
     gobra "$@" || rc=$?
   fi

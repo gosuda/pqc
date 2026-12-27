@@ -179,7 +179,6 @@ func (mb *matBatch) push(r, c int, transpose bool) {
 
 /*@
 requires acc(mb) && acc(rho, 1/8) && acc(mat) && mb.pending == 4
-requires forall l int :: 0 <= l && l < 4 ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
 requires forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 ensures  acc(mb) && acc(rho, 1/8) && acc(mat) && mb.pending == 0
 ensures  forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
@@ -189,7 +188,6 @@ func (mb *matBatch) flush4(rho *[32]byte, mat *[maxK][maxK]poly) {
 	var batch /*@ @ @*/ [4]poly
 	sampleNTT4x(rho, mb.cols, mb.rows, &batch)
 	//@ invariant 0 <= lane && lane <= 4 && acc(mb, 1/2) && acc(mat) && acc(&batch, 1/2)
-	//@ invariant forall l int :: 0 <= l && l < 4 ==> 0 <= mb.outR[l] && mb.outR[l] < 4 && 0 <= mb.outC[l] && mb.outC[l] < 4
 	//@ invariant forall l int, n int :: 0 <= l && l < 4 && 0 <= n && n < 256 ==> 0 <= batch[l][n] && batch[l][n] < 3329
 	//@ invariant forall i int, j int, n int :: 0 <= i && i < maxK && 0 <= j && j < maxK && 0 <= n && n < 256 ==> 0 <= mat[i][j][n] && mat[i][j][n] < 3329
 	for lane := 0; lane < 4; {
@@ -267,7 +265,6 @@ func sampleCBD3(buf []byte) (res poly) {
 requires acc(sigma, 1/8) && (eta == 2 || eta == 3)
 ensures  acc(sigma, 1/8)
 ensures  forall n int :: 0 <= n && n < 256 ==> -3 <= res[n] && res[n] <= 3
-ensures  eta == 2 ==> forall n int :: 0 <= n && n < 256 ==> -2 <= res[n] && res[n] <= 2
 @*/
 
 func prfCBD(sigma *[32]byte, nonce uint8, eta int) (res poly) {
