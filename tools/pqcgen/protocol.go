@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"gosuda.org/pqc/tools/pqcgen/emit"
 )
@@ -18,6 +20,81 @@ func loadProtocolSpec(specRoot *os.Root, filename string) (ProtocolSpec, error) 
 		return ProtocolSpec{}, fmt.Errorf("parse %s: %w", filename, err)
 	}
 	return spec, nil
+}
+
+type loadedProtocolSet struct {
+	iesSpec   ProtocolSpec
+	pqsSpec   ProtocolSpec
+	hasIES    bool
+	hasPQS    bool
+	scenarios []string
+}
+
+func (s *loadedProtocolSet) recordSpec(name string, spec ProtocolSpec, seen map[string]string) error {
+	if name == "cascade_ies.yml" {
+		s.iesSpec, s.hasIES = spec, true
+	} else if name == "cascade_pqs.yml" {
+		s.pqsSpec, s.hasPQS = spec, true
+	}
+	var err error
+	s.scenarios, err = appendUniqueScenarios(s.scenarios, seen, name, spec.SecurityScenarios)
+	return err
+}
+
+func discoverProtocolYAMLFiles(specDir string) ([]string, error) {
+	entries, err := os.ReadDir(specDir)
+	if err != nil {
+		return nil, fmt.Errorf("read spec dir %s: %w", specDir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".yml") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func appendUniqueScenarios(dst []string, seen map[string]string, file string, scenarios []string) ([]string, error) {
+	for _, sc := range scenarios {
+		if prev, dup := seen[sc]; dup {
+			return nil, fmt.Errorf("duplicate proverif scenario %q in %s and %s", sc, prev, file)
+		}
+		seen[sc] = file
+		dst = append(dst, sc)
+	}
+	return dst, nil
+}
+
+func loadAllProtocolSpecs(specDir string) (loadedProtocolSet, error) {
+	names, err := discoverProtocolYAMLFiles(specDir)
+	if err != nil {
+		return loadedProtocolSet{}, err
+	}
+	specRoot, err := os.OpenRoot(specDir)
+	if err != nil {
+		return loadedProtocolSet{}, fmt.Errorf("open spec dir %s: %w", specDir, err)
+	}
+	defer func() {
+		_ = specRoot.Close()
+	}()
+
+	var out loadedProtocolSet
+	seen := make(map[string]string)
+	for _, name := range names {
+		spec, err := loadProtocolSpec(specRoot, name)
+		if err != nil {
+			return loadedProtocolSet{}, err
+		}
+		if err := out.recordSpec(name, spec, seen); err != nil {
+			return loadedProtocolSet{}, err
+		}
+	}
+	if !out.hasIES || !out.hasPQS {
+		return loadedProtocolSet{}, fmt.Errorf("spec dir %s missing cascade_ies.yml or cascade_pqs.yml", specDir)
+	}
+	return out, nil
 }
 
 func writeProtocolGoFiles(cleanRoot string, iesSpec, pqsSpec ProtocolSpec) error {
@@ -70,27 +147,12 @@ func writeProVerifModels(cleanRoot string, scenarios []string) (int, error) {
 }
 
 func generateProtocols(cleanRoot, specDir string) (int, error) {
-	specRoot, err := os.OpenRoot(specDir)
-	if err != nil {
-		return 0, fmt.Errorf("open spec dir %s: %w", specDir, err)
-	}
-	defer func() {
-		_ = specRoot.Close()
-	}()
-
-	iesSpec, err := loadProtocolSpec(specRoot, "cascade_ies.yml")
+	loaded, err := loadAllProtocolSpecs(specDir)
 	if err != nil {
 		return 0, err
 	}
-	pqsSpec, err := loadProtocolSpec(specRoot, "cascade_pqs.yml")
-	if err != nil {
+	if err := writeProtocolGoFiles(cleanRoot, loaded.iesSpec, loaded.pqsSpec); err != nil {
 		return 0, err
 	}
-	if err := writeProtocolGoFiles(cleanRoot, iesSpec, pqsSpec); err != nil {
-		return 0, err
-	}
-	allScenarios := make([]string, 0, len(iesSpec.SecurityScenarios)+len(pqsSpec.SecurityScenarios))
-	allScenarios = append(allScenarios, iesSpec.SecurityScenarios...)
-	allScenarios = append(allScenarios, pqsSpec.SecurityScenarios...)
-	return writeProVerifModels(cleanRoot, allScenarios)
+	return writeProVerifModels(cleanRoot, loaded.scenarios)
 }

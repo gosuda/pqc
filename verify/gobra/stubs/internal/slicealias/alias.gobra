@@ -1,0 +1,10 @@
+// Layer 1 Gobra stub for internal/slicealias (unsafe pointer overlap checks).
+package slicealias
+
+requires true
+ensures  (len(x) == 0 || len(y) == 0) ==> !res
+func AnyOverlap(x, y []byte) (res bool)
+
+requires true
+ensures  (len(x) == 0 || len(y) == 0) ==> !res
+func InexactOverlap(x, y []byte) (res bool)

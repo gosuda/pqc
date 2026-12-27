@@ -4,7 +4,7 @@ package slicealias
 // existing backing array, and if so returns the exact slice region dst[len(dst):len(dst)+extra]
 // that will be overwritten.
 /*@
-requires true
+requires 0 <= cap(dst) && 0 <= len(dst) && len(dst) <= cap(dst)
 ensures  extra <= 0 ==> (!willReuse && out == nil)
 ensures  (extra > 0 && cap(dst)-len(dst) < extra) ==> (!willReuse && out == nil)
 ensures  (extra > 0 && cap(dst)-len(dst) >= extra) ==> (willReuse && len(out) == extra)

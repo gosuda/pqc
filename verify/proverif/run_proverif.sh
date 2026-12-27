@@ -32,8 +32,8 @@ while IFS= read -r line; do
   COUNT=$((COUNT + 1))
 done < "$MANIFEST"
 
-if [ "$COUNT" -lt 18 ]; then
-  echo "proverif FAIL: expected >= 18 generated models, found $COUNT" >&2
+if [ "$COUNT" -lt 33 ]; then
+  echo "proverif FAIL: expected >= 33 generated models, found $COUNT" >&2
   exit 1
 fi
 

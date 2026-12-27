@@ -1,0 +1,30 @@
+schema_version: 1
+family: hybrid_sign
+domain_prefix: CompositeAlgorithmSignatures2025
+kdf: SHAKE256
+hash: SHAKE256
+domains:
+  prefix: CompositeAlgorithmSignatures2025
+  mldsa65_ed25519: COMPSIG-MLDSA65-Ed25519-SHA512
+  mldsa87_ed448: COMPSIG-MLDSA87-Ed448-SHAKE256
+stages:
+  - index: 0
+    role: pq_mldsa
+    kind: sig
+    optional: false
+  - index: 1
+    role: classical_eddsa
+    kind: sig
+    optional: false
+modes:
+  - mldsaed25519
+  - mldsaed448
+transitions:
+  - hash_composite_msg
+  - sign_pq
+  - sign_classical
+  - verify_both
+security_scenarios:
+  - hybrid_sign_classical_broken
+  - hybrid_sign_pq_broken
+  - hybrid_sign_cross_alg_resist

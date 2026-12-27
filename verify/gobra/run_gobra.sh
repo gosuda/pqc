@@ -20,6 +20,7 @@ for f in \
   "$STUBS/internal/kernels/scalar.gobra" \
   "$STUBS/internal/keccak/keccak.gobra" \
   "$STUBS/internal/subtleext/subtleext.gobra" \
+  "$STUBS/internal/slicealias/alias.gobra" \
   "$STUBS/kem/mlkem/siblings.gobra" \
   "$STUBS/sign/mldsa/siblings.gobra" \
   "$STUBS/conservative/go.mod" \
@@ -56,6 +57,7 @@ stub_files = (
     "verify/gobra/stubs/internal/kernels/scalar.gobra",
     "verify/gobra/stubs/internal/keccak/keccak.gobra",
     "verify/gobra/stubs/internal/subtleext/subtleext.gobra",
+    "verify/gobra/stubs/internal/slicealias/alias.gobra",
     "verify/gobra/stubs/kem/mlkem/siblings.gobra",
     "verify/gobra/stubs/sign/mldsa/siblings.gobra",
     "verify/gobra/stubs/conservative/internal/kernels/scalar.gobra",
@@ -143,6 +145,9 @@ verified_files = (
     ("sign/mldsa/core_verified_sign.go", 5, 1),
     ("conservative/sign/stateful/internal/statecore/reservation_core.go", 6, 0),
     ("authbox/statemachine_core.go", 8, 0),
+    ("internal/cascade/statemachine_core.go", 6, 0),
+    ("exp/cascade/statemachine_core.go", 6, 0),
+    ("internal/slicealias/prospective.go", 1, 0),
 )
 for rel, min_fns, min_loops in verified_files:
     txt = (root / rel).read_text(encoding="utf-8")
@@ -270,6 +275,9 @@ run_gobra_serial() {
 GOBRA_RC=0
 launch_gobra_target "authbox" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/authbox/statemachine_core.go"
 launch_gobra_target "conservative/statecore" --module gosuda.org/pqc/conservative -I "$STUBS/conservative" -i "$ROOT/conservative/sign/stateful/internal/statecore/reservation_core.go"
+launch_gobra_target "internal/cascade" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/internal/cascade/statemachine_core.go"
+launch_gobra_target "exp/cascade" --module gosuda.org/pqc/exp -I "$STUBS" -i "$ROOT/exp/cascade/statemachine_core.go"
+launch_gobra_target "internal/slicealias" --module gosuda.org/pqc -I "$STUBS" -i "$ROOT/internal/slicealias/prospective.go" "$STUBS/internal/slicealias/alias.gobra"
 
 for idx in "${!PIDS[@]}"; do
   label="${LABELS[$idx]}"

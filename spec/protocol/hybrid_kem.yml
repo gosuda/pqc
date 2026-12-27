@@ -1,0 +1,31 @@
+schema_version: 1
+family: hybrid_kem
+domain_prefix: gosuda.org/pqc/kem/hybrid
+kdf: SHA3-256
+hash: SHA3-256
+domains:
+  xwing_label: "\\./^\\"
+  mlkem_ecdh_p256: gosuda.pqc.mlkem768p256.v1
+  mlkem_ecdh_p384: gosuda.pqc.mlkem1024p384.v1
+stages:
+  - index: 0
+    role: classical_ecdh
+    kind: dh
+    optional: false
+  - index: 1
+    role: pq_mlkem
+    kind: kem
+    optional: false
+modes:
+  - xwing
+  - mlkemecdh
+transitions:
+  - encap_classical
+  - encap_pq
+  - combine_ss
+  - decap_classical
+  - decap_pq
+security_scenarios:
+  - hybrid_kem_classical_broken
+  - hybrid_kem_pq_broken
+  - hybrid_kem_downgrade_resist

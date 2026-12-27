@@ -1,0 +1,37 @@
+schema_version: 1
+family: authbox_stream
+domain_prefix: gosuda.pqc.authstream.v1
+kdf: SHAKE256
+hash: SHA3-512
+domains:
+  init: gosuda.pqc.authstream.v1.init
+  delegate: gosuda.pqc.authstream.v1.delegate
+  delegate_sig: gosuda.pqc.authstream.v1.delegate.sig
+  chunk_msg: gosuda.pqc.authstream.v1.chunk.msg
+  chunk_sig: gosuda.pqc.authstream.v1.chunk.sig
+  chain: gosuda.pqc.authstream.v1.chain
+stages:
+  - index: 0
+    role: aead_frame
+    kind: aead
+    optional: false
+  - index: 1
+    role: chunk_chain_sig
+    kind: sig
+    optional: false
+modes:
+  - stream_chunks
+  - stream_rekey_fs
+  - stream_rekey_pcs
+transitions:
+  - init_stream
+  - seal_chunk
+  - open_chunk_aead_first
+  - verify_chunk_sig
+  - rekey_sym
+  - rekey_kem_pcs
+  - finalize_eof
+security_scenarios:
+  - authbox_stream_chunks
+  - authbox_stream_rekey_fs
+  - authbox_stream_rekey_pcs

@@ -3,6 +3,7 @@ package emit
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"sort"
 )
 
@@ -171,7 +172,7 @@ func ProVerifManifest(arts []ProVerifArtifact) []byte {
 }
 
 func proVerifScenarioBuilders() map[string]func(string) ProVerifArtifact {
-	return map[string]func(string) ProVerifArtifact{
+	builders := map[string]func(string) ProVerifArtifact{
 		"sealbox_2stage_normal":               func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, false, false) },
 		"sealbox_2stage_crqc_stage0":          func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, true, false) },
 		"sealbox_2stage_pq1_broken":           func(sc string) ProVerifArtifact { return emitSealBox2Stage(sc, false, true) },
@@ -191,6 +192,8 @@ func proVerifScenarioBuilders() map[string]func(string) ProVerifArtifact {
 		"cascade_pqs_cxx_3stage_crqc_and_pq1": emitCascadeCXX3Stage,
 		"cascade_pqs_pcs_2epoch":              emitCascadePCS2Epoch,
 	}
+	maps.Copy(builders, extraProVerifScenarioBuilders())
+	return builders
 }
 
 func buildProVerifScenario(sc string) (ProVerifArtifact, error) {

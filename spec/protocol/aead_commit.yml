@@ -1,0 +1,29 @@
+schema_version: 1
+family: aead_commit
+domain_prefix: gosuda.pqc.aegis256cmt
+kdf: SHAKE256
+hash: SHAKE256
+domains:
+  aegis256_cmt_ad: gosuda.pqc.aegis256cmt.ad.v1
+  sealbox_ctx: gosuda.org/pqc/sealbox/v1
+  authbox_ctx: gosuda.org/pqc/authbox/v1
+stages:
+  - index: 0
+    role: key_context_commit
+    kind: kdf
+    optional: false
+  - index: 1
+    role: aead_cipher
+    kind: aead
+    optional: false
+modes:
+  - aegis256_cmt4
+  - sealbox
+  - authbox
+transitions:
+  - derive_cmt_ad
+  - aead_seal_cmt
+  - aead_open_cmt
+security_scenarios:
+  - aead_cmt4_key_context_binding
+  - aead_cmt4_sealbox_authbox

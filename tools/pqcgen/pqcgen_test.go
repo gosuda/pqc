@@ -16,6 +16,11 @@ func TestIRPreconditionsValidAndInvalid(t *testing.T) {
 			t.Fatalf("MVP kernel %s failed preconditions: %v", k.Name, err)
 		}
 	}
+	for _, k := range append(buildPhase3RootKernels(), buildPhase3ConservativeKernels()...) {
+		if err := ir.CheckPreconditions(k); err != nil {
+			t.Fatalf("Phase 3 kernel %s failed preconditions: %v", k.Name, err)
+		}
+	}
 
 	invalidCases := []struct {
 		name string
@@ -89,19 +94,6 @@ func assertFileMatches(t *testing.T, path string, want []byte) {
 	}
 }
 
-func mustLoadProtocolSpec(t *testing.T, repoRoot, filename string) ProtocolSpec {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(repoRoot, "spec", "protocol", filename))
-	if err != nil {
-		t.Fatalf("read %s: %v", filename, err)
-	}
-	spec, err := parseProtocolYAML(raw)
-	if err != nil {
-		t.Fatalf("parse %s: %v", filename, err)
-	}
-	return spec
-}
-
 func TestEmitterDeterminismAndFreshness(t *testing.T) {
 	kernels := buildMVPPhase0Kernels()
 	pure1 := mustEmit(t, "PureGo", func() ([]byte, error) { return emit.PureGo("kernels", kernels) })
@@ -113,6 +105,8 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 	unsafeSrc := mustEmit(t, "UnsafeLE", func() ([]byte, error) { return emit.UnsafeLE("kernels", kernels) })
 	fallbackSrc := mustEmit(t, "DispatchFallback", func() ([]byte, error) { return emit.DispatchFallback("kernels", kernels) })
 	x448Pure := mustEmit(t, "PureGo x448", func() ([]byte, error) { return emit.PureGo("kernels", buildRootX448Kernels()) })
+	p3Root := mustEmit(t, "PureGo phase3 root", func() ([]byte, error) { return emit.PureGo("kernels", buildPhase3RootKernels()) })
+	p3Cons := mustEmit(t, "PureGo phase3 conservative", func() ([]byte, error) { return emit.PureGo("kernels", buildPhase3ConservativeKernels()) })
 
 	repoRoot := filepath.Join("..", "..")
 	checks := []struct {
@@ -123,6 +117,8 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_unsafe_le_gen.go"), unsafeSrc},
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_fallback_gen.go"), fallbackSrc},
 		{filepath.Join(repoRoot, "internal", "kernels", "x448_purego_gen.go"), x448Pure},
+		{filepath.Join(repoRoot, "internal", "kernels", "phase3_gen.go"), p3Root},
+		{filepath.Join(repoRoot, "conservative", "internal", "kernels", "phase3_gen.go"), p3Cons},
 		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_arm64_gen.s"), emit.KeccakARM64SHA3Asm()},
 		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_amd64_gen.s"), emit.KeccakAMD64AVX2Asm()},
 		{filepath.Join(repoRoot, "internal", "kernels", "ntt_arm64_gen.s"), emit.NTTARM64NEONAsm()},
@@ -141,20 +137,25 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 
 func verifyProtocolFreshness(t *testing.T, repoRoot string) {
 	t.Helper()
-	iesSpec := mustLoadProtocolSpec(t, repoRoot, "cascade_ies.yml")
-	pqsSpec := mustLoadProtocolSpec(t, repoRoot, "cascade_pqs.yml")
+	loaded, err := loadAllProtocolSpecs(filepath.Join(repoRoot, "spec", "protocol"))
+	if err != nil {
+		t.Fatalf("loadAllProtocolSpecs: %v", err)
+	}
 
-	wantIES := mustEmit(t, "CascadeIESGo", func() ([]byte, error) { return emit.CascadeIESGo(iesSpec.Domains) })
-	wantPQS := mustEmit(t, "CascadePQSGo", func() ([]byte, error) { return emit.CascadePQSGo(pqsSpec.Domains) })
+	wantIES := mustEmit(t, "CascadeIESGo", func() ([]byte, error) { return emit.CascadeIESGo(loaded.iesSpec.Domains) })
+	wantPQS := mustEmit(t, "CascadePQSGo", func() ([]byte, error) { return emit.CascadePQSGo(loaded.pqsSpec.Domains) })
 	assertFileMatches(t, filepath.Join(repoRoot, "internal", "cascade", "cascade_gen.go"), wantIES)
 	assertFileMatches(t, filepath.Join(repoRoot, "exp", "cascade", "protocol_gen.go"), wantPQS)
 
-	allScenarios := append(append([]string(nil), iesSpec.SecurityScenarios...), pqsSpec.SecurityScenarios...)
-	arts, err := emit.ProVerifModels(allScenarios)
+	arts, err := emit.ProVerifModels(loaded.scenarios)
 	if err != nil {
 		t.Fatalf("ProVerifModels: %v", err)
 	}
-	assertFileMatches(t, filepath.Join(repoRoot, "verify", "proverif", "generated", "manifest.txt"), emit.ProVerifManifest(arts))
+	pvDir := filepath.Join(repoRoot, "verify", "proverif", "generated")
+	for _, a := range arts {
+		assertFileMatches(t, filepath.Join(pvDir, a.Filename), a.Content)
+	}
+	assertFileMatches(t, filepath.Join(pvDir, "manifest.txt"), emit.ProVerifManifest(arts))
 }
 
 func verifyIRFreshness(t *testing.T, repoRoot string, kernels []ir.Kernel) {

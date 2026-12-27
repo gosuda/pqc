@@ -1,0 +1,34 @@
+schema_version: 1
+family: hpke
+domain_prefix: HPKE-v1
+kdf: HKDF-SHA384/SHAKE256
+hash: SHA-384/SHAKE256
+domains:
+  version: HPKE-v1
+  suite_std: HPKE
+  suite_private: GPQC-HPKE-v1
+stages:
+  - index: 0
+    role: kem_encap
+    kind: kem
+    optional: false
+  - index: 1
+    role: key_schedule
+    kind: kdf
+    optional: false
+modes:
+  - base
+  - auth
+  - psk
+  - auth_psk
+transitions:
+  - setup_sender
+  - setup_recipient
+  - key_schedule
+  - aead_seal
+  - aead_open
+security_scenarios:
+  - hpke_base
+  - hpke_auth
+  - hpke_psk
+  - hpke_auth_psk

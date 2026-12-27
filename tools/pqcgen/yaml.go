@@ -214,10 +214,22 @@ func validateProtocolSpec(spec ProtocolSpec) error {
 	if spec.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported schema_version %d", spec.SchemaVersion)
 	}
-	if spec.Family != "ies" && spec.Family != "pqs" {
+	validFamilies := map[string]bool{
+		"ies":            true,
+		"pqs":            true,
+		"hpke":           true,
+		"authbox_stream": true,
+		"hybrid_kem":     true,
+		"hybrid_sign":    true,
+		"aead_commit":    true,
+	}
+	if !validFamilies[spec.Family] {
 		return fmt.Errorf("unsupported protocol family %q", spec.Family)
 	}
-	if len(spec.Stages) < 2 {
+	if len(spec.Stages) < 1 {
+		return fmt.Errorf("protocol %s must define at least 1 stage", spec.Family)
+	}
+	if (spec.Family == "ies" || spec.Family == "pqs") && len(spec.Stages) < 2 {
 		return fmt.Errorf("protocol %s must define at least 2 stages", spec.Family)
 	}
 	if len(spec.SecurityScenarios) == 0 {
