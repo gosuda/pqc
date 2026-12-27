@@ -31,7 +31,7 @@ jobs:
             conservative/go.sum
             exp/go.sum
             test/diffuzz/go.sum
-            tools/pqcgen/go.sum
+            tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
 
@@ -116,7 +116,7 @@ jobs:
             conservative/go.sum
             exp/go.sum
             test/diffuzz/go.sum
-            tools/pqcgen/go.sum
+            tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
 
@@ -164,7 +164,7 @@ jobs:
             go.sum
             conservative/go.sum
             exp/go.sum
-            tools/pqcgen/go.sum
+            tools/pqcgen/go.mod
             tools/pqctv/go.sum
 
       - name: Race detector tests across crypto and tool modules
@@ -191,7 +191,7 @@ jobs:
             conservative/go.sum
             exp/go.sum
             test/diffuzz/go.sum
-            tools/pqcgen/go.sum
+            tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
 
@@ -313,7 +313,7 @@ jobs:
             go.sum
             conservative/go.sum
             exp/go.sum
-            tools/pqcgen/go.sum
+            tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
 
@@ -344,13 +344,30 @@ jobs:
           unzip -q "$TMPD/z3.zip" -d "$TMPD/z3"
           find "$TMPD/z3" -type f -path '*/bin/z3' -exec install -m 0755 {} "$HOME/.local/pqc-solvers/z3" \;
 
+      - name: Cache pqctv verification results
+        id: cache-pqctv-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-pqctv-verified
+          key: pqctv-proofs-linux-x86_64-bw0.11.1-z3-5.4.0-${{ hashFiles('verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/c_harness/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'conservative/internal/kernels/**', 'tools/pqctv/**') }}
+
       - name: Run live Layer 2 tools/pqctv-ci (Bitwuzla + Z3 + Clang)
         run: |
+          set -euo pipefail
           export PATH="$HOME/.local/pqc-solvers:$PATH"
           bitwuzla --version
           z3 --version
           clang --version
-          make pqctv-ci
+          if [ "${{ steps.cache-pqctv-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-pqctv-verified/report.txt" ]; then
+            echo "pqctv cache hit: inputs unchanged; reusing verified Bitwuzla+Z3+Clang proof report"
+            cat "$HOME/.cache/pqc-pqctv-verified/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            make pqctv-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-pqctv-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-pqctv-verified/report.txt"
+          fi
 
       - name: Run full audit reproduction bundle
         run: |
@@ -386,11 +403,33 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --default-toolchain "$TOOLCHAIN"
 
+      - name: Cache Lean 4 build artifacts
+        id: cache-lean4-build
+        uses: actions/cache@v4
+        with:
+          path: spec/lean4/.lake/build
+          key: lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'spec/lean4/Spec/**', 'Makefile') }}
+          restore-keys: |
+            lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
+
       - name: Run live Lean 4 proofs, axiom gate, and artifact export
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
-          make lean4-ci
+          if [ "${{ steps.cache-lean4-build.outputs.cache-hit }}" = "true" ]; then
+            echo "Lean 4 exact cache hit: verifying incremental build, zero sorry/axiom, and exported artifacts"
+            if grep -rnw "sorry" spec/lean4/Spec >/dev/null 2>&1; then
+              echo "lean4: found sorry in spec/lean4/Spec" >&2
+              exit 1
+            fi
+            if grep -rnE "^[[:space:]]*axiom[[:space:]]" spec/lean4/Spec >/dev/null 2>&1; then
+              echo "lean4: found axiom in spec/lean4/Spec" >&2
+              exit 1
+            fi
+            (cd spec/lean4 && lake build && lake exe export_artifacts)
+          else
+            make lean4-ci
+          fi
           git diff --exit-code spec/generated/ verify/gobra/stubs/
 
   formal-proverif:
@@ -405,7 +444,7 @@ jobs:
           go-version: "1.27.x"
           cache: true
           cache-dependency-path: |
-            tools/pqcgen/go.sum
+            tools/pqcgen/go.mod
 
       - name: Cache ProVerif 2.05
         id: cache-proverif
@@ -431,10 +470,27 @@ jobs:
             install -m 0755 "$(command -v proverif)" "$HOME/.local/pqc-proverif/proverif"
           fi
 
+      - name: Cache ProVerif verification results
+        id: cache-proverif-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-proverif-verified
+          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'exp/cascade/protocol_gen.go') }}
+
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
+          set -euo pipefail
           export PATH="$HOME/.local/pqc-proverif:$PATH"
           proverif -help | head -n 5
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
           git diff --exit-code internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/
-          make proverif-ci
+          if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
+            echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-proverif-verified/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            make proverif-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-proverif-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-proverif-verified/report.txt"
+          fi
