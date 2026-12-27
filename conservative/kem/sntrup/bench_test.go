@@ -6,6 +6,21 @@ import (
 	"gosuda.org/pqc/conservative/kem/sntrup"
 )
 
+func BenchmarkKeyGen(b *testing.B) {
+	for _, params := range []sntrup.Parameters{sntrup.SNTRUP761(), sntrup.SNTRUP1013(), sntrup.SNTRUP1277()} {
+		b.Run(params.String(), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				sk, err := sntrup.GenerateKey(params)
+				if err != nil {
+					b.Fatal(err)
+				}
+				sk.Destroy()
+			}
+		})
+	}
+}
+
 func BenchmarkSNTRUP761(b *testing.B) {
 	params := sntrup.SNTRUP761()
 	b.Run("KeyGen", func(b *testing.B) {

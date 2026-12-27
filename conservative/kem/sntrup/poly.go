@@ -105,75 +105,136 @@ func sntrupRecipCheck(delta int32) bool {
 	return subtleext.DeclassifyBool(delta == 0, "sntrup_recip_check")
 }
 
-type r3DivState struct {
-	f [maxP + 1]int8
-	g [maxP + 1]int8
-	v [maxP + 1]int8
-	r [maxP + 1]int8
+const r3Words = (maxP + 64) / 64
+
+type r3Lane struct {
+	fp, fm uint64
+	gp, gm uint64
+	vp, vm uint64
+	rp, rm uint64
 }
 
-func r3DivStep(st *r3DivState, delta int32, n int) int32 {
-	if n <= 1 || n > maxP {
+type r3Coeffs struct {
+	fp0, fm0 uint64
+	gp0, gm0 uint64
+}
+
+func (c r3Coeffs) linComb(g, f [2]uint64) (uint64, uint64) {
+	gp, gm := g[0], g[1]
+	fp, fm := f[0], f[1]
+	ap := (gp & c.fp0) | (gm & c.fm0)
+	am := (gm & c.fp0) | (gp & c.fm0)
+	bp := (fp & c.gm0) | (fm & c.gp0)
+	bm := (fm & c.gm0) | (fp & c.gp0)
+	s0 := ap ^ bp
+	s1 := am ^ bm
+	return (s0 &^ s1) | (am & bm), (s1 &^ s0) | (ap & bp)
+}
+
+func r3DivStepCoeffs(lane0 r3Lane, delta int32) (int32, uint64, r3Coeffs) {
+	g0Init := int16(lane0.gp&1) - int16(lane0.gm&1)
+	packed := kernels.DivStepInner(delta, g0Init)
+	delta = int32(subtleext.ToI16(uint16(packed & 0xFFFF)))
+	swapMask := uint64(0) - uint64((packed>>31)&1)
+	fp := lane0.fp ^ ((lane0.fp ^ lane0.gp) & swapMask)
+	fm := lane0.fm ^ ((lane0.fm ^ lane0.gm) & swapMask)
+	gp := lane0.gp ^ ((lane0.fp ^ lane0.gp) & swapMask)
+	gm := lane0.gm ^ ((lane0.fm ^ lane0.gm) & swapMask)
+	c := r3Coeffs{
+		fp0: uint64(0) - (fp & 1),
+		fm0: uint64(0) - (fm & 1),
+		gp0: uint64(0) - (gp & 1),
+		gm0: uint64(0) - (gm & 1),
+	}
+	return delta, swapMask, c
+}
+
+func r3DivStepBit(lanes []r3Lane, delta int32) int32 {
+	if len(lanes) == 0 {
 		return delta
 	}
-	f, g, v, r := st.f[:n+1], st.g[:n+1], st.v[:n+1], st.r[:n+1]
-	for i := n; i >= 1; i-- {
-		v[i] = v[i-1]
+	delta, swapMask, c := r3DivStepCoeffs(lanes[0], delta)
+	var carryVP, carryVM uint64
+	for i := range lanes {
+		l := lanes[i]
+		vp := (l.vp << 1) | carryVP
+		vm := (l.vm << 1) | carryVM
+		carryVP, carryVM = l.vp>>63, l.vm>>63
+
+		dfp := (l.fp ^ l.gp) & swapMask
+		dfm := (l.fm ^ l.gm) & swapMask
+		fp, gp := l.fp^dfp, l.gp^dfp
+		fm, gm := l.fm^dfm, l.gm^dfm
+
+		dvp := (vp ^ l.rp) & swapMask
+		dvm := (vm ^ l.rm) & swapMask
+		vp, rp := vp^dvp, l.rp^dvp
+		vm, rm := vm^dvm, l.rm^dvm
+
+		ngp, ngm := c.linComb([2]uint64{gp, gm}, [2]uint64{fp, fm})
+		nrp, nrm := c.linComb([2]uint64{rp, rm}, [2]uint64{vp, vm})
+		lanes[i] = r3Lane{fp: fp, fm: fm, gp: ngp, gm: ngm, vp: vp, vm: vm, rp: nrp, rm: nrm}
 	}
-	v[0] = 0
-	packed := kernels.DivStepInner(delta, int16(g[0]))
-	swap := uint8((packed >> 31) & 1)
-	delta = int32(subtleext.ToI16(uint16(packed & 0xFFFF)))
-	swapMask := subtleext.ToI8(subtleext.SelectMaskU8(swap))
-	for i := range f {
-		df := (f[i] ^ g[i]) & swapMask
-		f[i] ^= df
-		g[i] ^= df
-		dv := (v[i] ^ r[i]) & swapMask
-		v[i] ^= dv
-		r[i] ^= dv
+	var carryGP, carryGM uint64
+	for i := len(lanes) - 1; i >= 0; i-- {
+		gp, gm := lanes[i].gp, lanes[i].gm
+		lanes[i].gp = (gp >> 1) | carryGP
+		lanes[i].gm = (gm >> 1) | carryGM
+		carryGP, carryGM = gp<<63, gm<<63
 	}
-	f0, g0 := int16(f[0]), int16(g[0])
-	for i := range f {
-		g[i] = f3ToI8(kernels.F3Freeze(f0*int16(g[i]) - g0*int16(f[i])))
-		r[i] = f3ToI8(kernels.F3Freeze(f0*int16(r[i]) - g0*int16(v[i])))
-	}
-	copy(g[:n], g[1:n+1])
-	g[n] = 0
 	return delta
 }
 
-// r3Recip computes out = in^(-1) in R/3 via Bernstein-Yang constant-time divsteps.
+func initR3BitState(st *[r3Words]r3Lane, in *[maxP]int8, n int) int {
+	if n <= 1 || n > maxP {
+		return 0
+	}
+	st[0].rp = 1
+	st[0].fp = 1
+	st[(n-1)>>6].fm |= uint64(1) << uint8((n-1)&63)
+	st[n>>6].fm |= uint64(1) << uint8(n&63)
+	for i := range n {
+		idx := n - 1 - i
+		if wIdx := idx >> 6; wIdx >= 0 && wIdx < r3Words {
+			v16 := int16(in[i])
+			neg := uint64((v16 >> 15) & 1)
+			pos := uint64(v16&1) ^ neg
+			sh := uint8(idx & 63)
+			st[wIdx].gp |= pos << sh
+			st[wIdx].gm |= neg << sh
+		}
+	}
+	return (n + 64) >> 6
+}
+
+// r3Recip computes out = in^(-1) in R/3 via bitsliced Bernstein-Yang constant-time divsteps.
 func r3Recip(p Parameters, out, in *[maxP]int8) bool {
 	n := p.p
 	if n <= 1 || n > maxP {
 		return false
 	}
-	var st r3DivState
-	st.r[0] = 1
-	st.f[0] = 1
-	st.f[n-1] = -1
-	st.f[n] = -1
-	for i := range n {
-		if idx := uint(n - 1 - i); idx < maxP {
-			st.g[idx] = in[i]
-		}
+	var st [r3Words]r3Lane
+	words := initR3BitState(&st, in, n)
+	if words <= 0 || words > r3Words {
+		return false
 	}
+	lanes := st[:words]
 	delta := int32(1)
 	for range 2*n - 1 {
-		delta = r3DivStep(&st, delta, n)
+		delta = r3DivStepBit(lanes, delta)
 	}
-	sign := int16(st.f[0])
+	f0 := int8(st[0].fp&1) - int8(st[0].fm&1)
 	for i := range n {
-		if idx := uint(n - 1 - i); idx < maxP {
-			out[i] = f3ToI8(kernels.F3Freeze(sign * int16(st.v[idx])))
+		idx := n - 1 - i
+		if wIdx := idx >> 6; wIdx >= 0 && wIdx < r3Words {
+			sh := uint8(idx & 63)
+			vp := int8((st[wIdx].vp >> sh) & 1)
+			vm := int8((st[wIdx].vm >> sh) & 1)
+			out[i] = f0 * (vp - vm)
 		}
 	}
 	ok := sntrupRecipCheck(delta)
-	clear(st.f[:])
-	clear(st.g[:])
-	clear(st.v[:])
-	clear(st.r[:])
+	clear(st[:])
 	return ok
 }
 
