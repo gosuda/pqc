@@ -51,6 +51,8 @@ func main() {
 	kernels.GF2XorBlock8(&gfDst, &gfSrc)
 	acc ^= gfDst[0]
 
+	acc ^= kernels.X448CarryStep(seed, acc&0x007FFFFFFFFFFFFF, (seed>>3)&0x3FFFFFFFFFFFFFFF)
+
 	var kemA, kemB, kemC [256]int16
 	kemA[0], kemB[0] = int16(seed%3329), int16(acc%3329)
 	kernels.MLKEMNTT(&kemA)

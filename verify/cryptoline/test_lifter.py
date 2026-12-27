@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Self-test for Layer 3 CryptoLine ELF lifter (go_to_zdsl.py + simd_lifter.py)
+"""Self-test for Layer 3 CryptoLine ELF lifter (go_to_zdsl.py + phase2_scalar_specs.py + simd_lifter.py)
 and Layer 0 exported spec/generated/scalar_mvp.cl.
 
 Compiles real linked Linux amd64 and arm64 ELFs (WITHOUT -tags=purego, linking real
-Tier C AVX2/NEON assembly leaves), lifts all 22 scalar kernels AND all 6 Tier C
-NTT/INTT/BaseMul/Pointwise assembly leaves into strict CryptoLine (.cl) syntax,
-executes ALL 22 spec procs + 22x2 lifted scalar procs + 6x2 lifted SIMD procs with:
+Tier C AVX2/NEON assembly leaves), lifts all 47 scalar specs (22 Phase 1 + 1 root Phase 2
++ 24 conservative Phase 2/3 via -overlay) AND all 6 Tier C NTT/INTT/BaseMul/Pointwise
+assembly leaves into strict CryptoLine (.cl) syntax, executes ALL 22 spec procs + 47x2
+lifted scalar procs + 6x2 lifted SIMD procs with:
   - @type declaration enforcement on first assignment
-  - strict non-wrapping add/sub/mul overflow/underflow safety checks (matching cv)
+  - CryptoLine reserved-keyword and identifier/type hygiene linting
+  - strict non-wrapping add/sub/mul/shl/shr/vpc overflow/underflow safety checks (matching cv)
   - carry/high-half wrapping semantics for adds/subs/mull
-  - evaluation of every assert/assume statement and pre/postcondition ebexp & rbexp
+  - evaluation of every assert/assume/rcut/ecut statement and pre/postcondition ebexp & rbexp
   - bit-exact comparison against independent reference oracles
-  - negative tests for overflow safety, dirty vector-register epilogues, unrecognized
-    arm64 '?' instructions, vacuous all-zero SIMD output, and x86 prefix/CMOV edge cases."""
+  - negative tests for overflow safety, reserved keywords, instruction mutations, dirty
+    vector-register epilogues, unrecognized '?' instructions, vacuous outputs, and x86/arm64 edge cases."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -28,6 +31,82 @@ import go_to_zdsl as lifter  # noqa: E402
 import simd_lifter  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+
+CL_RESERVED_KEYWORDS = frozenset({
+    "proc", "mov", "add", "adds", "adc", "adcs", "sub", "subc", "subb", "subs",
+    "sbc", "sbcs", "sbb", "sbbs", "mul", "mull", "mulj", "split", "spl",
+    "seteq", "setne", "cmov", "and", "or", "xor", "not", "cast", "vpc", "join",
+    "shl", "shls", "shr", "shrs", "sar", "sars", "cshl", "cshls", "cshr", "cshrs",
+    "rol", "ror", "neg", "in", "mod", "eqmod", "eq", "true", "false", "bit",
+    "const", "var", "assert", "assume", "cut", "ecut", "rcut", "ghost", "nop",
+    "call", "inline", "all", "unsliced", "algebra", "range", "prove", "with",
+    "precondition", "cuts", "postcondition", "limbs", "ult", "ule", "ugt", "uge",
+    "slt", "sle", "sgt", "sge", "uadd", "sadd", "usub", "ssub", "umul", "smul",
+    "umod", "smod", "srem", "sq", "umax", "umin", "smax", "smin", "abs",
+    "uext", "sext", "concat", "extract", "high", "low",
+})
+
+_CL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_CL_TYPE_RE = re.compile(r"^(?:bit|(?:uint|sint)([1-9][0-9]*))$")
+
+
+def _lint_cl_proc(cl_text: str, label: str) -> None:
+    """Validate CryptoLine identifier hygiene, reserved keywords, and type annotations."""
+    header_m = re.search(r"(?m)^proc\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)\s*=", cl_text)
+    if not header_m:
+        raise AssertionError(f"{label}: missing valid proc header")
+    proc_name, params_raw = header_m.group(1), header_m.group(2).strip()
+    if proc_name in CL_RESERVED_KEYWORDS or not _CL_IDENT_RE.match(proc_name):
+        raise AssertionError(f"{label}: invalid or reserved proc name {proc_name!r}")
+    declared: set[str] = set()
+    if params_raw:
+        for item in params_raw.split(","):
+            toks = item.strip().split()
+            if len(toks) != 2:
+                raise AssertionError(f"{label}: malformed parameter {item!r}")
+            ty, pname = toks
+            if not _CL_TYPE_RE.match(ty):
+                raise AssertionError(f"{label}: invalid parameter type {ty!r}")
+            if pname in CL_RESERVED_KEYWORDS or not _CL_IDENT_RE.match(pname):
+                raise AssertionError(f"{label}: reserved or invalid param name {pname!r}")
+            declared.add(pname)
+    pre_blk, body_lines, post_blk = _parse_cl_proc(cl_text)
+
+    def _check_expr_idents(expr_text: str, ctx_stmt: str) -> None:
+        cleaned = re.sub(r"@(?:bit|(?:uint|sint)[0-9]+)", "", expr_text)
+        cleaned = re.sub(r"(?:<=?|>=?)[us]\b", " ", cleaned)
+        for ident in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", cleaned):
+            if ident in ("and", "or", "true", "false", "eqmod"):
+                continue
+            if ident not in declared:
+                raise AssertionError(f"{label}: undeclared identifier {ident!r} in {ctx_stmt!r}")
+
+    _check_expr_idents(pre_blk, f"precondition: {pre_blk}")
+    for line in body_lines:
+        if not line.endswith(";"):
+            raise AssertionError(f"{label}: missing trailing ';' in {line!r}")
+        stmt = line[:-1].strip()
+        if stmt.startswith(("assert ", "assume ", "ecut ", "rcut ", "cut ")):
+            rest = stmt.split(" ", 1)[1]
+            _check_expr_idents(rest, stmt)
+            continue
+        toks = stmt.split()
+        op = toks[0]
+        dst_indices = (1, 2) if op in ("spl", "adds", "subs", "subb", "mull", "shrs", "sars") else (1,)
+        for idx in dst_indices:
+            if idx >= len(toks):
+                raise AssertionError(f"{label}: truncated statement {stmt!r}")
+            target = toks[idx]
+            if "@" in target:
+                vname, ty = target.split("@", 1)
+                if not _CL_TYPE_RE.match(ty):
+                    raise AssertionError(f"{label}: invalid type {ty!r} in {stmt!r}")
+            else:
+                vname = target
+            if vname in CL_RESERVED_KEYWORDS or not _CL_IDENT_RE.match(vname):
+                raise AssertionError(f"{label}: reserved or invalid variable name {vname!r} in {stmt!r}")
+            declared.add(vname)
+    _check_expr_idents(post_blk, f"postcondition: {post_blk}")
 
 
 def _s(v: int, bits: int) -> int:
@@ -428,11 +507,17 @@ def _eval_cl_env(
             ua = _u(a, bits)
             if op == "shr" and (ua & ((1 << cnt) - 1)) != 0:
                 raise AssertionError(f"CryptoLine safety: non-zero low bits shifted out by shr in {stmt}")
-            store(toks[1], (ua << cnt) if op == "shl" else (ua >> cnt))
+            if op == "shl":
+                store(toks[1], ua << cnt, strict=True, ctx=stmt)
+            else:
+                store(toks[1], ua >> cnt)
         elif op == "shrs":
             ty1, a = read(toks[3])
             cnt = int(toks[4])
             bits = int(ty1[4:])
+            _, ty_lo = target_type(toks[2])
+            if ty_lo != f"uint{cnt}":
+                raise AssertionError(f"CryptoLine type mismatch: shrs discard {ty_lo} != uint{cnt} in {stmt}")
             ua = _u(a, bits)
             store(toks[1], ua >> cnt)
             store(toks[2], ua & ((1 << cnt) - 1))
@@ -440,15 +525,25 @@ def _eval_cl_env(
             ty1, a = read(toks[3])
             cnt = int(toks[4])
             bits = int(ty1[4:])
+            _, ty_lo = target_type(toks[2])
+            if ty_lo != f"uint{cnt}":
+                raise AssertionError(f"CryptoLine type mismatch: sars discard {ty_lo} != uint{cnt} in {stmt}")
             sa = _s(a, bits)
             store(toks[1], sa >> cnt)
             store(toks[2], sa & ((1 << cnt) - 1))
         elif op == "seteq":
-            _, a = read(toks[2])
-            _, b = read(toks[3])
+            ty_a, a = read(toks[2])
+            ty_b, b = read(toks[3])
+            if ty_a != ty_b:
+                raise AssertionError(f"CryptoLine type mismatch: seteq {ty_a} vs {ty_b} in {stmt}")
+            _, ty_dst = target_type(toks[1])
+            if ty_dst != "bit":
+                raise AssertionError(f"CryptoLine type mismatch: seteq dst {ty_dst} != bit in {stmt}")
             store(toks[1], 1 if a == b else 0)
         elif op == "cmov":
-            _, c = read(toks[2])
+            ty_c, c = read(toks[2])
+            if ty_c != "bit":
+                raise AssertionError(f"CryptoLine type mismatch: cmov cond {ty_c} != bit in {stmt}")
             _, a = read(toks[3])
             _, b = read(toks[4])
             store(toks[1], a if (c & 1) else b)
@@ -799,6 +894,318 @@ def _test_negative_and_x86_edge_cases() -> None:
             continue
         raise AssertionError(f"strict CryptoLine evaluator failed to reject invalid syntax:\n{bad_cl}")
 
+    # Test strict shl overflow safety rejects shifting out non-zero high bits.
+    shl_overflow_cl = (
+        "proc s (uint64 a) =\n{\n  true && true\n}\n"
+        "  shl r@uint64 a 1;\n"
+        "{\n  true && true\n}\n"
+    )
+    try:
+        _eval_cl_proc(shl_overflow_cl, {"a": ("uint64", 0x8000000000000000)})
+        raise AssertionError("strict evaluator failed to reject uint64 shl overflow")
+    except AssertionError as exc:
+        if "safety overflow" not in str(exc):
+            raise
+
+    # Test reserved keyword linter rejects CryptoLine keywords used as identifiers.
+    for kw in ("neg", "in", "mod", "and"):
+        bad_kw_cl = (
+            f"proc p (uint64 a) =\n{{\n  true && true\n}}\n"
+            f"  mov {kw}@uint64 a;\n  mov r@uint64 {kw};\n{{\n  true && true\n}}\n"
+        )
+        try:
+            _lint_cl_proc(bad_kw_cl, f"kw_{kw}")
+            raise AssertionError(f"linter failed to reject reserved keyword {kw!r}")
+        except AssertionError as exc:
+            if "reserved or invalid" not in str(exc):
+                raise
+
+    # Test fail-closed '?' and missing-RET rejection in scalar lifter.
+    for arch in ("amd64", "arm64"):
+        for insns, desc in (
+            ([lifter.Insn("0", "00000000", "?", ""), lifter.Insn("4", "c3", "RET", "")], "unrecognized '?'"),
+            ([lifter.Insn("0", "90", "NOP", "")], "missing trailing RET"),
+        ):
+            try:
+                lifter.emit_zdsl("gosuda.org/pqc/internal/kernels.BarrettReduce", arch, insns)
+                raise AssertionError(f"scalar lifter failed to reject {desc} on {arch}")
+            except ValueError:
+                pass
+
+    # Test amd64 SHRW preserves upper 48 bits while shifting low 16 bits.
+    lf_shrw = lifter._Lifter("amd64", "test_shrw", {"rax"})
+    lf_shrw.lift_amd64(lifter.Insn("0", "66c1e804", "SHRW", "$0x4, AX"))
+    cl_shrw = (
+        "proc t (uint64 rax) =\n{\n  true && true\n}\n"
+        + "\n".join(lf_shrw.stmts)
+        + "\n  mov r@uint64 rax;\n{\n  true && true\n}\n"
+    )
+    got_shrw = _eval_cl_proc(cl_shrw, {"rax": ("uint64", 0x112233445566ABCD)})
+    if got_shrw != 0x1122334455660ABC:
+        raise AssertionError(f"amd64 SHRW failed upper-48 preservation: {got_shrw:#x}")
+
+    # Test arm64 EXTR, EON, and UMULH instruction lifting.
+    lf_extr = lifter._Lifter("arm64", "test_extr", {"x1", "x3"})
+    lf_extr.lift_arm64(lifter.Insn("0", "93c3e020", "EXTR", "$56, R3, R1, R0"))
+    cl_extr = (
+        "proc t (uint64 x1, uint64 x3) =\n{\n  true && true\n}\n"
+        + "\n".join(lf_extr.stmts)
+        + "\n  mov r@uint64 x0;\n{\n  true && true\n}\n"
+    )
+    got_extr = _eval_cl_proc(cl_extr, {"x1": ("uint64", 0x0011223344556677), "x3": ("uint64", 0xAB00000000000001)})
+    if got_extr != 0x11223344556677AB:
+        raise AssertionError(f"arm64 EXTR failed: {got_extr:#x}")
+
+    lf_eon = lifter._Lifter("arm64", "test_eon", {"x1", "x2"})
+    lf_eon.lift_arm64(lifter.Insn("0", "ca210040", "EON", "R1, R2, R0"))
+    cl_eon = (
+        "proc t (uint64 x1, uint64 x2) =\n{\n  true && true\n}\n"
+        + "\n".join(lf_eon.stmts)
+        + "\n  mov r@uint64 x0;\n{\n  true && true\n}\n"
+    )
+    got_eon = _eval_cl_proc(cl_eon, {"x1": ("uint64", 0xF0F0F0F000FF00FF), "x2": ("uint64", 0x0F0F0F0F0F0F0F0F)})
+    if got_eon != ((0x0F0F0F0F0F0F0F0F ^ (~0xF0F0F0F000FF00FF)) & 0xFFFFFFFFFFFFFFFF):
+        raise AssertionError(f"arm64 EON failed: {got_eon:#x}")
+
+    lf_umulh = lifter._Lifter("arm64", "test_umulh", {"x0", "x1"})
+    lf_umulh.lift_arm64(lifter.Insn("0", "9bc07c20", "UMULH", "R0, R1, R0"))
+    cl_umulh = (
+        "proc t (uint64 x0, uint64 x1) =\n{\n  true && true\n}\n"
+        + "\n".join(lf_umulh.stmts)
+        + "\n  mov r@uint64 x0;\n{\n  true && true\n}\n"
+    )
+    got_umulh = _eval_cl_proc(cl_umulh, {"x0": ("uint64", 0x123456789ABCDEF0), "x1": ("uint64", 0xFEDCBA9876543210)})
+    if got_umulh != ((0x123456789ABCDEF0 * 0xFEDCBA9876543210) >> 64):
+        raise AssertionError(f"arm64 UMULH failed: {got_umulh:#x}")
+
+    # Test MOVK hex shift parsing + fail-closed rejection of malformed MOVK, bad shifts, bad SBFX, and s64 ZR.
+    if lifter._parse_movk_operand("$(0x12<<32)", "test_movk") != (0x12, 32):
+        raise AssertionError("MOVK parser failed on hex shifted operand")
+    for bad_movk in ("$0x12<<32", "$(1<<8)", "$(65536<<16)"):
+        try:
+            lifter._parse_movk_operand(bad_movk, "test_movk")
+            raise AssertionError(f"MOVK parser failed to reject {bad_movk!r}")
+        except ValueError:
+            pass
+    for arch, bad_insn in (
+        ("amd64", lifter.Insn("0", "48c1e040", "SHLQ", "$64, AX")),
+        ("arm64", lifter.Insn("0", "9340fc00", "SBFX", "$0, R0, $64, R0")),
+        ("arm64", lifter.Insn("0", "d3400000", "LSL", "$64, R0, R0")),
+    ):
+        lf_bad = lifter._Lifter(arch, "test_bounds", {"rax", "x0"})
+        try:
+            if arch == "amd64":
+                lf_bad.lift_amd64(bad_insn)
+            else:
+                lf_bad.lift_arm64(bad_insn)
+            raise AssertionError(f"lifter failed to reject out-of-range {bad_insn} on {arch}")
+        except ValueError:
+            pass
+    lf_s64 = lifter._Lifter("arm64", "test_s64_zr", {"x0"}, lift_mode="s64_barrett", barrett_v1_bound=2319)
+    lf_s64.lift_arm64(lifter.Insn("0", "cb0003e0", "SUB", "R0, ZR, R0"))
+    if "0@sint64" not in "\n".join(lf_s64.stmts):
+        raise AssertionError(f"s64_barrett ZR did not emit 0@sint64: {lf_s64.stmts}")
+
+
+def _phase2_root_oracles() -> dict[str, tuple[list[tuple[int, ...]], object]]:
+    def x448_carry(lo: int, hi: int, cin: int) -> int:
+        total = lo + cin
+        sum_lo = _u(total, 64)
+        c64 = total >> 64
+        sum_hi = _u(hi + c64, 64)
+        return _u((sum_lo >> 56) | (sum_hi << 8), 64)
+
+    return {
+        "X448CarryStep": (
+            [
+                (0, 0, 0),
+                (0, 1, 0),
+                (0xFFFFFFFFFFFFFFFF, 0, 1),
+                (0x7FFFFFFFFFFFFFFF, 0x123456, 0x3FFFFFFFFFFFFFFF),
+                (0x8000000000000000, 36028797018963967, 4611686018427387903),
+                (0xFFFFFFFFFFFFFFFF, 36028797018963967, 4611686018427387903),
+            ],
+            x448_carry,
+        ),
+    }
+
+
+def _phase2_conservative_oracles() -> dict[str, tuple[str, list[tuple[int, ...]], object]]:
+    ntt_p = 0x3FFFFFEE00000001
+    ntt_two_p = 0x7FFFFFDC00000002
+    ntt_four_p = 0xFFFFFFB800000004
+    ntt_half_p = 0x1FFFFFF700000001
+    ntt_p_inv = 0xC000001200000001
+
+    def f3_freeze(a: int) -> int:
+        r = a % 3
+        return -1 if r == 2 else r
+
+    def fq_freeze(a: int, q: int) -> int:
+        r = a % q
+        return r - q if r > q // 2 else r
+
+    def divstep_inner(delta: int, g0: int) -> int:
+        swap = 1 if (delta > 0 and g0 != 0) else 0
+        d_new = 1 - delta if swap else 1 + delta
+        return (swap << 31) | _u(d_new, 16)
+
+    def hqc_gf_mul(a: int, b: int) -> int:
+        p = 0
+        for i in range(8):
+            if (b >> i) & 1:
+                p ^= a << i
+        for deg in range(14, 7, -1):
+            if (p >> deg) & 1:
+                p ^= 0x11B << (deg - 8)
+        return p & 0xFF
+
+    def hqc_barrett(x: int, n: int) -> int:
+        return x % n
+
+    def hqc_rm_hadamard(a: int, b: int) -> int:
+        return (_u(a + b, 16) << 16) | _u(a - b, 16)
+
+    def hqc_dup_check(cand: int, existing: int, found: int) -> int:
+        return 1 if (found != 0 or cand == existing) else 0
+
+    def frodo_mac(acc: int, a0: int, b0: int, a1: int, b1: int, a2: int, b2: int, a3: int, b3: int) -> int:
+        return (acc + a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3) & 0xFFFF
+
+    def sntrup_mont_mul(a: int, b: int) -> int:
+        prod = a * b
+        hi, lo = prod >> 64, prod & 0xFFFFFFFFFFFFFFFF
+        m = (lo * ntt_p_inv) & 0xFFFFFFFFFFFFFFFF
+        m_hi = (m * ntt_p) >> 64
+        return _u(hi - m_hi + ntt_p, 64)
+
+    def sntrup_reduce2p(s: int) -> int:
+        return s - ntt_two_p if s >= ntt_two_p else s
+
+    def sntrup_sub2p(u: int, v: int) -> int:
+        return u - v + ntt_two_p if u < v else u - v
+
+    def sntrup_canon(v: int) -> int:
+        return v - ntt_p if v >= ntt_p else v
+
+    def sntrup_from_i16(v: int) -> int:
+        return v + ntt_p if v < 0 else v
+
+    def sntrup_to_i64(x: int) -> int:
+        xc = x - ntt_p if x >= ntt_p else x
+        return xc - ntt_p if xc >= ntt_half_p else xc
+
+    def sntrup_r3_lincomb(
+        gp: int, gm_raw: int, fp: int, fm_raw: int, fp0: int, fm0_raw: int, gp0: int, gm0_raw: int, is_pos: bool
+    ) -> int:
+        gm = gm_raw & (~gp & 0xFFFFFFFFFFFFFFFF)
+        fm = fm_raw & (~fp & 0xFFFFFFFFFFFFFFFF)
+        fm0 = fm0_raw & (~fp0 & 0xFFFFFFFFFFFFFFFF)
+        gm0 = gm0_raw & (~gp0 & 0xFFFFFFFFFFFFFFFF)
+        ap = (gp & fp0) | (gm & fm0)
+        am = (gm & fp0) | (gp & fm0)
+        bp = (fp & gm0) | (fm & gp0)
+        bm = (fm & gm0) | (fp & gp0)
+        s0 = ap ^ bp
+        s1 = am ^ bm
+        if is_pos:
+            return (s0 & (~s1 & 0xFFFFFFFFFFFFFFFF)) | (am & bm)
+        return (s1 & (~s0 & 0xFFFFFFFFFFFFFFFF)) | (ap & bp)
+
+    r3_vectors: list[tuple[int, ...]] = [
+        (0x1111111111111111, 0x2222222222222222, 0x4444444444444444, 0x8888888888888888,
+         0x0F0F0F0F0F0F0F0F, 0xF0F0F0F0F0F0F0F0, 0x3333333333333333, 0xCCCCCCCCCCCCCCCC),
+        (0xAAAAAAAAAAAAAAAA, 0x5555555555555555, 0x00FF00FF00FF00FF, 0xFF00FF00FF00FF00,
+         0x123456789ABCDEF0, 0xEDCBA9876543210F, 0x0000FFFF0000FFFF, 0xFFFF0000FFFF0000),
+        (0xFFFF, 0xFFFF, 0xAAAA, 0xFFFF, 0x5555, 0xFFFF, 0x0F0F, 0xFFFF),
+    ]
+    r3_bits = ((0, 0), (1, 0), (0, 1))
+    for gp, gm in r3_bits:
+        for fp, fm in r3_bits:
+            for fp0, fm0 in r3_bits:
+                for gp0, gm0 in r3_bits:
+                    r3_vectors.append((gp, gm, fp, fm, fp0, fm0, gp0, gm0))
+
+    return {
+        "F3Freeze": ("F3Freeze", [(-32768,), (-4,), (-3,), (-2,), (-1,), (0,), (1,), (2,), (3,), (4,), (32767,)], f3_freeze),
+        "FqFreeze4591": ("FqFreeze4591", [(-33554432,), (-4591000,), (-4591,), (-2296,), (-1,), (0,), (1,), (2296,), (4591,), (22957296,), (33554432,)], lambda a: fq_freeze(a, 4591)),
+        "FqFreeze7177": ("FqFreeze7177", [(-33554432,), (-7177000,), (-7177,), (-3589,), (-1,), (0,), (1,), (3589,), (7177,), (33554432,)], lambda a: fq_freeze(a, 7177)),
+        "FqFreeze7879": ("FqFreeze7879", [(-33554432,), (-7879000,), (-7879,), (-3940,), (-1,), (0,), (1,), (3940,), (7879,), (33554432,)], lambda a: fq_freeze(a, 7879)),
+        "DivStepInner": ("DivStepInner", [(d, g0) for d in (-4096, -1, 0, 1, 2, 4096) for g0 in (-4096, -1, 0, 1, 4096)], divstep_inner),
+        "HQCGFMul": ("HQCGFMul", [(0, 0), (1, 1), (0x80, 0x02), (0x53, 0xCA), (0x57, 0x83), (0xFF, 0xFF)], hqc_gf_mul),
+        "HQCBarrettReduce17669": ("HQCBarrettReduce17669", [(0,), (1,), (17668,), (17669,), (17670,), (35338,), (16777215,)], lambda x: hqc_barrett(x, 17669)),
+        "HQCBarrettReduce35851": ("HQCBarrettReduce35851", [(0,), (1,), (35850,), (35851,), (35852,), (71702,), (16777215,)], lambda x: hqc_barrett(x, 35851)),
+        "HQCBarrettReduce57637": ("HQCBarrettReduce57637", [(0,), (1,), (57636,), (57637,), (57638,), (16714729,), (16777215,)], lambda x: hqc_barrett(x, 57637)),
+        "HQCRMHadamardStep": ("HQCRMHadamardStep", [(-16383, -16383), (-16383, 16383), (0, 0), (1234, -567), (16383, 16383)], hqc_rm_hadamard),
+        "HQCCTDupCheckStep": ("HQCCTDupCheckStep", [(0, 0, 0), (0, 1, 0), (0, 1, 1), (42, 42, 0), (42, 42, 1), (65535, 65534, 0)], hqc_dup_check),
+        "FrodoMAC4x8Lane": (
+            "FrodoMAC4x8Lane",
+            [
+                (0, 0, 0, 0, 0, 0, 0, 0, 0),
+                (1, 2, 3, 4, 5, 6, 7, 8, 9),
+                (10, 2, 3, 4, 5, 6, 7, 8, 9),
+                (65535, 65535, 65535, 1, 1, 2, 3, 4, 5),
+            ],
+            frodo_mac,
+        ),
+        "SNTRUPFqReduce64_4591": ("SNTRUPFqReduce64_4591", [(-38000000000,), (-37999993915,), (-4591000000,), (-4591,), (-1,), (0,), (1,), (4591,), (37999993915,), (38000000000,)], lambda v: fq_freeze(v, 4591)),
+        "SNTRUPFqReduce64_7177": ("SNTRUPFqReduce64_7177", [(-55000000000,), (-54999995748,), (-7177000000,), (-7177,), (-1,), (0,), (1,), (7177,), (54999995748,), (55000000000,)], lambda v: fq_freeze(v, 7177)),
+        "SNTRUPFqReduce64_7879": ("SNTRUPFqReduce64_7879", [(-60000000000,), (-59999999197,), (-7879000000,), (-7879,), (-1,), (0,), (1,), (7879,), (59999999197,), (60000000000,)], lambda v: fq_freeze(v, 7879)),
+        "SNTRUPNTTMontMul": ("SNTRUPNTTMontMul", [(0, 0), (1, 1), (ntt_p + 1, 2), (ntt_two_p - 1, ntt_two_p - 1)], sntrup_mont_mul),
+        "SNTRUPNTTMontMul_4P_P": ("SNTRUPNTTMontMul", [(0, 0), (ntt_four_p - 1, ntt_p - 1), (ntt_two_p + 5, 0x30C6396DC05CBB19)], sntrup_mont_mul),
+        "SNTRUPNTTReduce2P": ("SNTRUPNTTReduce2P", [(0,), (1,), (ntt_two_p - 1,), (ntt_two_p,), (ntt_four_p - 1,)], sntrup_reduce2p),
+        "SNTRUPNTTSub2P": ("SNTRUPNTTSub2P", [(0, 0), (0, ntt_two_p - 1), (ntt_two_p - 1, 0), (ntt_p, ntt_p), (ntt_two_p - 1, ntt_two_p - 1)], sntrup_sub2p),
+        "SNTRUPNTTCanon": ("SNTRUPNTTCanon", [(0,), (1,), (ntt_p - 1,), (ntt_p,), (ntt_two_p - 1,)], sntrup_canon),
+        "SNTRUPNTTFromI16": ("SNTRUPNTTFromI16", [(-32768,), (-3939,), (-1,), (0,), (1,), (3939,), (32767,)], sntrup_from_i16),
+        "SNTRUPNTTToI64": ("SNTRUPNTTToI64", [(0,), (1,), (ntt_half_p - 1,), (ntt_half_p,), (ntt_p - 1,), (ntt_p,), (ntt_p + ntt_half_p,), (ntt_two_p - 1,)], sntrup_to_i64),
+        "SNTRUPR3LinCombPos": ("SNTRUPR3LinCombPos", r3_vectors, lambda *a: sntrup_r3_lincomb(*a, True)),
+        "SNTRUPR3LinCombNeg": ("SNTRUPR3LinCombNeg", r3_vectors, lambda *a: sntrup_r3_lincomb(*a, False)),
+    }
+
+
+def _test_phase2_scalar_mutations(
+    arch: str,
+    root_dump: str,
+    cons_dump: str,
+    root_p2: dict[str, tuple[list[tuple[int, ...]], object]],
+    cons_p2: dict[str, tuple[str, list[tuple[int, ...]], object]],
+) -> None:
+    """Negative mutation tests: dropping a single body instruction in Phase 2/3 scalar ELF leaves must FAIL."""
+    cases: list[tuple[str, str, str, list[tuple[int, ...]]]] = [
+        ("root", "X448CarryStep", "gosuda.org/pqc/internal/kernels.X448CarryStep", root_p2["X448CarryStep"][0]),
+        ("cons", "F3Freeze", "gosuda.org/pqc/conservative/internal/kernels.F3Freeze", cons_p2["F3Freeze"][1]),
+        ("cons", "FqFreeze4591", "gosuda.org/pqc/conservative/internal/kernels.FqFreeze4591", cons_p2["FqFreeze4591"][1]),
+        ("cons", "DivStepInner", "gosuda.org/pqc/conservative/internal/kernels.DivStepInner", cons_p2["DivStepInner"][1]),
+        ("cons", "HQCGFMul", "gosuda.org/pqc/conservative/internal/kernels.HQCGFMul", cons_p2["HQCGFMul"][1]),
+        ("cons", "HQCBarrettReduce17669", "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce17669", cons_p2["HQCBarrettReduce17669"][1]),
+        ("cons", "HQCRMHadamardStep", "gosuda.org/pqc/conservative/internal/kernels.HQCRMHadamardStep", cons_p2["HQCRMHadamardStep"][1]),
+        ("cons", "HQCCTDupCheckStep", "gosuda.org/pqc/conservative/internal/kernels.HQCCTDupCheckStep", cons_p2["HQCCTDupCheckStep"][1]),
+        ("cons", "FrodoMAC4x8Lane", "gosuda.org/pqc/conservative/internal/kernels.FrodoMAC4x8Lane", cons_p2["FrodoMAC4x8Lane"][1]),
+        ("cons", "SNTRUPFqReduce64_4591", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_4591", cons_p2["SNTRUPFqReduce64_4591"][1]),
+        ("cons", "SNTRUPNTTMontMul", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTMontMul", cons_p2["SNTRUPNTTMontMul"][1]),
+        ("cons", "SNTRUPNTTReduce2P", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTReduce2P", cons_p2["SNTRUPNTTReduce2P"][1]),
+        ("cons", "SNTRUPNTTToI64", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTToI64", cons_p2["SNTRUPNTTToI64"][1]),
+        ("cons", "SNTRUPR3LinCombPos", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombPos", cons_p2["SNTRUPR3LinCombPos"][1][:4]),
+    ]
+    for mod, spec_name, sym, vectors in cases:
+        dump = root_dump if mod == "root" else cons_dump
+        insns = lifter.parse_objdump_func(dump, sym)
+        assert len(insns) >= 3, f"unexpected short insn list for {sym} ({arch})"
+        # Drop the penultimate instruction (just before RET), which directly computes the final return value.
+        mutated = list(insns)
+        mutated.pop(-2)
+        spec = lifter.KERNEL_SPECS[spec_name]
+        rejected = False
+        try:
+            cl_bad = lifter.emit_zdsl(sym, arch, mutated, spec_name=spec_name)
+            for vec in vectors:
+                in_map = {pname: (ty, val) for (ty, pname), val in zip(spec.params, vec)}
+                _eval_cl_proc(cl_bad, in_map, check_spec=True)
+        except (AssertionError, ValueError, KeyError):
+            rejected = True
+        if not rejected:
+            raise AssertionError(f"negative mutation test failed: mutated {spec_name} ({arch}) was accepted")
+
 
 def _verify_spec_scalar_cl(oracles: dict[str, tuple[list[tuple[int, ...]], object]]) -> None:
     """Strictly verify all 22 procs in Layer 0 spec/generated/scalar_mvp.cl."""
@@ -882,9 +1289,39 @@ def _verify_simd_leaves(arch: str, elf: Path, dump: str) -> None:
             raise AssertionError(f"Tier C {sym} ({arch}) algebraic ebexp vacuously accepted all-zero output")
 
 
+def _verify_lifted_scalar(
+    arch: str,
+    sym: str,
+    spec_name: str,
+    dump: str,
+    vectors: list[tuple[int, ...]],
+    oracle: object,
+) -> None:
+    insns = lifter.parse_objdump_func(dump, sym)
+    if not insns:
+        raise AssertionError(f"missing {sym} in {arch} ELF")
+    cl = lifter.emit_zdsl(sym, arch, insns, spec_name=spec_name)
+    _lint_cl_proc(cl, f"{spec_name}_{arch}")
+    _, _, post_blk = _parse_cl_proc(cl)
+    ebexp = _split_top_level(post_blk, "&&")[0].strip()
+    if ebexp == "true":
+        raise AssertionError(f"vacuous ebexp=true in lifted {spec_name} ({arch})")
+    spec = lifter.KERNEL_SPECS[spec_name]
+    for vec in vectors:
+        in_map = {pname: (ty, val) for (ty, pname), val in zip(spec.params, vec)}
+        got = _eval_cl_proc(cl, in_map, check_spec=True)
+        want = oracle(*vec)
+        if got != want:
+            raise AssertionError(
+                f"lifted {spec_name} ({arch}) mismatch on {vec}: got {got}, want {want}\n{cl}"
+            )
+
+
 def main() -> int:
     _test_negative_and_x86_edge_cases()
     oracles = _ref_oracles()
+    root_p2 = _phase2_root_oracles()
+    cons_p2 = _phase2_conservative_oracles()
     _verify_spec_scalar_cl(oracles)
     env = dict(os.environ)
     env["CGO_ENABLED"] = "0"
@@ -893,6 +1330,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         for arch in ("amd64", "arm64"):
             elf = Path(tmp) / f"harness_{arch}"
+            cons_elf = Path(tmp) / f"cons_harness_{arch}"
             env["GOARCH"] = arch
             subprocess.run(
                 [
@@ -906,32 +1344,46 @@ def main() -> int:
                 cwd=str(ROOT), env=env, check=True, capture_output=True, text=True,
             ).stdout
 
-            for name, (vectors, oracle) in oracles.items():
-                sym = f"gosuda.org/pqc/internal/kernels.{name}"
-                insns = lifter.parse_objdump_func(dump, sym)
-                if not insns:
-                    raise AssertionError(f"missing {sym} in {arch} ELF")
-                cl = lifter.emit_zdsl(sym, arch, insns)
-                _, _, post_blk = _parse_cl_proc(cl)
-                ebexp = _split_top_level(post_blk, "&&")[0].strip()
-                if ebexp == "true":
-                    raise AssertionError(f"vacuous ebexp=true in lifted {sym} ({arch})")
-                spec = lifter.KERNEL_SPECS[name]
-                for vec in vectors:
-                    in_map = {
-                        pname: (ty, val)
-                        for (ty, pname), val in zip(spec.params, vec)
-                    }
-                    got = _eval_cl_proc(cl, in_map, check_spec=True)
-                    want = oracle(*vec)
-                    if got != want:
-                        raise AssertionError(
-                            f"lifted {sym} ({arch}) mismatch on {vec}: got {got}, want {want}\n{cl}"
-                        )
+            cons_overlay = Path(tmp) / f"cons_overlay_{arch}.json"
+            cons_virt = ROOT / "conservative" / "internal" / "kernels" / "clharness" / "main.go"
+            cons_src = ROOT / "verify" / "cryptoline" / "harness" / "conservative_main.go.src"
+            cons_overlay.write_text(
+                json.dumps({"Replace": {str(cons_virt): str(cons_src)}}),
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    "go", "build", "-tags=cryptoline_harness",
+                    "-overlay", str(cons_overlay),
+                    "-o", str(cons_elf), "./internal/kernels/clharness",
+                ],
+                cwd=str(ROOT / "conservative"), env=env, check=True,
+            )
+            cons_dump = subprocess.run(
+                ["go", "tool", "objdump", "-s", r"gosuda\.org/pqc/conservative/internal/kernels\.", str(cons_elf)],
+                cwd=str(ROOT / "conservative"), env=env, check=True, capture_output=True, text=True,
+            ).stdout
 
+            for name, (vectors, oracle) in oracles.items():
+                _verify_lifted_scalar(arch, f"gosuda.org/pqc/internal/kernels.{name}", name, dump, vectors, oracle)
+            for name, (vectors, oracle) in root_p2.items():
+                _verify_lifted_scalar(arch, f"gosuda.org/pqc/internal/kernels.{name}", name, dump, vectors, oracle)
+            for spec_name, (go_sym, vectors, oracle) in cons_p2.items():
+                _verify_lifted_scalar(
+                    arch,
+                    f"gosuda.org/pqc/conservative/internal/kernels.{go_sym}",
+                    spec_name,
+                    cons_dump,
+                    vectors,
+                    oracle,
+                )
+
+            _test_phase2_scalar_mutations(arch, dump, cons_dump, root_p2, cons_p2)
             _verify_simd_leaves(arch, elf, dump)
+            total_scalars = len(oracles) + len(root_p2) + len(cons_p2)
             print(
-                f"cryptoline lifter PASS: {len(oracles)} scalar kernels + 6 Tier C SIMD leaves verified (strict safety + ebexp + rbexp) on linux/{arch}"
+                f"cryptoline lifter PASS: {total_scalars} scalar kernels + 6 Tier C SIMD leaves verified "
+                f"(strict safety + lint + ebexp + rbexp + negative mutations) on linux/{arch}"
             )
     return 0
 

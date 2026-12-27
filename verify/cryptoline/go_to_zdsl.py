@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import phase2_scalar_specs  # noqa: E402
 import simd_lifter  # noqa: E402
 
 GO_OBJDUMP_LINE_RE = re.compile(
@@ -39,13 +40,22 @@ AMD64_REG64 = {
     "BX": "rbx", "EBX": "rbx", "BL": "rbx",
     "CX": "rcx", "ECX": "rcx", "CL": "rcx",
     "DX": "rdx", "EDX": "rdx", "DL": "rdx",
-    "SI": "rsi", "ESI": "rsi",
-    "DI": "rdi", "EDI": "rdi",
-    "BP": "rbp", "EBP": "rbp",
-    "SP": "rsp", "RSP": "rsp",
-    "R8": "r8", "R9": "r9", "R10": "r10", "R11": "r11",
-    "R12": "r12", "R13": "r13", "R14": "r14", "R15": "r15",
+    "SI": "rsi", "ESI": "rsi", "SIL": "rsi",
+    "DI": "rdi", "EDI": "rdi", "DIL": "rdi",
+    "BP": "rbp", "EBP": "rbp", "BPL": "rbp",
+    "SP": "rsp", "RSP": "rsp", "SPL": "rsp",
+    "R8": "r8", "R8B": "r8", "R8W": "r8", "R8D": "r8",
+    "R9": "r9", "R9B": "r9", "R9W": "r9", "R9D": "r9",
+    "R10": "r10", "R10B": "r10", "R10W": "r10", "R10D": "r10",
+    "R11": "r11", "R11B": "r11", "R11W": "r11", "R11D": "r11",
+    "R12": "r12", "R12B": "r12", "R12W": "r12", "R12D": "r12",
+    "R13": "r13", "R13B": "r13", "R13W": "r13", "R13D": "r13",
+    "R14": "r14", "R14B": "r14", "R14W": "r14", "R14D": "r14",
+    "R15": "r15", "R15B": "r15", "R15W": "r15", "R15D": "r15",
 }
+
+AMD64_ABI_REGS = ("rax", "rbx", "rcx", "rdi", "rsi", "r8", "r9", "r10", "r11")
+ARM64_ABI_REGS = tuple(f"x{i}" for i in range(16))
 
 
 def decode_amd64_prefixes(hex_bytes: str) -> tuple[bool, bool, bytes]:
@@ -73,6 +83,10 @@ class KernelSig:
     post_ebexp: str
     post_rbexp: str
     post_epilogue: tuple[str, ...] = ()
+    pre_prologue: tuple[str, ...] = ()
+    abi_arg_vars: tuple[tuple[str, str], ...] | None = None
+    lift_mode: str = "u64"  # "u64", "s64_barrett", or "u64_montmul"
+    barrett_v1_bound: int = 0
 
 
 def _compress_spec(name: str, proc: str, d: int, ret_ty: str) -> KernelSig:
@@ -359,6 +373,7 @@ KERNEL_SPECS: dict[str, KernelSig] = {
     "MLDSAUseHint95232": _usehint_spec("mldsa_usehint95232", 95232, 44),
     "MLDSAUseHint261888": _usehint_spec("mldsa_usehint261888", 261888, 16),
 }
+KERNEL_SPECS.update(phase2_scalar_specs.build_phase2_specs(KernelSig))
 
 
 @dataclass(frozen=True)
@@ -422,13 +437,61 @@ def _u32(v: int) -> str:
     return f"{v & 0xFFFFFFFF}@uint32"
 
 
+def _s64(v: int) -> str:
+    sv = v & 0xFFFFFFFFFFFFFFFF
+    if sv >= (1 << 63):
+        sv -= 1 << 64
+    return f"({sv})@sint64" if sv < 0 else f"{sv}@sint64"
+
+
+def _parse_movk_operand(tok: str, symbol: str) -> tuple[int, int]:
+    cleaned = tok.replace(" ", "")
+    m = re.match(r"^\$\(((?:0x[0-9a-fA-F]+|\d+))<<((?:0x[0-9a-fA-F]+|\d+))\)$", cleaned)
+    if m:
+        imm, shift = int(m.group(1), 0), int(m.group(2), 0)
+    else:
+        if "<<" in cleaned:
+            raise ValueError(f"malformed MOVK shifted operand {tok!r} in {symbol}")
+        imm, shift = _parse_int(tok), 0
+    if shift not in (0, 16, 32, 48) or not (0 <= imm <= 0xFFFF):
+        raise ValueError(f"out-of-range MOVK operand imm={imm:#x} shift={shift} ({tok!r}) in {symbol}")
+    return imm, shift
+
+
+NTT_P = phase2_scalar_specs.NTT_P
+
+
 class _Lifter:
-    def __init__(self, arch: str, symbol: str, declared: set[str]) -> None:
+    def __init__(
+        self,
+        arch: str,
+        symbol: str,
+        declared: set[str],
+        lift_mode: str = "u64",
+        barrett_v1_bound: int = 0,
+    ) -> None:
         self.arch = arch
         self.symbol = symbol
+        self.lift_mode = lift_mode
+        self.barrett_v1_bound = barrett_v1_bound
         self.tmp_id = 0
         self.declared: set[str] = set(declared)
         self.stmts: list[str] = []
+        self.const_u64: dict[str, int] = {}
+        self.const_raw_var: dict[str, str] = {}
+        self.reg_ver: dict[str, int] = {}
+        self.mull_cache: dict[tuple[tuple[str, int], tuple[str, int]], tuple[str, str]] = {}
+        self.barrett_sars_seen = 0
+        self.barrett_rcut_emitted = False
+        self.mull_count = 0
+        self.mm_hi1: str | None = None
+        self.mm_lo1: str | None = None
+        self.mm_hi_regs: set[str] = set()
+        self.mm_lo_regs: set[str] = set()
+        self.mm_rcut1_emitted = False
+        self.mm_rcut2_emitted = False
+        self.mm_br: str | None = None
+        self.mm_cy: str | None = None
 
     def fresh(self, prefix: str = "t") -> str:
         self.tmp_id += 1
@@ -441,6 +504,91 @@ class _Lifter:
     def emit(self, stmt: str) -> None:
         self.stmts.append(f"  {stmt}")
 
+    def _on_write_reg(
+        self,
+        dst: str,
+        const_val: int | None = None,
+        copy_from: str | None = None,
+    ) -> None:
+        self.reg_ver[dst] = self.reg_ver.get(dst, 0) + 1
+        if copy_from is not None:
+            if copy_from != dst:
+                if copy_from in self.const_u64:
+                    self.const_u64[dst] = self.const_u64[copy_from]
+                else:
+                    self.const_u64.pop(dst, None)
+                if copy_from in self.const_raw_var:
+                    self.const_raw_var[dst] = self.const_raw_var[copy_from]
+                else:
+                    self.const_raw_var.pop(dst, None)
+                if copy_from in self.mm_hi_regs:
+                    self.mm_hi_regs.add(dst)
+                else:
+                    self.mm_hi_regs.discard(dst)
+                if copy_from in self.mm_lo_regs:
+                    self.mm_lo_regs.add(dst)
+                else:
+                    self.mm_lo_regs.discard(dst)
+            return
+        if const_val is not None:
+            self.const_u64[dst] = const_val & 0xFFFFFFFFFFFFFFFF
+        else:
+            self.const_u64.pop(dst, None)
+            self.const_raw_var.pop(dst, None)
+        self.mm_hi_regs.discard(dst)
+        self.mm_lo_regs.discard(dst)
+
+    def _maybe_emit_montmul_rcut1(self) -> None:
+        if (
+            self.lift_mode == "u64_montmul"
+            and not self.mm_rcut1_emitted
+            and self.mm_hi_regs
+            and self.mm_lo_regs
+        ):
+            hi_reg = sorted(self.mm_hi_regs)[0]
+            lo_reg = sorted(self.mm_lo_regs)[0]
+            self.emit(f"rcut {hi_reg} <u {NTT_P}@uint64;")
+            self.mull_cache.clear()
+            self.emit(f"mov {self.decl('mm_lo', 'uint64')} {lo_reg};")
+            self.mm_rcut1_emitted = True
+
+    def _on_mull(
+        self,
+        hi: str,
+        lo: str,
+        lo_reg: str | None = None,
+        hi_reg: str | None = None,
+    ) -> None:
+        self.mull_count += 1
+        if self.lift_mode != "u64_montmul":
+            return
+        if self.mull_count == 1:
+            self.mm_hi1 = hi
+            self.mm_lo1 = lo
+            if lo_reg is not None:
+                self.mm_lo_regs.add(lo_reg)
+            if hi_reg is not None:
+                self.mm_hi_regs.add(hi_reg)
+            self._maybe_emit_montmul_rcut1()
+        elif self.mull_count == 3:
+            if not self.mm_rcut1_emitted:
+                raise ValueError(f"montmul rcut #1 missing before 3rd mull in {self.symbol}")
+            self.emit(f"assert true && {lo} = mm_lo;")
+            self.emit(f"assume {lo} = mm_lo && true;")
+            preds: list[str] = []
+            for r in sorted(self.mm_hi_regs):
+                preds.append(f"{r} <u {NTT_P}@uint64")
+            if hi_reg is not None and hi_reg not in self.mm_hi_regs:
+                preds.append(f"{hi_reg} <u {NTT_P}@uint64")
+            elif hi_reg is None:
+                preds.append(f"{hi} <u {NTT_P}@uint64")
+            for r, val in sorted(self.const_u64.items()):
+                if val == NTT_P:
+                    preds.append(f"{r} = {NTT_P}@uint64")
+            self.emit(f"rcut and [{', '.join(preds)}];")
+            self.mull_cache.clear()
+            self.mm_rcut2_emitted = True
+
     def emit_wrap_arith(self, kind: str, dst: str, lhs: str, rhs: str, bits: int) -> None:
         """Emit carry/high-half wrapping add/sub/mul so cv never fails overflow safety."""
         ty = f"uint{bits}"
@@ -448,17 +596,53 @@ class _Lifter:
         if kind == "add":
             cf = self.fresh("cf")
             self.emit(f"adds {self.decl(cf, 'bit')} {self.decl(res, ty)} {lhs} {rhs};")
+            if (
+                bits == 64
+                and self.lift_mode == "u64_montmul"
+                and self.mm_rcut2_emitted
+                and self.mm_br is not None
+                and self.mm_cy is None
+            ):
+                self.mm_cy = cf
+                self.emit(f"assert true && {self.mm_br} = {cf};")
+                self.emit(f"assume {self.mm_br} = {cf} && true;")
         elif kind == "sub":
             bf = self.fresh("bf")
             self.emit(f"subb {self.decl(bf, 'bit')} {self.decl(res, ty)} {lhs} {rhs};")
+            if (
+                bits == 64
+                and self.lift_mode == "u64_montmul"
+                and self.mm_rcut2_emitted
+                and self.mm_br is None
+            ):
+                self.mm_br = bf
         elif kind == "mul":
             hi = self.fresh("mh")
             self.emit(f"mull {self.decl(hi, ty)} {self.decl(res, ty)} {lhs} {rhs};")
+            if bits == 64:
+                self._on_mull(hi, res, lo_reg=dst if dst != res else None, hi_reg=None)
         else:
             raise ValueError(f"unsupported wrapping arithmetic op {kind}")
         if dst == res:
             return
         self.emit(f"mov {self.decl(dst, ty)} {res};")
+
+    def emit_wrap_shl(self, dst: str, val: str, cnt: int, bits: int) -> None:
+        """Emit overflow-safe wrapping left shift (val << cnt) mod 2^bits."""
+        ty = f"uint{bits}"
+        if cnt < 0 or cnt >= bits:
+            raise ValueError(f"out-of-range shift count {cnt} for {bits}-bit shift in {self.symbol}")
+        if cnt == 0:
+            if dst != val:
+                self.emit(f"mov {self.decl(dst, ty)} {val};")
+            return
+        keep = bits - cnt
+        hi, lo, lo_w, res = self.fresh("slhi"), self.fresh("sllo"), self.fresh("slw"), self.fresh("sl")
+        self.emit(f"spl {self.decl(hi, f'uint{cnt}')} {self.decl(lo, f'uint{keep}')} {val} {keep};")
+        self.emit(f"vpc {self.decl(lo_w, ty)} {lo};")
+        self.emit(f"shl {self.decl(res, ty)} {lo_w} {cnt};")
+        if dst != res:
+            self.emit(f"mov {self.decl(dst, ty)} {res};")
 
     def _amd64_reg(self, tok: str) -> str:
         name = tok.strip().upper()
@@ -484,14 +668,90 @@ class _Lifter:
     def _amd64_store32(self, dst_reg: str, val32: str) -> None:
         self.emit(f"vpc {self.decl(dst_reg, 'uint64')} {val32};")
 
+    def _s64_val(self, reg: str) -> str:
+        if reg == "0@uint64":
+            return "0@sint64"
+        if reg in self.const_u64:
+            return _s64(self.const_u64[reg])
+        return reg
+
+    def _emit_barrett_rcut(self, v1_reg: str) -> None:
+        b = self.barrett_v1_bound
+        preds = [f"(-{b})@sint64 <=s {v1_reg}", f"{v1_reg} <=s {b}@sint64"]
+        for r, val in sorted(self.const_u64.items()):
+            preds.append(f"{r} = {_s64(val)}")
+        self.emit(f"rcut and [{', '.join(preds)}];")
+        self.mull_cache.clear()
+        self.barrett_rcut_emitted = True
+
+    def _lift_amd64_s64(self, insn: Insn) -> None:
+        """Non-overflowing signed 64-bit mode for 2-step Barrett reduction kernels (polka-friendly)."""
+        op, ops = insn.op, insn.ops
+        parts = [p.strip() for p in ops.split(",")] if ops else []
+        if op == "MOVQ":
+            dst = self._amd64_reg(parts[1])
+            if parts[0].startswith("$"):
+                iv = _parse_int(parts[0])
+                self.emit(f"mov {self.decl(dst, 'sint64')} {_s64(iv)};")
+                self._on_write_reg(dst, const_val=iv)
+            else:
+                src = self._amd64_reg(parts[0])
+                self.emit(f"mov {self.decl(dst, 'sint64')} {self._s64_val(src)};")
+                self._on_write_reg(dst, copy_from=src)
+            return
+        if op == "IMULQ":
+            if len(parts) == 3:
+                lhs = self._s64_val(self._amd64_reg(parts[1]))
+                rhs = _s64(_parse_int(parts[0]))
+                dst = self._amd64_reg(parts[2])
+            elif len(parts) == 2:
+                lhs = self._s64_val(self._amd64_reg(parts[1]))
+                rhs = _s64(_parse_int(parts[0])) if parts[0].startswith("$") else self._s64_val(self._amd64_reg(parts[0]))
+                dst = self._amd64_reg(parts[1])
+            else:
+                raise ValueError(f"unsupported s64 IMULQ arity: {ops} in {self.symbol}")
+            self.emit(f"mul {self.decl(dst, 'sint64')} {lhs} {rhs};")
+            self._on_write_reg(dst)
+            return
+        if op == "ADDQ":
+            src = _s64(_parse_int(parts[0])) if parts[0].startswith("$") else self._s64_val(self._amd64_reg(parts[0]))
+            dst = self._amd64_reg(parts[1])
+            self.emit(f"add {self.decl(dst, 'sint64')} {self._s64_val(dst)} {src};")
+            self._on_write_reg(dst)
+            return
+        if op == "SUBQ":
+            src = _s64(_parse_int(parts[0])) if parts[0].startswith("$") else self._s64_val(self._amd64_reg(parts[0]))
+            dst = self._amd64_reg(parts[1])
+            self.emit(f"sub {self.decl(dst, 'sint64')} {self._s64_val(dst)} {src};")
+            self._on_write_reg(dst)
+            if self.barrett_sars_seen == 1 and not self.barrett_rcut_emitted:
+                self._emit_barrett_rcut(dst)
+            return
+        if op == "SARQ":
+            cnt = _parse_int(parts[0])
+            dst = self._amd64_reg(parts[1])
+            if cnt <= 0 or cnt >= 64:
+                raise ValueError(f"unsupported s64 SARQ shift {cnt} in {self.symbol}")
+            disc = self.fresh("disc")
+            self.emit(f"sars {self.decl(dst, 'sint64')} {self.decl(disc, f'uint{cnt}')} {dst} {cnt};")
+            self._on_write_reg(dst)
+            self.barrett_sars_seen += 1
+            return
+        raise ValueError(f"unsupported s64 amd64 instruction {op} {ops} in {self.symbol}")
+
     def lift_amd64(self, insn: Insn) -> None:
         op = insn.op
         ops = insn.ops
+        if op == "?":
+            raise ValueError(f"unrecognized amd64 instruction '?' in {self.symbol}")
         if "morestack" in ops.lower():
             raise ValueError(f"forbidden runtime.morestack in {self.symbol}")
         if op in FORBIDDEN_OPS:
             raise ValueError(f"forbidden instruction {op} {ops} in {self.symbol}")
         if op in ("RET", "NOP", "INT"):
+            return
+        if self.lift_mode == "s64_barrett":
+            self._lift_amd64_s64(insn)
             return
 
         parts = [p.strip() for p in ops.split(",")] if ops else []
@@ -499,27 +759,46 @@ class _Lifter:
         if op in ("MOVQ", "MOVL"):
             dst = self._amd64_reg(parts[1])
             if op == "MOVQ":
-                self.emit(f"mov {self.decl(dst, 'uint64')} {self._amd64_val64(parts[0])};")
+                if parts[0].startswith("$"):
+                    iv = _parse_int(parts[0]) & 0xFFFFFFFFFFFFFFFF
+                    self.emit(f"mov {self.decl(dst, 'uint64')} {iv}@uint64;")
+                    self._on_write_reg(dst, const_val=iv)
+                else:
+                    src = self._amd64_reg(parts[0])
+                    self.emit(f"mov {self.decl(dst, 'uint64')} {src};")
+                    self._on_write_reg(dst, copy_from=src)
             else:
                 v = self._amd64_val32(parts[0])
                 self._amd64_store32(dst, v)
+                cval = (_parse_int(parts[0]) & 0xFFFFFFFF) if parts[0].startswith("$") else None
+                self._on_write_reg(dst, const_val=cval)
             return
 
         if op == "MOVSX":
             src = self._amd64_reg(parts[0])
             dst = self._amd64_reg(parts[1])
-            _, _, opcode = decode_amd64_prefixes(insn.hex_bytes)
+            has_66, has_rex_w, opcode = decode_amd64_prefixes(insn.hex_bytes)
             if opcode[:2] == b"\x0f\xbe":
                 width = 8
             elif opcode[:2] == b"\x0f\xbf":
                 width = 16
             else:
                 raise ValueError(f"unexpected MOVSX opcode {insn.hex_bytes!r} in {self.symbol}")
-            hi, lo, s, sext = self.fresh(), self.fresh(), self.fresh(), self.fresh()
+            hi, lo, s = self.fresh(), self.fresh(), self.fresh()
             self.emit(f"spl {self.decl(hi, f'uint{64 - width}')} {self.decl(lo, f'uint{width}')} {src} {width};")
             self.emit(f"cast {self.decl(s, f'sint{width}')} {lo};")
-            self.emit(f"vpc {self.decl(sext, 'sint64')} {s};")
-            self.emit(f"cast {self.decl(dst, 'uint64')} {sext};")
+            if has_rex_w:
+                sext = self.fresh()
+                self.emit(f"vpc {self.decl(sext, 'sint64')} {s};")
+                self.emit(f"cast {self.decl(dst, 'uint64')} {sext};")
+            elif has_66:
+                raise ValueError(f"unsupported 16-bit destination MOVSX {insn.hex_bytes!r} in {self.symbol}")
+            else:
+                sext32, u32 = self.fresh(), self.fresh()
+                self.emit(f"vpc {self.decl(sext32, 'sint32')} {s};")
+                self.emit(f"cast {self.decl(u32, 'uint32')} {sext32};")
+                self._amd64_store32(dst, u32)
+            self._on_write_reg(dst)
             return
 
         if op == "MOVSXD":
@@ -530,12 +809,15 @@ class _Lifter:
             self.emit(f"cast {self.decl(s, 'sint32')} {lo};")
             self.emit(f"vpc {self.decl(sext, 'sint64')} {s};")
             self.emit(f"cast {self.decl(dst, 'uint64')} {sext};")
+            self._on_write_reg(dst)
             return
 
         if op == "MOVZX":
             src = self._amd64_reg(parts[0])
             dst = self._amd64_reg(parts[1])
-            _, _, opcode = decode_amd64_prefixes(insn.hex_bytes)
+            has_66, has_rex_w, opcode = decode_amd64_prefixes(insn.hex_bytes)
+            if has_66 and not has_rex_w:
+                raise ValueError(f"unsupported 16-bit destination MOVZX {insn.hex_bytes!r} in {self.symbol}")
             if opcode[:2] == b"\x0f\xb6":
                 width = 8
             elif opcode[:2] == b"\x0f\xb7":
@@ -545,6 +827,7 @@ class _Lifter:
             hi, lo = self.fresh(), self.fresh()
             self.emit(f"spl {self.decl(hi, f'uint{64 - width}')} {self.decl(lo, f'uint{width}')} {src} {width};")
             self.emit(f"vpc {self.decl(dst, 'uint64')} {lo};")
+            self._on_write_reg(dst)
             return
 
         if op in ("ADDL", "SUBL", "ANDL", "ORL", "XORL"):
@@ -560,6 +843,7 @@ class _Lifter:
                 cl_op = {"ANDL": "and", "ORL": "or", "XORL": "xor"}[op]
                 self.emit(f"{cl_op} {self.decl(res, 'uint32')} {d} {s};")
             self._amd64_store32(dst, res)
+            self._on_write_reg(dst)
             return
 
         if op in ("ADDQ", "SUBQ", "ANDQ", "ORQ", "XORQ"):
@@ -572,6 +856,20 @@ class _Lifter:
             else:
                 cl_op = {"ANDQ": "and", "ORQ": "or", "XORQ": "xor"}[op]
                 self.emit(f"{cl_op} {self.decl(dst, 'uint64')} {dst} {s};")
+            self._on_write_reg(dst)
+            return
+
+        if op == "MULQ":
+            if len(parts) != 1:
+                raise ValueError(f"unsupported MULQ arity: {ops} in {self.symbol}")
+            src = self._amd64_val64(parts[0])
+            hi, lo = self.fresh("mh"), self.fresh("ml")
+            self.emit(f"mull {self.decl(hi, 'uint64')} {self.decl(lo, 'uint64')} rax {src};")
+            self.emit(f"mov {self.decl('rax', 'uint64')} {lo};")
+            self.emit(f"mov {self.decl('rdx', 'uint64')} {hi};")
+            self._on_write_reg("rax")
+            self._on_write_reg("rdx")
+            self._on_mull(hi, lo, lo_reg="rax", hi_reg="rdx")
             return
 
         if op in ("IMULL", "IMULQ"):
@@ -587,22 +885,55 @@ class _Lifter:
                 dst = self._amd64_reg(parts[1])
             else:
                 raise ValueError(f"unsupported {op} arity: {ops}")
-            res = self.fresh()
-            self.emit_wrap_arith("mul", res, lhs, rhs, bits)
             if bits == 32:
+                res = self.fresh()
+                self.emit_wrap_arith("mul", res, lhs, rhs, 32)
                 self._amd64_store32(dst, res)
+                self._on_write_reg(dst)
             else:
-                self.emit(f"mov {self.decl(dst, 'uint64')} {res};")
+                hi, lo = self.fresh("mh"), self.fresh("ml")
+                self.emit(f"mull {self.decl(hi, 'uint64')} {self.decl(lo, 'uint64')} {lhs} {rhs};")
+                self.emit(f"mov {self.decl(dst, 'uint64')} {lo};")
+                self._on_write_reg(dst)
+                self._on_mull(hi, lo, lo_reg=dst, hi_reg=None)
+            return
+
+        if op in ("SHLW", "SHRW", "SARW"):
+            cnt = _parse_int(parts[0])
+            dst = self._amd64_reg(parts[1])
+            if cnt < 0 or cnt >= 16:
+                raise ValueError(f"unsupported 16-bit shift count {cnt} in {op} {ops} ({self.symbol})")
+            dhi, dlo = self.fresh("hi"), self.fresh("lo")
+            self.emit(f"spl {self.decl(dhi, 'uint48')} {self.decl(dlo, 'uint16')} {dst} 16;")
+            res = self.fresh()
+            if cnt == 0:
+                self.emit(f"mov {self.decl(res, 'uint16')} {dlo};")
+            elif op == "SHLW":
+                self.emit_wrap_shl(res, dlo, cnt, 16)
+            elif op == "SHRW":
+                srlo = self.fresh("srlo")
+                self.emit(f"shrs {self.decl(res, 'uint16')} {self.decl(srlo, f'uint{cnt}')} {dlo} {cnt};")
+            else:
+                sv, out_s, disc = self.fresh(), self.fresh(), self.fresh()
+                self.emit(f"cast {self.decl(sv, 'sint16')} {dlo};")
+                self.emit(f"sars {self.decl(out_s, 'sint16')} {self.decl(disc, f'uint{cnt}')} {sv} {cnt};")
+                self.emit(f"cast {self.decl(res, 'uint16')} {out_s};")
+            self.emit(f"join {self.decl(dst, 'uint64')} {dhi} {res};")
+            self._on_write_reg(dst)
             return
 
         if op in ("SHLL", "SHRL", "SARL", "SHLQ", "SHRQ", "SARQ"):
             cnt = _parse_int(parts[0])
             dst = self._amd64_reg(parts[1])
             bits = 32 if op.endswith("L") else 64
+            if cnt < 0 or cnt >= bits:
+                raise ValueError(f"out-of-range {bits}-bit shift count {cnt} in {op} {ops} ({self.symbol})")
             val = self._amd64_val32(parts[1]) if bits == 32 else dst
             res = self.fresh()
-            if op.startswith("SHL"):
-                self.emit(f"shl {self.decl(res, f'uint{bits}')} {val} {cnt};")
+            if cnt == 0:
+                self.emit(f"mov {self.decl(res, f'uint{bits}')} {val};")
+            elif op.startswith("SHL"):
+                self.emit_wrap_shl(res, val, cnt, bits)
             elif op.startswith("SHR"):
                 lo = self.fresh("srlo")
                 self.emit(f"shrs {self.decl(res, f'uint{bits}')} {self.decl(lo, f'uint{cnt}')} {val} {cnt};")
@@ -615,6 +946,23 @@ class _Lifter:
                 self._amd64_store32(dst, res)
             else:
                 self.emit(f"mov {self.decl(dst, 'uint64')} {res};")
+            self._on_write_reg(dst)
+            return
+
+        if op in ("NEGL", "NOTL", "DECL", "INCL"):
+            dst = self._amd64_reg(parts[0])
+            d = self._amd64_val32(parts[0])
+            res = self.fresh()
+            if op == "NEGL":
+                self.emit_wrap_arith("sub", res, "0@uint32", d, 32)
+            elif op == "NOTL":
+                self.emit(f"not {self.decl(res, 'uint32')} {d};")
+            elif op == "DECL":
+                self.emit_wrap_arith("sub", res, d, "1@uint32", 32)
+            else:
+                self.emit_wrap_arith("add", res, d, "1@uint32", 32)
+            self._amd64_store32(dst, res)
+            self._on_write_reg(dst)
             return
 
         if op in ("NEGQ", "NOTQ", "DECQ", "INCQ"):
@@ -627,6 +975,7 @@ class _Lifter:
                 self.emit_wrap_arith("sub", dst, dst, "1@uint64", 64)
             else:
                 self.emit_wrap_arith("add", dst, dst, "1@uint64", 64)
+            self._on_write_reg(dst)
             return
 
         if op in ("LEAL", "LEAQ"):
@@ -636,6 +985,7 @@ class _Lifter:
                 self._amd64_store32(dst, expr)
             else:
                 self.emit(f"mov {self.decl(dst, 'uint64')} {expr};")
+            self._on_write_reg(dst)
             return
 
         if op in ("TESTW", "TESTL", "TESTQ"):
@@ -674,6 +1024,7 @@ class _Lifter:
                 self._amd64_store32(dst, sel)
             else:
                 self.emit(f"cmov {self.decl(dst, 'uint64')} {cond} {src} {dst};")
+            self._on_write_reg(dst)
             return
 
         raise ValueError(f"unsupported amd64 instruction {op} {ops} in {self.symbol}")
@@ -723,13 +1074,17 @@ class _Lifter:
                 r_tok, cnt_tok = t.split(sym, 1)
                 reg = self._arm64_reg(r_tok)
                 cnt = _parse_int(cnt_tok)
+                if cnt < 0 or cnt >= bits:
+                    raise ValueError(f"out-of-range arm64 shifted-operand count {cnt} for {bits}-bit op in {self.symbol}")
                 if bits == 32:
                     hi, lo = self.fresh(), self.fresh()
                     self.emit(f"spl {self.decl(hi, 'uint32')} {self.decl(lo, 'uint32')} {reg} 32;")
                     reg = lo
                 out = self.fresh()
-                if kind == "shl":
-                    self.emit(f"shl {self.decl(out, f'uint{bits}')} {reg} {cnt};")
+                if cnt == 0:
+                    self.emit(f"mov {self.decl(out, f'uint{bits}')} {reg};")
+                elif kind == "shl":
+                    self.emit_wrap_shl(out, reg, cnt, bits)
                 elif kind == "shr":
                     lo = self.fresh("srlo")
                     self.emit(f"shrs {self.decl(out, f'uint{bits}')} {self.decl(lo, f'uint{cnt}')} {reg} {cnt};")
@@ -748,41 +1103,176 @@ class _Lifter:
             return lo
         return reg
 
+    def _emit_arm64_mul64(self, rm_tok: str, rn_tok: str, dst_tok: str, want_hi: bool) -> None:
+        rm = self._arm64_val(rm_tok, 64)
+        rn = self._arm64_val(rn_tok, 64)
+        dst = self._arm64_reg(dst_tok)
+        a_key = (rm, self.reg_ver.get(rm, 0))
+        b_key = (rn, self.reg_ver.get(rn, 0))
+        cache_key = (a_key, b_key) if a_key <= b_key else (b_key, a_key)
+        cached = self.mull_cache.get(cache_key)
+        if cached is not None:
+            hi, lo = cached
+            chosen = hi if want_hi else lo
+            self.emit(f"mov {self.decl(dst, 'uint64')} {chosen};")
+            self._on_write_reg(dst)
+            if self.lift_mode == "u64_montmul":
+                if want_hi and hi == self.mm_hi1:
+                    self.mm_hi_regs.add(dst)
+                    self._maybe_emit_montmul_rcut1()
+                elif not want_hi and lo == self.mm_lo1:
+                    self.mm_lo_regs.add(dst)
+                    self._maybe_emit_montmul_rcut1()
+            return
+        hi, lo = self.fresh("mh"), self.fresh("ml")
+        self.emit(f"mull {self.decl(hi, 'uint64')} {self.decl(lo, 'uint64')} {rn} {rm};")
+        self.mull_cache[cache_key] = (hi, lo)
+        chosen = hi if want_hi else lo
+        self.emit(f"mov {self.decl(dst, 'uint64')} {chosen};")
+        self._on_write_reg(dst)
+        self._on_mull(hi, lo, lo_reg=None if want_hi else dst, hi_reg=dst if want_hi else None)
+
+    def _lift_arm64_s64(self, insn: Insn) -> None:
+        """Non-overflowing signed 64-bit mode for 2-step Barrett reduction kernels (polka-friendly)."""
+        op, ops = insn.op, insn.ops
+        parts = [p.strip() for p in ops.split(",")] if ops else []
+        if op == "MOVD":
+            dst = self._arm64_reg(parts[1])
+            if parts[0].startswith("$"):
+                iv = _parse_int(parts[0])
+                uval = iv & 0xFFFFFFFFFFFFFFFF
+                kraw = self.fresh("kraw")
+                self.emit(f"mov {self.decl(kraw, 'uint64')} {uval}@uint64;")
+                self.emit(f"mov {self.decl(dst, 'sint64')} {_s64(iv)};")
+                self._on_write_reg(dst, const_val=uval)
+                self.const_raw_var[dst] = kraw
+            elif parts[0].strip().upper() == "ZR":
+                kraw = self.fresh("kraw")
+                self.emit(f"mov {self.decl(kraw, 'uint64')} 0@uint64;")
+                self.emit(f"mov {self.decl(dst, 'sint64')} 0@sint64;")
+                self._on_write_reg(dst, const_val=0)
+                self.const_raw_var[dst] = kraw
+            else:
+                src = self._arm64_reg(parts[0])
+                self.emit(f"mov {self.decl(dst, 'sint64')} {src};")
+                self._on_write_reg(dst, copy_from=src)
+            return
+        if op == "MOVK":
+            imm, shift = _parse_movk_operand(parts[0], self.symbol)
+            dst = self._arm64_reg(parts[1])
+            if dst not in self.const_u64 or dst not in self.const_raw_var:
+                raise ValueError(f"MOVK on non-constant register {dst} in s64 mode ({self.symbol})")
+            clear_mask = ~(0xFFFF << shift) & 0xFFFFFFFFFFFFFFFF
+            ins_val = (imm & 0xFFFF) << shift
+            new_val = (self.const_u64[dst] & clear_mask) | ins_val
+            k1, k2 = self.fresh("kraw"), self.fresh("kraw")
+            self.emit(f"and {self.decl(k1, 'uint64')} {self.const_raw_var[dst]} {clear_mask}@uint64;")
+            self.emit(f"or {self.decl(k2, 'uint64')} {k1} {ins_val}@uint64;")
+            self.emit(f"assert true && {k2} = {new_val}@uint64;")
+            self.emit(f"mov {self.decl(dst, 'sint64')} {_s64(new_val)};")
+            self._on_write_reg(dst, const_val=new_val)
+            self.const_raw_var[dst] = k2
+            return
+        if op in ("MUL", "ADD", "SUB"):
+            cl_op = {"MUL": "mul", "ADD": "add", "SUB": "sub"}[op]
+            rhs_tok = parts[0]
+            lhs_tok = parts[1]
+            dst = self._arm64_reg(parts[2] if len(parts) == 3 else parts[1])
+            rhs = _s64(_parse_int(rhs_tok)) if rhs_tok.startswith("$") else self._s64_val(self._arm64_reg(rhs_tok))
+            lhs = _s64(_parse_int(lhs_tok)) if lhs_tok.startswith("$") else self._s64_val(self._arm64_reg(lhs_tok))
+            if cl_op == "mul" and "@" in lhs and "@" not in rhs:
+                lhs, rhs = rhs, lhs
+            self.emit(f"{cl_op} {self.decl(dst, 'sint64')} {lhs} {rhs};")
+            self._on_write_reg(dst)
+            if op == "SUB" and self.barrett_sars_seen == 1 and not self.barrett_rcut_emitted:
+                self._emit_barrett_rcut(dst)
+            return
+        if op == "ASR":
+            cnt = _parse_int(parts[0])
+            rn = self._arm64_reg(parts[1])
+            dst = self._arm64_reg(parts[2])
+            if cnt <= 0 or cnt >= 64:
+                raise ValueError(f"unsupported s64 ASR shift {cnt} in {self.symbol}")
+            disc = self.fresh("disc")
+            self.emit(f"sars {self.decl(dst, 'sint64')} {self.decl(disc, f'uint{cnt}')} {rn} {cnt};")
+            self._on_write_reg(dst)
+            self.barrett_sars_seen += 1
+            return
+        if op in ("MSUB", "MADD"):
+            rm = self._s64_val(self._arm64_reg(parts[0]))
+            ra = self._s64_val(self._arm64_reg(parts[1]))
+            rn = self._s64_val(self._arm64_reg(parts[2]))
+            dst = self._arm64_reg(parts[3])
+            prod = self.fresh("p")
+            ml, mr = (rm, rn) if ("@" in rn and "@" not in rm) else (rn, rm)
+            self.emit(f"mul {self.decl(prod, 'sint64')} {ml} {mr};")
+            comb = "sub" if op == "MSUB" else "add"
+            self.emit(f"{comb} {self.decl(dst, 'sint64')} {ra} {prod};")
+            self._on_write_reg(dst)
+            if op == "MSUB" and self.barrett_sars_seen == 1 and not self.barrett_rcut_emitted:
+                self._emit_barrett_rcut(dst)
+            return
+        raise ValueError(f"unsupported s64 arm64 instruction {op} {ops} in {self.symbol}")
+
     def lift_arm64(self, insn: Insn) -> None:
         op = insn.op
         ops = insn.ops
+        if op == "?":
+            raise ValueError(f"unrecognized arm64 instruction '?' in {self.symbol}")
         if "morestack" in ops.lower():
             raise ValueError(f"forbidden runtime.morestack in {self.symbol}")
         if op in FORBIDDEN_OPS:
             raise ValueError(f"forbidden instruction {op} {ops} in {self.symbol}")
         if op in ("RET", "NOP"):
             return
+        if self.lift_mode == "s64_barrett":
+            self._lift_arm64_s64(insn)
+            return
 
         parts = [p.strip() for p in ops.split(",")] if ops else []
 
         if op == "MOVD":
-            src = self._arm64_val(parts[0], 64)
             dst = self._arm64_reg(parts[1])
-            self.emit(f"mov {self.decl(dst, 'uint64')} {src};")
+            t0 = parts[0].strip()
+            if t0.startswith("$"):
+                uval = _parse_int(t0) & 0xFFFFFFFFFFFFFFFF
+                self.emit(f"mov {self.decl(dst, 'uint64')} {uval}@uint64;")
+                self._on_write_reg(dst, const_val=uval)
+            elif t0.upper() == "ZR":
+                self.emit(f"mov {self.decl(dst, 'uint64')} 0@uint64;")
+                self._on_write_reg(dst, const_val=0)
+            elif any(sym in t0 for sym in ("<<", ">>", "->")):
+                src = self._arm64_val(t0, 64)
+                self.emit(f"mov {self.decl(dst, 'uint64')} {src};")
+                self._on_write_reg(dst)
+            else:
+                src = self._arm64_reg(t0)
+                self.emit(f"mov {self.decl(dst, 'uint64')} {src};")
+                self._on_write_reg(dst, copy_from=src)
             return
 
         if op == "MOVW":
             src = self._arm64_val(parts[0], 32)
             dst = self._arm64_reg(parts[1])
             self.emit(f"vpc {self.decl(dst, 'uint64')} {src};")
+            cval = (_parse_int(parts[0]) & 0xFFFFFFFF) if parts[0].strip().startswith("$") else None
+            self._on_write_reg(dst, const_val=cval)
             return
 
         if op == "MOVK":
-            m = re.match(r"^\$\((\d+)<<(\d+)\)$", parts[0].replace(" ", ""))
-            if m:
-                imm, shift = int(m.group(1)), int(m.group(2))
-            else:
-                imm, shift = _parse_int(parts[0]), 0
+            imm, shift = _parse_movk_operand(parts[0], self.symbol)
             dst = self._arm64_reg(parts[1])
             clear_mask = ~(0xFFFF << shift) & 0xFFFFFFFFFFFFFFFF
             ins_val = (imm & 0xFFFF) << shift
             self.emit(f"and {self.decl(dst, 'uint64')} {dst} {clear_mask}@uint64;")
             self.emit(f"or {self.decl(dst, 'uint64')} {dst} {ins_val}@uint64;")
+            if dst in self.const_u64:
+                new_val = (self.const_u64[dst] & clear_mask) | ins_val
+                self.emit(f"assert true && {dst} = {new_val}@uint64;")
+                self.emit(f"mov {self.decl(dst, 'uint64')} {new_val}@uint64;")
+                self._on_write_reg(dst, const_val=new_val)
+            else:
+                self._on_write_reg(dst)
             return
 
         if op in ("SXTH", "SXTW"):
@@ -794,9 +1284,25 @@ class _Lifter:
             self.emit(f"cast {self.decl(sv, f'sint{width}')} {lo};")
             self.emit(f"vpc {self.decl(sext, 'sint64')} {sv};")
             self.emit(f"cast {self.decl(dst, 'uint64')} {sext};")
+            self._on_write_reg(dst)
             return
 
-        if op in ("ADD", "SUB", "AND", "ORR", "EOR", "MUL", "ADDW", "SUBW", "ANDW", "ORRW", "EORW", "MULW"):
+        if op == "UMULH":
+            if len(parts) != 3:
+                raise ValueError(f"unsupported UMULH arity: {ops} in {self.symbol}")
+            self._emit_arm64_mul64(parts[0], parts[1], parts[2], want_hi=True)
+            return
+
+        if op == "MUL":
+            if len(parts) == 3:
+                self._emit_arm64_mul64(parts[0], parts[1], parts[2], want_hi=False)
+            elif len(parts) == 2:
+                self._emit_arm64_mul64(parts[0], parts[1], parts[1], want_hi=False)
+            else:
+                raise ValueError(f"unsupported MUL arity: {ops} in {self.symbol}")
+            return
+
+        if op in ("ADD", "SUB", "AND", "ORR", "EOR", "ADDW", "SUBW", "ANDW", "ORRW", "EORW", "MULW"):
             bits = 32 if op.endswith("W") else 64
             base_op = op[:-1] if bits == 32 else op
             cl_op = {"ADD": "add", "SUB": "sub", "AND": "and", "ORR": "or", "EOR": "xor", "MUL": "mul"}[base_op]
@@ -819,10 +1325,12 @@ class _Lifter:
                 self.emit_wrap_arith(cl_op, dst, lhs, rhs, 64)
             else:
                 self.emit(f"{cl_op} {self.decl(dst, 'uint64')} {lhs} {rhs};")
+            self._on_write_reg(dst)
             return
 
-        if op in ("BIC", "BICW"):
-            bits = 32 if op == "BICW" else 64
+        if op in ("BIC", "BICW", "EON", "EONW"):
+            bits = 32 if op.endswith("W") else 64
+            cl_op = "and" if op.startswith("BIC") else "xor"
             rhs = self._arm64_val(parts[0], bits)
             lhs = self._arm64_val(parts[1], bits)
             dst = self._arm64_reg(parts[2])
@@ -830,10 +1338,11 @@ class _Lifter:
             self.emit(f"not {self.decl(inv, f'uint{bits}')} {rhs};")
             if bits == 32:
                 res = self.fresh()
-                self.emit(f"and {self.decl(res, 'uint32')} {lhs} {inv};")
+                self.emit(f"{cl_op} {self.decl(res, 'uint32')} {lhs} {inv};")
                 self.emit(f"vpc {self.decl(dst, 'uint64')} {res};")
             else:
-                self.emit(f"and {self.decl(dst, 'uint64')} {lhs} {inv};")
+                self.emit(f"{cl_op} {self.decl(dst, 'uint64')} {lhs} {inv};")
+            self._on_write_reg(dst)
             return
 
         if op in ("MVN", "MVNW"):
@@ -846,16 +1355,45 @@ class _Lifter:
                 self.emit(f"vpc {self.decl(dst, 'uint64')} {res};")
             else:
                 self.emit(f"not {self.decl(dst, 'uint64')} {src};")
+            self._on_write_reg(dst)
+            return
+
+        if op in ("EXTR", "EXTRW"):
+            bits = 32 if op == "EXTRW" else 64
+            lsb = _parse_int(parts[0])
+            rm = self._arm64_val(parts[1], bits)
+            rn = self._arm64_val(parts[2], bits)
+            dst = self._arm64_reg(parts[3])
+            if lsb < 0 or lsb >= bits:
+                raise ValueError(f"invalid {op} shift {lsb} in {self.symbol}")
+            res = self.fresh("ext")
+            if lsb == 0:
+                self.emit(f"mov {self.decl(res, f'uint{bits}')} {rm};")
+            else:
+                hi_rm, lo_rm = self.fresh("ehm"), self.fresh("elm")
+                hi_rn, lo_rn = self.fresh("ehn"), self.fresh("eln")
+                self.emit(f"spl {self.decl(hi_rm, f'uint{bits - lsb}')} {self.decl(lo_rm, f'uint{lsb}')} {rm} {lsb};")
+                self.emit(f"spl {self.decl(hi_rn, f'uint{bits - lsb}')} {self.decl(lo_rn, f'uint{lsb}')} {rn} {lsb};")
+                self.emit(f"join {self.decl(res, f'uint{bits}')} {lo_rn} {hi_rm};")
+            if bits == 32:
+                self.emit(f"vpc {self.decl(dst, 'uint64')} {res};")
+            else:
+                self.emit(f"mov {self.decl(dst, 'uint64')} {res};")
+            self._on_write_reg(dst)
             return
 
         if op in ("LSL", "LSR", "ASR", "LSLW", "LSRW", "ASRW"):
             bits = 32 if op.endswith("W") else 64
             cnt = _parse_int(parts[0])
+            if cnt < 0 or cnt >= bits:
+                raise ValueError(f"out-of-range {bits}-bit shift count {cnt} in {op} {ops} ({self.symbol})")
             src = self._arm64_val(parts[1], bits)
             dst = self._arm64_reg(parts[2])
             res = self.fresh()
-            if op.startswith("LSL"):
-                self.emit(f"shl {self.decl(res, f'uint{bits}')} {src} {cnt};")
+            if cnt == 0:
+                self.emit(f"mov {self.decl(res, f'uint{bits}')} {src};")
+            elif op.startswith("LSL"):
+                self.emit_wrap_shl(res, src, cnt, bits)
             elif op.startswith("LSR"):
                 lo = self.fresh("srlo")
                 self.emit(f"shrs {self.decl(res, f'uint{bits}')} {self.decl(lo, f'uint{cnt}')} {src} {cnt};")
@@ -868,6 +1406,7 @@ class _Lifter:
                 self.emit(f"vpc {self.decl(dst, 'uint64')} {res};")
             else:
                 self.emit(f"mov {self.decl(dst, 'uint64')} {res};")
+            self._on_write_reg(dst)
             return
 
         if op in ("MSUB", "MSUBW", "MADD", "MADDW"):
@@ -884,6 +1423,7 @@ class _Lifter:
                 self.emit(f"vpc {self.decl(dst, 'uint64')} {res};")
             else:
                 self.emit(f"mov {self.decl(dst, 'uint64')} {res};")
+            self._on_write_reg(dst)
             return
 
         if op == "SBFX":
@@ -891,6 +1431,8 @@ class _Lifter:
             rn = self._arm64_val(parts[1], 64)
             width = _parse_int(parts[2])
             dst = self._arm64_reg(parts[3])
+            if lsb < 0 or width <= 0 or width >= 64 or lsb + width > 64:
+                raise ValueError(f"out-of-range SBFX lsb={lsb} width={width} in {self.symbol}")
             sh = self.fresh()
             if lsb > 0:
                 lo = self.fresh("srlo")
@@ -902,6 +1444,7 @@ class _Lifter:
             self.emit(f"cast {self.decl(sv, f'sint{width}')} {lo};")
             self.emit(f"vpc {self.decl(sext, 'sint64')} {sv};")
             self.emit(f"cast {self.decl(dst, 'uint64')} {sext};")
+            self._on_write_reg(dst)
             return
 
         if op == "UBFX":
@@ -909,6 +1452,8 @@ class _Lifter:
             rn = self._arm64_val(parts[1], 64)
             width = _parse_int(parts[2])
             dst = self._arm64_reg(parts[3])
+            if lsb < 0 or width <= 0 or width >= 64 or lsb + width > 64:
+                raise ValueError(f"out-of-range UBFX lsb={lsb} width={width} in {self.symbol}")
             sh = self.fresh()
             if lsb > 0:
                 lo = self.fresh("srlo")
@@ -917,6 +1462,7 @@ class _Lifter:
                 self.emit(f"mov {self.decl(sh, 'uint64')} {rn};")
             mask = (1 << width) - 1
             self.emit(f"and {self.decl(dst, 'uint64')} {sh} {mask}@uint64;")
+            self._on_write_reg(dst)
             return
 
         if op == "UBFIZ":
@@ -924,10 +1470,13 @@ class _Lifter:
             rn = self._arm64_val(parts[1], 64)
             width = _parse_int(parts[2])
             dst = self._arm64_reg(parts[3])
+            if lsb < 0 or width <= 0 or width >= 64 or lsb + width > 64:
+                raise ValueError(f"out-of-range UBFIZ lsb={lsb} width={width} in {self.symbol}")
             mask = (1 << width) - 1
             masked = self.fresh()
             self.emit(f"and {self.decl(masked, 'uint64')} {rn} {mask}@uint64;")
-            self.emit(f"shl {self.decl(dst, 'uint64')} {masked} {lsb};")
+            self.emit_wrap_shl(dst, masked, lsb, 64)
+            self._on_write_reg(dst)
             return
 
         if op in ("TST", "TSTW"):
@@ -950,6 +1499,7 @@ class _Lifter:
             elif cond_name != "EQ":
                 raise ValueError(f"unsupported CSET condition {cond_name} in {self.symbol}")
             self.emit(f"cmov {self.decl(dst, 'uint64')} {cond} 1@uint64 0@uint64;")
+            self._on_write_reg(dst)
             return
 
         if op == "CSEL":
@@ -964,6 +1514,7 @@ class _Lifter:
             elif cond_name != "EQ":
                 raise ValueError(f"unsupported CSEL condition {cond_name} in {self.symbol}")
             self.emit(f"cmov {self.decl(dst, 'uint64')} {cond} {rn} {rm};")
+            self._on_write_reg(dst)
             return
 
         raise ValueError(f"unsupported arm64 instruction {op} {ops} in {self.symbol}")
@@ -976,12 +1527,18 @@ def _short_name(symbol: str) -> str:
     return s
 
 
-def emit_zdsl(symbol: str, arch: str, insns: list[Insn], elf_path: str | Path | None = None) -> str:
+def emit_zdsl(
+    symbol: str,
+    arch: str,
+    insns: list[Insn],
+    elf_path: str | Path | None = None,
+    spec_name: str | None = None,
+) -> str:
     if arch not in ("amd64", "arm64"):
         raise ValueError(f"unsupported arch {arch!r}")
     if not insns:
         raise ValueError(f"empty instruction list for {symbol}")
-    short = _short_name(symbol)
+    short = spec_name if spec_name is not None else _short_name(symbol)
     if short in simd_lifter.SIMD_SPECS:
         if elf_path is None:
             raise ValueError(f"Tier C SIMD kernel {symbol} requires --elf <path> for RODATA extraction")
@@ -992,14 +1549,33 @@ def emit_zdsl(symbol: str, arch: str, insns: list[Insn], elf_path: str | Path | 
 
     spec = KERNEL_SPECS.get(short)
     if spec is None:
-        raise ValueError(f"no CryptoLine specification registered for kernel {symbol!r}")
+        raise ValueError(f"no CryptoLine specification registered for kernel {symbol!r} (spec {short!r})")
 
-    lifter = _Lifter(arch, symbol, {name for _, name in spec.params})
-    abi_regs = ("rax", "rbx", "rcx", "rdi", "rsi") if arch == "amd64" else ("x0", "x1", "x2", "x3", "x4")
+    lifter = _Lifter(
+        arch,
+        symbol,
+        {name for _, name in spec.params},
+        lift_mode=spec.lift_mode,
+        barrett_v1_bound=spec.barrett_v1_bound,
+    )
+    abi_regs = AMD64_ABI_REGS if arch == "amd64" else ARM64_ABI_REGS
+    abi_args = spec.abi_arg_vars if spec.abi_arg_vars is not None else spec.params
+    if len(abi_args) > len(abi_regs):
+        raise ValueError(f"kernel {symbol} has {len(abi_args)} args, exceeding {arch} ABIInternal register capacity ({len(abi_regs)})")
 
-    for idx, (ty, pname) in enumerate(spec.params):
+    for pre_stmt in spec.pre_prologue:
+        lifter.emit(pre_stmt)
+
+    for idx, (ty, pname) in enumerate(abi_args):
         reg = abi_regs[idx]
-        if ty.startswith("sint"):
+        if spec.lift_mode == "s64_barrett":
+            if ty == "sint64":
+                lifter.emit(f"mov {lifter.decl(reg, 'sint64')} {pname};")
+            elif ty.startswith("sint"):
+                lifter.emit(f"vpc {lifter.decl(reg, 'sint64')} {pname};")
+            else:
+                raise ValueError(f"s64_barrett mode requires signed input, got {ty} {pname}")
+        elif ty.startswith("sint"):
             tmp = lifter.fresh("in_s")
             lifter.emit(f"vpc {lifter.decl(tmp, 'sint64')} {pname};")
             lifter.emit(f"cast {lifter.decl(reg, 'uint64')} {tmp};")
@@ -1014,9 +1590,29 @@ def emit_zdsl(symbol: str, arch: str, insns: list[Insn], elf_path: str | Path | 
         else:
             lifter.lift_arm64(insn)
 
+    if insns[-1].op != "RET":
+        raise ValueError(f"kernel {symbol} ({arch}) does not end with RET (got {insns[-1].op})")
+
+    if spec.lift_mode == "s64_barrett" and not lifter.barrett_rcut_emitted:
+        raise ValueError(f"s64_barrett kernel {symbol} ({arch}) missing 1st-step Barrett rcut")
+    if spec.lift_mode == "u64_montmul" and not (
+        lifter.mull_count == 3
+        and lifter.mm_rcut1_emitted
+        and lifter.mm_rcut2_emitted
+        and lifter.mm_br is not None
+        and lifter.mm_cy is not None
+    ):
+        raise ValueError(
+            f"u64_montmul kernel {symbol} ({arch}) incomplete Montgomery lift "
+            f"(mulls={lifter.mull_count}, rcut1={lifter.mm_rcut1_emitted}, rcut2={lifter.mm_rcut2_emitted}, "
+            f"br={lifter.mm_br}, cy={lifter.mm_cy})"
+        )
+
     ret_reg = abi_regs[0]
     ret_bits = int(spec.ret_type[4:])
-    if ret_bits == 64:
+    if spec.lift_mode == "s64_barrett":
+        lifter.emit(f"vpc {lifter.decl('r', spec.ret_type)} {ret_reg};")
+    elif ret_bits == 64:
         if spec.ret_type.startswith("sint"):
             lifter.emit(f"cast {lifter.decl('r', 'sint64')} {ret_reg};")
         else:
@@ -1049,22 +1645,26 @@ def emit_zdsl(symbol: str, arch: str, insns: list[Insn], elf_path: str | Path | 
 
 def main(argv: list[str]) -> int:
     elf_path: str | None = None
+    spec_name: str | None = None
     pos: list[str] = []
     i = 1
     while i < len(argv):
         if argv[i] == "--elf" and i + 1 < len(argv):
             elf_path = argv[i + 1]
             i += 2
+        elif argv[i] == "--spec" and i + 1 < len(argv):
+            spec_name = argv[i + 1]
+            i += 2
         else:
             pos.append(argv[i])
             i += 1
     if len(pos) != 3:
-        print("usage: go_to_zdsl.py [--elf <elf_path>] <objdump.txt> <symbol> <arch>", file=sys.stderr)
+        print("usage: go_to_zdsl.py [--elf <elf_path>] [--spec <spec_name>] <objdump.txt> <symbol> <arch>", file=sys.stderr)
         return 2
     dump_path, symbol, arch = pos
     text = Path(dump_path).read_text(encoding="utf-8")
     insns = parse_objdump_func(text, symbol)
-    sys.stdout.write(emit_zdsl(symbol, arch, insns, elf_path=elf_path))
+    sys.stdout.write(emit_zdsl(symbol, arch, insns, elf_path=elf_path, spec_name=spec_name))
     return 0
 
 

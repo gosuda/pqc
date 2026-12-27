@@ -24,7 +24,7 @@ if ! command -v cv >/dev/null 2>&1; then
     echo "cryptoline FAIL: cv not found in PATH (--require-tools)" >&2
     exit 1
   fi
-  echo "cryptoline: cv not found in PATH; verified Phase 1 & Phase 2 specs and ELF scalar + Tier C SIMD/field lifters on linux/{amd64,arm64}"
+  echo "cryptoline: cv not found in PATH; verified Phase 1, Phase 2 & Phase 3 specs and ELF scalar + Tier C SIMD/field lifters on linux/{amd64,arm64}"
   exit 0
 fi
 
@@ -125,9 +125,13 @@ PY
   if [ "${CV_HAS_JOBS:-0}" -eq 1 ]; then
     jobs_arg="-jobs $inner_jobs"
   fi
+  local abs_dom_arg=""
+  if [[ "$label" == *SNTRUPFqReduce64_* || "$file" == *SNTRUPFqReduce64_* || "$file" == *sntrup_fq_reduce64_* ]] && [ "${CV_HAS_ABS_DOM:-0}" -eq 1 ]; then
+    abs_dom_arg="-abs_dom polka"
+  fi
   local out rc=0
   # shellcheck disable=SC2086
-  out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
+  out="$(timeout "$CV_TIMEOUT" cv -v -isafety $CV_EXTRA_STR $abs_dom_arg $jobs_arg $CV_SOLVER_STR "$tmp_cl" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -qiE 'Verification succeeded|Verification result:[[:space:]]*(\[OK\]|true)'; then
     printf 'cryptoline FAIL [%s] (rc=%d):\n%s\n' "$label" "$rc" "$out" >&2
     return 1
@@ -187,6 +191,34 @@ SCALAR_SYMS=(
   MLDSADecompose261888Packed
   MLDSAUseHint95232
   MLDSAUseHint261888
+  X448CarryStep
+)
+
+CONSERVATIVE_SCALAR_SPECS=(
+  F3Freeze
+  FqFreeze4591
+  FqFreeze7177
+  FqFreeze7879
+  DivStepInner
+  HQCGFMul
+  HQCBarrettReduce17669
+  HQCBarrettReduce35851
+  HQCBarrettReduce57637
+  HQCRMHadamardStep
+  HQCCTDupCheckStep
+  FrodoMAC4x8Lane
+  SNTRUPFqReduce64_4591
+  SNTRUPFqReduce64_7177
+  SNTRUPFqReduce64_7879
+  SNTRUPNTTMontMul
+  SNTRUPNTTMontMul_4P_P:SNTRUPNTTMontMul
+  SNTRUPNTTReduce2P
+  SNTRUPNTTSub2P
+  SNTRUPNTTCanon
+  SNTRUPNTTFromI16
+  SNTRUPNTTToI64
+  SNTRUPR3LinCombPos
+  SNTRUPR3LinCombNeg
 )
 
 SIMD_SYMS=(
@@ -217,6 +249,25 @@ for arch in amd64 arm64; do
     CL_FILE="$TMP/${sym}_${arch}.cl"
     python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$ELF" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
     printf 'lifted linux/%s Tier C SIMD %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_SIMD_JOBS"
+  done
+  CONS_ELF="$TMP/cons_harness_${arch}"
+  CONS_OVERLAY="$TMP/cons_overlay_${arch}.json"
+  python3 - "$ROOT" "$CONS_OVERLAY" <<'PY'
+import json, sys
+from pathlib import Path
+root, dst = Path(sys.argv[1]), Path(sys.argv[2])
+virt = root / "conservative" / "internal" / "kernels" / "clharness" / "main.go"
+src = root / "verify" / "cryptoline" / "harness" / "conservative_main.go.src"
+dst.write_text(json.dumps({"Replace": {str(virt): str(src)}}), encoding="utf-8")
+PY
+  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags=cryptoline_harness -overlay "$CONS_OVERLAY" -o "$CONS_ELF" ./internal/kernels/clharness)
+  go tool objdump -s 'gosuda\.org/pqc/conservative/internal/kernels\.' "$CONS_ELF" > "$TMP/cons_dump_${arch}.txt"
+  for entry in "${CONSERVATIVE_SCALAR_SPECS[@]}"; do
+    spec="${entry%%:*}"
+    sym="${entry##*:}"
+    CL_FILE="$TMP/${spec}_${arch}.cl"
+    python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --spec "$spec" "$TMP/cons_dump_${arch}.txt" "gosuda.org/pqc/conservative/internal/kernels.${sym}" "$arch" > "$CL_FILE"
+    printf 'lifted linux/%s scalar %s\t%s\n' "$arch" "$spec" "$CL_FILE" >> "$LIFTED_SCALAR_JOBS"
   done
 done
 xargs -P "$CV_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r lbl f <<< "$1"; run_cv_file "$lbl" "$f" 1' _ {} < "$LIFTED_SCALAR_JOBS" || CL_RC=1
