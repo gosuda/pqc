@@ -37,6 +37,9 @@ private theorem int_mul_nonneg (x y : Int) (hx : 0 ≤ x) (hy : 0 ≤ y) : 0 ≤
     | negSucc _ => omega
   | negSucc _ => omega
 
+private theorem int_neg_le_neg {a b : Int} (h : a ≤ b) : -b ≤ -a := by
+  omega
+
 private theorem int_mul_le_mul_left {a b c : Int} (ha : 0 ≤ a) (hbc : b ≤ c) :
     a * b ≤ a * c := by
   have h : 0 ≤ a * (c + -b) := int_mul_nonneg a (c + -b) ha (by omega)
@@ -511,7 +514,18 @@ private theorem mldsaFreeze_mod_and_bound (a : BitVec 32)
   · have hbv := bv64_eq_of_beq _ _ heq1
     have hint := congrArg BitVec.toInt hbv
     change (a64 - r64).toInt = (t64 * BitVec.ofNat 64 8380417).toInt at hint
-    have hmul := bv64_mul_const_toInt t64 8380417 (by decide) (by omega) (by omega)
+    have hmlo : (-9223372036854775808 : Int) ≤ t64.toInt * (8380417 : Int) := by
+      have h1 : (8380417 : Int) * (-256 : Int) ≤ (8380417 : Int) * t64.toInt :=
+        int_mul_le_mul_left (by decide) (by omega)
+      rw [Int.mul_comm 8380417 t64.toInt] at h1
+      exact Int.le_trans (by decide) h1
+    have hmhi : t64.toInt * (8380417 : Int) < (9223372036854775808 : Int) := by
+      have h1 : (8380417 : Int) * t64.toInt ≤ (8380417 : Int) * (255 : Int) :=
+        int_mul_le_mul_left (by decide) (by omega)
+      rw [Int.mul_comm 8380417 t64.toInt] at h1
+      exact Int.lt_of_le_of_lt h1 (by decide)
+    have hmul := bv64_mul_const_toInt t64 8380417 (by decide) hmlo hmhi
+    clear hmlo hmhi
     rw [hsub, hmul, ht64] at hint
     have hcomb : a.toInt = (r.toNat : Int) + 8380417 * t.toInt := by
       rw [Int.mul_comm 8380417 t.toInt]; omega
@@ -522,7 +536,18 @@ private theorem mldsaFreeze_mod_and_bound (a : BitVec 32)
     have h1 : (BitVec.ofNat 64 1).toInt = 1 := by decide
     have ht1 : (t64 - BitVec.ofNat 64 1).toInt = t.toInt - 1 := by
       rw [bv64_sub_toInt t64 (BitVec.ofNat 64 1) (by omega) (by omega), ht64, h1]
-    have hmul := bv64_mul_const_toInt (t64 - BitVec.ofNat 64 1) 8380417 (by decide) (by omega) (by omega)
+    have hmlo : (-9223372036854775808 : Int) ≤ (t64 - BitVec.ofNat 64 1).toInt * (8380417 : Int) := by
+      have h2 : (8380417 : Int) * (-257 : Int) ≤ (8380417 : Int) * (t64 - BitVec.ofNat 64 1).toInt :=
+        int_mul_le_mul_left (by decide) (by omega)
+      rw [Int.mul_comm 8380417 (t64 - BitVec.ofNat 64 1).toInt] at h2
+      exact Int.le_trans (by decide) h2
+    have hmhi : (t64 - BitVec.ofNat 64 1).toInt * (8380417 : Int) < (9223372036854775808 : Int) := by
+      have h2 : (8380417 : Int) * (t64 - BitVec.ofNat 64 1).toInt ≤ (8380417 : Int) * (255 : Int) :=
+        int_mul_le_mul_left (by decide) (by omega)
+      rw [Int.mul_comm 8380417 (t64 - BitVec.ofNat 64 1).toInt] at h2
+      exact Int.lt_of_le_of_lt h2 (by decide)
+    have hmul := bv64_mul_const_toInt (t64 - BitVec.ofNat 64 1) 8380417 (by decide) hmlo hmhi
+    clear hmlo hmhi
     rw [hsub, hmul, ht1] at hint
     have hcomb : a.toInt = (r.toNat : Int) + 8380417 * (t.toInt - 1) := by
       rw [Int.mul_comm 8380417 (t.toInt - 1)]; omega
@@ -728,8 +753,18 @@ private theorem fqFreeze_mod_of_eq (q mult : Nat) (a : BitVec 32) (r : BitVec 16
   have hmulHi : qhat.toInt * (q : Int) ≤ 8388607 * (q : Int) := by
     rw [Int.mul_comm qhat.toInt (q : Int), Int.mul_comm 8388607 (q : Int)]
     exact int_mul_le_mul_left hqNN hqhhi
+  have hqLoBound : (-68719476736 : Int) ≤ (-8388608 : Int) * (q : Int) := by
+    have hpos := int_mul_le_mul_left (by decide : (0 : Int) ≤ 8388608) hqB
+    have hneg : -(8388608 * (8192 : Int)) ≤ -(8388608 * (q : Int)) := int_neg_le_neg hpos
+    rw [← Int.neg_mul] at hneg
+    exact Int.le_trans (by decide) hneg
+  have hqHiBound : (8388607 : Int) * (q : Int) ≤ (68719468544 : Int) :=
+    Int.le_trans (int_mul_le_mul_left (by decide : (0 : Int) ≤ 8388607) hqB) (by decide)
+  have hprodLo : (-68719476736 : Int) ≤ qhat.toInt * (q : Int) := Int.le_trans hqLoBound hmulLo
+  have hprodHi : qhat.toInt * (q : Int) ≤ (68719468544 : Int) := Int.le_trans hmulHi hqHiBound
+  clear hmulLo hmulHi hqLoBound hqHiBound
   have hmul : (qhat * BitVec.ofNat 64 q).toInt = qhat.toInt * (q : Int) :=
-    bv64_mul_const_toInt qhat q hq (by omega) (by omega)
+    bv64_mul_const_toInt qhat q hq (Int.le_trans (by decide) hprodLo) (Int.lt_of_le_of_lt hprodHi (by decide))
   have hr64 : (r.signExtend 64).toInt = r.toInt := bv16_signExtend64_toInt r
   have ha64 : (a.signExtend 64).toInt = a.toInt := bv32_signExtend64_toInt a
   have hadd : (qhat * BitVec.ofNat 64 q + r.signExtend 64).toInt =

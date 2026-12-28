@@ -78,6 +78,7 @@ def keccakRCFromBits (ir : Nat) : BitVec 64 :=
 def rc (i : Fin 24) : BitVec 64 :=
   keccakRC i.val
 
+set_option maxRecDepth 4096 in
 theorem lfsr_period_255 :
     lfsrIter 255 lfsrInit = lfsrInit := by
   decide
@@ -106,13 +107,10 @@ theorem keccakRC_eq_fromBits (i : Fin 24) :
   have hlt4 : 7 * i.val + 4 < 255 := by have := i.isLt; omega
   have hlt5 : 7 * i.val + 5 < 255 := by have := i.isLt; omega
   have hlt6 : 7 * i.val + 6 < 255 := by have := i.isLt; omega
-  simp only [keccakRC, keccakRCFromState, keccakRCFromBits, keccakRCBit]
-  rw [Nat.mod_eq_of_lt hlt0, Nat.mod_eq_of_lt hlt1,
-      Nat.mod_eq_of_lt hlt2, Nat.mod_eq_of_lt hlt3, Nat.mod_eq_of_lt hlt4,
-      Nat.mod_eq_of_lt hlt5, Nat.mod_eq_of_lt hlt6]
-  rw [lfsrIter_add (7 * i.val) 1, lfsrIter_add (7 * i.val) 2,
-      lfsrIter_add (7 * i.val) 3, lfsrIter_add (7 * i.val) 4,
-      lfsrIter_add (7 * i.val) 5, lfsrIter_add (7 * i.val) 6]
+  simp only [keccakRC, keccakRCFromState, keccakRCFromBits, keccakRCBit,
+    Nat.mod_eq_of_lt hlt0, Nat.mod_eq_of_lt hlt1, Nat.mod_eq_of_lt hlt2,
+    Nat.mod_eq_of_lt hlt3, Nat.mod_eq_of_lt hlt4, Nat.mod_eq_of_lt hlt5,
+    Nat.mod_eq_of_lt hlt6, lfsrIter_add]
   rfl
 
 #print axioms keccakRC_eq_fromBits
@@ -129,6 +127,7 @@ theorem keccakRC_12 :
 
 #print axioms keccakRC_12
 
+set_option maxRecDepth 4096 in
 theorem keccakRC_23 :
     keccakRC 23 = BitVec.ofNat 64 0x8000000080008008 := by
   decide
