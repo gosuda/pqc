@@ -224,7 +224,7 @@ func xmssAuthSiblingCore(nodeIdx, totalNodes int) (sibling, parent int, isRight 
 }
 
 /*@
-requires true
+requires 0 <= curTreeIdx
 ensures  (treeH < 1 || treeH > xmssMaxTreeH) ==> !ok
 ensures  ok ==> (1 <= treeH && treeH <= xmssMaxTreeH && leafIdx < xmssMaxLeaves && nextTreeIdx <= curTreeIdx)
 ensures  !ok ==> (leafIdx == 0 && nextTreeIdx == 0)
