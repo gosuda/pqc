@@ -66,6 +66,7 @@ theorem fqFreeze4591_spec (a : BitVec 32)
 
 #print axioms fqFreeze4591_spec
 
+set_option maxHeartbeats 800000 in
 theorem fqFreeze7177_spec (a : BitVec 32)
     (hlo : BitVec.sle (BitVec.ofInt 32 (-33554432)) a = true)
     (hhi : BitVec.sle a (BitVec.ofNat 32 33554432) = true) :
@@ -75,10 +76,14 @@ theorem fqFreeze7177_spec (a : BitVec 32)
     BitVec.sle (BitVec.ofInt 16 (-3588)) r = true ∧ BitVec.sle r (BitVec.ofNat 16 3588) = true ∧
       qhat * BitVec.ofNat 64 fq7177Q + r.signExtend 64 = a64 := by
   simp only [fqFreeze7177, fqFreezeAux, fq7177Q, fq7177Mult]
-  bv_decide
+  refine ⟨?_, ?_, ?_⟩
+  · bv_decide (config := { timeout := 60 })
+  · bv_decide (config := { timeout := 60 })
+  · bv_decide (config := { timeout := 60 })
 
 #print axioms fqFreeze7177_spec
 
+set_option maxHeartbeats 800000 in
 theorem fqFreeze7879_spec (a : BitVec 32)
     (hlo : BitVec.sle (BitVec.ofInt 32 (-33554432)) a = true)
     (hhi : BitVec.sle a (BitVec.ofNat 32 33554432) = true) :
@@ -88,7 +93,10 @@ theorem fqFreeze7879_spec (a : BitVec 32)
     BitVec.sle (BitVec.ofInt 16 (-3939)) r = true ∧ BitVec.sle r (BitVec.ofNat 16 3939) = true ∧
       qhat * BitVec.ofNat 64 fq7879Q + r.signExtend 64 = a64 := by
   simp only [fqFreeze7879, fqFreezeAux, fq7879Q, fq7879Mult]
-  bv_decide
+  refine ⟨?_, ?_, ?_⟩
+  · bv_decide (config := { timeout := 60 })
+  · bv_decide (config := { timeout := 60 })
+  · bv_decide (config := { timeout := 60 })
 
 #print axioms fqFreeze7879_spec
 

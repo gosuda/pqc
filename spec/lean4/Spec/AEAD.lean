@@ -180,6 +180,9 @@ def aesGFMul (a b : BitVec 8) : BitVec 8 :=
 private def aesBind (v : BitVec 8) (k : BitVec 8 → BitVec 8) : BitVec 8 :=
   k v
 
+private theorem aesBind_eq (v : BitVec 8) (k : BitVec 8 → BitVec 8) :
+    aesBind v k = k v := rfl
+
 -- Multiplicative inverse in GF(2^8) via Fermat's Little Theorem: x^254 (with 0^254 = 0).
 def aesGFInv (x : BitVec 8) : BitVec 8 :=
   aesBind (aesGFMul x x) fun x2 =>
@@ -270,16 +273,16 @@ theorem aesSBoxByte_zero :
   have h0 : aesGFMul (BitVec.ofNat 8 0x00) (BitVec.ofNat 8 0x00) = BitVec.ofNat 8 0x00 := by decide
   have hinv : aesGFInv (BitVec.ofNat 8 0x00) = BitVec.ofNat 8 0x00 := by
     unfold aesGFInv
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
-    rw [h0]; dsimp only [aesBind]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
+    rw [h0, aesBind_eq]
     exact h0
   rw [aesSBoxByte, hinv]
   decide
@@ -301,16 +304,16 @@ theorem aesSBoxByte_53 :
   have hm   : aesGFMul (BitVec.ofNat 8 0xab) (BitVec.ofNat 8 0xd5) = BitVec.ofNat 8 0xca := by decide
   have hinv : aesGFInv (BitVec.ofNat 8 0x53) = BitVec.ofNat 8 0xca := by
     unfold aesGFInv
-    rw [h2]; dsimp only [aesBind]
-    rw [h3]; dsimp only [aesBind]
-    rw [h6]; dsimp only [aesBind]
-    rw [h12]; dsimp only [aesBind]
-    rw [h14]; dsimp only [aesBind]
-    rw [h15]; dsimp only [aesBind]
-    rw [h30]; dsimp only [aesBind]
-    rw [h60]; dsimp only [aesBind]
-    rw [h120]; dsimp only [aesBind]
-    rw [h240]; dsimp only [aesBind]
+    rw [h2, aesBind_eq]
+    rw [h3, aesBind_eq]
+    rw [h6, aesBind_eq]
+    rw [h12, aesBind_eq]
+    rw [h14, aesBind_eq]
+    rw [h15, aesBind_eq]
+    rw [h30, aesBind_eq]
+    rw [h60, aesBind_eq]
+    rw [h120, aesBind_eq]
+    rw [h240, aesBind_eq]
     exact hm
   rw [aesSBoxByte, hinv]
   decide
@@ -332,16 +335,16 @@ theorem aesSBoxByte_ff :
   have hm   : aesGFMul (BitVec.ofNat 8 0x40) (BitVec.ofNat 8 0x57) = BitVec.ofNat 8 0x1c := by decide
   have hinv : aesGFInv (BitVec.ofNat 8 0xff) = BitVec.ofNat 8 0x1c := by
     unfold aesGFInv
-    rw [h2]; dsimp only [aesBind]
-    rw [h3]; dsimp only [aesBind]
-    rw [h6]; dsimp only [aesBind]
-    rw [h12]; dsimp only [aesBind]
-    rw [h14]; dsimp only [aesBind]
-    rw [h15]; dsimp only [aesBind]
-    rw [h30]; dsimp only [aesBind]
-    rw [h60]; dsimp only [aesBind]
-    rw [h120]; dsimp only [aesBind]
-    rw [h240]; dsimp only [aesBind]
+    rw [h2, aesBind_eq]
+    rw [h3, aesBind_eq]
+    rw [h6, aesBind_eq]
+    rw [h12, aesBind_eq]
+    rw [h14, aesBind_eq]
+    rw [h15, aesBind_eq]
+    rw [h30, aesBind_eq]
+    rw [h60, aesBind_eq]
+    rw [h120, aesBind_eq]
+    rw [h240, aesBind_eq]
     exact hm
   rw [aesSBoxByte, hinv]
   decide
