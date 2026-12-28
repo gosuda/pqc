@@ -52,13 +52,13 @@ def keccakRCFromState (s : LFSRState) : BitVec 64 × LFSRState :=
   let s6 := lfsrStep s5
   let s7 := lfsrStep s6
   let v : Nat :=
-    (if s0.b0 then 2 ^ (2 ^ 0 - 1) else 0) +
-    (if s1.b0 then 2 ^ (2 ^ 1 - 1) else 0) +
-    (if s2.b0 then 2 ^ (2 ^ 2 - 1) else 0) +
-    (if s3.b0 then 2 ^ (2 ^ 3 - 1) else 0) +
-    (if s4.b0 then 2 ^ (2 ^ 4 - 1) else 0) +
-    (if s5.b0 then 2 ^ (2 ^ 5 - 1) else 0) +
-    (if s6.b0 then 2 ^ (2 ^ 6 - 1) else 0)
+    (if s0.b0 then 1 else 0) +
+    (if s1.b0 then 2 else 0) +
+    (if s2.b0 then 8 else 0) +
+    (if s3.b0 then 128 else 0) +
+    (if s4.b0 then 32768 else 0) +
+    (if s5.b0 then 2147483648 else 0) +
+    (if s6.b0 then 9223372036854775808 else 0)
   (BitVec.ofNat 64 v, s7)
 
 def keccakRC (ir : Nat) : BitVec 64 :=
@@ -66,13 +66,13 @@ def keccakRC (ir : Nat) : BitVec 64 :=
 
 def keccakRCFromBits (ir : Nat) : BitVec 64 :=
   let v : Nat :=
-    (if keccakRCBit (7 * ir) then 2 ^ (2 ^ 0 - 1) else 0) +
-    (if keccakRCBit (7 * ir + 1) then 2 ^ (2 ^ 1 - 1) else 0) +
-    (if keccakRCBit (7 * ir + 2) then 2 ^ (2 ^ 2 - 1) else 0) +
-    (if keccakRCBit (7 * ir + 3) then 2 ^ (2 ^ 3 - 1) else 0) +
-    (if keccakRCBit (7 * ir + 4) then 2 ^ (2 ^ 4 - 1) else 0) +
-    (if keccakRCBit (7 * ir + 5) then 2 ^ (2 ^ 5 - 1) else 0) +
-    (if keccakRCBit (7 * ir + 6) then 2 ^ (2 ^ 6 - 1) else 0)
+    (if keccakRCBit (7 * ir) then 1 else 0) +
+    (if keccakRCBit (7 * ir + 1) then 2 else 0) +
+    (if keccakRCBit (7 * ir + 2) then 8 else 0) +
+    (if keccakRCBit (7 * ir + 3) then 128 else 0) +
+    (if keccakRCBit (7 * ir + 4) then 32768 else 0) +
+    (if keccakRCBit (7 * ir + 5) then 2147483648 else 0) +
+    (if keccakRCBit (7 * ir + 6) then 9223372036854775808 else 0)
   BitVec.ofNat 64 v
 
 def rc (i : Fin 24) : BitVec 64 :=

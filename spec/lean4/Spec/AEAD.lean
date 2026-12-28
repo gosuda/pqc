@@ -276,19 +276,22 @@ def aesRoundConcrete (st rk : BitVec 128) : BitVec 128 :=
 
 theorem aesSBoxByte_zero :
     aesSBoxByte (BitVec.ofNat 8 0x00) = BitVec.ofNat 8 0x63 := by
-  decide
+  simp only [aesSBoxByte, aesGFInv, aesGFMul, aesGFMulStep, aegisXTime]
+  bv_decide
 
 #print axioms aesSBoxByte_zero
 
 theorem aesSBoxByte_53 :
     aesSBoxByte (BitVec.ofNat 8 0x53) = BitVec.ofNat 8 0xed := by
-  decide
+  simp only [aesSBoxByte, aesGFInv, aesGFMul, aesGFMulStep, aegisXTime]
+  bv_decide
 
 #print axioms aesSBoxByte_53
 
 theorem aesSBoxByte_ff :
     aesSBoxByte (BitVec.ofNat 8 0xff) = BitVec.ofNat 8 0x16 := by
-  decide
+  simp only [aesSBoxByte, aesGFInv, aesGFMul, aesGFMulStep, aegisXTime]
+  bv_decide
 
 #print axioms aesSBoxByte_ff
 

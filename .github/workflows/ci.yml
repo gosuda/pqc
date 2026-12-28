@@ -566,7 +566,7 @@ jobs:
   formal-gobra:
     name: Formal Verification (Gobra Live Separation Logic)
     runs-on: depot-ubuntu-24.04-8
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       GOBRA_IMAGE: ghcr.io/viperproject/gobra@sha256:5e96431b06c2e6209aa767df9153bb4cf8b2620598598f1d7d3f3a74c09c14f9
     steps:

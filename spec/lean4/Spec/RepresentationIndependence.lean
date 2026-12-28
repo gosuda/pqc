@@ -20,11 +20,11 @@ private theorem bool_or_elim {a b : Bool} (h : (a || b) = true) :
     a = true ∨ b = true := by
   cases a <;> cases b <;> simp_all
 
-private theorem bv32_eq_of_beq (x y : BitVec 32) (h : (x == y) = true) : x = y := by
-  bv_decide
+private theorem bv32_eq_of_beq (x y : BitVec 32) (h : (x == y) = true) : x = y :=
+  eq_of_beq h
 
-private theorem bv64_eq_of_beq (x y : BitVec 64) (h : (x == y) = true) : x = y := by
-  bv_decide
+private theorem bv64_eq_of_beq (x y : BitVec 64) (h : (x == y) = true) : x = y :=
+  eq_of_beq h
 
 private theorem int_mul_nonneg (x y : Int) (hx : 0 ≤ x) (hy : 0 ≤ y) : 0 ≤ x * y := by
   cases x with
@@ -562,6 +562,25 @@ theorem mldsa_ntt_intt_pointwise_rep_indep (f g : Fin 256 → BitVec 32)
 -- 5. X448 Goldilocks Field Mul / Sqr Representation Independence (mod x448P)
 -- =============================================================================
 
+private theorem x448P_pos : (0 : Int) < Spec.X448.x448P := by
+  have hb : (2 : Int) ≤ Spec.X448.x448Base56 := by decide
+  have h1 : (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 := by
+    have hm := int_mul_le_mul_left (by omega : (0 : Int) ≤ 2) hb
+    have hm2 := int_mul_le_mul_left (by omega : (0 : Int) ≤ Spec.X448.x448Base56) hb
+    rw [Int.mul_comm Spec.X448.x448Base56 2] at hm2
+    omega
+  have h2 : (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56 := by
+    have hm := int_mul_le_mul_left (by omega : (0 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56) hb
+    omega
+  have hphi : (2 : Int) ≤ Spec.X448.x448Phi := by
+    change (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56
+    have hm := int_mul_le_mul_left (by omega : (0 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56) hb
+    omega
+  have hsq : Spec.X448.x448Phi * 2 ≤ Spec.X448.x448Phi * Spec.X448.x448Phi :=
+    int_mul_le_mul_left (by omega) hphi
+  change (0 : Int) < Spec.X448.x448Phi * Spec.X448.x448Phi - Spec.X448.x448Phi - 1
+  omega
+
 theorem x448_mul_sqr_rep_indep (a1 b1 a2 b2 u v : Fin 8 → Int)
     (ha : Spec.X448.evalFe8 a1 % Spec.X448.x448P = Spec.X448.evalFe8 a2 % Spec.X448.x448P)
     (hb : Spec.X448.evalFe8 b1 % Spec.X448.x448P = Spec.X448.evalFe8 b2 % Spec.X448.x448P)
@@ -574,7 +593,8 @@ theorem x448_mul_sqr_rep_indep (a1 b1 a2 b2 u v : Fin 8 → Int)
       Spec.X448.evalFe8 u % Spec.X448.x448P < Spec.X448.x448P := by
   have heq : Spec.X448.evalFe8 u % Spec.X448.x448P = Spec.X448.evalFe8 v % Spec.X448.x448P := by
     rw [hu, hv, Int.mul_emod (Spec.X448.evalFe8 a1), Int.mul_emod (Spec.X448.evalFe8 a2), ha, hb]
-  refine ⟨heq, Int.emod_nonneg _ (by decide), Int.emod_lt_of_pos _ (by decide)⟩
+  have hpos := x448P_pos
+  refine ⟨heq, Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ hpos⟩
 
 #print axioms x448_mul_sqr_rep_indep
 
@@ -583,7 +603,7 @@ theorem x448_canonical_unique (u v : Fin 8 → Int)
     (hvlo : 0 ≤ Spec.X448.evalFe8 v) (hvhi : Spec.X448.evalFe8 v < Spec.X448.x448P)
     (hmod : Spec.X448.evalFe8 u % Spec.X448.x448P = Spec.X448.evalFe8 v % Spec.X448.x448P) :
     Spec.X448.evalFe8 u = Spec.X448.evalFe8 v := by
-  exact int_eq_of_mod_eq_interval Spec.X448.x448P 0 (by decide)
+  exact int_eq_of_mod_eq_interval Spec.X448.x448P 0 x448P_pos
     hulo (by rw [Int.zero_add]; exact huhi) hvlo (by rw [Int.zero_add]; exact hvhi) hmod
 
 #print axioms x448_canonical_unique
