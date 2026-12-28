@@ -30,23 +30,26 @@ const (
 	EncapsulationSeedSize = 64
 )
 
-func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) [SharedKeySize]byte {
+func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) ([SharedKeySize]byte, bool) {
 	var inBuf [xwingCoreCombinerInputSize]byte
-	_ = buildXWingCombinerInputCore(&inBuf, xwingCombinerArgs{SSPQ: ssPQ, SSX: ssX, CTX: ctX, PKX: pkX})
+	if !buildXWingCombinerInputCore(&inBuf, xwingCombinerArgs{SSPQ: ssPQ, SSX: ssX, CTX: ctX, PKX: pkX}) {
+		subtleext.ClearBytes(inBuf[:])
+		return [SharedKeySize]byte{}, false
+	}
 	var out [SharedKeySize]byte
 	if fips140.Enabled() {
 		h := sha3.New256()
 		_, _ = h.Write(inBuf[:])
 		h.Sum(out[:0])
 		subtleext.ClearBytes(inBuf[:])
-		return out
+		return out, true
 	}
 	s := keccak.NewSHA3256()
 	s.Write(inBuf[:])
 	s.Read(out[:])
 	s.Zeroize()
 	subtleext.ClearBytes(inBuf[:])
-	return out
+	return out, true
 }
 
 // PublicKey is an immutable X-Wing (MLKEM768-X25519) encapsulation key implementing crypto.Encapsulator.
@@ -128,8 +131,7 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	return sharedKey, ciphertext
 }
 
-// EncapsulateTo writes the X-Wing shared secret and ciphertext into caller-supplied exact-length buffers.
-func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+func (pk *PublicKey) validateEncapInputs(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
@@ -138,6 +140,14 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
 		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
+// EncapsulateTo writes the X-Wing shared secret and ciphertext into caller-supplied exact-length buffers.
+func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+	if err := pk.validateEncapInputs(sharedKey, ciphertext); err != nil {
+		return err
 	}
 	ephX, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -157,12 +167,13 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 
 	var ss [SharedKeySize]byte
 	var ctBuf [CiphertextSize]byte
+	var combineOK bool
 	secretmem.Do(func() {
-		ss = combineSharedSecret(ssPQ[:], ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
+		ss, combineOK = combineSharedSecret(ssPQ[:], ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
 		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssX)
 	})
-	if !packXWingCiphertextCore(&ctBuf, ctPQ[:], ctX) {
+	if !combineOK || !packXWingCiphertextCore(&ctBuf, ctPQ[:], ctX) {
 		subtleext.Clear32(&ss)
 		return pqc.ErrInvalidKey
 	}
@@ -361,12 +372,17 @@ func (sk *PrivateKey) decapsLocked(sharedKey, ciphertext []byte) error {
 		return pqc.ErrInvalidCiphertext
 	}
 	var ss [SharedKeySize]byte
+	var combineOK bool
 	pkX := sk.pub.raw[mlkem.MLKEM768PublicKeySize:]
 	secretmem.Do(func() {
-		ss = combineSharedSecret(ssPQ[:], ssX, ctX, pkX)
+		ss, combineOK = combineSharedSecret(ssPQ[:], ssX, ctX, pkX)
 		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssX)
 	})
+	if !combineOK {
+		subtleext.Clear32(&ss)
+		return pqc.ErrInvalidCiphertext
+	}
 	copy(sharedKey, ss[:])
 	subtleext.Clear32(&ss)
 	return nil

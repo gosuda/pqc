@@ -1,5 +1,7 @@
 package mayo
 
+import "gosuda.org/pqc/exp/internal/subtleext"
+
 // Constant-time GF(16) multiplication mod x^4 + x + 1 (0x13).
 func gf16Mul(a, b byte) byte {
 	var res byte
@@ -21,36 +23,28 @@ func gf16Inv(a byte) byte {
 	return gf16Mul(gf16Mul(sq, p4), p8)
 }
 
-func packNibbles(elems []byte) []byte {
-	out := make([]byte, (len(elems)+1)/2)
-	for i, e := range elems {
-		if i%2 == 0 {
-			out[i/2] |= e & 0x0F
-		} else {
-			out[i/2] |= (e & 0x0F) << 4
-		}
+func packNibbles(elems []byte) ([]byte, bool) {
+	out := make([]byte, mayoNibbleByteLen(len(elems)))
+	if !mayoPackNibblesVerified(elems, out) {
+		clearBytes(out)
+		return nil, false
 	}
-	return out
+	return out, true
 }
 
-func unpackNibbles(raw []byte, n int) []byte {
+func unpackNibbles(raw []byte, n int) ([]byte, bool) {
+	if n < 0 {
+		return nil, false
+	}
 	out := make([]byte, n)
-	for i := range n {
-		if i%2 == 0 {
-			out[i] = raw[i/2] & 0x0F
-		} else {
-			out[i] = (raw[i/2] >> 4) & 0x0F
-		}
+	if !mayoUnpackNibblesVerified(raw, n, out) {
+		clearBytes(out)
+		return nil, false
 	}
-	return out
+	return out, true
 }
-
-func upperIdx(dim, i, j int) int { return i*dim - i*(i-1)/2 + (j - i) }
 
 func mulAddGF16(dst, src []byte, scalar byte) {
-	if scalar == 0 {
-		return
-	}
 	for eq := range dst {
 		dst[eq] ^= gf16Mul(src[eq], scalar)
 	}
@@ -61,13 +55,8 @@ func shiftStepModF(buf []byte, tail [4]byte) {
 	top := buf[m-1]
 	copy(buf[1:], buf[:m-1])
 	buf[0] = 0
-	if top == 0 {
-		return
-	}
 	for d := range 4 {
-		if tail[d] != 0 {
-			buf[d] ^= gf16Mul(top, tail[d])
-		}
+		buf[d] ^= gf16Mul(top, tail[d])
 	}
 }
 
@@ -92,9 +81,13 @@ type lBuilder struct {
 	lMat []byte
 }
 
-func (b *lBuilder) accumPair(i, j int) {
+func (b *lBuilder) accumPair(i, j int) bool {
 	v, o, m := b.p.v(), b.p.o, b.p.m
-	p1Slice := b.p1[upperIdx(v, i, j)*m : (upperIdx(v, i, j)+1)*m]
+	p1Idx, ok := mayoUpperIdxVerified(v, i, j)
+	if !ok {
+		return false
+	}
+	p1Slice := b.p1[p1Idx*m : (p1Idx+1)*m]
 	for col := range o {
 		dstI := (i*o + col) * m
 		ojc := b.oil[j*o+col]
@@ -105,12 +98,14 @@ func (b *lBuilder) accumPair(i, j int) {
 			mulAddGF16(b.lMat[dstJ:dstJ+m], p1Slice, b.oil[i*o+col])
 		}
 	}
+	return true
 }
 
 // computeLAndP3 derives L = (P1 + P1^T)*O + P2 (v*o*m) and P3 = Upper(O^T*(P1*O + P2)).
-func computeLAndP3(p Parameters, p1, p2, oil []byte) (lMat, p3 []byte) {
+func computeLAndP3(p Parameters, p1, p2, oil []byte) (lMat, p3 []byte, ok bool) {
 	v, o, m := p.v(), p.o, p.m
 	temp := make([]byte, v*o*m)
+	defer clearBytes(temp)
 	lMat = make([]byte, v*o*m)
 	copy(temp, p2)
 	copy(lMat, p2)
@@ -118,18 +113,26 @@ func computeLAndP3(p Parameters, p1, p2, oil []byte) (lMat, p3 []byte) {
 	b := lBuilder{p: p, p1: p1, oil: oil, temp: temp, lMat: lMat}
 	for i := range v {
 		for j := i; j < v; j++ {
-			b.accumPair(i, j)
+			if !b.accumPair(i, j) {
+				clearBytes(lMat)
+				return nil, nil, false
+			}
 		}
 	}
 	p3 = make([]byte, p.p3Elems())
 	for a := range o {
 		for col := a; col < o; col++ {
-			p3Slice := p3[upperIdx(o, a, col)*m : (upperIdx(o, a, col)+1)*m]
+			p3Idx, okIdx := mayoUpperIdxVerified(o, a, col)
+			if !okIdx {
+				clearBytes(lMat)
+				clearBytes(p3)
+				return nil, nil, false
+			}
+			p3Slice := p3[p3Idx*m : (p3Idx+1)*m]
 			accumP3Entry(p, p3Slice, temp, p3EntryArgs{oil: oil, a: a, b: col})
 		}
 	}
-	clearBytes(temp)
-	return lMat, p3
+	return lMat, p3, true
 }
 
 type p3EntryArgs struct {
@@ -150,73 +153,96 @@ func accumP3Entry(p Parameters, dst, temp []byte, args p3EntryArgs) {
 	}
 }
 
-func evalUpperQuad(dim, m int, mat, vec []byte) []byte {
+func evalUpperQuad(dim, m int, mat, vec []byte) ([]byte, bool) {
 	out := make([]byte, m)
 	for i := range dim {
-		if vec[i] == 0 {
-			continue
-		}
 		for j := i; j < dim; j++ {
-			base := upperIdx(dim, i, j) * m
+			idx, ok := mayoUpperIdxVerified(dim, i, j)
+			if !ok {
+				return nil, false
+			}
+			base := idx * m
 			mulAddGF16(out, mat[base:base+m], gf16Mul(vec[i], vec[j]))
 		}
 	}
-	return out
+	return out, true
 }
 
-func (pk *PublicKey) evalBaseQuadratic(s []byte) []byte {
+func (pk *PublicKey) evalBaseQuadratic(s []byte) ([]byte, bool) {
 	v, o, m := pk.params.v(), pk.params.o, pk.params.m
 	sv, so := s[:v], s[v:]
-	out := evalUpperQuad(v, m, pk.p1, sv)
+	out, ok := evalUpperQuad(v, m, pk.p1, sv)
+	if !ok {
+		return nil, false
+	}
 	for i := range v {
-		if sv[i] == 0 {
-			continue
-		}
 		for j := range o {
 			base := (i*o + j) * m
 			mulAddGF16(out, pk.p2[base:base+m], gf16Mul(sv[i], so[j]))
 		}
 	}
-	p3Part := evalUpperQuad(o, m, pk.p3, so)
+	p3Part, okP3 := evalUpperQuad(o, m, pk.p3, so)
+	if !okP3 {
+		return nil, false
+	}
 	for eq := range m {
 		out[eq] ^= p3Part[eq]
 	}
-	return out
+	return out, true
 }
 
-func (pk *PublicKey) evalBasePolar(u, w []byte) []byte {
+func (pk *PublicKey) evalBasePolar(u, w []byte) ([]byte, bool) {
 	sum := make([]byte, pk.params.n)
 	for i := range sum {
 		sum[i] = u[i] ^ w[i]
 	}
-	out := pk.evalBaseQuadratic(sum)
-	pu := pk.evalBaseQuadratic(u)
-	pw := pk.evalBaseQuadratic(w)
+	out, ok1 := pk.evalBaseQuadratic(sum)
+	pu, ok2 := pk.evalBaseQuadratic(u)
+	pw, ok3 := pk.evalBaseQuadratic(w)
+	if !ok1 || !ok2 || !ok3 {
+		return nil, false
+	}
 	for eq := range out {
 		out[eq] ^= pu[eq] ^ pw[eq]
 	}
-	return out
+	return out, true
 }
 
-func (pk *PublicKey) evalWhippedMap(sAll []byte) []byte {
+func (pk *PublicKey) evalWhippedPair(i, j int, si, sAll []byte) ([]byte, bool) {
+	if i == j {
+		return pk.evalBaseQuadratic(si)
+	}
+	loJ, hiJ, okJ := mayoMatrixRowBounds(pk.params.k, pk.params.n, j)
+	if !okJ {
+		return nil, false
+	}
+	return pk.evalBasePolar(si, sAll[loJ:hiJ])
+}
+
+func (pk *PublicKey) evalWhippedMap(sAll []byte) ([]byte, bool) {
 	p := pk.params
+	termLimit, ok := mayoWhippedTermCount(p.k)
+	if !ok {
+		return nil, false
+	}
 	out := make([]byte, p.m)
 	ell := 0
 	for i := range p.k {
-		si := sAll[i*p.n : (i+1)*p.n]
-		for j := i; j < p.k; j++ {
-			var term []byte
-			if i == j {
-				term = pk.evalBaseQuadratic(si)
-			} else {
-				sj := sAll[j*p.n : (j+1)*p.n]
-				term = pk.evalBasePolar(si, sj)
+		loI, hiI, okI := mayoMatrixRowBounds(p.k, p.n, i)
+		if !okI {
+			return nil, false
+		}
+		si := sAll[loI:hiI]
+		for j := i; j < p.k && ell < termLimit; j++ {
+			term, okTerm := pk.evalWhippedPair(i, j, si, sAll)
+			if !okTerm {
+				return nil, false
 			}
 			addShiftedModF(p, out, term, ell)
 			ell++
 		}
 	}
-	return out
+	return out, true
 }
 
 type linSys struct {
@@ -226,97 +252,137 @@ type linSys struct {
 	aug    []byte
 }
 
-func newLinSys(m, cols int, aMat, rhs []byte) *linSys {
-	stride := cols + 1
-	aug := make([]byte, m*stride)
+func newLinSys(m, cols int, aMat, rhs []byte) (*linSys, bool) {
+	stride, augLen, ok := mayoLinSysLayout(m, cols)
+	if !ok {
+		return nil, false
+	}
+	aug := make([]byte, augLen)
 	for r := range m {
-		copy(aug[r*stride:r*stride+cols], aMat[r*cols:(r+1)*cols])
+		lo, hi, okR := mayoMatrixRowBounds(m, cols, r)
+		if !okR {
+			clearBytes(aug)
+			return nil, false
+		}
+		copy(aug[r*stride:r*stride+cols], aMat[lo:hi])
 		aug[r*stride+cols] = rhs[r]
 	}
-	return &linSys{m: m, cols: cols, stride: stride, aug: aug}
+	return &linSys{m: m, cols: cols, stride: stride, aug: aug}, true
 }
 
-func (ls *linSys) findPivot(startRow, col int) int {
-	for r := startRow; r < ls.m; r++ {
-		if ls.aug[r*ls.stride+col] != 0 {
-			return r
-		}
-	}
-	return -1
-}
-
-func (ls *linSys) normalizePivot(row, found, col int) {
-	if found != row {
-		for c := col; c < ls.stride; c++ {
-			ls.aug[row*ls.stride+c], ls.aug[found*ls.stride+c] = ls.aug[found*ls.stride+c], ls.aug[row*ls.stride+c]
-		}
-	}
-	invPiv := gf16Inv(ls.aug[row*ls.stride+col])
+// findPivot loads row curRow into pivBuf[col:stride] and, if pivBuf[col] == 0,
+// XORs the first row r > curRow with aug[r, col] != 0 into pivBuf in constant time.
+// Returns 1 iff a valid non-zero pivot was obtained (and curRow < m), else 0.
+func (ls *linSys) findPivot(curRow uint16, col int, needPivotMask byte, pivBuf []byte) uint8 {
 	for c := col; c < ls.stride; c++ {
-		ls.aug[row*ls.stride+c] = gf16Mul(ls.aug[row*ls.stride+c], invPiv)
+		pivBuf[c] = 0
 	}
-}
-
-func (ls *linSys) eliminate(pivRow, col int) {
-	src := ls.aug[pivRow*ls.stride : (pivRow+1)*ls.stride]
+	curRowU8 := uint8(curRow) //nolint:gosec // curRow <= m <= 142
 	for r := range ls.m {
-		if r == pivRow {
-			continue
-		}
-		f := ls.aug[r*ls.stride+col]
-		if f == 0 {
-			continue
-		}
-		dst := ls.aug[r*ls.stride : (r+1)*ls.stride]
+		mCur := subtleext.EqMaskU8(uint8(r), curRowU8)
+		rowSlice := ls.aug[r*ls.stride : (r+1)*ls.stride]
 		for c := col; c < ls.stride; c++ {
-			dst[c] ^= gf16Mul(f, src[c])
+			pivBuf[c] ^= rowSlice[c] & mCur
+		}
+	}
+	for r := range ls.m {
+		gtCur := subtleext.SelectMaskU8(uint8((curRow - uint16(r)) >> 15))
+		pivZero := subtleext.SelectMaskU8(subtleext.IsZeroU8(pivBuf[col]))
+		rowSlice := ls.aug[r*ls.stride : (r+1)*ls.stride]
+		rowNZ := subtleext.SelectMaskU8(rowSlice[col])
+		takeMask := needPivotMask & gtCur & pivZero & rowNZ
+		for c := col; c < ls.stride; c++ {
+			pivBuf[c] ^= rowSlice[c] & takeMask
+		}
+	}
+	return subtleext.IsNonZeroU8(pivBuf[col]) & (needPivotMask & 1)
+}
+
+func (ls *linSys) normalizePivot(col int, pivBuf []byte) {
+	invPiv := gf16Inv(pivBuf[col])
+	for c := col; c < ls.stride; c++ {
+		pivBuf[c] = gf16Mul(pivBuf[c], invPiv)
+	}
+}
+
+func (ls *linSys) eliminate(curRow uint16, col int, hasPivotMask byte, pivBuf []byte) {
+	curRowU8 := uint8(curRow) //nolint:gosec // curRow <= m <= 142
+	for r := range ls.m {
+		mCur := subtleext.EqMaskU8(uint8(r), curRowU8)
+		writeCur := mCur & hasPivotMask
+		elimMask := (^mCur) & hasPivotMask
+		keepCur := ^writeCur
+		rowSlice := ls.aug[r*ls.stride : (r+1)*ls.stride]
+		f := rowSlice[col] & elimMask
+		for c := col; c < ls.stride; c++ {
+			eliminated := rowSlice[c] ^ gf16Mul(f, pivBuf[c])
+			rowSlice[c] = (eliminated & keepCur) | (pivBuf[c] & writeCur)
 		}
 	}
 }
 
-func (ls *linSys) extractSolution(pivCols []int32, isPivot []bool, freeVals []byte) []byte {
+func (ls *linSys) extractSolution(pivCols []uint16, isPivot, freeVals []byte) []byte {
 	x := make([]byte, ls.cols)
 	for c := range ls.cols {
-		if !isPivot[c] {
-			x[c] = freeVals[c] & 0x0F
-		}
+		freeMask := ^isPivot[c]
+		x[c] = (freeVals[c] & 0x0F) & freeMask
 	}
 	for r := range ls.m {
-		val := ls.aug[r*ls.stride+ls.cols]
+		rowSlice := ls.aug[r*ls.stride : (r+1)*ls.stride]
+		val := rowSlice[ls.cols]
 		for c := range ls.cols {
-			if !isPivot[c] && ls.aug[r*ls.stride+c] != 0 {
-				val ^= gf16Mul(ls.aug[r*ls.stride+c], x[c])
-			}
+			freeMask := ^isPivot[c]
+			val ^= gf16Mul(rowSlice[c], x[c]) & freeMask
 		}
-		x[pivCols[r]] = val
+		pr := pivCols[r]
+		for c := range ls.cols {
+			eq := subtleext.EqMaskU16(uint16(c), pr)
+			x[c] = subtleext.SelectU8(uint8(eq&0xFF), val, x[c])
+		}
 	}
 	return x
 }
 
-// solveUnderdetermined solves A * x = rhs over GF(16) where A is m x cols (cols >= m).
+// solveUnderdetermined solves A * x = rhs over GF(16) where A is m x cols (cols >= m)
+// using constant-time masked RREF preserving exact first-valid-pivot semantics.
 func solveUnderdetermined(ls *linSys, freeVals []byte) ([]byte, bool) {
-	defer clearBytes(ls.aug)
-	pivCols := make([]int32, ls.m)
-	isPivot := make([]bool, ls.cols)
-	row := 0
-	for col := 0; col < ls.cols && row < ls.m; col++ {
-		found := ls.findPivot(row, col)
-		if found < 0 {
-			continue
-		}
-		ls.normalizePivot(row, found, col)
-		ls.eliminate(row, col)
-		pivCols[row] = int32(col)
-		isPivot[col] = true
-		row++
+	if ls == nil || ls.m == 0 || ls.cols == 0 {
+		return nil, false
 	}
-	if row < ls.m {
+	defer clearBytes(ls.aug)
+	pivCols := make([]uint16, ls.m)
+	isPivot := make([]byte, ls.cols)
+	pivBuf := make([]byte, ls.stride)
+	defer subtleext.ClearU16(pivCols)
+	defer clearBytes(isPivot)
+	defer clearBytes(pivBuf)
+
+	curRow := uint16(0)
+	mU8 := uint8(ls.m) //nolint:gosec // m <= 142
+	for col := range ls.cols {
+		needPivotMask := subtleext.SelectMaskU8(uint8(curRow&0xFF) ^ mU8)
+		hasPivot := ls.findPivot(curRow, col, needPivotMask, pivBuf)
+		hasPivotMask := subtleext.SelectMaskU8(hasPivot)
+		ls.normalizePivot(col, pivBuf)
+		ls.eliminate(curRow, col, hasPivotMask, pivBuf)
+
+		isPivot[col] = hasPivotMask
+		curRowU8 := uint8(curRow & 0xFF)
+		colU16 := uint16(col)
+		for r := range ls.m {
+			mCur := subtleext.EqMaskU8(uint8(r), curRowU8)
+			pivCols[r] = subtleext.SelectU16(uint16(mCur&hasPivotMask), colU16, pivCols[r])
+		}
+		curRow += uint16(hasPivot)
+	}
+	okMask := subtleext.EqMaskU16(curRow, uint16(ls.m))            //nolint:gosec // m <= 142
+	if !subtleext.DeclassifyBool(okMask != 0, "mayo-rank-retry") { // pqc:declassify=mayo_uov_rank_retry_msg_independent
 		return nil, false
 	}
 	return ls.extractSolution(pivCols, isPivot, freeVals), true
 }
 
-func evalVinegarPair(p Parameters, p1, vi, vj []byte) []byte {
+func evalVinegarPair(p Parameters, p1, vi, vj []byte) ([]byte, bool) {
 	v, m := p.v(), p.m
 	diag := &vi[0] == &vj[0]
 	out := make([]byte, m)
@@ -328,11 +394,16 @@ func evalVinegarPair(p Parameters, p1, vi, vj []byte) []byte {
 			} else if a != b {
 				c = gf16Mul(vi[a], vj[b]) ^ gf16Mul(vj[a], vi[b])
 			}
-			base := upperIdx(v, a, b) * m
+			idx, ok := mayoUpperIdxVerified(v, a, b)
+			if !ok {
+				clearBytes(out)
+				return nil, false
+			}
+			base := idx * m
 			mulAddGF16(out, p1[base:base+m], c)
 		}
 	}
-	return out
+	return out, true
 }
 
 type colShiftTarget struct {

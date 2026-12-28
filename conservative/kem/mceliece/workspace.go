@@ -42,13 +42,14 @@ type Workspace struct {
 
 // NewWorkspace allocates a caller-owned reusable keygen workspace for params.
 func NewWorkspace(params Parameters) (*Workspace, error) {
-	if !params.valid() {
+	lay, ok := lookupMcElieceParamLayoutCore(params.id)
+	if !ok {
 		return nil, pqc.ErrInvalidInput
 	}
-	rowW := params.rowWordsAligned()
-	q := params.q
-	t := params.t
-	prgLen := params.n/8 + 4*q + 2*t + 32
+	rowW := int(lay.RowWords)
+	q := int(lay.Q)
+	t := int(lay.T)
+	prgLen := int(lay.PRGLen)
 	ws := &Workspace{
 		params:  params,
 		mat:     make([]uint64, params.mt*rowW),
@@ -392,7 +393,10 @@ func ctSwapSlice64(arr []uint16, ctzList *[32]uint8) {
 // +checklocks:ws.mu
 func (ws *Workspace) reduceSemiSystematic(rowW int) (uint64, bool) {
 	p := ws.params
-	split := p.mt - 32
+	split, okSplit := validateMcElieceSemiSysSplitCore(p.id, rowW, len(ws.mat))
+	if !okSplit {
+		return 0, false
+	}
 	for col := range split {
 		if !ws.eliminateColumn(col, rowW) {
 			return 0, false
@@ -502,7 +506,7 @@ func writeGoppaPolyLE(rem []byte, g []uint16, t int) ([]byte, bool) {
 }
 
 func packSecretKeyBytes(p Parameters, dst []byte, in secretKeyPackIn) {
-	if len(dst) < 40 {
+	if _, okSK := computeMcElieceSKLayoutCore(p.id, len(dst)); !okSK || len(dst) < 40 {
 		return
 	}
 	copy(dst[:32], in.delta[:])

@@ -161,19 +161,21 @@ func (st *StreamState) buildNonce(frameType uint8) ([32]byte, int, bool) {
 	return nonce, nonceLen, ok
 }
 
-func (st *StreamState) buildFrameAAD(dst []byte, frameType uint8, ptLen uint32) []byte {
+func (st *StreamState) buildFrameAAD(dst []byte, frameType uint8, ptLen uint32) ([]byte, error) {
 	var hdr [coreFrameAADHeaderLen]byte
-	_ = buildStreamFrameAADHeaderCore(&hdr, streamAADParams{
+	if !buildStreamFrameAADHeaderCore(&hdr, streamAADParams{
 		Epoch:     st.epoch,
 		Seq:       st.seq,
 		FrameType: frameType,
 		PTLen:     ptLen,
-	})
+	}) {
+		return nil, pqc.ErrInvalidInput
+	}
 	dst = append(dst[:0], hdr[:]...)
 	if st.epoch == 0 && st.seq == 0 && len(st.firstFrameAAD) > 0 {
 		dst = append(dst, st.firstFrameAAD...)
 	}
-	return dst
+	return dst, nil
 }
 
 func (st *StreamState) advanceAfterFrame(frameType uint8) error {
@@ -276,6 +278,9 @@ func (st *StreamState) ensureFrameBuf(need int) {
 }
 
 func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []byte) error {
+	if w == nil {
+		return pqc.ErrInvalidInput
+	}
 	ptLen, wireTotal, ok := validateWriteFrameCore(st.coreState(), frameType, len(payload))
 	if !ok {
 		return pqc.ErrInvalidInput
@@ -286,7 +291,11 @@ func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []by
 	}
 	nonce := nonceBuf[:nonceLen]
 	var aadStack [64]byte
-	aad := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
+	aad, err := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
+	if err != nil {
+		subtleext.Clear32(&nonceBuf)
+		return st.poison(err)
+	}
 
 	st.ensureFrameBuf(wireTotal)
 	wireBuf := st.frameBuf[:frameHeaderSize]
@@ -370,7 +379,11 @@ func (st *StreamState) openFrameBody(frameType uint8, ptLen uint32, ctBuf []byte
 	}
 	nonce := nonceBuf[:nonceLen]
 	var aadStack [64]byte
-	aad := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
+	aad, err := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
+	if err != nil {
+		subtleext.Clear32(&nonceBuf)
+		return nil, st.poison(pqc.ErrOpenFailed)
+	}
 	pt, err := openCore(Op{
 		AEADID: st.aeadID,
 		Key:    &st.key,
@@ -398,6 +411,9 @@ func mapReadErr(err error) error {
 
 // CheckNoTrailingData verifies that r yields 0 extra bytes after a Final frame.
 func CheckNoTrailingData(r io.Reader) error {
+	if r == nil {
+		return pqc.ErrInvalidInput
+	}
 	var probe [1]byte
 	for range maxEmptyReads {
 		n, err := r.Read(probe[:])
@@ -416,6 +432,9 @@ func CheckNoTrailingData(r io.Reader) error {
 
 // WriteFull writes all bytes in b to w, returning io.ErrShortWrite if fewer bytes are written.
 func WriteFull(w io.Writer, b []byte) error {
+	if w == nil {
+		return pqc.ErrInvalidInput
+	}
 	n, err := w.Write(b)
 	if err != nil {
 		return err

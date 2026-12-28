@@ -162,31 +162,35 @@ func (s *state) finalize128(adBitLen, msgBitLen uint64) [TagSize128]byte {
 func (s *state) absorbAD(ad []byte) {
 	plan, ok := aegisComputeBlockPlan(int64(len(ad)))
 	if !ok {
-		return
+		panic("aegis256: AD length exceeds RFC 10032 maximum")
 	}
 	var blk [aegisBlockSize]byte
-	for b := int64(0); b < plan.fullBlocks && len(ad) >= aegisBlockSize; b++ {
+	for b := int64(0); b < plan.fullBlocks; b++ {
 		if !aegisCopyFullBlock(&blk, ad) {
-			break
+			panic("aegis256: short AD full block")
 		}
 		s.update(blk)
 		ad = ad[aegisBlockSize:]
 	}
-	if plan.remBytes > 0 && len(ad) > 0 && aegisPadLastBlock(&blk, ad) {
+	if plan.remBytes > 0 {
+		if !aegisPadLastBlock(&blk, ad) {
+			panic("aegis256: invalid AD tail block")
+		}
 		s.update(blk)
 	}
 	subtleext.ClearBytes(blk[:])
 }
 
 func (s *state) encTailBlock(dst, plaintext []byte, xi *[aegisBlockSize]byte) {
-	if len(plaintext) == 0 || !aegisPadLastBlock(xi, plaintext) {
-		return
+	if !aegisPadLastBlock(xi, plaintext) {
+		panic("aegis256: invalid plaintext tail block")
 	}
 	z := s.keystream()
 	ci := xor16(*xi, z)
-	if aegisWriteBlock(dst, &ci, len(plaintext)) {
-		s.update(*xi)
+	if !aegisWriteBlock(dst, &ci, len(plaintext)) {
+		panic("aegis256: short ciphertext tail buffer")
 	}
+	s.update(*xi)
 }
 
 func (s *state) encBlocks(dst, plaintext []byte) {
@@ -195,17 +199,17 @@ func (s *state) encBlocks(dst, plaintext []byte) {
 	}
 	plan, ok := aegisComputeBlockPlan(int64(len(plaintext)))
 	if !ok {
-		return
+		panic("aegis256: plaintext length exceeds RFC 10032 maximum")
 	}
 	var xi [aegisBlockSize]byte
-	for b := int64(0); b < plan.fullBlocks && len(plaintext) >= aegisBlockSize && len(dst) >= aegisBlockSize; b++ {
+	for b := int64(0); b < plan.fullBlocks; b++ {
 		if !aegisCopyFullBlock(&xi, plaintext) {
-			break
+			panic("aegis256: short plaintext full block")
 		}
 		z := s.keystream()
 		ci := xor16(xi, z)
 		if !aegisWriteBlock(dst, &ci, aegisBlockSize) {
-			break
+			panic("aegis256: short ciphertext full block")
 		}
 		s.update(xi)
 		dst = dst[aegisBlockSize:]
@@ -219,14 +223,15 @@ func (s *state) encBlocks(dst, plaintext []byte) {
 
 func (s *state) decTailBlock(dst, ciphertext []byte, ci, xi *[aegisBlockSize]byte) {
 	rem := len(ciphertext)
-	if rem == 0 || !aegisPadLastBlock(ci, ciphertext) {
-		return
+	if !aegisPadLastBlock(ci, ciphertext) {
+		panic("aegis256: invalid ciphertext tail block")
 	}
 	z := s.keystream()
 	*xi = xor16(*ci, z)
-	if aegisWriteBlock(dst, xi, rem) && aegisZeroPadTail(xi, rem) {
-		s.update(*xi)
+	if !aegisWriteBlock(dst, xi, rem) || !aegisZeroPadTail(xi, rem) {
+		panic("aegis256: invalid plaintext tail write")
 	}
+	s.update(*xi)
 }
 
 func (s *state) decBlocks(dst, ciphertext []byte) {
@@ -235,17 +240,17 @@ func (s *state) decBlocks(dst, ciphertext []byte) {
 	}
 	plan, ok := aegisComputeBlockPlan(int64(len(ciphertext)))
 	if !ok {
-		return
+		panic("aegis256: ciphertext length exceeds RFC 10032 maximum")
 	}
 	var ci, xi [aegisBlockSize]byte
-	for b := int64(0); b < plan.fullBlocks && len(ciphertext) >= aegisBlockSize && len(dst) >= aegisBlockSize; b++ {
+	for b := int64(0); b < plan.fullBlocks; b++ {
 		if !aegisCopyFullBlock(&ci, ciphertext) {
-			break
+			panic("aegis256: short ciphertext full block")
 		}
 		z := s.keystream()
 		xi = xor16(ci, z)
 		if !aegisWriteBlock(dst, &xi, aegisBlockSize) {
-			break
+			panic("aegis256: short plaintext full block")
 		}
 		s.update(xi)
 		dst = dst[aegisBlockSize:]

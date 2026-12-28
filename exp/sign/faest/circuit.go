@@ -1,6 +1,12 @@
 package faest
 
-import "gosuda.org/pqc/exp/internal/voleith"
+import (
+	"runtime"
+
+	"gosuda.org/pqc/exp/internal/slicealias"
+	"gosuda.org/pqc/exp/internal/subtleext"
+	"gosuda.org/pqc/exp/internal/voleith"
+)
 
 var aesRcon = [11]byte{0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36}
 
@@ -63,9 +69,8 @@ func xorByteBits(a, b [8]voleith.Elem) [8]voleith.Elem {
 func constByteBits(val byte, delta voleith.Elem) [8]voleith.Elem {
 	var out [8]voleith.Elem
 	for i := range 8 {
-		if (val>>i)&1 == 1 {
-			out[i] = delta
-		}
+		mask := uint64(0) - uint64((val>>uint(i))&1)
+		out[i] = voleith.Elem{delta[0] & mask, delta[1] & mask, delta[2] & mask, delta[3] & mask}
 	}
 	return out
 }
@@ -102,17 +107,35 @@ func mixColumnBits(col [4][8]voleith.Elem) [4][8]voleith.Elem {
 
 // computeAESWitness executes AES key schedule + OWF encryption on k and x, recording
 // the exact witness bytes: k || ks_sbox_invs || enc_sbox_invs.
-func computeAESWitness(p Parameters, k, x []byte) (witness, y []byte) {
-	w, ksInvs := expandPlainKeySchedule(p, k)
-	defer clearBytes(w)
-	defer clearBytes(ksInvs)
-	y, encInvs := encryptPlainBlocks(p, w, x)
-	defer clearBytes(encInvs)
-	witness = make([]byte, 0, p.voleCfg().WitnessBits/8)
+func computeAESWitness(p Parameters, k, x []byte) (witness, y []byte, ok bool) {
+	spec, okS := faestParamSpecForID(p.id)
+	if !okS {
+		return nil, nil, false
+	}
+	lay, okL := faestComputeLayout(spec)
+	if !okL {
+		return nil, nil, false
+	}
+	w, ksInvs, okKS := expandPlainKeySchedule(p, k)
+	defer subtleext.ClearBytes(w)
+	defer subtleext.ClearBytes(ksInvs)
+	if !okKS {
+		return nil, nil, false
+	}
+	y, encInvs, okEnc := encryptPlainBlocks(p, w, x)
+	defer subtleext.ClearBytes(encInvs)
+	if !okEnc {
+		return nil, nil, false
+	}
+	witness = make([]byte, 0, lay.witnessBytes)
 	witness = append(witness, k...)
 	witness = append(witness, ksInvs...)
 	witness = append(witness, encInvs...)
-	return witness, y
+	if len(witness) != int(lay.witnessBytes) {
+		subtleext.ClearBytes(witness)
+		return nil, nil, false
+	}
+	return witness, y, true
 }
 
 func subWordInvs(tmp *[4]byte, invs *[]byte) {
@@ -123,57 +146,133 @@ func subWordInvs(tmp *[4]byte, invs *[]byte) {
 	}
 }
 
-func expandPlainKeySchedule(p Parameters, k []byte) (w, ksInvs []byte) {
-	nk := p.keyBytes / 4
-	totalWords := 4 * (p.rounds + 1)
-	w = make([]byte, 4*totalWords)
-	copy(w[:p.keyBytes], k)
-
-	ksInvs = make([]byte, 0, p.ksSBoxes)
-	for i := nk; i < totalWords; i++ {
-		var tmp [4]byte
-		copy(tmp[:], w[(i-1)*4:i*4])
-		if i%nk == 0 {
-			tmp = [4]byte{tmp[1], tmp[2], tmp[3], tmp[0]}
-			subWordInvs(&tmp, &ksInvs)
-			tmp[0] ^= aesRcon[i/nk]
-		} else if nk > 6 && i%nk == 4 {
-			subWordInvs(&tmp, &ksInvs)
-		}
-		for j := range 4 {
-			w[i*4+j] = w[(i-nk)*4+j] ^ tmp[j]
-		}
-	}
-	return w, ksInvs
+type plainKSState struct {
+	w      []byte
+	ksInvs []byte
+	nk     int32
+	tmp    [4]byte
 }
 
-func encryptPlainBlocks(p Parameters, w, x []byte) (y, encInvs []byte) {
-	y = make([]byte, p.blocks*16)
-	encInvs = make([]byte, 0, p.blocks*p.rounds*16)
-	for blk := range p.blocks {
-		var st [16]byte
-		copy(st[:], x[blk*16:(blk+1)*16])
-		for i := range 16 {
-			st[i] ^= w[i]
-		}
-		for r := 1; r <= p.rounds; r++ {
-			for i := range 16 {
-				inv := voleith.GF256Inv(st[i])
-				encInvs = append(encInvs, inv)
-				st[i] = aesAffineByte(inv)
-			}
-			shiftRowsPlain(&st)
-			if r < p.rounds {
-				mixColumnsPlain(&st)
-			}
-			rk := w[r*16 : (r+1)*16]
-			for i := range 16 {
-				st[i] ^= rk[i]
-			}
-		}
-		copy(y[blk*16:(blk+1)*16], st[:])
+func (s *plainKSState) step(i int, act faestKSAction) {
+	copy(s.tmp[:], s.w[(i-1)*4:i*4])
+	if act.subRot {
+		s.tmp = [4]byte{s.tmp[1], s.tmp[2], s.tmp[3], s.tmp[0]}
+		subWordInvs(&s.tmp, &s.ksInvs)
+		s.tmp[0] ^= aesRcon[act.useRconIdx]
+	} else if act.subOnly {
+		subWordInvs(&s.tmp, &s.ksInvs)
 	}
-	return y, encInvs
+	for j := range 4 {
+		s.w[i*4+j] = s.w[(i-int(s.nk))*4+j] ^ s.tmp[j]
+	}
+}
+
+func expandPlainKeySchedule(p Parameters, k []byte) (w, ksInvs []byte, ok bool) {
+	spec, okS := faestParamSpecForID(p.id)
+	if !okS {
+		return nil, nil, false
+	}
+	lay, okL := faestComputeLayout(spec)
+	if !okL || len(k) != int(spec.keyBytes) {
+		return nil, nil, false
+	}
+	st := plainKSState{
+		w:      make([]byte, lay.rkBytes),
+		ksInvs: make([]byte, 0, spec.ksSBoxes),
+		nk:     lay.nk,
+	}
+	defer subtleext.ClearBytes(st.tmp[:])
+	copy(st.w[:spec.keyBytes], k)
+
+	cur := faestKSCursor{nk: lay.nk, rem: 0, rconIdx: 1}
+	for i := int(lay.nk); i < int(lay.totalWords); i++ {
+		nextCur, act, stepOK := faestStepKeySchedule(cur)
+		if !stepOK {
+			subtleext.ClearBytes(st.w)
+			subtleext.ClearBytes(st.ksInvs)
+			return nil, nil, false
+		}
+		st.step(i, act)
+		cur = nextCur
+	}
+	if len(st.ksInvs) != int(spec.ksSBoxes) {
+		subtleext.ClearBytes(st.w)
+		subtleext.ClearBytes(st.ksInvs)
+		return nil, nil, false
+	}
+	return st.w, st.ksInvs, true
+}
+
+type plainBlockCtx struct {
+	spec faestParamSpec
+	w    []byte
+}
+
+func encryptPlainBlocks(p Parameters, w, x []byte) (y, encInvs []byte, ok bool) {
+	spec, okS := faestParamSpecForID(p.id)
+	if !okS {
+		return nil, nil, false
+	}
+	lay, okL := faestComputeLayout(spec)
+	if !okL || len(w) != int(lay.rkBytes) || len(x) != int(spec.blocks)*faestBlockSize {
+		return nil, nil, false
+	}
+	y = make([]byte, int(spec.blocks)*faestBlockSize)
+	encInvs = make([]byte, 0, lay.encSBoxes)
+	ctx := plainBlockCtx{spec: spec, w: w}
+	for blk := range int(spec.blocks) {
+		bLo, bHi, bOK := faestBlockSliceBounds(spec, blk)
+		if !bOK {
+			subtleext.ClearBytes(encInvs)
+			return nil, nil, false
+		}
+		var blkOK bool
+		encInvs, blkOK = encryptPlainSingleBlock(ctx, x[bLo:bHi], y[bLo:bHi], encInvs)
+		if !blkOK {
+			subtleext.ClearBytes(encInvs)
+			return nil, nil, false
+		}
+	}
+	return y, encInvs, true
+}
+
+func xorRoundKeyPlain(ctx plainBlockCtx, r int, st *[faestBlockSize]byte) bool {
+	rkLo, rkHi, rkOK := faestRoundKeySliceBounds(ctx.spec, r)
+	if !rkOK || rkHi > len(ctx.w) {
+		return false
+	}
+	stSlice := st[:]
+	rk := ctx.w[rkLo:rkHi]
+	if slicealias.AnyOverlap(stSlice, rk) {
+		return false
+	}
+	return faestXORBlock16((*[faestBlockSize]byte)(stSlice), rk)
+}
+
+func encryptPlainSingleBlock(ctx plainBlockCtx, xBlk, yBlk, encInvs []byte) ([]byte, bool) {
+	var st [faestBlockSize]byte
+	defer subtleext.ClearBytes(st[:])
+	copy(st[:], xBlk)
+	if !xorRoundKeyPlain(ctx, 0, &st) {
+		return encInvs, false
+	}
+	rounds := int(ctx.spec.rounds)
+	for r := 1; r <= rounds; r++ {
+		for i := range faestBlockSize {
+			inv := voleith.GF256Inv(st[i])
+			encInvs = append(encInvs, inv)
+			st[i] = aesAffineByte(inv)
+		}
+		shiftRowsPlain(&st)
+		if r < rounds {
+			mixColumnsPlain(&st)
+		}
+		if !xorRoundKeyPlain(ctx, r, &st) {
+			return encInvs, false
+		}
+	}
+	copy(yBlk, st[:])
+	return encInvs, true
 }
 
 func shiftRowsPlain(s *[16]byte) {
@@ -202,6 +301,7 @@ type authByte struct {
 
 type circuitRunner struct {
 	p      Parameters
+	spec   faestParamSpec
 	field  voleith.Field
 	prover *voleith.ProverState
 	verif  *voleith.VerifierState
@@ -210,15 +310,26 @@ type circuitRunner struct {
 
 func (cr *circuitRunner) isProver() bool { return cr.prover != nil }
 
-func (cr *circuitRunner) loadWitnessByte(byteIdx int) authByte {
+func (cr *circuitRunner) loadWitnessByte(byteIdx int) (authByte, bool) {
 	var ab authByte
-	if cr.isProver() {
-		ab.val = cr.prover.W[byteIdx]
-		copy(ab.bits[:], cr.prover.VTags[byteIdx*8:(byteIdx+1)*8])
-	} else {
-		copy(ab.bits[:], cr.verif.QTags[byteIdx*8:(byteIdx+1)*8])
+	if !faestWitnessByteOffset(cr.spec, byteIdx) {
+		return ab, false
 	}
-	return ab
+	bitLo := byteIdx * 8
+	bitHi := bitLo + 8
+	if cr.isProver() {
+		if byteIdx >= len(cr.prover.W) || bitHi > len(cr.prover.VTags) {
+			return ab, false
+		}
+		ab.val = cr.prover.W[byteIdx]
+		copy(ab.bits[:], cr.prover.VTags[bitLo:bitHi])
+		return ab, true
+	}
+	if cr.verif == nil || bitHi > len(cr.verif.QTags) {
+		return ab, false
+	}
+	copy(ab.bits[:], cr.verif.QTags[bitLo:bitHi])
+	return ab, true
 }
 
 func (cr *circuitRunner) xor(a, b authByte) authByte {
@@ -286,77 +397,160 @@ func (cr *circuitRunner) checkEqualConst(a authByte, want byte) {
 	cr.verif.AddLinear(qd)
 }
 
-func (cr *circuitRunner) evalAESCircuit(x, y []byte) {
-	p := cr.p
-	rk, nextIdx := cr.expandAuthKeySchedule()
-	for blk := range p.blocks {
-		nextIdx = cr.evalAESBlock(rk, nextIdx, x[blk*16:(blk+1)*16], y[blk*16:(blk+1)*16])
+func (cr *circuitRunner) evalAESCircuit(x, y []byte) bool {
+	spec, ok := faestParamSpecForID(cr.p.id)
+	if !ok || len(x) != int(spec.blocks)*faestBlockSize || len(y) != int(spec.blocks)*faestBlockSize {
+		return false
 	}
+	cr.spec = spec
+	rk, nextIdx, okKS := cr.expandAuthKeySchedule()
+	defer clearAuthBytes(rk)
+	if !okKS {
+		return false
+	}
+	for blk := range int(spec.blocks) {
+		bLo, bHi, bOK := faestBlockSliceBounds(spec, blk)
+		if !bOK {
+			return false
+		}
+		var blkOK bool
+		nextIdx, blkOK = cr.evalAESBlock(rk, nextIdx, x[bLo:bHi], y[bLo:bHi])
+		if !blkOK {
+			return false
+		}
+	}
+	return true
 }
 
-func (cr *circuitRunner) expandAuthKeySchedule() ([]authByte, int) {
-	p := cr.p
-	nk := p.keyBytes / 4
-	totalWords := 4 * (p.rounds + 1)
-	rk := make([]authByte, 4*totalWords)
-	for i := range p.keyBytes {
-		rk[i] = cr.loadWitnessByte(i)
-	}
-	wIdx := p.keyBytes
-	for i := nk; i < totalWords; i++ {
-		var tmp [4]authByte
-		copy(tmp[:], rk[(i-1)*4:i*4])
-		if i%nk == 0 {
-			tmp = [4]authByte{tmp[1], tmp[2], tmp[3], tmp[0]}
-			for j := range 4 {
-				b := cr.loadWitnessByte(wIdx)
-				wIdx++
-				cr.checkSBox(tmp[j], b)
-				tmp[j] = cr.affine(b)
-			}
-			tmp[0] = cr.xorConst(tmp[0], aesRcon[i/nk])
-		} else if nk > 6 && i%nk == 4 {
-			for j := range 4 {
-				b := cr.loadWitnessByte(wIdx)
-				wIdx++
-				cr.checkSBox(tmp[j], b)
-				tmp[j] = cr.affine(b)
-			}
+func (cr *circuitRunner) subAuthWord(tmp *[4]authByte, wIdx int32) (int32, bool) {
+	for j := range 4 {
+		b, ok := cr.loadWitnessByte(int(wIdx))
+		if !ok {
+			return 0, false
 		}
-		for j := range 4 {
-			rk[i*4+j] = cr.xor(rk[(i-nk)*4+j], tmp[j])
-		}
+		wIdx++
+		cr.checkSBox(tmp[j], b)
+		tmp[j] = cr.affine(b)
 	}
-	return rk, wIdx
+	return wIdx, true
 }
 
-func (cr *circuitRunner) evalAESBlock(rk []authByte, wIdx int, xBlk, yBlk []byte) int {
-	var st [16]authByte
-	for i := range 16 {
-		st[i] = cr.xorConst(rk[i], xBlk[i])
+type authKSState struct {
+	cr   *circuitRunner
+	rk   []authByte
+	nk   int32
+	wIdx int32
+	tmp  [4]authByte
+}
+
+func (s *authKSState) step(i int, act faestKSAction) bool {
+	copy(s.tmp[:], s.rk[(i-1)*4:i*4])
+	if act.subRot {
+		s.tmp = [4]authByte{s.tmp[1], s.tmp[2], s.tmp[3], s.tmp[0]}
+		var ok bool
+		s.wIdx, ok = s.cr.subAuthWord(&s.tmp, s.wIdx)
+		if !ok {
+			return false
+		}
+		s.tmp[0] = s.cr.xorConst(s.tmp[0], aesRcon[act.useRconIdx])
+	} else if act.subOnly {
+		var ok bool
+		s.wIdx, ok = s.cr.subAuthWord(&s.tmp, s.wIdx)
+		if !ok {
+			return false
+		}
 	}
-	for r := 1; r <= cr.p.rounds; r++ {
-		for i := range 16 {
-			b := cr.loadWitnessByte(wIdx)
-			wIdx++
-			cr.checkSBox(st[i], b)
-			st[i] = cr.affine(b)
+	for j := range 4 {
+		s.rk[i*4+j] = s.cr.xor(s.rk[(i-int(s.nk))*4+j], s.tmp[j])
+	}
+	return true
+}
+
+func (cr *circuitRunner) expandAuthKeySchedule() ([]authByte, int, bool) {
+	lay, okL := faestComputeLayout(cr.spec)
+	if !okL {
+		return nil, 0, false
+	}
+	st := authKSState{
+		cr:   cr,
+		rk:   make([]authByte, lay.rkBytes),
+		nk:   lay.nk,
+		wIdx: cr.spec.keyBytes,
+	}
+	defer clearAuthBytes(st.tmp[:])
+	for i := range int(cr.spec.keyBytes) {
+		b, okW := cr.loadWitnessByte(i)
+		if !okW {
+			clearAuthBytes(st.rk)
+			return nil, 0, false
 		}
-		st[1], st[5], st[9], st[13] = st[5], st[9], st[13], st[1]
-		st[2], st[6], st[10], st[14] = st[10], st[14], st[2], st[6]
-		st[3], st[7], st[11], st[15] = st[15], st[3], st[7], st[11]
-		if r < cr.p.rounds {
-			cr.mixColumnsAuth(&st)
+		st.rk[i] = b
+	}
+	cur := faestKSCursor{nk: lay.nk, rem: 0, rconIdx: 1}
+	for i := int(lay.nk); i < int(lay.totalWords); i++ {
+		nextCur, act, stepOK := faestStepKeySchedule(cur)
+		if !stepOK || !st.step(i, act) {
+			clearAuthBytes(st.rk)
+			return nil, 0, false
 		}
-		rkOff := r * 16
-		for i := range 16 {
-			st[i] = cr.xor(st[i], rk[rkOff+i])
+		cur = nextCur
+	}
+	return st.rk, int(st.wIdx), true
+}
+
+func (cr *circuitRunner) evalAESRound(rk []authByte, st *[faestBlockSize]authByte, r, wIdx int) (int, bool) {
+	for i := range faestBlockSize {
+		b, okW := cr.loadWitnessByte(wIdx)
+		if !okW {
+			return 0, false
+		}
+		wIdx++
+		cr.checkSBox(st[i], b)
+		st[i] = cr.affine(b)
+	}
+	st[1], st[5], st[9], st[13] = st[5], st[9], st[13], st[1]
+	st[2], st[6], st[10], st[14] = st[10], st[14], st[2], st[6]
+	st[3], st[7], st[11], st[15] = st[15], st[3], st[7], st[11]
+	if r < int(cr.spec.rounds) {
+		cr.mixColumnsAuth(st)
+	}
+	rkOff, rkHi, rkOK := faestRoundKeySliceBounds(cr.spec, r)
+	if !rkOK || rkHi > len(rk) {
+		return 0, false
+	}
+	for i := range faestBlockSize {
+		st[i] = cr.xor(st[i], rk[rkOff+i])
+	}
+	return wIdx, true
+}
+
+func (cr *circuitRunner) evalAESBlock(rk []authByte, wIdx int, xBlk, yBlk []byte) (int, bool) {
+	var st [faestBlockSize]authByte
+	defer clearAuthBytes(st[:])
+	rk0Off, rk0Hi, rk0OK := faestRoundKeySliceBounds(cr.spec, 0)
+	if !rk0OK || rk0Hi > len(rk) {
+		return 0, false
+	}
+	for i := range faestBlockSize {
+		st[i] = cr.xorConst(rk[rk0Off+i], xBlk[i])
+	}
+	for r := 1; r <= int(cr.spec.rounds); r++ {
+		var okR bool
+		wIdx, okR = cr.evalAESRound(rk, &st, r, wIdx)
+		if !okR {
+			return 0, false
 		}
 	}
-	for i := range 16 {
+	for i := range faestBlockSize {
 		cr.checkEqualConst(st[i], yBlk[i])
 	}
-	return wIdx
+	return wIdx, true
+}
+
+//go:noinline
+func clearAuthBytes(s []authByte) {
+	clear(s)
+	runtime.KeepAlive(s)
 }
 
 func (cr *circuitRunner) mixColumnsAuth(st *[16]authByte) {

@@ -71,8 +71,8 @@ func validHybridParamIDCore(id uint8) bool {
 requires true
 ensures  ok == validHybridParamIDCore(id)
 ensures  ok ==> lay.ID == id
-ensures  ok ==> (lay.PQPKSize + lay.ECPointSize == lay.PKSize && lay.PKSize <= hybridCoreMaxPKSize)
-ensures  ok ==> (lay.PQCTSize + lay.ECPointSize == lay.CTSize && lay.CTSize <= hybridCoreMaxCTSize)
+ensures  ok ==> (0 < lay.PQPKSize && lay.PQPKSize < lay.PKSize && lay.PQPKSize + lay.ECPointSize == lay.PKSize && lay.PKSize <= hybridCoreMaxPKSize)
+ensures  ok ==> (0 < lay.PQCTSize && lay.PQCTSize < lay.CTSize && lay.PQCTSize + lay.ECPointSize == lay.CTSize && lay.CTSize <= hybridCoreMaxCTSize)
 ensures  ok ==> (hybridCoreSSSize + lay.ECDHSize == lay.EncSeedSize && lay.ECDHSize <= hybridCoreMaxECDHSize)
 ensures  ok ==> (hybridCoreSSSize + lay.ECDHSize + lay.ECPointSize + lay.ECPointSize + lay.LabelLen == lay.CombinerSize && lay.CombinerSize <= hybridCoreMaxCombinerLen)
 ensures  !ok ==> (lay.PKSize == 0 && lay.CTSize == 0 && lay.CombinerSize == 0)
@@ -511,9 +511,9 @@ ensures  forall k int :: 0 <= k && k < len(args.SSPQ) ==> acc(&args.SSPQ[k], 1/8
 ensures  forall k int :: 0 <= k && k < len(args.SST) ==> acc(&args.SST[k], 1/8)
 ensures  forall k int :: 0 <= k && k < len(args.CTT) ==> acc(&args.CTT[k], 1/8)
 ensures  forall k int :: 0 <= k && k < len(args.PKT) ==> acc(&args.PKT[k], 1/8)
-ensures  (ok && id == hybridCoreParam768P256) ==> n == hybridCore768CombinerLen
-ensures  (ok && id == hybridCoreParam1024P384) ==> n == hybridCore1024CombinerLen
-ensures  ok ==> (n <= hybridCoreMaxCombinerLen && len(args.SSPQ) == hybridCoreSSSize)
+ensures  (ok && id == hybridCoreParam768P256) ==> (n == hybridCore768CombinerLen && len(args.SST) == 32 && len(args.CTT) == 65 && len(args.PKT) == 65)
+ensures  (ok && id == hybridCoreParam1024P384) ==> (n == hybridCore1024CombinerLen && len(args.SST) == 48 && len(args.CTT) == 97 && len(args.PKT) == 97)
+ensures  ok ==> (n <= hybridCoreMaxCombinerLen && len(args.SSPQ) == hybridCoreSSSize && ((len(args.SST) == 32 && len(args.CTT) == 65 && len(args.PKT) == 65) || (len(args.SST) == 48 && len(args.CTT) == 97 && len(args.PKT) == 97)))
 ensures  ok ==> forall k int :: 0 <= k && k < hybridCoreSSSize ==> dst[k] == args.SSPQ[k]
 ensures  ok ==> forall k int :: 0 <= k && k < len(args.SST) ==> dst[hybridCoreSSSize+k] == args.SST[k]
 ensures  ok ==> forall k int :: 0 <= k && k < len(args.CTT) ==> dst[hybridCoreSSSize+len(args.SST)+k] == args.CTT[k]

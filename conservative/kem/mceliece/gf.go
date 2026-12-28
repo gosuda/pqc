@@ -93,8 +93,8 @@ func reducePolyHighTerms(p Parameters, prod *[2 * maxT]uint16, t int) {
 
 // gfPolyMulModF computes out = a * b mod F(y) in GF(2^m)[y]/(F(y)).
 func gfPolyMulModF(p Parameters, out, a, b []uint16) {
-	t := p.t
-	if t <= 0 || t > maxT || len(a) < t || len(b) < t || len(out) < t {
+	_, t, ok := validateMcElieceGFParamsCore(p.id)
+	if !ok || t <= 0 || t > maxT || len(a) < t || len(b) < t || len(out) < t {
 		return
 	}
 	a, b = a[:t], b[:t]
@@ -356,24 +356,31 @@ func mcelieceBMUpdateStep(d, bScalar uint16, lVal, step uint32) (updM16 uint16, 
 	return updM16, nextL, nextB
 }
 
-// berlekampMasseyCT computes the degree-<=t Goppa error locator polynomial C(x) in constant time.
-func berlekampMasseyCT(p Parameters, cOut, synd []uint16) {
-	t := p.t
-	if t <= 0 || t > maxT || len(cOut) < t+1 || len(synd) < 2*t {
+func bmShiftUp(bs []uint16) {
+	if len(bs) == 0 {
 		return
 	}
-	synd = synd[:2*t]
+	for i := len(bs) - 1; i >= 1; i-- {
+		bs[i] = bs[i-1]
+	}
+	bs[0] = 0
+}
+
+// berlekampMasseyCT computes the degree-<=t Goppa error locator polynomial C(x) in constant time.
+func berlekampMasseyCT(p Parameters, cOut, synd []uint16) {
+	t, t2, ok := validateMcElieceBMBoundsCore(p.id, len(cOut), len(synd))
+	if !ok || t <= 0 || t > maxT || t2 <= 0 || len(cOut) < t+1 || len(synd) < t2 {
+		return
+	}
+	synd = synd[:t2]
 	var cPoly, bPoly, tPoly [maxT + 1]uint16
 	cs, bs, ts := cPoly[:t+1], bPoly[:t+1], tPoly[:t+1]
 	cs[0], bs[0] = 1, 1
 	lVal := uint32(0)
 	bScalar := uint16(1)
 
-	for step := range 2 * t {
-		for i := len(bs) - 1; i >= 1; i-- {
-			bs[i] = bs[i-1]
-		}
-		bs[0] = 0
+	for step := range t2 {
+		bmShiftUp(bs)
 		d := goppaBMDiscrepancy(p, cs, synd, [2]uint32{uint32(step & 0xFFFF), lVal})
 		updM16, nextL, nextB := mcelieceBMUpdateStep(d, bScalar, lVal, uint32(step&0xFFFF))
 
@@ -395,20 +402,21 @@ func berlekampMasseyCT(p Parameters, cOut, synd []uint16) {
 // computeControlBits computes the (2*m-1)*(q/2) Benes control bits for permutation pi
 // using the pointer-doubling cycle-minimum algorithm and caller workspace buffers (0 allocs).
 func computeControlBits(m int, pi []uint16, cbits []byte, work *benesScratch) {
-	if m <= 0 || m > maxM {
+	bp, ok := computeMcElieceBenesPlanCore(m)
+	if !ok {
 		return
 	}
-	q := 1 << uint8(m&15)
-	totalBits := (2*m - 1) * (q >> 1)
-	totalBytes := totalBits >> 3
+	q := int(bp.Q)
+	totalBits := int(bp.TotalBits)
+	totalBytes := int(bp.TotalBytes)
 	layersAll := work.layers
-	if totalBits <= 0 || totalBytes <= 0 || len(pi) < q || len(cbits) < totalBytes || len(layersAll) < totalBits {
+	if q <= 0 || totalBits <= 0 || totalBytes <= 0 || len(pi) < q || len(cbits) < totalBytes || len(layersAll) < totalBits {
 		return
 	}
 	layers := layersAll[:totalBits]
 	clear(cbits[:totalBytes])
 	clear(layers)
-	benesRec(pi[:q], benesFrame{w: int32(m & 0x7FFFFFFF), layerOff: 0, blkOff: 0, blkStep: 1, halfQ: int32((q >> 1) & 0x7FFFFFFF)}, work)
+	benesRec(pi[:q], benesFrame{w: bp.M, layerOff: 0, blkOff: 0, blkStep: 1, halfQ: bp.HalfQ}, work)
 	packBenesLayers(cbits[:totalBytes], layers)
 }
 
@@ -697,20 +705,20 @@ func applyBenesLayer(arr []uint16, cbits []byte, bitBase, stride int) {
 
 // applyBenes applies the (2*m-1)-layer Benes network specified by cbits to arr[0..q-1] in constant time.
 func applyBenes(m int, arr []uint16, cbits []byte) {
-	if m <= 0 || m > maxM {
+	bp, ok := computeMcElieceBenesPlanCore(m)
+	if !ok {
 		return
 	}
-	q := 1 << uint8(m&15)
-	if len(arr) < q {
+	q := int(bp.Q)
+	if q <= 0 || len(arr) < q {
 		return
 	}
 	arr = arr[:q]
-	halfQ := q >> 1
-	for layer := range 2*m - 1 {
-		d := layer
-		if layer >= m {
-			d = 2*m - 2 - layer
+	for layer := range int(bp.NumLayers) {
+		st, okStep := computeMcElieceBenesLayerStepCore(m, layer, len(arr), len(cbits))
+		if !okStep {
+			return
 		}
-		applyBenesLayer(arr, cbits, layer*halfQ, 1<<uint8(d&15))
+		applyBenesLayer(arr, cbits, int(st.BitBase), int(st.Stride))
 	}
 }

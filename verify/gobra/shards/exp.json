@@ -3,7 +3,7 @@
   "shard": "exp",
   "module": "gosuda.org/pqc/exp",
   "include_dirs": [
-    "verify/gobra/stubs"
+    "verify/gobra/stubs/exp"
   ],
   "targets": [
     {
@@ -50,6 +50,701 @@
         },
         {
           "symbol": "gosuda.org/pqc/exp/cascade.stepTransportOpenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepKEMRatchetInitCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepKEMRatchetCommitCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.isExpectedFlightDirection",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepSymRekeySendCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepSymRekeyRecvCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.isReplayWindowRejected",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    },
+    {
+      "id": "exp_internal_subtleext",
+      "pkg": "gosuda.org/pqc/exp/internal/subtleext",
+      "files": [
+        "exp/internal/subtleext/subtleext_ct.go"
+      ],
+      "stubs": [
+        "verify/gobra/stubs/exp/internal/subtleext/scalar_leaves.gobra"
+      ],
+      "mirrors": [],
+      "required_core_symbols": [
+        "Copy32",
+        "CopySlice",
+        "EqualBytes"
+      ],
+      "min_funcs": 3,
+      "min_loops": 3,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/subtleext.Copy32",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            { "param": 1, "kind": "non_nil" },
+            { "param": 2, "kind": "non_nil" },
+            { "params": [1, 2], "kind": "disjoint" }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/subtleext.CopySlice",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            { "param": 1, "kind": "len_eq_param", "other": 2 },
+            { "params": [1, 2], "kind": "disjoint" }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/subtleext.EqualBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    },
+    {
+      "id": "exp_internal_fndsaint",
+      "pkg": "gosuda.org/pqc/exp/internal/fndsaint",
+      "files": [
+        "exp/internal/fndsaint/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "ValidLogN",
+        "ValidNTTInput",
+        "ValidNormInputs",
+        "CenteredModQBound",
+        "DegreeForLogN",
+        "NTTStageSpan",
+        "NTTButterflyBounds",
+        "NTTRootIndexValid",
+        "CheckCanonicalCoeffs",
+        "NormTermBound",
+        "AccumulateNormBound"
+      ],
+      "min_funcs": 11,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.ValidLogN",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.ValidNTTInput",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.ValidNormInputs",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.DegreeForLogN",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NTTStageSpan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NTTButterflyBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NTTRootIndexValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.CheckCanonicalCoeffs",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NormTermBound",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.AccumulateNormBound",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    },
+    {
+      "id": "exp_sign_fndsa",
+      "pkg": "gosuda.org/pqc/exp/sign/fndsa",
+      "files": [
+        "exp/sign/fndsa/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validFNDSASpec",
+        "validFNDSASeedLen",
+        "validFNDSAContextLen",
+        "computeFNDSAPublicKeySize",
+        "computeFNDSASigLayout",
+        "validateFNDSASigHeader",
+        "validateFNDSAPublicKeyHeader",
+        "fndsaPackPK14BitVerified",
+        "fndsaUnpackPK14BitVerified",
+        "fndsaValidCompCoeff",
+        "fndsaBitPosInBounds"
+      ],
+      "min_funcs": 16,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validFNDSASpec",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validFNDSASeedLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validFNDSAContextLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.computeFNDSAPublicKeySize",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.computeFNDSASigLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validateFNDSASigHeader",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validateFNDSAPublicKeyHeader",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaPackPK14BitVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaUnpackPK14BitVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaValidCompCoeff",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaBitPosInBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    },
+    {
+      "id": "exp_sign_mayo",
+      "pkg": "gosuda.org/pqc/exp/sign/mayo",
+      "files": [
+        "exp/sign/mayo/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validMAYOSpec",
+        "computeMAYOSizes",
+        "mayoUpperIdxVerified",
+        "mayoPackNibblesVerified",
+        "mayoUnpackNibblesVerified",
+        "mayoLinSysLayout",
+        "mayoMatrixRowBounds",
+        "mayoWhippedTermCount",
+        "mayoVerifyInputsValid"
+      ],
+      "min_funcs": 15,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.validMAYOSpec",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoNibbleByteLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoUpperCount",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.computeMAYOSizes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoUpperIdxVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoPackNibblesVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            { "params": [0, 1], "kind": "disjoint" }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoUnpackNibblesVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            { "params": [0, 2], "kind": "disjoint" }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoLinSysLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoMatrixRowBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoWhippedTermCount",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoVerifyInputsValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    },
+    {
+      "id": "exp_sign_uov",
+      "pkg": "gosuda.org/pqc/exp/sign/uov",
+      "files": [
+        "exp/sign/uov/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validUOVSpec",
+        "uovPackBytesCore",
+        "computeUOVSizes",
+        "uovUpperIdxVerified",
+        "uovQuadMapSliceBounds",
+        "uovPackFieldVecVerified",
+        "uovUnpackFieldVecVerified",
+        "uovLinSysLayout",
+        "uovVerifyInputsValid"
+      ],
+      "min_funcs": 15,
+      "min_loops": 4,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.validUOVSpec",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovUpperCount",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovPackBytesCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.computeUOVSizes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovUpperIdxVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovQuadMapSliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovPackFieldVecVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            { "params": [1, 2], "kind": "disjoint" }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovUnpackFieldVecVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            { "params": [1, 3], "kind": "disjoint" }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovLinSysLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovVerifyInputsValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    },
+    {
+      "id": "exp_internal_voleith_core",
+      "pkg": "gosuda.org/pqc/exp/internal/voleith",
+      "files": [
+        "exp/internal/voleith/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validVoleFieldSpec",
+        "voleFieldByteSizes",
+        "voleSumDepths",
+        "voleTreeBounds",
+        "voleNodeChildrenBounds",
+        "voleLeafNodeIndex",
+        "voleColWordBit",
+        "voleBitBytePos",
+        "voleWitnessByteSpan",
+        "voleExtractMaskBounds",
+        "voleComputeProofLayout",
+        "voleOpenEntryBounds",
+        "volePathLevelSpan"
+      ],
+      "min_funcs": 15,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleFieldByteSizes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.validVoleDepth",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleSumDepths",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleTreeBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleNodeChildrenBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleLeafNodeIndex",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleColWordBit",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleBitBytePos",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleWitnessByteSpan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleExtractMaskBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleComputeProofLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleOpenEntryBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.volePathLevelSpan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    },
+    {
+      "id": "exp_faest_core",
+      "pkg": "gosuda.org/pqc/exp/sign/faest",
+      "files": [
+        "exp/sign/faest/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validFAESTParamID",
+        "validFAESTParamSpec",
+        "faestParamSpecForID",
+        "faestComputeLayout",
+        "faestValidateKeyLengths",
+        "faestValidateSigLen",
+        "faestStepKeySchedule",
+        "faestCountKeyScheduleSBoxes",
+        "faestBlockSliceBounds",
+        "faestRoundKeySliceBounds",
+        "faestWitnessByteOffset",
+        "faestXORBlock16"
+      ],
+      "min_funcs": 17,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.validFAESTParamID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.validFAESTContextLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestParamSpecForID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestComputeLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestValidateKeyLengths",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestValidateSigLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestStepKeySchedule",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestCountKeyScheduleSBoxes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestBlockSliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestRoundKeySliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestWitnessByteOffset",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestXORBlock16",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            { "param": 0, "kind": "non_nil" },
+            { "params": [0, 1], "kind": "disjoint" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "exp_sdith_core",
+      "pkg": "gosuda.org/pqc/exp/sign/sdith",
+      "files": [
+        "exp/sign/sdith/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validSDitHParamID",
+        "validSDitHParamSpec",
+        "sdithValidBarrettRecip",
+        "sdithParamSpecForID",
+        "sdithComputeLayout",
+        "sdithValidateKeySigLens",
+        "sdithBlockSliceBounds",
+        "sdithLocatorCoeffBounds",
+        "sdithWitnessLocatorIndex",
+        "sdithSyndromeRowBounds",
+        "sdithEvalPoint",
+        "sdithShuffleModulus",
+        "sdithInitPermIdentity",
+        "sdithVerifyBlockCoverage",
+        "sdithWitnessSplitBounds",
+        "sdithCheckMonicLocatorLen"
+      ],
+      "min_funcs": 19,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.validSDitHParamID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.validSDitHContextLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithParamSpecForID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithComputeLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithValidateKeySigLens",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithBlockSliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithLocatorCoeffBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithWitnessLocatorIndex",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithSyndromeRowBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithEvalPoint",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithShuffleModulus",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithInitPermIdentity",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithVerifyBlockCoverage",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithWitnessSplitBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithCheckMonicLocatorLen",
           "self_validates_scalars": true,
           "caller_preconds": []
         }

@@ -19,8 +19,8 @@ func (c *slhCtx) wotsChain(dst, x []byte, span chainSpan, a *adrs) {
 	}
 }
 
-func wotsMsgDigits(out *[maxWotsLen]uint32, msg []byte, n int) {
-	_ = wotsMsgDigitsVerified(out, msg, n)
+func wotsMsgDigits(out *[maxWotsLen]uint32, msg []byte, n int) bool {
+	return wotsMsgDigitsVerified(out, msg, n)
 }
 
 func (c *slhCtx) wotsPKGen(dst []byte, baseAdrs *adrs) {
@@ -182,7 +182,9 @@ func (c *slhCtx) wotsSign(sigOut, msg []byte, baseAdrs *adrs) {
 		return
 	}
 	var digits [maxWotsLen]uint32
-	wotsMsgDigits(&digits, msg, n)
+	if !wotsMsgDigits(&digits, msg, n) {
+		return
+	}
 
 	skAdrs := *baseAdrs
 	skAdrs.setTypeAndClear(adrsWOTSPRF)
@@ -222,7 +224,9 @@ func (c *slhCtx) wotsSign4x(sigOut, msg []byte, baseAdrs *adrs) {
 		return
 	}
 	var digits [maxWotsLen]uint32
-	wotsMsgDigits(&digits, msg, n)
+	if !wotsMsgDigits(&digits, msg, n) {
+		return
+	}
 
 	var ws wots4xState
 	ws.init(baseAdrs, n)
@@ -249,7 +253,9 @@ func (c *slhCtx) wotsPKFromSig(dst, sig, msg []byte, baseAdrs *adrs) {
 		return
 	}
 	var digits [maxWotsLen]uint32
-	wotsMsgDigits(&digits, msg, n)
+	if !wotsMsgDigits(&digits, msg, n) {
+		return
+	}
 
 	var tmp [maxWotsLen * maxN]byte
 	c.wotsVerifyChains(tmp[:], sig, &digits, baseAdrs)
@@ -302,7 +308,9 @@ func (c *slhCtx) wotsPKFromSig4x(dst, sig, msg []byte, baseAdrs *adrs) {
 		return
 	}
 	var digits [maxWotsLen]uint32
-	wotsMsgDigits(&digits, msg, n)
+	if !wotsMsgDigits(&digits, msg, n) {
+		return
+	}
 
 	var tmp [maxWotsLen * maxN]byte
 	var ws wots4xState

@@ -454,7 +454,7 @@ ensures  ok == (nonceLen == hpkeCoreMaxNonceLen)
 ensures  ok ==> forall k int :: 0 <= k && k < 4 ==> dst[k] == baseNonce[k]
 @*/
 
-func computeHPKEXORNonceCore(dst *[hpkeCoreMaxNonceLen]byte, baseNonce *[hpkeCoreMaxNonceLen]byte, nonceLen int, seq uint64) (ok bool) {
+func computeHPKEXORNonceCore(dst *[hpkeCoreMaxNonceLen]byte, baseNonce *[hpkeCoreMaxNonceLen]byte, nonceLen int, seqNum uint64) (ok bool) {
 	if nonceLen != hpkeCoreMaxNonceLen {
 		return false
 	}
@@ -465,14 +465,14 @@ func computeHPKEXORNonceCore(dst *[hpkeCoreMaxNonceLen]byte, baseNonce *[hpkeCor
 		i++
 	}
 	var seqBytes [8]byte
-	seqBytes[0] = byte((seq >> 56) & 0xFF)
-	seqBytes[1] = byte((seq >> 48) & 0xFF)
-	seqBytes[2] = byte((seq >> 40) & 0xFF)
-	seqBytes[3] = byte((seq >> 32) & 0xFF)
-	seqBytes[4] = byte((seq >> 24) & 0xFF)
-	seqBytes[5] = byte((seq >> 16) & 0xFF)
-	seqBytes[6] = byte((seq >> 8) & 0xFF)
-	seqBytes[7] = byte(seq & 0xFF)
+	seqBytes[0] = byte((seqNum >> 56) & 0xFF)
+	seqBytes[1] = byte((seqNum >> 48) & 0xFF)
+	seqBytes[2] = byte((seqNum >> 40) & 0xFF)
+	seqBytes[3] = byte((seqNum >> 32) & 0xFF)
+	seqBytes[4] = byte((seqNum >> 24) & 0xFF)
+	seqBytes[5] = byte((seqNum >> 16) & 0xFF)
+	seqBytes[6] = byte((seqNum >> 8) & 0xFF)
+	seqBytes[7] = byte(seqNum & 0xFF)
 	//@ invariant 0 <= j && j <= 8 && acc(dst) && acc(baseNonce, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < 4 ==> dst[k] == baseNonce[k]
 	for j := 0; j < 8; {

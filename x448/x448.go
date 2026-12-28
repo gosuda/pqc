@@ -266,7 +266,7 @@ func (sk *PrivateKey) ECDHTo(dst []byte, remote *PublicKey) error {
 	secretmem.Do(func() {
 		scalarMult(&ss, &seedLocal, &peerRaw)
 	})
-	isZero := x448SharedSecretIsZero(&ss)
+	isZero := subtleext.IsZero56(&ss) == 1
 	subtleext.Clear56(&seedLocal)
 	if !x448AcceptSharedSecret(isZero) {
 		subtleext.Clear56(&ss)

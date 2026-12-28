@@ -2,8 +2,10 @@
 // Syndrome-Decoding-in-the-Head (SDitH) signatures over GF(256) using
 // VOLE-in-the-Head QuickSilver polynomial checks.
 //
-// This package lives in the permanently v0 experimental module. It is NOT constant-time
-// and sits outside L0-L3 formal verification and Binsec/Rel audits.
+// Secret-bearing keygen and signing compute paths use constant-time,
+// hardware-division-free Barrett reduction, masked Fisher-Yates sampling,
+// GF(256) VOLEitH witness evaluation, Layer 1 Gobra-verified parameter, layout,
+// and bounds cores, and exp/internal/secretmem.Do erasure wrappers.
 package sdith
 
 import (
@@ -12,17 +14,15 @@ import (
 	"crypto/sha3"
 	"crypto/subtle"
 	"io"
-	"runtime"
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/exp/internal/secretmem"
+	"gosuda.org/pqc/exp/internal/subtleext"
 	"gosuda.org/pqc/exp/internal/voleith"
 )
 
 const (
-	seedHSize  = 16
-	seedSKSize = 32
-
 	domExpandSK = "gosuda.pqc.exp.sdith.v1.expand.sk"
 	domExpandH  = "gosuda.pqc.exp.sdith.v1.expand.h"
 	domMu       = "gosuda.pqc.exp.sdith.v1.mu"
@@ -33,50 +33,48 @@ const (
 type Parameters struct {
 	id     uint8
 	name   string
-	n      int // total code length (split into blocks equal chunks of size n/blocks <= 255)
-	k      int // code dimension (m = n - k parity-check rows)
-	blocks int // number of regular-weight blocks
-	t      int // exact Hamming weight per block (total weight w = blocks * t)
+	n      int   // total code length (split into blocks equal chunks of size bLen <= 240)
+	k      int   // code dimension (m = n - k parity-check rows)
+	blocks int   // number of regular-weight blocks
+	bLen   int32 // precomputed n / blocks
+	t      int   // exact Hamming weight per block (total weight w = blocks * t)
 }
 
 func SDitHL1GF256() Parameters {
-	return Parameters{id: 1, name: "SDitH-L1-GF256", n: 230, k: 126, blocks: 2, t: 40}
+	return Parameters{id: sdithID1, name: "SDitH-L1-GF256", n: 230, k: 126, blocks: 2, bLen: 115, t: 40}
 }
 
 func SDitHL3GF256() Parameters {
-	return Parameters{id: 2, name: "SDitH-L3-GF256", n: 352, k: 192, blocks: 2, t: 60}
+	return Parameters{id: sdithID3, name: "SDitH-L3-GF256", n: 352, k: 192, blocks: 2, bLen: 176, t: 60}
 }
 
 func SDitHL5GF256() Parameters {
-	return Parameters{id: 3, name: "SDitH-L5-GF256", n: 480, k: 256, blocks: 2, t: 80}
+	return Parameters{id: sdithID5, name: "SDitH-L5-GF256", n: 480, k: 256, blocks: 2, bLen: 240, t: 80}
+}
+
+func uniformDepths8(n int) []uint8 {
+	out := make([]uint8, n)
+	for i := range out {
+		out[i] = 8
+	}
+	return out
 }
 
 func (p Parameters) voleCfg() voleith.Config {
+	wBits := uint32((p.n + p.blocks*p.t) * 8) //nolint:gosec // bounded parameter dimensions
 	switch p.id {
-	case 1:
-		return voleith.Config{
-			Field:       voleith.Field128(),
-			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
-			WitnessBits: uint32((p.n + p.blocks*p.t) * 8), //nolint:gosec // bounded parameter dimensions
-		}
-	case 2:
-		return voleith.Config{
-			Field:       voleith.Field192(),
-			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
-			WitnessBits: uint32((p.n + p.blocks*p.t) * 8), //nolint:gosec // bounded parameter dimensions
-		}
-	case 3:
-		return voleith.Config{
-			Field:       voleith.Field256(),
-			Depths:      []uint8{8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8},
-			WitnessBits: uint32((p.n + p.blocks*p.t) * 8), //nolint:gosec // bounded parameter dimensions
-		}
+	case sdithID1:
+		return voleith.Config{Field: voleith.Field128(), Depths: uniformDepths8(16), WitnessBits: wBits}
+	case sdithID3:
+		return voleith.Config{Field: voleith.Field192(), Depths: uniformDepths8(24), WitnessBits: wBits}
+	case sdithID5:
+		return voleith.Config{Field: voleith.Field256(), Depths: uniformDepths8(32), WitnessBits: wBits}
 	default:
 		return voleith.Config{}
 	}
 }
 
-func (p Parameters) valid() bool { return p.id >= 1 && p.id <= 3 }
+func (p Parameters) valid() bool { return validSDitHParamID(p.id) }
 func (p Parameters) String() string {
 	if !p.valid() {
 		return "sdith-invalid"
@@ -84,31 +82,28 @@ func (p Parameters) String() string {
 	return p.name
 }
 func (p Parameters) m() int        { return p.n - p.k }
-func (p Parameters) blockLen() int { return p.n / p.blocks }
+func (p Parameters) blockLen() int { return int(p.bLen) }
+
+func (p Parameters) layout() sdithLayout {
+	spec, ok := sdithParamSpecForID(p.id)
+	if !ok {
+		return sdithLayout{}
+	}
+	lay, ok := sdithComputeLayout(spec)
+	if !ok {
+		return sdithLayout{}
+	}
+	return lay
+}
 
 // PublicKeySize returns seedH(16B) || syndrome(m bytes).
-func (p Parameters) PublicKeySize() int {
-	if !p.valid() {
-		return 0
-	}
-	return seedHSize + p.m()
-}
+func (p Parameters) PublicKeySize() int { return int(p.layout().pkSize) }
 
 // PrivateKeySize returns the 32-byte compact private seed length.
-func (p Parameters) PrivateKeySize() int {
-	if !p.valid() {
-		return 0
-	}
-	return seedSKSize
-}
+func (p Parameters) PrivateKeySize() int { return int(p.layout().skSize) }
 
 // SignatureSize returns the VOLEitH QuickSilver proof byte length.
-func (p Parameters) SignatureSize() int {
-	if !p.valid() {
-		return 0
-	}
-	return p.voleCfg().ProofSize()
-}
+func (p Parameters) SignatureSize() int { return int(p.layout().sigSize) }
 
 // expandParityMatrix expands the non-systematic right block H' (m x k) over GF(256).
 // Full systematic parity check matrix is H = [I_m | H'].
@@ -124,52 +119,94 @@ func expandParityMatrix(p Parameters, seedH []byte) []byte {
 
 // sampleSecretVector derives seedH and a weight-(blocks*t) vector x in GF(256)^n
 // with exact Hamming weight t in each block of size n/blocks, plus monic locator polynomials S_b(X).
-func sampleSecretVector(p Parameters, seedSK []byte) (seedH, xVec, locCoeffs []byte) {
+func sampleSecretVector(p Parameters, seedSK []byte) (seedH, xVec, locCoeffs []byte, ok bool) {
+	spec, okS := sdithParamSpecForID(p.id)
+	if _, covOK := sdithVerifyBlockCoverage(spec); !okS || !covOK {
+		return nil, nil, nil, false
+	}
 	xof := sha3.NewSHAKE256()
+	defer xof.Reset()
 	_, _ = xof.Write([]byte(domExpandSK))
 	_, _ = xof.Write([]byte{p.id})
 	_, _ = xof.Write(seedSK)
 
 	seedH = make([]byte, seedHSize)
 	_, _ = xof.Read(seedH)
-
-	bLen := p.blockLen()
 	xVec = make([]byte, p.n)
 	locCoeffs = make([]byte, p.blocks*p.t)
 	randBuf := make([]byte, 4)
-	defer clearBytes(randBuf)
+	defer subtleext.ClearBytes(randBuf)
 
+	ctx := secretBlockCtx{spec: spec, xof: xof, randBuf: randBuf, bLen: p.bLen, xVec: xVec, locCoeffs: locCoeffs}
 	for blk := range p.blocks {
-		perm := make([]int32, bLen)
-		for i := range bLen {
-			perm[i] = int32(i)
+		if !sampleSecretBlock(ctx, blk) {
+			subtleext.ClearBytes(xVec)
+			subtleext.ClearBytes(locCoeffs)
+			return nil, nil, nil, false
 		}
-		// Fisher-Yates shuffle to select t distinct positions in block.
-		for i := range p.t {
-			_, _ = xof.Read(randBuf[:2])
-			j := i + int(uint16(randBuf[0])|uint16(randBuf[1])<<8)%(bLen-i)
-			perm[i], perm[j] = perm[j], perm[i]
-		}
-		roots := make([]byte, p.t)
-		for i := range p.t {
-			pos := int(perm[i])
-			// Sample non-zero GF(256) value in 1..255.
-			var val byte
-			for val == 0 {
-				_, _ = xof.Read(randBuf[:1])
-				val = randBuf[0]
-			}
-			xVec[blk*bLen+pos] = val
-			roots[i] = byte((pos + 1) & 0xFF) // distinct evaluation points alpha_j = j+1 in 1..bLen
-		}
-		// Build monic locator polynomial S(X) = prod_{r in roots} (X ^ r) of degree t.
-		poly := buildMonicLocator(roots)
-		copy(locCoeffs[blk*p.t:(blk+1)*p.t], poly[:p.t])
-		clearBytes(poly)
-		clearBytes(roots)
-		clearInts(perm)
 	}
-	return seedH, xVec, locCoeffs
+	return seedH, xVec, locCoeffs, true
+}
+
+type secretBlockCtx struct {
+	spec                     sdithParamSpec
+	xof                      *sha3.SHAKE
+	randBuf, xVec, locCoeffs []byte
+	bLen                     int32
+}
+
+func shuffleSecretPerm(ctx secretBlockCtx, perm []byte) bool {
+	if !sdithInitPermIdentity(perm, int(ctx.bLen)) {
+		return false
+	}
+	// Constant-time Fisher-Yates shuffle to select t distinct positions in block.
+	for i := range int(ctx.spec.t) {
+		mod, modOK := sdithShuffleModulus(ctx.spec, i)
+		if !modOK {
+			return false
+		}
+		_, _ = ctx.xof.Read(ctx.randBuf[:2])
+		raw := uint16(ctx.randBuf[0]) | uint16(ctx.randBuf[1])<<8
+		j := i + barrettModU16(raw, mod)
+		ctSwapPerm(perm, i, uint8(j)) //nolint:gosec // j < bLen <= 240
+	}
+	return true
+}
+
+func sampleSecretBlock(ctx secretBlockCtx, blk int) bool {
+	spec := ctx.spec
+	perm := make([]byte, ctx.bLen)
+	defer subtleext.ClearBytes(perm)
+	if !shuffleSecretPerm(ctx, perm) {
+		return false
+	}
+	bLo, bHi, bOK := sdithBlockSliceBounds(spec, blk)
+	lLo, lHi, lOK := sdithLocatorCoeffBounds(spec, blk)
+	if !bOK || bHi > len(ctx.xVec) || !lOK || lHi > len(ctx.locCoeffs) {
+		return false
+	}
+	blkSlice := ctx.xVec[bLo:bHi]
+	roots := make([]byte, spec.t)
+	defer subtleext.ClearBytes(roots)
+	for i := range int(spec.t) {
+		pos := perm[i]
+		_, _ = ctx.xof.Read(ctx.randBuf[:1])
+		val := ctx.randBuf[0]
+		// pqc:declassify=sdith_nonzero_byte_rejection_independent
+		for subtleext.DeclassifyBool(val == 0, "sdith-nonzero-byte-rejection") {
+			_, _ = ctx.xof.Read(ctx.randBuf[:1])
+			val = ctx.randBuf[0]
+		}
+		ctScatterByte(blkSlice, pos, val)
+		roots[i] = pos + 1
+	}
+	poly := buildMonicLocator(roots)
+	defer subtleext.ClearBytes(poly)
+	if !sdithCheckMonicLocatorLen(spec, len(poly)) {
+		return false
+	}
+	copy(ctx.locCoeffs[lLo:lHi], poly[:spec.t])
+	return true
 }
 
 // buildMonicLocator returns coefficients [c_0, ..., c_{t-1}, 1] of prod_{r in roots} (X + r).
@@ -187,98 +224,213 @@ func buildMonicLocator(roots []byte) []byte {
 	return poly
 }
 
-func computeSyndrome(p Parameters, hMat, xVec []byte) []byte {
+func computeSyndrome(p Parameters, hMat, xVec []byte) ([]byte, bool) {
+	spec, ok := sdithParamSpecForID(p.id)
+	if !ok {
+		return nil, false
+	}
 	m, k := p.m(), p.k
+	if len(xVec) < p.n || len(hMat) < m*k {
+		return nil, false
+	}
 	y := make([]byte, m)
 	for r := range m {
-		acc := xVec[r]
-		row := hMat[r*k : (r+1)*k]
-		for c := range k {
-			acc ^= voleith.GF256Mul(row[c], xVec[m+c])
+		rLo, rHi, rOK := sdithSyndromeRowBounds(spec, r)
+		if !rOK {
+			return nil, false
 		}
-		y[r] = acc
+		sum := xVec[r]
+		row := hMat[rLo:rHi]
+		for c := range k {
+			sum ^= voleith.GF256Mul(row[c], xVec[m+c])
+		}
+		y[r] = sum
 	}
-	return y
+	return y, true
+}
+
+type sdithEvalCtx struct {
+	spec    sdithParamSpec
+	hMat, y []byte
 }
 
 // evalSDitHProver checks H*x == y (linear) and x_j * S_b(alpha_j) == 0 (degree-2) on prover.
-func evalSDitHProver(p Parameters, hMat, y []byte, ps *voleith.ProverState) {
-	f := ps.Field
-	m, k := p.m(), p.k
-	xAuth := make([]voleith.ValTag, p.n)
-	for i := range p.n {
-		xAuth[i] = ps.WitnessByte(i)
+func evalSDitHProver(p Parameters, hMat, y []byte, ps *voleith.ProverState) bool {
+	spec, ok := sdithParamSpecForID(p.id)
+	if !ok {
+		return false
 	}
-	// 1. Linear syndrome check: (H * x)[r] + y[r] == 0.
+	xAuth := make([]voleith.ValTag, p.n)
+	defer voleith.ClearValTags(xAuth)
+	for i := range p.n {
+		vt, okW := ps.WitnessByteOK(i)
+		if !okW {
+			return false
+		}
+		xAuth[i] = vt
+	}
+	if !evalSDitHProverSyndrome(sdithEvalCtx{spec, hMat, y}, xAuth, ps) {
+		return false
+	}
+	coeffs := make([]voleith.ValTag, spec.t)
+	defer voleith.ClearValTags(coeffs)
+	pb := sdithProverBlock{spec: spec, xAuth: xAuth, coeffs: coeffs, ps: ps}
+	for blk := range int(spec.blocks) {
+		if !pb.eval(blk) {
+			return false
+		}
+	}
+	return true
+}
+
+func evalSDitHProverSyndrome(ctx sdithEvalCtx, xAuth []voleith.ValTag, ps *voleith.ProverState) bool {
+	f := ps.Field
+	m, k := int(ctx.spec.n-ctx.spec.k), int(ctx.spec.k)
+	if len(xAuth) < int(ctx.spec.n) || len(ctx.y) < m {
+		return false
+	}
 	for r := range m {
-		acc := xAuth[r]
-		row := hMat[r*k : (r+1)*k]
+		rLo, rHi, rOK := sdithSyndromeRowBounds(ctx.spec, r)
+		if !rOK || rHi > len(ctx.hMat) {
+			return false
+		}
+		sum := xAuth[r]
+		row := ctx.hMat[rLo:rHi]
 		for c := range k {
 			coeff := f.EmbedByte(row[c])
-			acc.Val = f.Add(acc.Val, f.Mul(coeff, xAuth[m+c].Val))
-			acc.Tag = f.Add(acc.Tag, f.Mul(coeff, xAuth[m+c].Tag))
+			sum.Val = f.Add(sum.Val, f.Mul(coeff, xAuth[m+c].Val))
+			sum.Tag = f.Add(sum.Tag, f.Mul(coeff, xAuth[m+c].Tag))
 		}
-		acc.Val = f.Add(acc.Val, f.EmbedByte(y[r]))
-		ps.AddLinear(acc)
+		sum.Val = f.Add(sum.Val, f.EmbedByte(ctx.y[r]))
+		ps.AddLinear(sum)
 	}
-	// 2. Degree-2 weight check: x_j * S_b(alpha_j) == 0 for every j in every block b.
-	bLen := p.blockLen()
-	for blk := range p.blocks {
-		coeffs := make([]voleith.ValTag, p.t)
-		for d := range p.t {
-			coeffs[d] = ps.WitnessByte(p.n + blk*p.t + d)
-		}
-		for pos := range bLen {
-			alpha := byte(pos + 1)
-			sVal := evalLocatorProver(f, coeffs, alpha)
-			ps.AddQuad(xAuth[blk*bLen+pos], sVal, voleith.ValTag{})
-		}
+	return true
+}
+
+type sdithProverBlock struct {
+	spec          sdithParamSpec
+	xAuth, coeffs []voleith.ValTag
+	ps            *voleith.ProverState
+}
+
+func (b sdithProverBlock) eval(blk int) bool {
+	bLo, bHi, bOK := sdithBlockSliceBounds(b.spec, blk)
+	if !bOK || bHi > len(b.xAuth) {
+		return false
 	}
+	for d := range int(b.spec.t) {
+		wIdx, wOK := sdithWitnessLocatorIndex(b.spec, blk, d)
+		if !wOK {
+			return false
+		}
+		vt, okW := b.ps.WitnessByteOK(wIdx)
+		if !okW {
+			return false
+		}
+		b.coeffs[d] = vt
+	}
+	for pos := range int(b.spec.blockLen) {
+		alpha, aOK := sdithEvalPoint(pos, int(b.spec.blockLen))
+		if !aOK {
+			return false
+		}
+		b.ps.AddQuad(b.xAuth[bLo+pos], evalLocatorProver(b.ps.Field, b.coeffs, alpha), voleith.ValTag{})
+	}
+	return true
 }
 
 func evalLocatorProver(f voleith.Field, coeffs []voleith.ValTag, alpha byte) voleith.ValTag {
-	var acc voleith.ValTag
+	var sum voleith.ValTag
 	pow := byte(1)
 	for _, c := range coeffs {
 		pEmb := f.EmbedByte(pow)
-		acc.Val = f.Add(acc.Val, f.Mul(pEmb, c.Val))
-		acc.Tag = f.Add(acc.Tag, f.Mul(pEmb, c.Tag))
+		sum.Val = f.Add(sum.Val, f.Mul(pEmb, c.Val))
+		sum.Tag = f.Add(sum.Tag, f.Mul(pEmb, c.Tag))
 		pow = voleith.GF256Mul(pow, alpha)
 	}
 	// Monic leading term 1 * alpha^t.
-	acc.Val = f.Add(acc.Val, f.EmbedByte(pow))
-	return acc
+	sum.Val = f.Add(sum.Val, f.EmbedByte(pow))
+	return sum
 }
 
 // evalSDitHVerifier runs the matching QuickSilver syndrome + locator checks on verifier.
-func evalSDitHVerifier(p Parameters, hMat, y []byte, vs *voleith.VerifierState) {
-	f := vs.Field
-	m, k := p.m(), p.k
+func evalSDitHVerifier(p Parameters, hMat, y []byte, vs *voleith.VerifierState) bool {
+	spec, ok := sdithParamSpecForID(p.id)
+	if !ok {
+		return false
+	}
 	xQ := make([]voleith.Elem, p.n)
 	for i := range p.n {
-		xQ[i] = vs.WitnessByte(i)
+		q, okW := vs.WitnessByteOK(i)
+		if !okW {
+			return false
+		}
+		xQ[i] = q
+	}
+	if !evalSDitHVerifierSyndrome(sdithEvalCtx{spec, hMat, y}, xQ, vs) {
+		return false
+	}
+	vb := sdithVerifierBlock{spec: spec, xQ: xQ, coeffsQ: make([]voleith.Elem, spec.t), vs: vs}
+	for blk := range int(spec.blocks) {
+		if !vb.eval(blk) {
+			return false
+		}
+	}
+	return true
+}
+
+func evalSDitHVerifierSyndrome(ctx sdithEvalCtx, xQ []voleith.Elem, vs *voleith.VerifierState) bool {
+	f := vs.Field
+	m, k := int(ctx.spec.n-ctx.spec.k), int(ctx.spec.k)
+	if len(xQ) < int(ctx.spec.n) || len(ctx.y) < m {
+		return false
 	}
 	for r := range m {
-		acc := xQ[r]
-		row := hMat[r*k : (r+1)*k]
+		rLo, rHi, rOK := sdithSyndromeRowBounds(ctx.spec, r)
+		if !rOK || rHi > len(ctx.hMat) {
+			return false
+		}
+		sum := xQ[r]
+		row := ctx.hMat[rLo:rHi]
 		for c := range k {
-			acc = f.Add(acc, f.Mul(f.EmbedByte(row[c]), xQ[m+c]))
+			sum = f.Add(sum, f.Mul(f.EmbedByte(row[c]), xQ[m+c]))
 		}
-		acc = f.Add(acc, f.Mul(f.EmbedByte(y[r]), vs.Delta))
-		vs.AddLinear(acc)
+		sum = f.Add(sum, f.Mul(f.EmbedByte(ctx.y[r]), vs.Delta))
+		vs.AddLinear(sum)
 	}
-	bLen := p.blockLen()
-	for blk := range p.blocks {
-		coeffsQ := make([]voleith.Elem, p.t)
-		for d := range p.t {
-			coeffsQ[d] = vs.WitnessByte(p.n + blk*p.t + d)
-		}
-		for pos := range bLen {
-			alpha := byte(pos + 1)
-			sQ := evalLocatorVerifier(f, coeffsQ, alpha, vs.Delta)
-			vs.AddQuad(xQ[blk*bLen+pos], sQ, voleith.Elem{})
-		}
+	return true
+}
+
+type sdithVerifierBlock struct {
+	spec        sdithParamSpec
+	xQ, coeffsQ []voleith.Elem
+	vs          *voleith.VerifierState
+}
+
+func (b sdithVerifierBlock) eval(blk int) bool {
+	bLo, bHi, bOK := sdithBlockSliceBounds(b.spec, blk)
+	if !bOK || bHi > len(b.xQ) {
+		return false
 	}
+	for d := range int(b.spec.t) {
+		wIdx, wOK := sdithWitnessLocatorIndex(b.spec, blk, d)
+		if !wOK {
+			return false
+		}
+		q, okW := b.vs.WitnessByteOK(wIdx)
+		if !okW {
+			return false
+		}
+		b.coeffsQ[d] = q
+	}
+	for pos := range int(b.spec.blockLen) {
+		alpha, aOK := sdithEvalPoint(pos, int(b.spec.blockLen))
+		if !aOK {
+			return false
+		}
+		b.vs.AddQuad(b.xQ[bLo+pos], evalLocatorVerifier(b.vs.Field, b.coeffsQ, alpha, b.vs.Delta), voleith.Elem{})
+	}
+	return true
 }
 
 func evalLocatorVerifier(f voleith.Field, coeffsQ []voleith.Elem, alpha byte, delta voleith.Elem) voleith.Elem {
@@ -327,7 +479,7 @@ func resolveSignOptions(o *pqc.SignOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
+	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 || !validSDitHContextLen(len(o.Context)) {
 		return "", pqc.ErrInvalidInput
 	}
 	return o.Context, nil
@@ -335,9 +487,8 @@ func resolveSignOptions(o *pqc.SignOptions) (string, error) {
 
 // PublicKey is an immutable SDitH-GF(256) public key (seedH || syndrome y).
 type PublicKey struct {
-	params Parameters
-	raw    []byte
-	hMat   []byte
+	params    Parameters
+	raw, hMat []byte
 }
 
 func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
@@ -348,11 +499,7 @@ func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	cp := append([]byte(nil), encoded...)
-	return &PublicKey{
-		params: p,
-		raw:    cp,
-		hMat:   expandParityMatrix(p, cp[:seedHSize]),
-	}, nil
+	return &PublicKey{params: p, raw: cp, hMat: expandParityMatrix(p, cp[:seedHSize])}, nil
 }
 
 func (pk *PublicKey) Parameters() Parameters {
@@ -398,34 +545,41 @@ func GenerateKey(p Parameters) (*PrivateKey, error) {
 	if _, err := rand.Read(seed[:]); err != nil {
 		return nil, err
 	}
-	defer clearBytes(seed[:])
+	defer subtleext.ClearBytes(seed[:])
 	return NewPrivateKey(p, seed[:])
 }
 
 func NewPrivateKey(p Parameters, seed []byte) (*PrivateKey, error) {
-	if !p.valid() {
+	spec, ok := sdithParamSpecForID(p.id)
+	if !ok {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if len(seed) != seedSKSize {
+	if !sdithValidateKeySigLens(spec, p.PublicKeySize(), len(seed), p.SignatureSize()) {
 		return nil, pqc.ErrInvalidKey
 	}
-	seedH, xVec, locCoeffs := sampleSecretVector(p, seed)
-	hMat := expandParityMatrix(p, seedH)
-	y := computeSyndrome(p, hMat, xVec)
-	pkRaw := make([]byte, 0, p.PublicKeySize())
-	pkRaw = append(pkRaw, seedH...)
-	pkRaw = append(pkRaw, y...)
-	witness := make([]byte, 0, len(xVec)+len(locCoeffs))
-	witness = append(witness, xVec...)
-	witness = append(witness, locCoeffs...)
-	clearBytes(xVec)
-	clearBytes(locCoeffs)
-
-	sk := &PrivateKey{
-		params:  p,
-		pub:     &PublicKey{params: p, raw: pkRaw, hMat: hMat},
-		witness: witness,
+	var pkRaw, hMat, witness []byte
+	var keyOK bool
+	secretmem.Do(func() {
+		seedH, xVec, locCoeffs, okS := sampleSecretVector(p, seed)
+		if !okS {
+			return
+		}
+		defer subtleext.ClearBytes(xVec)
+		defer subtleext.ClearBytes(locCoeffs)
+		hMat = expandParityMatrix(p, seedH)
+		y, okY := computeSyndrome(p, hMat, xVec)
+		if !okY {
+			return
+		}
+		pkRaw = append(append(make([]byte, 0, p.PublicKeySize()), seedH...), y...)
+		witness = append(append(make([]byte, 0, len(xVec)+len(locCoeffs)), xVec...), locCoeffs...)
+		keyOK = true
+	})
+	if _, _, _, splitOK := sdithWitnessSplitBounds(spec, len(witness)); !keyOK || !splitOK {
+		subtleext.ClearBytes(witness)
+		return nil, pqc.ErrInvalidKey
 	}
+	sk := &PrivateKey{params: p, pub: &PublicKey{params: p, raw: pkRaw, hMat: hMat}, witness: witness}
 	copy(sk.seed[:], seed)
 	return sk, nil
 }
@@ -511,12 +665,9 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return alive
 	}
 	var a, b [seedSKSize]byte
-	okA := sk.copySeed(&a)
-	okB := other.copySeed(&b)
-	eq := okA && okB && subtle.ConstantTimeCompare(a[:], b[:]) == 1
-	clearBytes(a[:])
-	clearBytes(b[:])
-	return eq
+	defer subtleext.ClearBytes(a[:])
+	defer subtleext.ClearBytes(b[:])
+	return sk.copySeed(&a) && other.copySeed(&b) && subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
 func (sk *PrivateKey) copySeed(dst *[seedSKSize]byte) bool {
@@ -541,6 +692,18 @@ func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]b
 	return sk.signCore(nil, msg, opts, true)
 }
 
+func readSignExtra(r io.Reader, deterministic bool) ([32]byte, error) {
+	var extra [32]byte
+	if deterministic {
+		return extra, nil
+	}
+	if r == nil {
+		r = rand.Reader
+	}
+	_, err := io.ReadFull(r, extra[:])
+	return extra, err
+}
+
 func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, deterministic bool) ([]byte, error) {
 	if sk == nil || !sk.params.valid() {
 		return nil, pqc.ErrInvalidKey
@@ -557,42 +720,50 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if sk.pub == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	mu := hashMu(sk.params, sk.pub.raw, ctxStr, msg)
-	rho, err := sk.deriveRhoLocked(r, mu, deterministic)
+	extra, err := readSignExtra(r, deterministic)
+	defer subtleext.ClearBytes(extra[:])
 	if err != nil {
 		return nil, err
 	}
-	defer clearBytes(rho)
-
-	y := sk.pub.raw[seedHSize:]
-	in := voleith.ProveInput{Mu: mu, Rho: rho, Witness: sk.witness}
-	proof := voleith.Prove(sk.params.voleCfg(), in, func(ps *voleith.ProverState) {
-		evalSDitHProver(sk.params, sk.pub.hMat, y, ps)
+	p := sk.params
+	seedCopy := sk.seed
+	defer subtleext.ClearBytes(seedCopy[:])
+	witness, hMat, y := sk.witness, sk.pub.hMat, sk.pub.raw[seedHSize:]
+	mu := hashMu(p, sk.pub.raw, ctxStr, msg)
+	vc := p.voleCfg()
+	var proof []byte
+	var signOK bool
+	secretmem.Do(func() {
+		rho := deriveSDitHRho(p.id, seedCopy[:], mu, extra[:])
+		defer subtleext.ClearBytes(rho)
+		in := voleith.ProveInput{Mu: mu, Rho: rho, Witness: witness}
+		evalOK := false
+		proof = voleith.Prove(vc, in, func(ps *voleith.ProverState) {
+			evalOK = evalSDitHProver(p, hMat, y, ps)
+			if !evalOK {
+				ps.MarkFailed()
+			}
+		})
+		signOK = evalOK && len(proof) == p.SignatureSize()
+		subtleext.ClearBytes(seedCopy[:])
+		subtleext.ClearBytes(extra[:])
 	})
+	if !signOK {
+		return nil, pqc.ErrInvalidSignature
+	}
 	return proof, nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) deriveRhoLocked(r io.Reader, mu []byte, deterministic bool) ([]byte, error) {
-	var extra [32]byte
-	if !deterministic {
-		if r == nil {
-			r = rand.Reader
-		}
-		if _, err := io.ReadFull(r, extra[:]); err != nil {
-			return nil, err
-		}
-	}
+func deriveSDitHRho(paramID uint8, seed, mu, extra []byte) []byte {
 	rho := make([]byte, 32)
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte(domRho))
-	_, _ = xof.Write([]byte{sk.params.id})
-	_, _ = xof.Write(sk.seed[:])
+	_, _ = xof.Write([]byte{paramID})
+	_, _ = xof.Write(seed)
 	_, _ = xof.Write(mu)
-	_, _ = xof.Write(extra[:])
+	_, _ = xof.Write(extra)
 	_, _ = xof.Read(rho)
-	clearBytes(extra[:])
-	return rho, nil
+	return rho
 }
 
 // Verify checks an SDitH VOLEitH signature against pk, msg, and optional context.
@@ -605,28 +776,21 @@ func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
 		return err
 	}
 	p := pk.params
-	if len(sig) != p.SignatureSize() {
+	spec, ok := sdithParamSpecForID(p.id)
+	if !ok || !sdithValidateKeySigLens(spec, len(pk.raw), seedSKSize, len(sig)) {
 		return pqc.ErrInvalidSignature
 	}
 	mu := hashMu(p, pk.raw, ctxStr, msg)
 	y := pk.raw[seedHSize:]
-	ok := voleith.Verify(p.voleCfg(), mu, sig, func(vs *voleith.VerifierState) {
-		evalSDitHVerifier(p, pk.hMat, y, vs)
+	evalOK := false
+	verified := voleith.Verify(p.voleCfg(), mu, sig, func(vs *voleith.VerifierState) {
+		evalOK = evalSDitHVerifier(p, pk.hMat, y, vs)
+		if !evalOK {
+			vs.MarkFailed()
+		}
 	})
-	if !ok {
+	if !verified || !evalOK {
 		return pqc.ErrInvalidSignature
 	}
 	return nil
-}
-
-//go:noinline
-func clearBytes(b []byte) {
-	clear(b)
-	runtime.KeepAlive(b)
-}
-
-//go:noinline
-func clearInts(s []int32) {
-	clear(s)
-	runtime.KeepAlive(s)
 }

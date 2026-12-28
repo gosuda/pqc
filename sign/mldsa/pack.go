@@ -5,8 +5,11 @@ package mldsa
 // sample_leaves.go and pack_leaves.go.
 
 const (
-	polyT1Bytes = 320
-	polyT0Bytes = 416
+	polyT1Bytes         = 320
+	polyT0Bytes         = 416
+	packT0Half    int32 = 1 << 12
+	packZ18Gamma1 int32 = 1 << 17
+	packZ20Gamma1 int32 = 1 << 19
 )
 
 type poly = [256]int32
@@ -71,14 +74,13 @@ func packT0(dst []byte, a *poly) {
 	if len(dst) < polyT0Bytes {
 		return
 	}
-	const half int32 = 1 << 12
 	//@ invariant 0 <= i && i <= 32 && acc(a, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 	for i := 0; i < 32; {
 		var t /*@ @ @*/ [8]uint32
 		//@ invariant 0 <= j && j <= 8 && acc(a, 1/8) && acc(&t)
 		for j := 0; j < 8; {
-			t[j] = uint32(half - a[8*i+j]) //nolint:gosec // t0 in (-2^12, 2^12] => half-t0 in [0, 2^13-1]
+			t[j] = uint32(packT0Half - a[8*i+j]) //nolint:gosec // t0 in (-2^12, 2^12] => half-t0 in [0, 2^13-1]
 			j++
 		}
 		pack13Block(sliceRange(dst, 13*i, 13*i+13), &t)
@@ -122,7 +124,6 @@ func unpackT0(dst *poly, src []byte) {
 	if len(src) < polyT0Bytes {
 		return
 	}
-	const half int32 = 1 << 12
 	//@ invariant 0 <= i && i <= 32 && acc(dst)
 	//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 8*i ==> -4096 < dst[n] && dst[n] <= 4096
@@ -133,7 +134,7 @@ func unpackT0(dst *poly, src []byte) {
 		//@ invariant forall m int :: 0 <= m && m < 8 ==> 0 <= t[m] && t[m] < 8192
 		//@ invariant forall n int :: 0 <= n && n < 8*i+j ==> -4096 < dst[n] && dst[n] <= 4096
 		for j := 0; j < 8; {
-			dst[8*i+j] = half - int32(t[j]) //nolint:gosec // 13-bit value < 8192
+			dst[8*i+j] = packT0Half - int32(t[j]) //nolint:gosec // 13-bit value < 8192
 			j++
 		}
 		i++
@@ -275,6 +276,7 @@ func unpackEta2(dst *poly, src []byte) (ok bool) {
 			int32(p3 % 256), int32(p3 / 256),
 		}
 		//@ invariant 0 <= j && j <= 8 && acc(dst)
+		//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
 		//@ invariant forall m int :: 0 <= m && m < 8 ==> 0 <= t[m] && t[m] < 8
 		//@ invariant forall n int :: 0 <= n && n < 8*i+j ==> -2 <= dst[n] && dst[n] <= 2
 		for j := 0; j < 8; {
@@ -313,14 +315,13 @@ func packZ18(dst []byte, a *poly) {
 	if len(dst) < 576 {
 		return
 	}
-	const g1 int32 = 1 << 17
 	//@ invariant 0 <= i && i <= 64 && acc(a, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 	for i := 0; i < 64; {
-		t0 := uint32(g1 - a[4*i])   //nolint:gosec // 18-bit unsigned
-		t1 := uint32(g1 - a[4*i+1]) //nolint:gosec // 18-bit unsigned
-		t2 := uint32(g1 - a[4*i+2]) //nolint:gosec // 18-bit unsigned
-		t3 := uint32(g1 - a[4*i+3]) //nolint:gosec // 18-bit unsigned
+		t0 := uint32(packZ18Gamma1 - a[4*i])   //nolint:gosec // 18-bit unsigned
+		t1 := uint32(packZ18Gamma1 - a[4*i+1]) //nolint:gosec // 18-bit unsigned
+		t2 := uint32(packZ18Gamma1 - a[4*i+2]) //nolint:gosec // 18-bit unsigned
+		t3 := uint32(packZ18Gamma1 - a[4*i+3]) //nolint:gosec // 18-bit unsigned
 		off := 9 * i
 		dst[off] = byte(t0 & 0xFF)
 		dst[off+1] = byte((t0 >> 8) & 0xFF)
@@ -345,12 +346,11 @@ func packZ20(dst []byte, a *poly) {
 	if len(dst) < 640 {
 		return
 	}
-	const g1 int32 = 1 << 19
 	//@ invariant 0 <= i && i <= 128 && acc(a, 1/8)
 	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 	for i := 0; i < 128; {
-		t0 := uint32(g1 - a[2*i])   //nolint:gosec // 20-bit unsigned
-		t1 := uint32(g1 - a[2*i+1]) //nolint:gosec // 20-bit unsigned
+		t0 := uint32(packZ20Gamma1 - a[2*i])   //nolint:gosec // 20-bit unsigned
+		t1 := uint32(packZ20Gamma1 - a[2*i+1]) //nolint:gosec // 20-bit unsigned
 		off := 5 * i
 		dst[off] = byte(t0 & 0xFF)
 		dst[off+1] = byte((t0 >> 8) & 0xFF)
@@ -387,7 +387,6 @@ func unpackZ18(dst *poly, src []byte) {
 	if len(src) < 576 {
 		return
 	}
-	const g1 int32 = 1 << 17
 	//@ invariant 0 <= i && i <= 64 && acc(dst)
 	//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 4*i ==> -131072 < dst[n] && dst[n] <= 131072
@@ -397,10 +396,10 @@ func unpackZ18(dst *poly, src []byte) {
 		t1 := unpackZ18Lane1(src[off+2], src[off+3], src[off+4])
 		t2 := unpackZ18Lane2(src[off+4], src[off+5], src[off+6])
 		t3 := unpackZ18Lane3(src[off+6], src[off+7], src[off+8])
-		dst[4*i] = g1 - int32(t0)   //nolint:gosec // 18-bit unsigned < 2^18
-		dst[4*i+1] = g1 - int32(t1) //nolint:gosec // 18-bit unsigned < 2^18
-		dst[4*i+2] = g1 - int32(t2) //nolint:gosec // 18-bit unsigned < 2^18
-		dst[4*i+3] = g1 - int32(t3) //nolint:gosec // 18-bit unsigned < 2^18
+		dst[4*i] = packZ18Gamma1 - int32(t0)   //nolint:gosec // 18-bit unsigned < 2^18
+		dst[4*i+1] = packZ18Gamma1 - int32(t1) //nolint:gosec // 18-bit unsigned < 2^18
+		dst[4*i+2] = packZ18Gamma1 - int32(t2) //nolint:gosec // 18-bit unsigned < 2^18
+		dst[4*i+3] = packZ18Gamma1 - int32(t3) //nolint:gosec // 18-bit unsigned < 2^18
 		i++
 	}
 }
@@ -416,7 +415,6 @@ func unpackZ20(dst *poly, src []byte) {
 	if len(src) < 640 {
 		return
 	}
-	const g1 int32 = 1 << 19
 	//@ invariant 0 <= i && i <= 128 && acc(dst)
 	//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
 	//@ invariant forall n int :: 0 <= n && n < 2*i ==> -524288 < dst[n] && dst[n] <= 524288
@@ -424,8 +422,8 @@ func unpackZ20(dst *poly, src []byte) {
 		off := 5 * i
 		t0 := unpackZ20Lane0(src[off], src[off+1], src[off+2])
 		t1 := unpackZ20Lane1(src[off+2], src[off+3], src[off+4])
-		dst[2*i] = g1 - int32(t0)   //nolint:gosec // 20-bit unsigned < 2^20
-		dst[2*i+1] = g1 - int32(t1) //nolint:gosec // 20-bit unsigned < 2^20
+		dst[2*i] = packZ20Gamma1 - int32(t0)   //nolint:gosec // 20-bit unsigned < 2^20
+		dst[2*i+1] = packZ20Gamma1 - int32(t1) //nolint:gosec // 20-bit unsigned < 2^20
 		i++
 	}
 }
@@ -527,6 +525,7 @@ requires acc(dst) && forall n int :: 0 <= n && n < 256 ==> 0 <= dst[n] && dst[n]
 requires forall m int :: 0 <= m && m < len(src) ==> acc(&src[m], 1/8)
 ensures  acc(dst) && forall n int :: 0 <= n && n < 256 ==> 0 <= dst[n] && dst[n] <= 1
 ensures  forall m int :: 0 <= m && m < len(src) ==> acc(&src[m], 1/8)
+ensures  ok ==> (0 <= int(span[0]) && int(span[0]) <= int(span[1]) && int(span[1]) <= int(span[2]))
 @*/
 
 func unpackPolyHintStep(dst *[256]uint8, src []byte, span [3]uint16) (ok bool) {
@@ -537,6 +536,8 @@ func unpackPolyHintStep(dst *[256]uint8, src []byte, span [3]uint16) (ok bool) {
 	return unpackPolyHintSlice(dst, sliceRange(src, idx, end))
 }
 
+// unpackHints strictly enforces FIPS 204 Algorithm 21: monotonic counts <= omega,
+// strictly increasing indices per polynomial, and zero trailing padding bytes.
 /*@
 requires 0 < k && k <= maxK && omega >= 0 && len(src) == omega+k
 requires acc(h) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx], 1/8)
@@ -545,18 +546,19 @@ ensures  acc(h) && forall idx int :: 0 <= idx && idx < len(src) ==> acc(&src[idx
 ensures  ok ==> forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> 0 <= h[i][n] && h[i][n] <= 1
 @*/
 
-// unpackHints strictly enforces FIPS 204 Algorithm 21: monotonic counts <= omega,
-// strictly increasing indices per polynomial, and zero trailing padding bytes.
 func unpackHints(h *[maxK][256]uint8, src []byte, k, omega int) (ok bool) {
 	if !validHintBounds(k, omega, len(src)) || len(src) != omega+k {
 		return false
 	}
 	tail := sliceRange(src, omega, len(src))
+	if len(tail) < k || k > maxK {
+		return false
+	}
 	idx := 0
 	//@ invariant 0 <= i && i <= k && 0 <= idx && idx <= omega && acc(h)
 	//@ invariant forall m int :: 0 <= m && m < len(src) ==> acc(&src[m], 1/8)
 	//@ invariant forall r int, n int :: 0 <= r && r < k && 0 <= n && n < 256 ==> 0 <= h[r][n] && h[r][n] <= 1
-	for i := 0; i < k && i < len(tail) && i < maxK; {
+	for i := 0; i < k; {
 		end := int(tail[i])
 		if !unpackPolyHintStep(&h[i], src, [3]uint16{uint16(idx), uint16(end), uint16(omega)}) { //nolint:gosec // <= 255
 			return false
@@ -564,7 +566,7 @@ func unpackHints(h *[maxK][256]uint8, src []byte, k, omega int) (ok bool) {
 		idx = end
 		i++
 	}
-	return idx >= 0 && idx <= omega && allZeroBytes(sliceRange(src, idx, omega))
+	return allZeroBytes(sliceRange(src, idx, omega))
 }
 
 /*@
@@ -580,10 +582,11 @@ func unpackPolyHintSlice(dst *[256]uint8, indices []byte) (ok bool) {
 	//@ invariant forall m int :: 0 <= m && m < len(indices) ==> acc(&indices[m], 1/8)
 	for j := 0; j < len(indices); {
 		pos := indices[j]
-		if j > 0 && pos <= indices[j-1] {
+		posInt := int(pos)
+		if posInt < 0 || posInt >= 256 || (j > 0 && pos <= indices[j-1]) {
 			return false
 		}
-		dst[pos] = 1
+		dst[posInt] = 1
 		j++
 	}
 	return true

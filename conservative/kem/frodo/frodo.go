@@ -24,13 +24,9 @@ type PublicKey struct {
 	ok     bool
 }
 
-// NewPublicKey parses an ISO FrodoKEM public key (seedA || pack(B)).
-func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
-	if !params.valid() {
-		return nil, pqc.ErrInvalidInput
-	}
-	n, pkB, lenPKH := params.n, params.pkBytes, params.lenPKH
-	if len(encoding) != pkB || n <= 0 || n > maxN || pkB <= lenSeedA || pkB > maxPKBytes || lenPKH <= 0 || lenPKH > 32 {
+func initFrodoPublicKey(params Parameters, encoding []byte, n, pkB int) (*PublicKey, error) {
+	lenPKH := params.lenPKH
+	if n <= 0 || n > maxN || pkB <= lenSeedA || pkB > maxPKBytes || len(encoding) != pkB || lenPKH <= 0 || lenPKH > 32 {
 		return nil, pqc.ErrInvalidKey
 	}
 	pk := &PublicKey{params: params, ok: true}
@@ -39,6 +35,18 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
 	unpackMatrix(params, pk.b[:n*nBar], encoding[lenSeedA:pkB])
 	frodoShake(params, pk.pkh[:lenPKH], pk.raw[:pkB])
 	return pk, nil
+}
+
+// NewPublicKey parses an ISO FrodoKEM public key (seedA || pack(B)).
+func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	n, pkB, _, ok := validateFrodoPKLenCore(params.id, len(encoding))
+	if !ok {
+		return nil, pqc.ErrInvalidKey
+	}
+	return initFrodoPublicKey(params, encoding, n, pkB)
 }
 
 // Parameters returns the parameter set of pk.
@@ -99,17 +107,22 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if err := pk.validateEncapBuffers(sharedKey, ciphertext); err != nil {
 		return err
 	}
-	lenMu, lenSalt := pk.params.lenMu, pk.params.lenSalt
-	if lenMu <= 0 || lenMu > maxMu || lenSalt <= 0 || lenSalt > maxSalt {
+	lenMu, lenSalt, ok := validateFrodoEncapLensCore(pk.params.id, len(sharedKey), len(ciphertext))
+	if !ok || lenMu <= 0 || lenMu > maxMu || lenSalt <= 0 || lenSalt > maxSalt {
 		return pqc.ErrShortBuffer
 	}
 	var mu [maxMu]byte
 	var salt [maxSalt]byte
 	_, _ = rand.Read(mu[:lenMu])
 	_, _ = rand.Read(salt[:lenSalt])
-	pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt])
+	okEnc := pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt])
 	subtleext.ClearBytes(mu[:])
 	subtleext.ClearBytes(salt[:])
+	if !okEnc {
+		subtleext.ClearBytes(sharedKey)
+		subtleext.ClearBytes(ciphertext)
+		return pqc.ErrInvalidKey
+	}
 	return nil
 }
 
@@ -117,7 +130,7 @@ func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
-	if len(sharedKey) != pk.params.lenSS || len(ciphertext) != pk.params.ctBytes {
+	if _, _, ok := validateFrodoEncapLensCore(pk.params.id, len(sharedKey), len(ciphertext)); !ok {
 		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
@@ -134,77 +147,85 @@ type encapSlices struct {
 	seKSlice []byte
 }
 
-func (pk *PublicKey) encapsCore(sharedKey, ciphertext, mu, salt []byte) {
-	p := pk.params
-	ctB, lenSE, lenSS, lenPKH := p.ctBytes, p.lenSeedSE, p.lenSS, p.lenPKH
-	if ctB <= 0 || ctB > maxCTBytes || lenSE <= 0 || lenSE > maxSeedSE || lenSS <= 0 || lenSS > 32 || lenPKH <= 0 || lenPKH > 32 {
-		return
+func (pk *PublicKey) encapsCore(sharedKey, ciphertext, mu, salt []byte) bool {
+	fo, ok := computeFrodoFOPlanCore(pk.params.id)
+	if !ok {
+		return false
 	}
+	return pk.encapsCorePlan(fo, [4][]byte{sharedKey, ciphertext, mu, salt})
+}
+
+func (pk *PublicKey) encapsCorePlan(fo frodoFOPlan, ioBufs [4][]byte) bool {
+	p := pk.params
+	sharedKey, ciphertext, mu, salt := ioBufs[0], ioBufs[1], ioBufs[2], ioBufs[3]
+	if !validFrodoEncapPlan(fo, len(sharedKey), len(ciphertext)) {
+		return false
+	}
+	ctB, lenSE, lenSS, lenPKH := int(fo.CTBytes), int(fo.LenSeedSE), int(fo.LenSS), int(fo.LenPKH)
 	var ssBuf [32]byte
 	var ctBuf [maxCTBytes]byte
 	var seedSEAndK [maxSeedSE + 32]byte
-	ctSlice, ssSlice := ctBuf[:ctB], ssBuf[:lenSS]
-	seKSlice := seedSEAndK[:lenSE+lenSS]
-	pkhSlice := pk.pkh[:lenPKH]
+	ctSlice, _, ok1 := takeBytes(ctBuf[:], ctB)
+	ssSlice, _, ok2 := takeBytes(ssBuf[:], lenSS)
+	seKSlice, _, ok3 := takeBytes(seedSEAndK[:], lenSE+lenSS)
+	pkhSlice, _, ok4 := takeBytes(pk.pkh[:], lenPKH)
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		return false
+	}
+	var ok bool
 	secretmem.Do(func() {
 		frodoShake(p, seKSlice, pkhSlice, mu, salt)
-		pk.encapsPackAndDerive(encapSlices{ctSlice: ctSlice, ssSlice: ssSlice, mu: mu, salt: salt, seKSlice: seKSlice})
+		ok = pk.encapsPackAndDerive(encapSlices{ctSlice: ctSlice, ssSlice: ssSlice, mu: mu, salt: salt, seKSlice: seKSlice})
 		subtleext.ClearBytes(seKSlice)
 	})
+	if !ok {
+		subtleext.Clear32(&ssBuf)
+		subtleext.ClearBytes(ctSlice)
+		return false
+	}
 	copy(ciphertext, ctSlice)
 	copy(sharedKey, ssSlice)
 	subtleext.Clear32(&ssBuf)
 	subtleext.ClearBytes(ctSlice)
+	return true
 }
 
-func takeBytes(s []byte, n int) (head, tail []byte, ok bool) {
-	if n < 0 || len(s) < n {
-		return nil, nil, false
-	}
-	return s[:n], s[n:], true
-}
-
-func (pk *PublicKey) encapsPackAndDerive(in encapSlices) {
+func (pk *PublicKey) encapsPackAndDerive(in encapSlices) bool {
 	p := pk.params
-	n, lenSE, c1B, c2B := p.n, p.lenSeedSE, p.c1Bytes, p.c2Bytes
-	if n <= 0 || n > maxN {
-		return
-	}
-	sePart, kPart, ok := takeBytes(in.seKSlice, lenSE)
-	if !ok {
-		return
-	}
-	c1Dst, ctRem, ok := takeBytes(in.ctSlice, c1B)
-	if !ok {
-		return
-	}
-	c2Dst, saltDst, ok := takeBytes(ctRem, c2B)
-	if !ok {
-		return
+	ctLay, okCT := computeFrodoCTLayoutCore(p.id, len(in.ctSlice))
+	n, lenSE, c1B, c2B := p.n, p.lenSeedSE, int(ctLay.C1End), int(ctLay.C2End-ctLay.C1End)
+	sePart, kPart, okSE := takeBytes(in.seKSlice, lenSE)
+	c1Dst, c2Dst, saltDst, okParts := splitEncapCTParts(in.ctSlice, c1B, c2B, len(in.salt))
+	if !okCT || !okSE || !okParts || n <= 0 || n > maxN {
+		return false
 	}
 	var bp [nBar][maxN]uint16
 	var cMat [nBar * nBar]uint16
-	pk.pkeEncrypt(&bp, &cMat, in.mu, sePart)
+	if !pk.pkeEncrypt(&bp, &cMat, in.mu, sePart) {
+		clear(bp[:])
+		clear(cMat[:])
+		return false
+	}
 	var bpFlat [nBar * maxN]uint16
 	flattenNBarRows(&bpFlat, &bp, n)
-	if nBar*n <= len(bpFlat) {
-		packMatrix(p, c1Dst, bpFlat[:nBar*n])
-	}
+	packMatrix(p, c1Dst, bpFlat[:nBar*n])
 	packMatrix(p, c2Dst, cMat[:])
 	copy(saltDst, in.salt)
 	frodoShake(p, in.ssSlice, in.ctSlice, kPart)
 	clear(bp[:])
 	clear(bpFlat[:])
 	clear(cMat[:])
+	return true
 }
 
-func (pk *PublicKey) pkeEncrypt(bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint16, mu, seedSE []byte) {
+func (pk *PublicKey) pkeEncrypt(bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint16, mu, seedSE []byte) bool {
 	p := pk.params
-	n := p.n
-	totalBytes := 2 * (2*nBar*n + nBar*nBar)
+	fo, ok := computeFrodoFOPlanCore(p.id)
+	n := int(fo.N)
+	totalBytes := int(fo.EncNoiseB)
 	var noiseRaw [2 * (2*nBar*maxN + nBar*nBar)]byte
-	if n <= 0 || n > maxN || totalBytes <= 0 || totalBytes > len(noiseRaw) {
-		return
+	if !ok || n <= 0 || n > maxN || totalBytes <= 0 || totalBytes > len(noiseRaw) {
+		return false
 	}
 	dom := [1]byte{0x96}
 	frodoShake(p, noiseRaw[:totalBytes], dom[:], seedSE)
@@ -213,9 +234,13 @@ func (pk *PublicKey) pkeEncrypt(bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint1
 	var epp [nBar * nBar]uint16
 	rem := sampleNBarRows(p, &sp, noiseRaw[:totalBytes])
 	rem = sampleNBarRows(p, &ep, rem)
-	if len(rem) >= 2*nBar*nBar {
-		sampleNoise(p, epp[:], rem[:2*nBar*nBar])
+	if len(rem) < 2*nBar*nBar {
+		subtleext.ClearBytes(noiseRaw[:totalBytes])
+		clear(sp[:])
+		clear(ep[:])
+		return false
 	}
+	sampleNoise(p, epp[:], rem[:2*nBar*nBar])
 
 	gen := newATileGen(p, &pk.seedA)
 	gen.mulAddSAPlusE(bp, &sp, &ep)
@@ -232,6 +257,7 @@ func (pk *PublicKey) pkeEncrypt(bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint1
 	clear(epp[:])
 	clear(vMat[:])
 	clear(muMat[:])
+	return true
 }
 
 // PrivateKey is an ISO FrodoKEM decapsulation key implementing crypto.Decapsulator.
@@ -255,11 +281,9 @@ type PrivateKey struct {
 
 // GenerateKey generates a fresh random ISO FrodoKEM private key.
 func GenerateKey(params Parameters) (*PrivateKey, error) {
-	if !params.valid() {
-		return nil, pqc.ErrInvalidInput
-	}
-	seedB := params.seedBytes
-	if seedB <= 0 || seedB > 112 {
+	lay, ok := lookupFrodoParamLayoutCore(params.id)
+	seedB := int(lay.SeedBytes)
+	if !ok || seedB <= 0 || seedB > 112 {
 		return nil, pqc.ErrInvalidInput
 	}
 	var seed [112]byte
@@ -270,41 +294,39 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 }
 
 func splitSeedParts(p Parameters, seed []byte) (sPart, seedSE, zPart []byte, ok bool) {
-	lenS, lenSE := p.lenS, p.lenSeedSE
-	if len(seed) != p.seedBytes || lenS <= 0 || lenSE <= 0 || len(seed) < lenS {
+	sEnd, seEnd, zEnd, valid := validateFrodoSeedSplitCore(p.id, len(seed))
+	if !valid || sEnd <= 0 || seEnd <= sEnd || seEnd > zEnd || zEnd != len(seed) {
 		return nil, nil, nil, false
 	}
-	sPart = seed[:lenS]
-	rem := seed[lenS:]
-	if len(rem) < lenSE {
-		return nil, nil, nil, false
-	}
-	return sPart, rem[:lenSE], rem[lenSE:], true
+	return seed[:sEnd], seed[sEnd:seEnd], seed[seEnd:zEnd], true
 }
 
 func sampleKeyGenNoise(p Parameters, sT *[nBar][maxN]uint16, eMat *[maxN * nBar]uint16, seedSE []byte) bool {
-	n := p.n
-	totalBytes := 2 * 2 * nBar * n
+	fo, ok := computeFrodoFOPlanCore(p.id)
+	n := int(fo.N)
+	totalBytes := int(fo.KeyGenNoiseB)
 	var noiseRaw [2 * 2 * nBar * maxN]byte
-	if n <= 0 || n > maxN || totalBytes <= 0 || totalBytes > len(noiseRaw) {
+	if !ok || n <= 0 || n > maxN || totalBytes <= 0 || totalBytes > len(noiseRaw) {
 		return false
 	}
 	dom := [1]byte{0x5F}
 	frodoShake(p, noiseRaw[:totalBytes], dom[:], seedSE)
 	rem := sampleNBarRows(p, sT, noiseRaw[:totalBytes])
-	if len(rem) >= n*nBar*2 {
-		sampleNoise(p, eMat[:n*nBar], rem[:n*nBar*2])
+	if len(rem) < n*nBar*2 {
+		subtleext.ClearBytes(noiseRaw[:totalBytes])
+		return false
 	}
+	sampleNoise(p, eMat[:n*nBar], rem[:n*nBar*2])
 	subtleext.ClearBytes(noiseRaw[:totalBytes])
 	return true
 }
 
 func buildPublicFromNoise(params Parameters, seedA [lenSeedA]byte, sT *[nBar][maxN]uint16, eMat *[maxN * nBar]uint16) *PublicKey {
 	n, pkB, lenPKH := params.n, params.pkBytes, params.lenPKH
-	pub := &PublicKey{params: params, seedA: seedA, ok: true}
 	if n <= 0 || n > maxN || pkB <= lenSeedA || pkB > maxPKBytes || lenPKH <= 0 || lenPKH > 32 {
-		return pub
+		return nil
 	}
+	pub := &PublicKey{params: params, seedA: seedA, ok: true}
 	gen := newATileGen(params, &seedA)
 	gen.mulAddASPlusE(&pub.b, sT, eMat)
 	copy(pub.raw[:lenSeedA], seedA[:])
@@ -327,17 +349,18 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	var eMat [maxN * nBar]uint16
 	var raw [maxSKBytes]byte
 	var pub *PublicKey
-	var noiseOK bool
+	var keyOK bool
 	secretmem.Do(func() {
 		frodoShake(params, seedA[:], zPart)
-		noiseOK = sampleKeyGenNoise(params, &sT, &eMat, seedSE)
-		if noiseOK {
+		if sampleKeyGenNoise(params, &sT, &eMat, seedSE) {
 			pub = buildPublicFromNoise(params, seedA, &sT, &eMat)
-			packSecretKey(params, raw[:], secretKeyParts{s: sPart, pkRaw: pub.raw[:], sT: &sT, pkh: pub.pkh[:]})
+			if pub != nil {
+				keyOK = packSecretKey(params, raw[:], secretKeyParts{s: sPart, pkRaw: pub.raw[:], sT: &sT, pkh: pub.pkh[:]})
+			}
 		}
 		clear(eMat[:])
 	})
-	if !noiseOK || pub == nil {
+	if !keyOK || pub == nil {
 		clear(sT[:])
 		subtleext.ClearBytes(raw[:])
 		return nil, pqc.ErrInvalidInput
@@ -359,28 +382,34 @@ type secretKeyParts struct {
 	pkh   []byte
 }
 
-func packSecretKey(p Parameters, dst []byte, parts secretKeyParts) {
-	n, lenS, pkB, lenPKH := p.n, p.lenS, p.pkBytes, p.lenPKH
+func packSecretKeyBytes(dst []byte, n int, skLay frodoSKLayout, parts secretKeyParts) bool {
+	lenS, pkB, lenPKH := int(skLay.SEnd), int(skLay.PKEnd-skLay.SEnd), int(skLay.PKHEnd-skLay.STEnd)
 	if n <= 0 || n > maxN || lenS <= 0 || pkB <= 0 || lenPKH <= 0 || len(dst) < lenS {
-		return
+		return false
 	}
 	copy(dst[:lenS], parts.s)
 	dst = dst[lenS:]
 	if len(dst) < pkB {
-		return
+		return false
 	}
 	copy(dst[:pkB], parts.pkRaw)
 	dst = packSTMatrix(dst[pkB:], parts.sT, n)
-	if len(dst) >= lenPKH {
-		copy(dst[:lenPKH], parts.pkh)
+	if len(dst) < lenPKH {
+		return false
 	}
+	copy(dst[:lenPKH], parts.pkh)
+	return true
 }
 
-func splitSKHeader(params Parameters, encoding []byte) (sPart, pkEnc, rest []byte, ok bool) {
-	lenS, pkB := params.lenS, params.pkBytes
-	if len(encoding) != params.skBytes || params.skBytes > maxSKBytes || lenS <= 0 || lenS > 32 || pkB <= 0 || params.lenPKH <= 0 || params.lenPKH > 32 {
-		return nil, nil, nil, false
+func packSecretKey(p Parameters, dst []byte, parts secretKeyParts) bool {
+	skLay, okSK := computeFrodoSKLayoutCore(p.id, len(dst))
+	if !okSK {
+		return false
 	}
+	return packSecretKeyBytes(dst, p.n, skLay, parts)
+}
+
+func takeSKHeaderParts(encoding []byte, lenS, pkB int) (sPart, pkEnc, rest []byte, ok bool) {
 	var rem []byte
 	sPart, rem, ok = takeBytes(encoding, lenS)
 	if !ok {
@@ -388,6 +417,18 @@ func splitSKHeader(params Parameters, encoding []byte) (sPart, pkEnc, rest []byt
 	}
 	pkEnc, rest, ok = takeBytes(rem, pkB)
 	return sPart, pkEnc, rest, ok
+}
+
+func splitSKHeader(params Parameters, encoding []byte) (sPart, pkEnc, rest []byte, ok bool) {
+	skLay, okSK := computeFrodoSKLayoutCore(params.id, len(encoding))
+	if !okSK || len(encoding) != int(skLay.PKHEnd) || params.skBytes > maxSKBytes {
+		return nil, nil, nil, false
+	}
+	lenS, pkB := int(skLay.SEnd), int(skLay.PKEnd-skLay.SEnd)
+	if lenS <= 0 || lenS > 32 || pkB <= 0 || params.lenPKH <= 0 || params.lenPKH > 32 {
+		return nil, nil, nil, false
+	}
+	return takeSKHeaderParts(encoding, lenS, pkB)
 }
 
 // NewPrivateKeyFromExpanded parses an ISO expanded FrodoKEM private key (s || pk || S^T || pkh).
@@ -515,6 +556,7 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	}
 	ss := make([]byte, sk.params.lenSS)
 	if err := sk.DecapsulateTo(ss, ciphertext); err != nil {
+		subtleext.ClearBytes(ss)
 		return nil, err
 	}
 	return ss, nil
@@ -528,10 +570,11 @@ func (sk *PrivateKey) validateDecap(sharedKey, ciphertext []byte) error {
 	if sk.pub == nil || !sk.params.valid() {
 		return pqc.ErrInvalidKey
 	}
-	if len(ciphertext) != sk.params.ctBytes {
+	ssOK, ctOK, _, _ := validateFrodoDecapLensCore(sk.params.id, len(sharedKey), len(ciphertext))
+	if !ctOK {
 		return pqc.ErrInvalidCiphertext
 	}
-	if len(sharedKey) != sk.params.lenSS {
+	if !ssOK {
 		return pqc.ErrShortBuffer
 	}
 	return nil
@@ -559,33 +602,21 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 
 	var ssBuf [32]byte
 	ssSlice := ssBuf[:lenSS]
+	var okDecap bool
 	secretmem.Do(func() {
-		sk.decapsCore(ssSlice, ctIn, &sTLocal, &sLocal)
+		okDecap = sk.decapsCore(ssSlice, ctIn, &sTLocal, &sLocal)
 	})
-	copy(sharedKey, ssSlice)
 	clear(sTLocal[:])
 	subtleext.Clear32(&sLocal)
-	subtleext.Clear32(&ssBuf)
 	subtleext.ClearBytes(ctLocal[:])
+	if !okDecap {
+		subtleext.Clear32(&ssBuf)
+		subtleext.ClearBytes(sharedKey)
+		return pqc.ErrInvalidKey
+	}
+	copy(sharedKey, ssSlice)
+	subtleext.Clear32(&ssBuf)
 	return nil
-}
-
-func unpackCTParts(p Parameters, bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint16, ct []byte) (salt []byte, ok bool) {
-	c1B, c2B, n := p.c1Bytes, p.c2Bytes, p.n
-	if n <= 0 || n > maxN || c1B <= 0 || c2B <= 0 || len(ct) < c1B {
-		return nil, false
-	}
-	ctC1 := ct[:c1B]
-	rem := ct[c1B:]
-	if len(rem) < c2B {
-		return nil, false
-	}
-	var bpFlat [nBar * maxN]uint16
-	unpackMatrix(p, bpFlat[:nBar*n], ctC1)
-	unflattenNBarRows(bp, &bpFlat, n)
-	unpackMatrix(p, cMat[:], rem[:c2B])
-	clear(bpFlat[:])
-	return rem[c2B:], true
 }
 
 type frodoDecapFinalizeIn struct {
@@ -598,57 +629,67 @@ type frodoDecapFinalizeIn struct {
 	sKey    *[32]byte
 }
 
-//go:noinline
-func frodoFOSelect(dst, kRej, kOK []byte, eq uint8) {
-	n := min(len(dst), len(kRej), len(kOK))
-	d, r, k := dst[:n], kRej[:n], kOK[:n]
-	for i := range d {
-		d[i] = r[i]
-	}
-	subtleext.CopySlice(eq, d, k)
-}
-
-func (sk *PrivateKey) decapsFinalize(in frodoDecapFinalizeIn) {
+func (sk *PrivateKey) decapsFinalizeWithPlan(fo frodoFOPlan, in frodoDecapFinalizeIn) bool {
 	p := sk.params
-	lenSE, lenSS, lenPKH := p.lenSeedSE, p.lenSS, p.lenPKH
-	if lenSE <= 0 || lenSE > maxSeedSE || lenSS <= 0 || lenSS > 32 || lenPKH <= 0 || lenPKH > 32 || len(in.ssOut) < lenSS {
-		return
+	if !validFrodoDecapPlan(fo, len(in.ssOut)) {
+		return false
 	}
-	ssOut := in.ssOut[:lenSS]
+	lenSE, lenSS, lenPKH := int(fo.LenSeedSE), int(fo.LenSS), int(fo.LenPKH)
 	var seedSEAndK [maxSeedSE + 32]byte
-	seKSlice := seedSEAndK[:lenSE+lenSS]
-	frodoShake(p, seKSlice, sk.pub.pkh[:lenPKH], in.muPrime, in.salt)
+	var kBar [32]byte
+	if lenSS <= 0 || lenSS > len(kBar) {
+		return false
+	}
+	ssOut, _, ok1 := takeBytes(in.ssOut, lenSS)
+	seKSlice, _, ok2 := takeBytes(seedSEAndK[:], lenSE+lenSS)
+	pkhSlice, _, ok3 := takeBytes(sk.pub.pkh[:], lenPKH)
+	if !ok1 || !ok2 || !ok3 {
+		return false
+	}
+	frodoShake(p, seKSlice, pkhSlice, in.muPrime, in.salt)
 	sePart, kPart, ok := takeBytes(seKSlice, lenSE)
 	if !ok {
-		return
+		subtleext.ClearBytes(seedSEAndK[:])
+		return false
 	}
 
 	var bpCheck [nBar][maxN]uint16
 	var cCheck [nBar * nBar]uint16
-	sk.pub.pkeEncrypt(&bpCheck, &cCheck, in.muPrime, sePart)
-
-	eq := ctEqualMatrices(ctMatPair{in.bp, &bpCheck, in.cMat, &cCheck}, p.n)
-	var kBar [32]byte
-	frodoFOSelect(kBar[:lenSS], in.sKey[:lenSS], kPart, eq)
-	frodoShake(p, ssOut, in.ct, kBar[:lenSS])
+	encOK := sk.pub.pkeEncrypt(&bpCheck, &cCheck, in.muPrime, sePart)
+	if encOK {
+		eq := ctEqualMatrices(ctMatPair{in.bp, &bpCheck, in.cMat, &cCheck}, p.n)
+		frodoFOSelect(kBar[:lenSS], in.sKey[:lenSS], kPart, eq)
+		frodoShake(p, ssOut, in.ct, kBar[:lenSS])
+	}
 
 	clear(bpCheck[:])
 	clear(cCheck[:])
 	subtleext.ClearBytes(seedSEAndK[:])
 	subtleext.Clear32(&kBar)
+	return encOK
 }
 
-func (sk *PrivateKey) decapsCore(ssOut, ct []byte, sT *[nBar][maxN]uint16, sKey *[32]byte) {
+func (sk *PrivateKey) decapsFinalize(in frodoDecapFinalizeIn) bool {
+	fo, okFO := computeFrodoFOPlanCore(sk.params.id)
+	if !okFO {
+		return false
+	}
+	return sk.decapsFinalizeWithPlan(fo, in)
+}
+
+func (sk *PrivateKey) decapsCore(ssOut, ct []byte, sT *[nBar][maxN]uint16, sKey *[32]byte) bool {
 	p := sk.params
 	lenMu := p.lenMu
 	if lenMu <= 0 || lenMu > maxMu {
-		return
+		return false
 	}
 	var bp [nBar][maxN]uint16
 	var cMat [nBar * nBar]uint16
 	salt, ok := unpackCTParts(p, &bp, &cMat, ct)
 	if !ok {
-		return
+		clear(bp[:])
+		clear(cMat[:])
+		return false
 	}
 	var wMat, mMat [nBar * nBar]uint16
 	mulBS(p, &wMat, &bp, sT)
@@ -658,7 +699,7 @@ func (sk *PrivateKey) decapsCore(ssOut, ct []byte, sT *[nBar][maxN]uint16, sKey 
 	var muPrime [maxMu]byte
 	decodeMu(p, muPrime[:lenMu], &mMat)
 
-	sk.decapsFinalize(frodoDecapFinalizeIn{
+	finOK := sk.decapsFinalize(frodoDecapFinalizeIn{
 		ssOut: ssOut, ct: ct, muPrime: muPrime[:lenMu], salt: salt, bp: &bp, cMat: &cMat, sKey: sKey,
 	})
 	clear(bp[:])
@@ -666,6 +707,7 @@ func (sk *PrivateKey) decapsCore(ssOut, ct []byte, sT *[nBar][maxN]uint16, sKey 
 	clear(wMat[:])
 	clear(mMat[:])
 	subtleext.ClearBytes(muPrime[:])
+	return finOK
 }
 
 // Destroy wipes private key material and marks sk unusable.

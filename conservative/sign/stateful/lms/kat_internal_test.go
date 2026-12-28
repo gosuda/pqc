@@ -45,9 +45,18 @@ func TestLMSForkDetectionAndMetaDigest(t *testing.T) {
 		stream.Read(I[:])
 		stream.Read(cRand[:p.m])
 		stream.Read(msg[:])
-		tree := buildMerkleTree(p, I[:], seed[:p.m])
+		tree, okTree := buildMerkleTree(p, I[:], seed[:p.m])
+		if !okTree {
+			t.Fatalf("round %d buildMerkleTree failed", round)
+		}
 		pk := buildPublicKey(p, I[:], tree)
-		sig := signSingleTree(p, treeMat{id: I[:], seed: seed[:p.m], tree: tree}, uint32(round%32), [2][]byte{cRand[:p.m], msg[:]})
+		if pk == nil {
+			t.Fatalf("round %d buildPublicKey failed", round)
+		}
+		sig, okSig := signSingleTree(p, treeMat{id: I[:], seed: seed[:p.m], tree: tree}, uint32(round%32), [2][]byte{cRand[:p.m], msg[:]})
+		if !okSig {
+			t.Fatalf("round %d signSingleTree failed", round)
+		}
 		if err := Verify(pk, msg[:], sig); err != nil {
 			t.Fatalf("round %d Verify failed: %v", round, err)
 		}

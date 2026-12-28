@@ -81,8 +81,8 @@ func copyGoppaDeriv(dst, g *[maxT + 1]uint16, t int) {
 
 // isGoppaPolySquareFree checks gcd(g, g') == 1 in GF(2^m)[x] (characteristic 2: g'(x) = sum_{odd i} g_i x^{i-1}).
 func isGoppaPolySquareFree(p Parameters, g *[maxT + 1]uint16) bool {
-	t := p.t
-	if t <= 0 || t > maxT {
+	_, t, ok := validateMcElieceGFParamsCore(p.id)
+	if !ok || t <= 0 || t > maxT {
 		return false
 	}
 	var a, b [maxT + 1]uint16

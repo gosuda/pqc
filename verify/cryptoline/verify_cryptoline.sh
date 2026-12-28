@@ -242,7 +242,7 @@ for arch in amd64 arm64; do
   go tool objdump -s 'gosuda\.org/pqc/internal/kernels\.' "$ELF" > "$TMP/dump_${arch}.txt"
   for sym in "${SCALAR_SYMS[@]}"; do
     CL_FILE="$TMP/${sym}_${arch}.cl"
-    python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
+    python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$ELF" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
     printf 'lifted linux/%s scalar %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_SCALAR_JOBS"
   done
   for sym in "${SIMD_SYMS[@]}"; do
@@ -266,7 +266,7 @@ PY
     spec="${entry%%:*}"
     sym="${entry##*:}"
     CL_FILE="$TMP/${spec}_${arch}.cl"
-    python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --spec "$spec" "$TMP/cons_dump_${arch}.txt" "gosuda.org/pqc/conservative/internal/kernels.${sym}" "$arch" > "$CL_FILE"
+    python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$CONS_ELF" --spec "$spec" "$TMP/cons_dump_${arch}.txt" "gosuda.org/pqc/conservative/internal/kernels.${sym}" "$arch" > "$CL_FILE"
     printf 'lifted linux/%s scalar %s\t%s\n' "$arch" "$spec" "$CL_FILE" >> "$LIFTED_SCALAR_JOBS"
   done
 done

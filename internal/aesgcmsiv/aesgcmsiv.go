@@ -106,17 +106,20 @@ func (p *polyvalState) updateBlock(blk *[16]byte) {
 func (p *polyvalState) updatePadded(data []byte) {
 	plan, ok := gcmsivComputeBlockPlan(int64(len(data)))
 	if !ok {
-		return
+		panic("aesgcmsiv: input exceeds RFC 8452 maximum length")
 	}
 	var blk [gcmsivBlockSize]byte
-	for b := int64(0); b < plan.fullBlocks && len(data) >= gcmsivBlockSize; b++ {
+	for b := int64(0); b < plan.fullBlocks; b++ {
 		if !gcmsivCopyFullBlock(&blk, data) {
-			break
+			panic("aesgcmsiv: short polyval full block")
 		}
 		p.updateBlock(&blk)
 		data = data[gcmsivBlockSize:]
 	}
-	if plan.remBytes > 0 && len(data) > 0 && gcmsivPadLastBlock(&blk, data) {
+	if plan.remBytes > 0 {
+		if !gcmsivPadLastBlock(&blk, data) {
+			panic("aesgcmsiv: invalid polyval tail block")
+		}
 		p.updateBlock(&blk)
 	}
 	subtleext.ClearBytes(blk[:])
@@ -133,10 +136,12 @@ func deriveSubKeys(base cipher.Block, nonce *[NonceSize]byte, authKey *[16]byte,
 	var raw [gcmsivSubKeyBytes]byte
 	for i := range gcmsivSubKeyBlocks {
 		if !gcmsivInitKDFBlock(&inBlk, nonce, i) {
-			break
+			panic("aesgcmsiv: invalid KDF block index")
 		}
 		base.Encrypt(outBlk[:], inBlk[:])
-		_ = gcmsivCopyKDFHalf(&raw, &outBlk, i)
+		if !gcmsivCopyKDFHalf(&raw, &outBlk, i) {
+			panic("aesgcmsiv: invalid KDF half index")
+		}
 	}
 	gcmsivSplitDerivedKeys(&raw, authKey, encKey)
 	subtleext.ClearBytes(raw[:])
@@ -175,13 +180,15 @@ func computeTag(encBlock cipher.Block, in tagInputs) [TagSize]byte {
 
 func ctrXORTail(encBlock cipher.Block, ctr *[gcmsivBlockSize]byte, dst, src []byte) {
 	var blk [gcmsivBlockSize]byte
-	if len(src) == 0 || !gcmsivPadLastBlock(&blk, src) {
-		return
+	if !gcmsivPadLastBlock(&blk, src) {
+		panic("aesgcmsiv: invalid CTR tail block")
 	}
 	var ks [gcmsivBlockSize]byte
 	encBlock.Encrypt(ks[:], ctr[:])
 	xorBlock16(&blk, &ks)
-	_ = gcmsivWriteBlock(dst, &blk, len(src))
+	if !gcmsivWriteBlock(dst, &blk, len(src)) {
+		panic("aesgcmsiv: short CTR tail output")
+	}
 	subtleext.ClearBytes(blk[:])
 	subtleext.ClearBytes(ks[:])
 }
@@ -192,19 +199,19 @@ func ctrXOR(encBlock cipher.Block, tag *[TagSize]byte, dst, src []byte) {
 	}
 	plan, ok := gcmsivComputeBlockPlan(int64(len(src)))
 	if !ok {
-		return
+		panic("aesgcmsiv: CTR input exceeds RFC 8452 maximum length")
 	}
 	var ctr, ks, blk [gcmsivBlockSize]byte
 	gcmsivInitCounterBlock(&ctr, tag)
 
-	for b := int64(0); b < plan.fullBlocks && len(src) >= gcmsivBlockSize && len(dst) >= gcmsivBlockSize; b++ {
+	for b := int64(0); b < plan.fullBlocks; b++ {
 		if !gcmsivCopyFullBlock(&blk, src) {
-			break
+			panic("aesgcmsiv: short CTR full block")
 		}
 		encBlock.Encrypt(ks[:], ctr[:])
 		xorBlock16(&blk, &ks)
 		if !gcmsivWriteBlock(dst, &blk, gcmsivBlockSize) {
-			break
+			panic("aesgcmsiv: short CTR full output")
 		}
 		incCounterLE32(&ctr)
 		dst = dst[gcmsivBlockSize:]

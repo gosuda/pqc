@@ -112,47 +112,53 @@ func pkeDecrypt(p Parameters, mOut []byte, y *[maxVecWords]uint64, ct pkeCiphert
 	subtleext.ClearU64(diff[:])
 }
 
-func packCiphertext(p Parameters, dst []byte, ct pkeCiphertext) {
-	vb, vB := p.vecBytes, p.vBytes
-	vWords := vB >> 3
-	if vb <= 0 || vB <= 0 || vWords > maxVecWords || len(dst) < vb {
-		return
+func packCiphertext(p Parameters, dst []byte, ct pkeCiphertext) bool {
+	fo, ok := validateHQCFOLayoutCore(p.id, len(dst))
+	vb, vWords := int(fo.UBytes), int(fo.VWords)
+	if !ok || vb <= 0 || vWords <= 0 || vWords > maxVecWords || len(dst) < vb {
+		return false
 	}
 	vecToBytes(p, dst[:vb], ct.u)
 	rem := dst[vb:]
 	for i := range vWords {
-		if len(rem) >= 8 {
-			binary.LittleEndian.PutUint64(rem[:8], ct.v[i])
-			rem = rem[8:]
+		if len(rem) < 8 {
+			return false
 		}
+		binary.LittleEndian.PutUint64(rem[:8], ct.v[i])
+		rem = rem[8:]
 	}
-	if len(rem) >= SaltSize {
-		copy(rem[:SaltSize], ct.salt[:])
+	if len(rem) < SaltSize {
+		return false
 	}
+	copy(rem[:SaltSize], ct.salt[:])
+	return true
 }
 
-func unpackVWords(dst *[maxVecWords]uint64, rem []byte, vWords int) []byte {
+func unpackVWords(dst *[maxVecWords]uint64, rem []byte, vWords int) ([]byte, bool) {
 	for i := range vWords {
 		if len(rem) < 8 || i >= maxVecWords {
-			break
+			return nil, false
 		}
 		dst[i] = binary.LittleEndian.Uint64(rem[:8])
 		rem = rem[8:]
 	}
-	return rem
+	return rem, true
 }
 
-func unpackCiphertext(p Parameters, ct pkeCiphertext, raw []byte) {
-	nw, vb, vB := p.vecWords, p.vecBytes, p.vBytes
-	if nw <= 0 || nw > maxVecWords || vb <= 0 || vB <= 0 || len(raw) < vb {
-		return
+func unpackCiphertext(p Parameters, ct pkeCiphertext, raw []byte) bool {
+	fo, ok := validateHQCFOLayoutCore(p.id, len(raw))
+	nw, vb, vWords := p.vecWords, int(fo.UBytes), int(fo.VWords)
+	if !ok || nw <= 0 || nw > maxVecWords || vb <= 0 || vWords <= 0 || len(raw) < vb {
+		return false
 	}
 	bytesToVec(p, ct.u, raw[:vb])
 	clear(ct.v[:nw])
-	rem := unpackVWords(ct.v, raw[vb:], vB>>3)
-	if len(rem) >= SaltSize {
-		copy(ct.salt[:], rem[:SaltSize])
+	rem, okV := unpackVWords(ct.v, raw[vb:], vWords)
+	if !okV || len(rem) < SaltSize {
+		return false
 	}
+	copy(ct.salt[:], rem[:SaltSize])
+	return true
 }
 
 // PublicKey is an immutable HQC v5.1 encapsulation key implementing crypto.Encapsulator.
@@ -171,16 +177,12 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
-	pkB := params.pkBytes
-	if len(encoding) != pkB || pkB <= 32 || pkB > maxPKBytes {
+	if len(encoding) == 0 {
 		return nil, pqc.ErrInvalidKey
 	}
-	unusedBits := uint8((params.vecBytes*8 - params.n) & 7)
-	if unusedBits > 0 {
-		mask := byte(0xFF) << (8 - unusedBits)
-		if encoding[pkB-1]&mask != 0 {
-			return nil, pqc.ErrInvalidKey
-		}
+	pkB, ok := validateHQCPKCanonicalCore(params.id, len(encoding), encoding[len(encoding)-1])
+	if !ok || len(encoding) != pkB || pkB <= 32 || pkB > maxPKBytes {
+		return nil, pqc.ErrInvalidKey
 	}
 	pk := &PublicKey{params: params, ok: true}
 	copy(pk.raw[:pkB], encoding)
@@ -252,8 +254,8 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
-	k := pk.params.k
-	if len(sharedKey) != SharedKeySize || len(ciphertext) != pk.params.ctBytes || k <= 0 || k > maxK {
+	k, _, ok := validateHQCEncapLensCore(pk.params.id, len(sharedKey), len(ciphertext))
+	if !ok || k <= 0 || k > maxK {
 		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
@@ -263,41 +265,53 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	var salt [SaltSize]byte
 	_, _ = rand.Read(m[:k])
 	_, _ = rand.Read(salt[:])
-	pk.encapsCore(sharedKey, ciphertext, m[:k], &salt)
+	okEnc := pk.encapsCore(sharedKey, ciphertext, m[:k], &salt)
 	subtleext.ClearBytes(m[:])
 	subtleext.ClearBytes(salt[:])
+	if !okEnc {
+		subtleext.ClearBytes(sharedKey)
+		subtleext.ClearBytes(ciphertext)
+		return pqc.ErrInvalidKey
+	}
 	return nil
 }
 
-func (pk *PublicKey) encapsCore(sharedKey, ciphertext, m []byte, salt *[SaltSize]byte) {
-	ctB := pk.params.ctBytes
-	if ctB <= 0 || ctB > maxCTBytes {
-		return
+func (pk *PublicKey) encapsCore(sharedKey, ciphertext, m []byte, salt *[SaltSize]byte) bool {
+	fo, ok := validateHQCFOLayoutCore(pk.params.id, len(ciphertext))
+	ctB := int(fo.CTBytes)
+	if !ok || ctB <= 0 || ctB > maxCTBytes || len(sharedKey) != SharedKeySize {
+		return false
 	}
 	var ssBuf [SharedKeySize]byte
 	var ctBuf [maxCTBytes]byte
 	ctSlice := ctBuf[:ctB]
+	var packOK bool
 	secretmem.Do(func() {
 		var kTheta [64]byte
-		sha3512WithDomain(&kTheta, domG, pk.ekHash[:], m, salt[:])
+		sha3512WithDomain(&kTheta, fo.DomG, pk.ekHash[:], m, salt[:])
 		var theta [32]byte
-		copy(ssBuf[:], kTheta[:32])
-		copy(theta[:], kTheta[32:64])
+		splitHQCKThetaCore(&ssBuf, &theta, &kTheta)
 
 		var u, v [maxVecWords]uint64
 		ct := pkeCiphertext{u: &u, v: &v, salt: salt}
 		pkeEncryptTheta(pk.params, ct, pkePubVecs{h: &pk.h, s: &pk.s}, [2][]byte{m, theta[:]})
-		packCiphertext(pk.params, ctSlice, ct)
+		packOK = packCiphertext(pk.params, ctSlice, ct)
 
 		subtleext.ClearBytes(kTheta[:])
 		subtleext.Clear32(&theta)
 		subtleext.ClearU64(u[:])
 		subtleext.ClearU64(v[:])
 	})
+	if !packOK {
+		subtleext.Clear32(&ssBuf)
+		subtleext.ClearBytes(ctSlice)
+		return false
+	}
 	copy(ciphertext, ctSlice)
 	copy(sharedKey, ssBuf[:])
 	subtleext.Clear32(&ssBuf)
 	subtleext.ClearBytes(ctSlice)
+	return true
 }
 
 // PrivateKey is an HQC v5.1 decapsulation key (compressed 32B seed_KEM with cached
@@ -337,10 +351,11 @@ type hqcDerivedMaterial struct {
 	pub    *PublicKey
 }
 
-func deriveHQCKeyMaterial(params Parameters, seed *[SeedSize]byte, out *hqcDerivedMaterial) {
-	k, pkB := params.k, params.pkBytes
-	if k <= 0 || k > maxK || pkB <= 32 || pkB > maxPKBytes {
-		return
+func deriveHQCKeyMaterial(params Parameters, seed *[SeedSize]byte, out *hqcDerivedMaterial) bool {
+	lay, ok := lookupHQCParamLayoutCore(params.id)
+	k, pkB := int(lay.K), int(lay.PKBytes)
+	if !ok || k <= 0 || k > maxK || pkB <= 32 || pkB > maxPKBytes {
+		return false
 	}
 	xofKEM := xofInitKEM(seed[:], byte(k&0xFF))
 	var kemOut [32 + maxK]byte
@@ -383,6 +398,7 @@ func deriveHQCKeyMaterial(params Parameters, seed *[SeedSize]byte, out *hqcDeriv
 	subtleext.Clear32(&seedEK)
 	subtleext.ClearU64(x[:])
 	subtleext.ClearU64(hy[:])
+	return true
 }
 
 // NewPrivateKey derives an HQC v5.1 private key from a 32-byte seed_KEM (dk_KEM).
@@ -397,9 +413,17 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	var seedBuf [SeedSize]byte
 	copy(seedBuf[:], seed)
 	var mat hqcDerivedMaterial
+	var ok bool
 	secretmem.Do(func() {
-		deriveHQCKeyMaterial(params, &seedBuf, &mat)
+		ok = deriveHQCKeyMaterial(params, &seedBuf, &mat)
 	})
+	if !ok || mat.pub == nil {
+		subtleext.Clear32(&seedBuf)
+		subtleext.Clear32(&mat.seedDK)
+		subtleext.ClearBytes(mat.sigma[:])
+		subtleext.ClearU64(mat.y[:])
+		return nil, pqc.ErrInvalidKey
+	}
 	sk := &PrivateKey{
 		params: params,
 		seed:   seedBuf,
@@ -481,6 +505,27 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	return ss, nil
 }
 
+// +checklocksread:sk.mu
+func (sk *PrivateKey) validateDecapInputs(sharedKey, ciphertext []byte) (int, error) {
+	if sk.destroyed {
+		return 0, pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil || !sk.params.valid() {
+		return 0, pqc.ErrInvalidKey
+	}
+	ssOK, ctOK, ctB := validateHQCDecapLensCore(sk.params.id, len(sharedKey), len(ciphertext))
+	if !ctOK {
+		return 0, pqc.ErrInvalidCiphertext
+	}
+	if !ssOK {
+		return 0, pqc.ErrShortBuffer
+	}
+	if ctB <= 0 || ctB > maxCTBytes || len(ciphertext) != ctB {
+		return 0, pqc.ErrInvalidKey
+	}
+	return ctB, nil
+}
+
 // DecapsulateTo writes the decapsulated shared secret into sharedKey in constant time.
 func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if sk == nil {
@@ -488,18 +533,12 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
+	ctB, err := sk.validateDecapInputs(sharedKey, ciphertext)
+	if err != nil {
+		return err
 	}
-	ctB := sk.params.ctBytes
-	if sk.pub == nil || !sk.params.valid() || ctB <= 0 || ctB > maxCTBytes {
+	if ctB <= 0 || ctB > maxCTBytes || len(ciphertext) != ctB {
 		return pqc.ErrInvalidKey
-	}
-	if len(ciphertext) != ctB {
-		return pqc.ErrInvalidCiphertext
-	}
-	if len(sharedKey) != SharedKeySize {
-		return pqc.ErrShortBuffer
 	}
 	var ctLocal [maxCTBytes]byte
 	copy(ctLocal[:ctB], ciphertext)
@@ -508,14 +547,20 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	sigmaLocal := sk.sigma
 
 	var ssBuf [SharedKeySize]byte
+	var okDecap bool
 	secretmem.Do(func() {
-		sk.decapsCore(&ssBuf, ctIn, &yLocal, &sigmaLocal)
+		okDecap = sk.decapsCore(&ssBuf, ctIn, &yLocal, &sigmaLocal)
 	})
-	copy(sharedKey, ssBuf[:])
 	subtleext.ClearU64(yLocal[:])
 	subtleext.ClearBytes(sigmaLocal[:])
-	subtleext.Clear32(&ssBuf)
 	subtleext.ClearBytes(ctLocal[:])
+	if !okDecap {
+		subtleext.Clear32(&ssBuf)
+		subtleext.ClearBytes(sharedKey)
+		return pqc.ErrInvalidKey
+	}
+	copy(sharedKey, ssBuf[:])
+	subtleext.Clear32(&ssBuf)
 	return nil
 }
 
@@ -529,36 +574,41 @@ func hqcFOSelect(out, kRej, kOK *[SharedKeySize]byte, ctOK uint8) {
 	}
 }
 
-func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, y *[maxVecWords]uint64, sigma *[maxK]byte) {
+func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, y *[maxVecWords]uint64, sigma *[maxK]byte) bool {
 	p := sk.params
-	k, ctB := p.k, p.ctBytes
-	if k <= 0 || k > maxK || ctB <= 0 || ctB > maxCTBytes || len(ct) < ctB {
-		return
+	fo, ok := validateHQCFOLayoutCore(p.id, len(ct))
+	k, ctB := int(fo.K), int(fo.CTBytes)
+	if !ok || k <= 0 || k > maxK || ctB <= 0 || ctB > maxCTBytes || len(ct) < ctB {
+		return false
 	}
 	var u, v [maxVecWords]uint64
 	var salt [SaltSize]byte
 	ctParts := pkeCiphertext{u: &u, v: &v, salt: &salt}
-	unpackCiphertext(p, ctParts, ct)
+	if !unpackCiphertext(p, ctParts, ct) {
+		subtleext.ClearU64(u[:])
+		subtleext.ClearU64(v[:])
+		subtleext.ClearBytes(salt[:])
+		return false
+	}
 
 	var mPrime [maxK]byte
 	pkeDecrypt(p, mPrime[:k], y, ctParts)
 
 	var kTheta [64]byte
-	sha3512WithDomain(&kTheta, domG, sk.pub.ekHash[:], mPrime[:k], salt[:])
+	sha3512WithDomain(&kTheta, fo.DomG, sk.pub.ekHash[:], mPrime[:k], salt[:])
 	var kOK, theta, kRej [32]byte
-	copy(kOK[:], kTheta[:32])
-	copy(theta[:], kTheta[32:64])
+	splitHQCKThetaCore(&kOK, &theta, &kTheta)
 
 	var uCheck, vCheck [maxVecWords]uint64
 	ctCheckParts := pkeCiphertext{u: &uCheck, v: &vCheck, salt: &salt}
 	pkeEncryptTheta(p, ctCheckParts, pkePubVecs{h: &sk.pub.h, s: &sk.pub.s}, [2][]byte{mPrime[:k], theta[:]})
 	var ctCheck [maxCTBytes]byte
-	packCiphertext(p, ctCheck[:ctB], ctCheckParts)
-	ctOK := subtleext.EqualBytes(ctCheck[:ctB], ct)
-
-	sha3256WithDomain(&kRej, domJ, sk.pub.ekHash[:], sigma[:k], ct)
-
-	hqcFOSelect(out, &kRej, &kOK, ctOK)
+	packOK := packCiphertext(p, ctCheck[:ctB], ctCheckParts)
+	if packOK {
+		ctOK := subtleext.EqualBytes(ctCheck[:ctB], ct)
+		sha3256WithDomain(&kRej, fo.DomJ, sk.pub.ekHash[:], sigma[:k], ct)
+		hqcFOSelect(out, &kRej, &kOK, ctOK)
+	}
 
 	subtleext.ClearU64(u[:])
 	subtleext.ClearU64(v[:])
@@ -571,6 +621,7 @@ func (sk *PrivateKey) decapsCore(out *[SharedKeySize]byte, ct []byte, y *[maxVec
 	subtleext.Clear32(&kRej)
 	subtleext.ClearBytes(ctCheck[:ctB])
 	subtleext.ClearBytes(salt[:])
+	return packOK
 }
 
 // Destroy wipes all private key material and marks sk unusable. Repeated calls are idempotent.

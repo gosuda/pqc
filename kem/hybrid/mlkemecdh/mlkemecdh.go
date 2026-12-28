@@ -123,12 +123,12 @@ func (p Parameters) SharedKeySize() int {
 // EncapsulationSeedSize returns the deterministic encapsulation seed length (32B ML-KEM || curveSeedSize).
 func (p Parameters) EncapsulationSeedSize() int { s, _ := p.spec(); return s.encSeedSize }
 
-func (s paramSpec) combineSharedSecret(id paramID, args hybridCombinerArgs) [SharedKeySize]byte {
+func (s paramSpec) combineSharedSecret(id paramID, args hybridCombinerArgs) ([SharedKeySize]byte, bool) {
 	var inBuf [hybridCoreMaxCombinerLen]byte
 	n, ok := buildHybridCombinerInputCore(&inBuf, uint8(id), args)
 	if !ok || n < 0 || n > len(inBuf) {
 		subtleext.ClearBytes(inBuf[:])
-		return [SharedKeySize]byte{}
+		return [SharedKeySize]byte{}, false
 	}
 	var out [SharedKeySize]byte
 	if fips140.Enabled() {
@@ -136,14 +136,14 @@ func (s paramSpec) combineSharedSecret(id paramID, args hybridCombinerArgs) [Sha
 		_, _ = h.Write(inBuf[:n])
 		h.Sum(out[:0])
 		subtleext.ClearBytes(inBuf[:])
-		return out
+		return out, true
 	}
 	k := keccak.NewSHA3256()
 	k.Write(inBuf[:n])
 	k.Read(out[:])
 	k.Zeroize()
 	subtleext.ClearBytes(inBuf[:])
-	return out
+	return out, true
 }
 
 // PublicKey is an immutable ML-KEM + NIST ECDH hybrid public key implementing crypto.Encapsulator.
@@ -257,8 +257,9 @@ func (s paramSpec) validCTBounds() bool {
 	return s.pqCTSize >= 0 && s.pqCTSize <= s.ctSize && s.ctSize <= MLKEM1024P384CiphertextSize
 }
 
-func writeHybridCT(dst, ctPQ, ctT []byte, id paramID) {
-	_, _ = packHybridCiphertextCore(dst, uint8(id), ctPQ, ctT)
+func writeHybridCT(dst, ctPQ, ctT []byte, id paramID) bool {
+	_, ok := packHybridCiphertextCore(dst, uint8(id), ctPQ, ctT)
+	return ok
 }
 
 func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) (paramSpec, []byte, error) {
@@ -282,42 +283,69 @@ func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) (paramSp
 	return spec, pkT, nil
 }
 
+func encapECDH(t *ecdh.PublicKey) (ssT, ctT []byte, err error) {
+	if t == nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	curve := t.Curve()
+	if curve == nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	ephT, err := curve.GenerateKey(rand.Reader)
+	if err != nil || ephT == nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	ssT, err = ephT.ECDH(t)
+	if err != nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	return ssT, ephT.PublicKey().Bytes(), nil
+}
+
+func (pk *PublicKey) encapPQ(ssPQ *[mlkem.SharedKeySize]byte, ctPQBuf *[mlkem.MLKEM1024CiphertextSize]byte, pqCTSize int) ([]byte, error) {
+	if pqCTSize <= 0 || pqCTSize > mlkem.MLKEM1024CiphertextSize {
+		return nil, pqc.ErrInvalidKey
+	}
+	ctPQ := ctPQBuf[:pqCTSize]
+	if err := pk.pq.EncapsulateTo(ssPQ[:], ctPQ); err != nil {
+		return nil, err
+	}
+	return ctPQ, nil
+}
+
 // EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+	if pk == nil || pk.pq == nil {
+		return pqc.ErrInvalidKey
+	}
 	spec, pkT, err := pk.validateEncapBuffers(sharedKey, ciphertext)
 	if err != nil {
 		return err
 	}
-	ephT, err := pk.t.Curve().GenerateKey(rand.Reader)
+	ssT, ctT, err := encapECDH(pk.t)
 	if err != nil {
-		return pqc.ErrInvalidKey
+		return err
 	}
-	ssT, err := ephT.ECDH(pk.t)
-	if err != nil {
-		return pqc.ErrInvalidKey
-	}
-	ctT := ephT.PublicKey().Bytes()
 	var ssPQ [mlkem.SharedKeySize]byte
 	var ctPQBuf [mlkem.MLKEM1024CiphertextSize]byte
-	pqCTSize := spec.pqCTSize
-	if pqCTSize <= 0 || pqCTSize > mlkem.MLKEM1024CiphertextSize {
-		subtleext.ClearBytes(ssT)
-		return pqc.ErrInvalidKey
-	}
-	ctPQ := ctPQBuf[:pqCTSize]
-	if err := pk.pq.EncapsulateTo(ssPQ[:], ctPQ); err != nil {
+	ctPQ, err := pk.encapPQ(&ssPQ, &ctPQBuf, spec.pqCTSize)
+	if err != nil {
 		subtleext.ClearBytes(ssT)
 		return err
 	}
 
 	var ss [SharedKeySize]byte
 	var ctBuf [MLKEM1024P384CiphertextSize]byte
+	var combineOK bool
 	secretmem.Do(func() {
-		ss = spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: ssPQ[:], SST: ssT, CTT: ctT, PKT: pkT})
+		ss, combineOK = spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: ssPQ[:], SST: ssT, CTT: ctT, PKT: pkT})
 		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssT)
 	})
-	writeHybridCT(ctBuf[:], ctPQ, ctT, pk.params.id)
+	if !combineOK || !writeHybridCT(ctBuf[:], ctPQ, ctT, pk.params.id) {
+		subtleext.Clear32(&ss)
+		return pqc.ErrInvalidKey
+	}
 	copy(sharedKey, ss[:])
 	copy(ciphertext, ctBuf[:])
 	subtleext.Clear32(&ss)
@@ -541,6 +569,25 @@ func (sk *PrivateKey) checkDecapPrecondLocked(sharedKey, ciphertext []byte) erro
 	return nil
 }
 
+func decapECDH(t *ecdh.PrivateKey, ctT []byte) ([]byte, error) {
+	if t == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	curve := t.Curve()
+	if curve == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	peerT, err := curve.NewPublicKey(ctT)
+	if err != nil {
+		return nil, pqc.ErrInvalidCiphertext
+	}
+	ssT, err := t.ECDH(peerT)
+	if err != nil {
+		return nil, pqc.ErrInvalidCiphertext
+	}
+	return ssT, nil
+}
+
 // +checklocksread:sk.mu
 func (sk *PrivateKey) decapsLocked(spec paramSpec, sharedKey, ciphertext []byte) error {
 	_, ctOK, pqCTSize := validateHybridDecapLensCore(uint8(sk.params.id), len(sharedKey), len(ciphertext))
@@ -555,22 +602,22 @@ func (sk *PrivateKey) decapsLocked(spec paramSpec, sharedKey, ciphertext []byte)
 		subtleext.Clear32(&ssPQ)
 		return pqc.ErrInvalidCiphertext
 	}
-	peerT, err := sk.t.Curve().NewPublicKey(ctT)
+	ssT, err := decapECDH(sk.t, ctT)
 	if err != nil {
 		subtleext.Clear32(&ssPQ)
-		return pqc.ErrInvalidCiphertext
-	}
-	ssT, err := sk.t.ECDH(peerT)
-	if err != nil {
-		subtleext.Clear32(&ssPQ)
-		return pqc.ErrInvalidCiphertext
+		return err
 	}
 	var ss [SharedKeySize]byte
+	var combineOK bool
 	secretmem.Do(func() {
-		ss = spec.combineSharedSecret(sk.params.id, hybridCombinerArgs{SSPQ: ssPQ[:], SST: ssT, CTT: ctT, PKT: pkT})
+		ss, combineOK = spec.combineSharedSecret(sk.params.id, hybridCombinerArgs{SSPQ: ssPQ[:], SST: ssT, CTT: ctT, PKT: pkT})
 		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssT)
 	})
+	if !combineOK {
+		subtleext.Clear32(&ss)
+		return pqc.ErrInvalidCiphertext
+	}
 	copy(sharedKey, ss[:])
 	subtleext.Clear32(&ss)
 	return nil

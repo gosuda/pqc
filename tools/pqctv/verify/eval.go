@@ -129,7 +129,10 @@ func evalScalarOracleByName(name string, eval scalarEvalFunc) (bool, error) {
 	if handled, err := evalPhase2ScalarOracle(name, eval); handled {
 		return true, err
 	}
-	return evalPhase3ScalarOracle(name, eval)
+	if handled, err := evalPhase3ScalarOracle(name, eval); handled {
+		return true, err
+	}
+	return evalRootBitopsScalarOracle(name, eval)
 }
 
 var mlkemScalarOracles = map[string]func(scalarEvalFunc) error{

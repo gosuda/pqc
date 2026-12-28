@@ -4,6 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+CACHED_AXIOMS_ONLY=0
+if [ "${1:-}" = "--cached-axioms-check" ]; then
+  CACHED_AXIOMS_ONLY=1
+fi
+
 if ! find spec/lean4/Spec -type f -name "*.lean" -print0 | xargs -0 awk '{
   line = $0
   sub(/--.*/, "", line)
@@ -25,12 +30,53 @@ END {
 fi
 
 cd "$ROOT/spec/lean4"
-lake clean
-
 TMP_OUT="$(mktemp)"
-trap 'rm -f "$TMP_OUT"' EXIT
+TMP_AX_LEAN=""
+cleanup() {
+  rm -f "$TMP_OUT"
+  if [ -n "$TMP_AX_LEAN" ]; then
+    rm -f "$TMP_AX_LEAN"
+  fi
+}
+trap cleanup EXIT
 
-stdbuf -oL -eL lake build 2>&1 | tee "$TMP_OUT"
+if [ "$CACHED_AXIOMS_ONLY" -eq 1 ]; then
+  stdbuf -oL -eL lake build 2>&1
+  TMP_AX_LEAN="$(mktemp "$ROOT/spec/lean4/.axioms_check_XXXXXX.lean")"
+  python3 - "$TMP_AX_LEAN" <<'PY'
+import glob, re, sys
+from pathlib import Path
+
+decl_re = re.compile(r"^(\s*(?:(?:@\[[^\]]*\]|(?:private|protected|scoped))\s+)*)(?:theorem|lemma)\s+([A-Za-z0-9_.]+)")
+imports: list[str] = []
+declared: list[str] = []
+for p in sorted(glob.glob("Spec/**/*.lean", recursive=True)):
+    rel = Path(p).with_suffix("")
+    mod = ".".join(rel.parts)
+    if mod == "Spec.Main":
+        continue
+    imports.append(mod)
+    ns: list[str] = []
+    for raw in open(p, encoding="utf-8"):
+        code = raw.split("--", 1)[0]
+        m0 = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)", code)
+        if m0:
+            ns.append(m0.group(1))
+        m1 = re.match(r"^\s*end\s+([A-Za-z0-9_.]+)", code)
+        if m1 and ns and ns[-1] == m1.group(1):
+            ns.pop()
+        m2 = decl_re.match(code)
+        if m2 and not re.search(r"\bprivate\b", m2.group(1)):
+            declared.append(".".join(ns + [m2.group(2)]) if ns else m2.group(2))
+
+lines = [f"import {m}" for m in imports] + [""] + [f"#print axioms {t}" for t in sorted(set(declared))]
+Path(sys.argv[1]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+  stdbuf -oL -eL lake env lean "$TMP_AX_LEAN" 2>&1 | tee "$TMP_OUT"
+else
+  lake clean
+  stdbuf -oL -eL lake build 2>&1 | tee "$TMP_OUT"
+fi
 
 if grep -qF "declaration uses 'sorry'" "$TMP_OUT"; then
   echo "lean4-ci: found sorry in lake build output" >&2

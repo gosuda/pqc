@@ -143,7 +143,10 @@ check_lean4() {
 		"$REPO_ROOT/spec/generated/phase3_scalar.smt2" \
 		"$REPO_ROOT/spec/generated/simd_contracts.json" \
 		"$REPO_ROOT/spec/generated/aegis_asm.smt2" \
-		"$REPO_ROOT/spec/generated/keccak_rc.smt2"; do
+		"$REPO_ROOT/spec/generated/keccak_rc.smt2" \
+		"$REPO_ROOT/spec/generated/root_bitops.smt2" \
+		"$REPO_ROOT/spec/generated/cons_bitops.smt2" \
+		"$REPO_ROOT/spec/generated/exp_bitops.smt2"; do
 		if [ ! -s "$req" ]; then
 			echo "reproduce_audit: missing or empty committed artifact: $req" >&2
 			return 1
@@ -449,7 +452,7 @@ if [ -n "$OUT_DIR" ]; then
 	cp "$RECEIPT_FILE" "$OUT_DIR/audit-receipt.json"
 	(
 		cd "$REPO_ROOT"
-		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name 'manifest.txt' -o -name '*.ir.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort | while IFS= read -r f; do
+		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name 'manifest.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort | while IFS= read -r f; do
 			printf "%s  %s\n" "$(sha256_file "$f")" "$f"
 		done
 	) > "$OUT_DIR/artifacts.sha256"

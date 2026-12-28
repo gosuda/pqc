@@ -948,33 +948,76 @@ theorem sntrup_fq_freeze_7879_rep_indep (x y : BitVec 32)
 
 #print axioms sntrup_fq_freeze_7879_rep_indep
 
-theorem sntrup_polymulacc16_rep_indep (u v : Fin 16 → BitVec 64)
-    (h4591 : ∀ i : Fin 16,
+theorem sntrup_polymulacc16_4591_rep_indep (u v : Fin 16 → BitVec 32)
+    (h : ∀ i : Fin 16,
+      (-33554432 : Int) ≤ (u i).toInt ∧ (u i).toInt ≤ 33554432 ∧
+      (-33554432 : Int) ≤ (v i).toInt ∧ (v i).toInt ≤ 33554432 ∧
+      (u i).toInt % (Spec.Phase2.fq4591Q : Int) = (v i).toInt % (Spec.Phase2.fq4591Q : Int)) :
+    ∀ i : Fin 16, Spec.Phase2.fqFreeze4591 (u i) = Spec.Phase2.fqFreeze4591 (v i) := by
+  intro i
+  have a := h i
+  exact sntrup_fq_freeze_4591_rep_indep (u i) (v i) a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+
+#print axioms sntrup_polymulacc16_4591_rep_indep
+
+theorem sntrup_polymulacc16_7177_rep_indep (u v : Fin 16 → BitVec 32)
+    (h : ∀ i : Fin 16,
+      (-33554432 : Int) ≤ (u i).toInt ∧ (u i).toInt ≤ 33554432 ∧
+      (-33554432 : Int) ≤ (v i).toInt ∧ (v i).toInt ≤ 33554432 ∧
+      (u i).toInt % (Spec.Phase2.fq7177Q : Int) = (v i).toInt % (Spec.Phase2.fq7177Q : Int)) :
+    ∀ i : Fin 16, Spec.Phase2.fqFreeze7177 (u i) = Spec.Phase2.fqFreeze7177 (v i) := by
+  intro i
+  have a := h i
+  exact sntrup_fq_freeze_7177_rep_indep (u i) (v i) a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+
+#print axioms sntrup_polymulacc16_7177_rep_indep
+
+theorem sntrup_polymulacc16_7879_rep_indep (u v : Fin 16 → BitVec 32)
+    (h : ∀ i : Fin 16,
+      (-33554432 : Int) ≤ (u i).toInt ∧ (u i).toInt ≤ 33554432 ∧
+      (-33554432 : Int) ≤ (v i).toInt ∧ (v i).toInt ≤ 33554432 ∧
+      (u i).toInt % (Spec.Phase2.fq7879Q : Int) = (v i).toInt % (Spec.Phase2.fq7879Q : Int)) :
+    ∀ i : Fin 16, Spec.Phase2.fqFreeze7879 (u i) = Spec.Phase2.fqFreeze7879 (v i) := by
+  intro i
+  have a := h i
+  exact sntrup_fq_freeze_7879_rep_indep (u i) (v i) a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+
+#print axioms sntrup_polymulacc16_7879_rep_indep
+
+theorem sntrup_ntt_reduce64_vec16_4591_rep_indep (u v : Fin 16 → BitVec 64)
+    (h : ∀ i : Fin 16,
       (-38000000000 : Int) ≤ (u i).toInt ∧ (u i).toInt ≤ 38000000000 ∧
       (-38000000000 : Int) ≤ (v i).toInt ∧ (v i).toInt ≤ 38000000000 ∧
-      (u i).toInt % (Spec.SNTRUPNTT.fq4591Q : Int) = (v i).toInt % (Spec.SNTRUPNTT.fq4591Q : Int))
-    (h7177 : ∀ i : Fin 16,
+      (u i).toInt % (Spec.SNTRUPNTT.fq4591Q : Int) = (v i).toInt % (Spec.SNTRUPNTT.fq4591Q : Int)) :
+    ∀ i : Fin 16, Spec.SNTRUPNTT.sntrupFqReduce64_4591 (u i) = Spec.SNTRUPNTT.sntrupFqReduce64_4591 (v i) := by
+  intro i
+  have a := h i
+  exact sntrup_fq_reduce64_4591_rep_indep (u i) (v i) a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+
+#print axioms sntrup_ntt_reduce64_vec16_4591_rep_indep
+
+theorem sntrup_ntt_reduce64_vec16_7177_rep_indep (u v : Fin 16 → BitVec 64)
+    (h : ∀ i : Fin 16,
       (-55000000000 : Int) ≤ (u i).toInt ∧ (u i).toInt ≤ 55000000000 ∧
       (-55000000000 : Int) ≤ (v i).toInt ∧ (v i).toInt ≤ 55000000000 ∧
-      (u i).toInt % (Spec.SNTRUPNTT.fq7177Q : Int) = (v i).toInt % (Spec.SNTRUPNTT.fq7177Q : Int))
-    (h7879 : ∀ i : Fin 16,
+      (u i).toInt % (Spec.SNTRUPNTT.fq7177Q : Int) = (v i).toInt % (Spec.SNTRUPNTT.fq7177Q : Int)) :
+    ∀ i : Fin 16, Spec.SNTRUPNTT.sntrupFqReduce64_7177 (u i) = Spec.SNTRUPNTT.sntrupFqReduce64_7177 (v i) := by
+  intro i
+  have a := h i
+  exact sntrup_fq_reduce64_7177_rep_indep (u i) (v i) a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+
+#print axioms sntrup_ntt_reduce64_vec16_7177_rep_indep
+
+theorem sntrup_ntt_reduce64_vec16_7879_rep_indep (u v : Fin 16 → BitVec 64)
+    (h : ∀ i : Fin 16,
       (-60000000000 : Int) ≤ (u i).toInt ∧ (u i).toInt ≤ 60000000000 ∧
       (-60000000000 : Int) ≤ (v i).toInt ∧ (v i).toInt ≤ 60000000000 ∧
       (u i).toInt % (Spec.SNTRUPNTT.fq7879Q : Int) = (v i).toInt % (Spec.SNTRUPNTT.fq7879Q : Int)) :
-    ∀ i : Fin 16,
-      Spec.SNTRUPNTT.sntrupFqReduce64_4591 (u i) = Spec.SNTRUPNTT.sntrupFqReduce64_4591 (v i) ∧
-      Spec.SNTRUPNTT.sntrupFqReduce64_7177 (u i) = Spec.SNTRUPNTT.sntrupFqReduce64_7177 (v i) ∧
-      Spec.SNTRUPNTT.sntrupFqReduce64_7879 (u i) = Spec.SNTRUPNTT.sntrupFqReduce64_7879 (v i) := by
+    ∀ i : Fin 16, Spec.SNTRUPNTT.sntrupFqReduce64_7879 (u i) = Spec.SNTRUPNTT.sntrupFqReduce64_7879 (v i) := by
   intro i
-  have a := h4591 i
-  have b := h7177 i
-  have c := h7879 i
-  exact ⟨
-    sntrup_fq_reduce64_4591_rep_indep (u i) (v i) a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2,
-    sntrup_fq_reduce64_7177_rep_indep (u i) (v i) b.1 b.2.1 b.2.2.1 b.2.2.2.1 b.2.2.2.2,
-    sntrup_fq_reduce64_7879_rep_indep (u i) (v i) c.1 c.2.1 c.2.2.1 c.2.2.2.1 c.2.2.2.2
-  ⟩
+  have a := h i
+  exact sntrup_fq_reduce64_7879_rep_indep (u i) (v i) a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
 
-#print axioms sntrup_polymulacc16_rep_indep
+#print axioms sntrup_ntt_reduce64_vec16_7879_rep_indep
 
 end Spec.RepresentationIndependence

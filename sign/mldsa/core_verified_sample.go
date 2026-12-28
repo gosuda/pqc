@@ -83,7 +83,7 @@ func rejNTTPoly(rho *[32]byte, col, row uint8) (res poly) {
 	var buf /*@ @ @*/ [keccak.RateSHAKE128]byte
 	b := buf[:]
 	j := 0
-	//@ invariant 0 <= j && j <= 256 && acc(&out) && acc(&xof) && len(b) == keccak.RateSHAKE128
+	//@ invariant 0 <= j && j <= 256 && acc(&out) && acc(&xof) && xof.rate == keccak.RateSHAKE128 && 0 <= xof.pos && xof.pos <= xof.rate && len(b) == keccak.RateSHAKE128
 	//@ invariant forall k int :: 0 <= k && k < len(b) ==> acc(&b[k])
 	//@ invariant forall n int :: 0 <= n && n < j ==> 0 <= out[n] && out[n] < 8380417
 	for j < 256 {
@@ -122,7 +122,7 @@ func rejNTTPoly4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly) {
 	var p3 /*@ @ @*/ poly
 	c0, c1, c2, c3 := 0, 0, 0, 0
 	//@ invariant 0 <= c0 && c0 <= 256 && 0 <= c1 && c1 <= 256 && 0 <= c2 && c2 <= 256 && 0 <= c3 && c3 <= 256
-	//@ invariant acc(&p0) && acc(&p1) && acc(&p2) && acc(&p3) && acc(&xof)
+	//@ invariant acc(&p0) && acc(&p1) && acc(&p2) && acc(&p3) && acc(&xof) && xof.rate == keccak.RateSHAKE128
 	//@ invariant len(b0) == keccak.RateSHAKE128 && len(b1) == keccak.RateSHAKE128 && len(b2) == keccak.RateSHAKE128 && len(b3) == keccak.RateSHAKE128
 	//@ invariant forall k int :: 0 <= k && k < len(b0) ==> acc(&b0[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b1) ==> acc(&b1[k])
@@ -229,7 +229,7 @@ func rejBoundedPoly(rhop *[64]byte, nonce uint16, eta int32) (res poly) {
 	var buf /*@ @ @*/ [keccak.RateSHAKE256]byte
 	b := buf[:]
 	j := 0
-	//@ invariant 0 <= j && j <= 256 && acc(&out) && acc(&xof) && len(b) == keccak.RateSHAKE256
+	//@ invariant 0 <= j && j <= 256 && acc(&out) && acc(&xof) && xof.rate == keccak.RateSHAKE256 && 0 <= xof.pos && xof.pos <= xof.rate && len(b) == keccak.RateSHAKE256
 	//@ invariant forall k int :: 0 <= k && k < len(b) ==> acc(&b[k])
 	//@ invariant forall n int :: 0 <= n && n < j ==> -eta <= out[n] && out[n] <= eta
 	for j < 256 {
@@ -243,9 +243,11 @@ func rejBoundedPoly(rhop *[64]byte, nonce uint16, eta int32) (res poly) {
 }
 
 /*@
-requires acc(xof) && acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256 && len(buf) == keccak.RateSHAKE256
+requires acc(xof) && xof.rate == keccak.RateSHAKE256 && 0 <= xof.pos && xof.pos <= xof.rate
+requires acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256 && len(buf) == keccak.RateSHAKE256
 requires forall k int :: 0 <= k && k < len(buf) ==> acc(&buf[k])
-ensures  acc(xof) && acc(pos) && 0 < *pos && *pos <= keccak.RateSHAKE256
+ensures  acc(xof) && xof.rate == keccak.RateSHAKE256 && 0 <= xof.pos && xof.pos <= xof.rate
+ensures  acc(pos) && 0 < *pos && *pos <= keccak.RateSHAKE256
 ensures  forall k int :: 0 <= k && k < len(buf) ==> acc(&buf[k])
 @*/
 
@@ -264,16 +266,19 @@ func nextBallByte(xof *keccak.Sponge, buf []byte, pos *int) byte {
 }
 
 /*@
-requires acc(xof) && acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256 && len(buf) == keccak.RateSHAKE256
+requires acc(xof) && xof.rate == keccak.RateSHAKE256 && 0 <= xof.pos && xof.pos <= xof.rate
+requires acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256 && len(buf) == keccak.RateSHAKE256
 requires 0 <= limit && limit < 256
 requires forall k int :: 0 <= k && k < len(buf) ==> acc(&buf[k])
-ensures  acc(xof) && acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256
+ensures  acc(xof) && xof.rate == keccak.RateSHAKE256 && 0 <= xof.pos && xof.pos <= xof.rate
+ensures  acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256
 ensures  forall k int :: 0 <= k && k < len(buf) ==> acc(&buf[k])
 ensures  0 <= j && j <= limit
 @*/
 
 func drawBallIndex(xof *keccak.Sponge, buf []byte, pos *int, limit int) (j int) {
-	//@ invariant acc(xof) && acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256 && len(buf) == keccak.RateSHAKE256
+	//@ invariant acc(xof) && xof.rate == keccak.RateSHAKE256 && 0 <= xof.pos && xof.pos <= xof.rate
+	//@ invariant acc(pos) && 0 <= *pos && *pos <= keccak.RateSHAKE256 && len(buf) == keccak.RateSHAKE256
 	//@ invariant forall k int :: 0 <= k && k < len(buf) ==> acc(&buf[k])
 	for {
 		b := int(nextBallByte(xof, buf, pos))
@@ -308,7 +313,7 @@ func sampleInBall(ctilde []byte, tau int) (res poly) {
 		i++
 	}
 	pos /*@ @ @*/ := 8
-	//@ invariant 256-tau <= i && i <= 256 && acc(&xof) && acc(&pos) && 0 <= pos && pos <= keccak.RateSHAKE256 && len(b) == keccak.RateSHAKE256
+	//@ invariant 256-tau <= i && i <= 256 && acc(&xof) && xof.rate == keccak.RateSHAKE256 && 0 <= xof.pos && xof.pos <= xof.rate && acc(&pos) && 0 <= pos && pos <= keccak.RateSHAKE256 && len(b) == keccak.RateSHAKE256
 	//@ invariant forall k int :: 0 <= k && k < len(b) ==> acc(&b[k])
 	//@ invariant forall n int :: 0 <= n && n < 256 ==> -1 <= c[n] && c[n] <= 1
 	for i := 256 - tau; i < 256; {

@@ -56,8 +56,22 @@ func XMSSMTSHAKE256_20_4_256() Parameters {
 	}
 }
 
+func (p Parameters) dims() xmssParamDims {
+	return xmssParamDims{
+		oid:      p.oid,
+		isMT:     p.isMT,
+		n:        int32(p.n),        //nolint:gosec // parameter dimensions validated by validXMSSDimsCore
+		w:        int32(p.w),        //nolint:gosec // parameter dimensions validated by validXMSSDimsCore
+		otsLen:   int32(p.otsLen),   //nolint:gosec // parameter dimensions validated by validXMSSDimsCore
+		fullH:    int32(p.fullH),    //nolint:gosec // parameter dimensions validated by validXMSSDimsCore
+		layers:   int32(p.layers),   //nolint:gosec // parameter dimensions validated by validXMSSDimsCore
+		treeH:    int32(p.treeH),    //nolint:gosec // parameter dimensions validated by validXMSSDimsCore
+		idxBytes: int32(p.idxBytes), //nolint:gosec // parameter dimensions validated by validXMSSDimsCore
+	}
+}
+
 func (p Parameters) valid() bool {
-	return p.n == 32 && p.w == 16 && p.otsLen == 67 && p.treeH > 0 && p.layers > 0 && p.fullH == p.treeH*p.layers
+	return validXMSSDimsCore(p.dims())
 }
 
 func (p Parameters) paramID() uint32 {
@@ -102,16 +116,18 @@ func (p Parameters) MaxSignatures() uint64 {
 
 // PublicKeySize returns the RFC 8391 encoded public key size (68 bytes), or 0 for zero values.
 func (p Parameters) PublicKeySize() int {
-	if !p.valid() {
+	pkSize, _, _, _, _, ok := xmssSizesCore(p.dims())
+	if !ok {
 		return 0
 	}
-	return 4 + 2*p.n
+	return pkSize
 }
 
 // SignatureSize returns the RFC 8391 encoded signature size in bytes, or 0 for zero values.
 func (p Parameters) SignatureSize() int {
-	if !p.valid() {
+	_, _, _, _, sigSize, ok := xmssSizesCore(p.dims())
+	if !ok {
 		return 0
 	}
-	return p.idxBytes + p.n + p.layers*(p.otsLen*p.n+p.treeH*p.n)
+	return sigSize
 }

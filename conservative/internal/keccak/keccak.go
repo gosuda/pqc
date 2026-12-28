@@ -5,20 +5,6 @@ import (
 	"runtime"
 )
 
-const (
-	// RateSHA3256 is the sponge rate in bytes for SHA3-256.
-	RateSHA3256 = 136
-	// RateSHA3512 is the sponge rate in bytes for SHA3-512.
-	RateSHA3512 = 72
-	// RateSHAKE128 is the sponge rate in bytes for SHAKE128.
-	RateSHAKE128 = 168
-	// RateSHAKE256 is the sponge rate in bytes for SHAKE256.
-	RateSHAKE256 = 136
-
-	dsSHA3  uint8 = 0x06
-	dsSHAKE uint8 = 0x1F
-)
-
 // Sponge is a stack-allocatable Keccak sponge supporting SHA3 and SHAKE.
 type Sponge struct {
 	a         [25]uint64
@@ -61,14 +47,17 @@ func (s *Sponge) Zeroize() {
 
 func (s *Sponge) checkRate() int {
 	r := s.rate
-	if r <= 0 || r > len(s.buf) || r%8 != 0 {
+	if !validSpongeRate(r) {
 		panic("keccak: uninitialized or invalid sponge rate")
 	}
 	return r
 }
 
 func (s *Sponge) xorBlock(blk []byte) {
-	lanes := s.checkRate() / 8
+	lanes, ok := spongeRateLanes(s.rate)
+	if !ok {
+		panic("keccak: uninitialized or invalid sponge rate")
+	}
 	for i := 0; i < lanes && len(blk) >= 8; i++ {
 		s.a[i] ^= binary.LittleEndian.Uint64(blk)
 		blk = blk[8:]
@@ -76,7 +65,10 @@ func (s *Sponge) xorBlock(blk []byte) {
 }
 
 func (s *Sponge) extractBlock() {
-	lanes := s.checkRate() / 8
+	lanes, ok := spongeRateLanes(s.rate)
+	if !ok {
+		panic("keccak: uninitialized or invalid sponge rate")
+	}
 	dst := s.buf[:]
 	for i := 0; i < lanes && len(dst) >= 8; i++ {
 		binary.LittleEndian.PutUint64(dst, s.a[i])
@@ -90,48 +82,41 @@ func (s *Sponge) Write(p []byte) {
 	if s.squeezing {
 		panic("keccak: write after read")
 	}
-	buf := s.buf[:rate]
-	pos := s.pos
-	if pos < 0 || pos >= len(buf) {
+	if !validSpongeState(rate, s.pos, false) {
 		panic("keccak: invalid sponge write position")
 	}
+	buf := s.buf[:rate]
+	pos := s.pos
 	for len(p) > 0 {
-		if pos == 0 && len(p) >= rate {
-			s.xorBlock(p[:rate])
-			Permute24(&s.a)
-			p = p[rate:]
-			continue
-		}
-		pos, p = s.writeBufferedChunk(buf, pos, p)
+		pos, p = s.writeStep(buf, rate, pos, p)
 	}
 	s.pos = pos
 }
 
-func (s *Sponge) writeBufferedChunk(buf []byte, pos int, p []byte) (int, []byte) {
-	if pos < 0 || pos >= len(buf) {
-		return 0, p
+func (s *Sponge) writeStep(buf []byte, rate, pos int, p []byte) (int, []byte) {
+	take, doPermute, nextPos, ok := spongeAbsorbPlan(rate, pos, len(p))
+	if !ok || pos < 0 || pos >= len(buf) || take <= 0 || take > len(p) {
+		panic("keccak: invalid sponge absorb plan")
 	}
-	n := copy(buf[pos:], p)
-	pos += n
-	if pos == len(buf) {
+	if pos == 0 && doPermute {
+		s.xorBlock(p[:take])
+		Permute24(&s.a)
+		return nextPos, p[take:]
+	}
+	copy(buf[pos:], p[:take])
+	if doPermute {
 		s.xorBlock(buf)
 		Permute24(&s.a)
-		pos = 0
 	}
-	return pos, p[n:]
+	return nextPos, p[take:]
 }
 
 func (s *Sponge) pad() {
 	rate := s.checkRate()
-	buf := s.buf[:rate]
-	pos := s.pos
-	if pos < 0 || pos >= len(buf) {
+	if !spongePadBlock(&s.buf, rate, s.pos, s.ds) {
 		panic("keccak: invalid sponge pad position")
 	}
-	clear(buf[pos:])
-	buf[pos] ^= s.ds
-	buf[len(buf)-1] ^= 0x80
-	s.xorBlock(buf)
+	s.xorBlock(s.buf[:rate])
 	Permute24(&s.a)
 	s.extractBlock()
 	s.pos = 0
@@ -144,25 +129,28 @@ func (s *Sponge) Read(out []byte) {
 	if !s.squeezing {
 		s.pad()
 	}
-	buf := s.buf[:rate]
-	pos := s.pos
-	if pos < 0 || pos > len(buf) {
+	if !validSpongeState(rate, s.pos, true) {
 		panic("keccak: invalid sponge read position")
 	}
+	buf := s.buf[:rate]
+	pos := s.pos
 	for len(out) > 0 {
-		if pos < 0 || pos >= len(buf) {
-			Permute24(&s.a)
-			s.extractBlock()
-			pos = 0
-		}
-		if pos < 0 || pos >= len(buf) {
-			break
-		}
-		n := copy(out, buf[pos:])
-		pos += n
-		out = out[n:]
+		pos, out = s.readStep(buf, rate, pos, out)
 	}
 	s.pos = pos
+}
+
+func (s *Sponge) readStep(buf []byte, rate, pos int, out []byte) (int, []byte) {
+	needPermute, startPos, take, nextPos, ok := spongeSqueezePlan(rate, pos, len(out))
+	if !ok || take <= 0 || take > len(out) || startPos < 0 || startPos >= len(buf) {
+		panic("keccak: invalid sponge squeeze plan")
+	}
+	if needPermute {
+		Permute24(&s.a)
+		s.extractBlock()
+	}
+	copy(out[:take], buf[startPos:])
+	return nextPos, out[take:]
 }
 
 // SumSHA3256 computes SHA3-256(data) with zero heap allocations.

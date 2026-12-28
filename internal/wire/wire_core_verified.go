@@ -38,7 +38,7 @@ const (
 /*@
 requires true
 ensures  out[0] == magicPacket0 && out[1] == magicPacket1 && out[2] == magicPacket2 && out[3] == magicPacket3
-ensures  out[4] == version && out[5] == kind && out[8] == flags
+ensures  out[4] == byte(version) && out[5] == byte(kind) && out[8] == byte(flags)
 ensures  int(out[6])*256+int(out[7]) == int(suiteID)
 @*/
 
@@ -47,18 +47,18 @@ func encodeFixedHeaderBytes(version, kind uint8, suiteID uint16, flags uint8) (o
 	out[1] = magicPacket1
 	out[2] = magicPacket2
 	out[3] = magicPacket3
-	out[4] = version
-	out[5] = kind
+	out[4] = byte(version)
+	out[5] = byte(kind)
 	out[6] = byte(suiteID / 256) //nolint:gosec // high byte in [0, 255]
 	out[7] = byte(suiteID % 256)
-	out[8] = flags
+	out[8] = byte(flags)
 	return out
 }
 
 /*@
 requires true
 ensures  out[0] == magicKey0 && out[1] == magicKey1 && out[2] == magicKey2 && out[3] == magicKey3
-ensures  out[4] == version && out[5] == keyKind
+ensures  out[4] == byte(version) && out[5] == byte(keyKind)
 ensures  int(out[6])*256+int(out[7]) == int(suiteID)
 @*/
 
@@ -67,8 +67,8 @@ func encodeKeyHeaderBytes(version, keyKind uint8, suiteID uint16) (out [KeyHeade
 	out[1] = magicKey1
 	out[2] = magicKey2
 	out[3] = magicKey3
-	out[4] = version
-	out[5] = keyKind
+	out[4] = byte(version)
+	out[5] = byte(keyKind)
 	out[6] = byte(suiteID / 256) //nolint:gosec // high byte in [0, 255]
 	out[7] = byte(suiteID % 256)
 	return out
@@ -137,16 +137,16 @@ func validateFixedHeaderMatch(gotKind, expectedKind uint8, gotSuite, expectedSui
 /*@
 requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i], 1/8)
-ensures  errCode == wireErrOK ==> (len(b) >= KeyHeaderSize && payloadOff == KeyHeaderSize && b[0] == magicKey0 && b[1] == magicKey1 && b[2] == magicKey2 && b[3] == magicKey3 && b[4] == expectedVersion && b[5] == expectedKind && int(b[6])*256+int(b[7]) == int(expectedSuite))
+ensures  errCode == wireErrOK ==> (len(b) >= KeyHeaderSize && payloadOff == KeyHeaderSize && b[0] == magicKey0 && b[1] == magicKey1 && b[2] == magicKey2 && b[3] == magicKey3 && b[4] == byte(expectedVersion) && b[5] == byte(expectedKind) && int(b[6])*256+int(b[7]) == int(expectedSuite))
 ensures  errCode != wireErrOK ==> (payloadOff == 0 && (errCode == wireErrInvalidKey || errCode == wireErrSuiteMismatch))
 @*/
 
 func validateKeyHeaderCore(b []byte, expectedVersion, expectedKind uint8, expectedSuite uint16) (payloadOff int, errCode uint8) {
 	keyMagic := [4]byte{magicKey0, magicKey1, magicKey2, magicKey3}
-	if len(b) < KeyHeaderSize || !hasMagicBytes(b, keyMagic) || b[4] != expectedVersion {
+	if len(b) < KeyHeaderSize || !hasMagicBytes(b, keyMagic) || b[4] != byte(expectedVersion) {
 		return 0, wireErrInvalidKey
 	}
-	if b[5] != expectedKind {
+	if b[5] != byte(expectedKind) {
 		return 0, wireErrInvalidKey
 	}
 	gotSuite, ok := decodeU16BE(b, 6)
@@ -160,15 +160,16 @@ func validateKeyHeaderCore(b []byte, expectedVersion, expectedKind uint8, expect
 }
 
 /*@
-pure
-decreases
+requires true
+ensures  isAuthStream ==> minSize == uint32(MinAuthStreamChunkSize)
+ensures  !isAuthStream ==> minSize == uint32(MinChunkSize)
 @*/
 
-func minStreamChunkSize(isAuthStream bool) uint32 {
+func minStreamChunkSize(isAuthStream bool) (minSize uint32) {
 	if isAuthStream {
-		return MinAuthStreamChunkSize
+		return uint32(MinAuthStreamChunkSize)
 	}
-	return MinChunkSize
+	return uint32(MinChunkSize)
 }
 
 /*@
@@ -177,7 +178,7 @@ decreases
 @*/
 
 func validStreamChunkSize(isAuthStream bool, chunkSize uint32) bool {
-	return chunkSize >= minStreamChunkSize(isAuthStream) && chunkSize <= MaxChunkSize
+	return ((isAuthStream && chunkSize >= uint32(MinAuthStreamChunkSize)) || (!isAuthStream && chunkSize >= uint32(MinChunkSize))) && chunkSize <= uint32(MaxChunkSize)
 }
 
 type streamHeaderParams struct {
@@ -198,19 +199,19 @@ ensures  errCode != wireErrOK ==> (encStart == 0 && encEnd == 0 && totalLen == 0
 
 func validateStreamHeaderBounds(b []byte, p streamHeaderParams) (encStart, encEnd, totalLen int, chunkSize uint32, errCode uint8) {
 	if p.specStreamKind == 0 || p.hdrKind != p.specStreamKind || p.encOrSaltSize < 0 || p.encOrSaltSize > MaxChunkSize {
-		return 0, 0, 0, 0, wireErrUnsupportedSuite
+		return 0, 0, 0, uint32(0), wireErrUnsupportedSuite
 	}
 	eEnd := FixedHeaderSize + p.encOrSaltSize
 	tLen := eEnd + 4
 	if len(b) < tLen {
-		return 0, 0, 0, 0, wireErrTruncatedStream
+		return 0, 0, 0, uint32(0), wireErrTruncatedStream
 	}
 	cs, ok := decodeU32BE(b, eEnd)
 	if !ok {
-		return 0, 0, 0, 0, wireErrTruncatedStream
+		return 0, 0, 0, uint32(0), wireErrTruncatedStream
 	}
 	if !validStreamChunkSize(p.isAuthStream, cs) {
-		return 0, 0, 0, 0, wireErrOpenFailed
+		return 0, 0, 0, uint32(0), wireErrOpenFailed
 	}
 	return FixedHeaderSize, eEnd, tLen, cs, wireErrOK
 }

@@ -60,13 +60,16 @@ func clearBlk4(blk *[4][RateSHAKE128]byte) {
 }
 
 func squeezeLaneBlock(b *[RateSHAKE128]byte, st *[25]uint64, rate int) []byte {
+	_, words, ok := sponge4xLaneParams(rate)
+	if !ok || words <= 0 || words > 21 || rate <= 0 || rate > RateSHAKE128 {
+		panic("keccak: invalid Sponge4x rate")
+	}
 	for w := range 21 {
-		binary.LittleEndian.PutUint64(b[w*8:w*8+8], st[w])
+		if w < words {
+			binary.LittleEndian.PutUint64(b[w*8:w*8+8], st[w])
+		}
 	}
-	if rate == RateSHAKE256 {
-		return b[:RateSHAKE256]
-	}
-	return b[:RateSHAKE128]
+	return b[:rate]
 }
 
 // SqueezeBlocks reads one rate-sized output block from each of the four sponges and permutes all four in parallel.

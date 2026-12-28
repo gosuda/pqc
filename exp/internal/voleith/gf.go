@@ -96,7 +96,7 @@ func (f Field) Mul(a, b Elem) Elem {
 	deg := int(f.deg)
 	w := int(f.words)
 	for i := range deg {
-		bit := (b[i/64] >> (i & 63)) & 1
+		bit := (b[i>>6] >> uint(i&63)) & 1
 		mask := -bit
 		res[0] ^= x[0] & mask
 		res[1] ^= x[1] & mask

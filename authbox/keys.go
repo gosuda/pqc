@@ -75,6 +75,9 @@ func destroySigKey(sk crypto.Signer) {
 }
 
 func signRand(sk crypto.Signer, msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	return sk.Sign(rand.Reader, msg, opts)
 }
 

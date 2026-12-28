@@ -52,6 +52,7 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 			return runChecks(
 				func() error { return audit.CheckObjdump(ctx, root, pkgs.RootObjdump) },
 				func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) },
+				func() error { return audit.CheckObjdump(ctx, expRoot, pkgs.ExpObjdump) },
 			)
 		},
 		"zeroize": func() error {
@@ -85,8 +86,10 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 				func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) },
 			)
 		},
-		"docs": func() error { return audit.CheckDocs(ctx, root) },
-		"all":  func() error { return runAllAudits(ctx, root) },
+		"docs":     func() error { return audit.CheckDocs(ctx, root) },
+		"ci-cache": func() error { return audit.CheckCICache(ctx, root) },
+		"memsafe":  func() error { return audit.CheckMemSafe(ctx, root) },
+		"all":      func() error { return runAllAudits(ctx, root) },
 	}
 	fn, ok := handlers[sub]
 	if !ok {
@@ -113,6 +116,7 @@ func runAllAudits(ctx context.Context, root string) error {
 		func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) },
 		func() error { return audit.CheckObjdump(ctx, root, pkgs.RootObjdump) },
 		func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) },
+		func() error { return audit.CheckObjdump(ctx, expRoot, pkgs.ExpObjdump) },
 		func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) },
 		func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, pkgs.ConservativeZero) },
 		func() error { return audit.CheckZeroizeObjdump(ctx, expRoot, pkgs.ExpZeroize) },
@@ -129,6 +133,7 @@ func runAllAudits(ctx context.Context, root string) error {
 		func() error { return audit.CheckNoPanic(ctx, consRoot, pkgs.ConservativeAll) },
 		func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) },
 		func() error { return audit.CheckDocs(ctx, root) },
+		func() error { return audit.CheckCICache(ctx, root) },
 		func() error { return validateAllMetaFiles(root) },
 	}
 	for _, fn := range checks {
@@ -160,7 +165,7 @@ func validateAllMetaFiles(root string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|zeroize|globals|fixedwidth|isolation|unsafe|asm|nopanic|docs|meta|edgegen|all> <repo-root>\n")
+		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|zeroize|globals|fixedwidth|isolation|unsafe|asm|nopanic|docs|ci-cache|memsafe|meta|edgegen|all> <repo-root>\n")
 		os.Exit(2)
 	}
 	if err := runCommand(context.Background(), os.Args[1:]); err != nil {

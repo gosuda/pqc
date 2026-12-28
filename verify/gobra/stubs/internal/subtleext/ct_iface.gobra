@@ -1,0 +1,23 @@
+// Mechanically mirrored Layer 1 Gobra interface for internal/subtleext/subtleext_ct.go.
+// Verified by verify/gobra/validate_and_merge.py against proved contracts in subtleext_ct.go.
+package subtleext
+
+requires acc(dst) && acc(src, 1/8)
+ensures  acc(dst) && acc(src, 1/8)
+func Copy32(cond uint8, dst, src *[32]byte)
+
+requires acc(dst) && acc(src, 1/8)
+ensures  acc(dst) && acc(src, 1/8)
+func Copy56(cond uint8, dst, src *[56]byte)
+
+requires acc(a, 1/8) && acc(b, 1/8)
+ensures  acc(a, 1/8) && acc(b, 1/8) && (res == 0 || res == 1)
+func Equal32(a, b *[32]byte) (res uint8)
+
+requires acc(a, 1/8) && acc(b, 1/8)
+ensures  acc(a, 1/8) && acc(b, 1/8) && (res == 0 || res == 1)
+func Equal56(a, b *[56]byte) (res uint8)
+
+requires acc(a, 1/8)
+ensures  acc(a, 1/8) && (res == 0 || res == 1)
+func IsZero56(a *[56]byte) (res uint8)

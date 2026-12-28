@@ -5,6 +5,8 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"runtime"
+
+	"gosuda.org/pqc/exp/internal/subtleext"
 )
 
 const (
@@ -23,90 +25,131 @@ type Config struct {
 	WitnessBits uint32  // Number of witness bits (must be multiple of 8)
 }
 
-func (c Config) secBytes() int       { return c.Field.BytesLen() }
-func (c Config) comBytes() int       { return 2 * c.Field.BytesLen() }
-func (c Config) witnessBytes() int   { return int(c.WitnessBits) / 8 }
+func (c Config) secBytes() int {
+	sec, _, _ := voleFieldByteSizes(int(c.Field.deg), int(c.Field.words))
+	return sec
+}
+
+func (c Config) comBytes() int {
+	_, com, _ := voleFieldByteSizes(int(c.Field.deg), int(c.Field.words))
+	return com
+}
+
+func (c Config) witnessBytes() int   { return int(c.WitnessBits) >> 3 }
 func (c Config) totalVoleBits() int  { return int(c.WitnessBits) + c.Field.Bits() }
-func (c Config) totalVoleBytes() int { return c.totalVoleBits() / 8 }
+func (c Config) totalVoleBytes() int { return c.totalVoleBits() >> 3 }
+
+func (c Config) proofLayout() (voleProofLayout, bool) {
+	sumDepths, ok := voleSumDepths(c.Depths, c.Field.Bits())
+	if !ok || c.WitnessBits > voleMaxWitnessBits {
+		return voleProofLayout{}, false
+	}
+	return voleComputeProofLayout(voleConfigSpec{
+		deg: int32(c.Field.deg), words: int32(c.Field.words),
+		witnessBits: int32(c.WitnessBits), numTrees: int32(len(c.Depths)), sumDepths: int32(sumDepths), //nolint:gosec // bounded by voleMaxTrees and voleMaxFieldBits
+	})
+}
 
 // ProofSize returns the exact byte length of a serialized VOLEitH + QuickSilver proof.
 func (c Config) ProofSize() int {
-	sec := c.secBytes()
-	com := c.comBytes()
-	voleB := c.totalVoleBytes()
-	sumDepths := 0
-	for _, d := range c.Depths {
-		sumDepths += int(d)
-	}
-	// iv(sec) + dCorr(witnessBytes) + c_1..c_{tau-1}((tau-1)*voleB) + a1Tilde(sec) + chall2(sec) + tau*(com) + sumDepths*sec
-	return sec + c.witnessBytes() + (len(c.Depths)-1)*voleB + sec + sec + len(c.Depths)*com + sumDepths*sec
+	lay, _ := c.proofLayout()
+	return int(lay.proofSize)
 }
 
 // ProveInput bundles the message digest, per-signature randomness, and secret witness bytes.
 type ProveInput struct {
-	Mu      []byte
-	Rho     []byte
-	Witness []byte
+	Mu, Rho, Witness []byte
 }
 
 // ProverState holds authenticated witness bits and QuickSilver accumulators for a prover.
 type ProverState struct {
-	Field  Field
-	W      []byte // witness bytes
-	VTags  []Elem // VTags[bit] in GF(2^lambda) for bit 0..WitnessBits-1
-	MaskU  Elem
-	MaskV  Elem
-	A1     Elem
-	A0     Elem
-	chiXOF *sha3.SHAKE
+	Field                Field
+	W                    []byte // witness bytes
+	VTags                []Elem // VTags[bit] in GF(2^lambda) for bit 0..WitnessBits-1
+	MaskU, MaskV, A1, A0 Elem
+	chiXOF               *sha3.SHAKE
+	failed               bool
 }
 
 // VerifierState holds authenticated VOLE tags Q = w*Delta ^ V and QuickSilver accumulator.
 type VerifierState struct {
-	Field  Field
-	Delta  Elem
-	QTags  []Elem // QTags[bit] in GF(2^lambda) for bit 0..WitnessBits-1
-	MaskQ  Elem
-	QAcc   Elem
-	chiXOF *sha3.SHAKE
+	Field              Field
+	Delta, MaskQ, QAcc Elem
+	QTags              []Elem // QTags[bit] in GF(2^lambda) for bit 0..WitnessBits-1
+	chiXOF             *sha3.SHAKE
+	failed             bool
 }
 
-// ValTag is a prover's authenticated element in GF(2^lambda) (Val * Delta ^ Tag == Q).
-type ValTag struct {
-	Val Elem
-	Tag Elem
-}
-
-// NextChallenge draws the next random GF(2^lambda) batching coefficient chi.
-func (ps *ProverState) NextChallenge() Elem {
-	var buf [32]byte
-	_, _ = ps.chiXOF.Read(buf[:ps.Field.BytesLen()])
-	return ps.Field.FromBytes(buf[:])
-}
-
-// NextChallenge draws the matching GF(2^lambda) batching coefficient chi on the verifier.
-func (vs *VerifierState) NextChallenge() Elem {
-	var buf [32]byte
-	_, _ = vs.chiXOF.Read(buf[:vs.Field.BytesLen()])
-	return vs.Field.FromBytes(buf[:])
-}
-
-// WitnessByte returns the prover's authenticated GF(2^lambda)-embedded byte at byteIdx.
-func (ps *ProverState) WitnessByte(byteIdx int) ValTag {
-	var tags [8]Elem
-	copy(tags[:], ps.VTags[byteIdx*8:(byteIdx+1)*8])
-	return ValTag{
-		Val: ps.Field.EmbedByte(ps.W[byteIdx]),
-		Tag: ps.Field.LiftBits(tags),
+// MarkFailed records a fail-closed circuit or bounds error on the prover state.
+func (ps *ProverState) MarkFailed() {
+	if ps != nil {
+		ps.failed = true
 	}
 }
 
-// WitnessByte returns the verifier's authenticated GF(2^lambda)-embedded byte tag at byteIdx.
-func (vs *VerifierState) WitnessByte(byteIdx int) Elem {
-	var tags [8]Elem
-	copy(tags[:], vs.QTags[byteIdx*8:(byteIdx+1)*8])
-	return vs.Field.LiftBits(tags)
+// Failed reports whether the prover state recorded any bounds or circuit failure.
+func (ps *ProverState) Failed() bool { return ps == nil || ps.failed }
+
+// MarkFailed records a fail-closed circuit or bounds error on the verifier state.
+func (vs *VerifierState) MarkFailed() {
+	if vs != nil {
+		vs.failed = true
+	}
 }
+
+// Failed reports whether the verifier state recorded any bounds or circuit failure.
+func (vs *VerifierState) Failed() bool { return vs == nil || vs.failed }
+
+// ValTag is a prover's authenticated element in GF(2^lambda) (Val * Delta ^ Tag == Q).
+type ValTag struct{ Val, Tag Elem }
+
+func readChallengeElem(f Field, xof *sha3.SHAKE) Elem {
+	var buf [32]byte
+	_, _ = xof.Read(buf[:f.BytesLen()])
+	return f.FromBytes(buf[:])
+}
+
+// NextChallenge draws the next random GF(2^lambda) batching coefficient chi.
+func (ps *ProverState) NextChallenge() Elem { return readChallengeElem(ps.Field, ps.chiXOF) }
+
+// NextChallenge draws the matching GF(2^lambda) batching coefficient chi on the verifier.
+func (vs *VerifierState) NextChallenge() Elem { return readChallengeElem(vs.Field, vs.chiXOF) }
+
+// WitnessByteOK returns the prover's authenticated byte at byteIdx and marks failed on error.
+func (ps *ProverState) WitnessByteOK(byteIdx int) (ValTag, bool) {
+	if ps == nil {
+		return ValTag{}, false
+	}
+	lo, hi, ok := voleWitnessByteSpan(byteIdx, len(ps.VTags))
+	if !ok || byteIdx >= len(ps.W) {
+		ps.MarkFailed()
+		return ValTag{}, false
+	}
+	var tags [8]Elem
+	copy(tags[:], ps.VTags[lo:hi])
+	return ValTag{Val: ps.Field.EmbedByte(ps.W[byteIdx]), Tag: ps.Field.LiftBits(tags)}, true
+}
+
+// WitnessByte returns the prover's authenticated byte at byteIdx, marking failed if out of bounds.
+func (ps *ProverState) WitnessByte(byteIdx int) ValTag { vt, _ := ps.WitnessByteOK(byteIdx); return vt }
+
+// WitnessByteOK returns the verifier's authenticated byte tag at byteIdx and marks failed on error.
+func (vs *VerifierState) WitnessByteOK(byteIdx int) (Elem, bool) {
+	if vs == nil {
+		return Elem{}, false
+	}
+	lo, hi, ok := voleWitnessByteSpan(byteIdx, len(vs.QTags))
+	if !ok {
+		vs.MarkFailed()
+		return Elem{}, false
+	}
+	var tags [8]Elem
+	copy(tags[:], vs.QTags[lo:hi])
+	return vs.Field.LiftBits(tags), true
+}
+
+// WitnessByte returns the verifier's authenticated byte tag at byteIdx, marking failed if out of bounds.
+func (vs *VerifierState) WitnessByte(byteIdx int) Elem { q, _ := vs.WitnessByteOK(byteIdx); return q }
 
 // AddQuad accumulates prover's QuickSilver check for X*Y + Z == 0.
 func (ps *ProverState) AddQuad(x, y, z ValTag) {
@@ -140,71 +183,79 @@ func (vs *VerifierState) AddLinear(zq Elem) {
 }
 
 type ggmTree struct {
-	depth int
-	nodes [][]byte // heap-indexed 1..(2*N - 1)
-	coms  [][]byte // leaf commitments 0..N-1
+	depth       int
+	nodes, coms [][]byte
 }
 
 type ggmCtx struct {
-	sec    int
-	comLen int
-	iv     []byte
+	sec, comLen int
+	iv          []byte
 }
 
-func (g ggmCtx) buildTree(treeIdx, depth int, root []byte) ggmTree {
-	nLeaves := 1 << depth
-	nodes := make([][]byte, 2*nLeaves)
-	nodes[1] = append([]byte(nil), root...)
+type nodeHashKey struct {
+	dom          string
+	treeIdx, idx int32
+}
+
+func wipeByteSlices(ss [][]byte) {
+	for _, s := range ss {
+		subtleext.ClearBytes(s)
+	}
+}
+
+func (g ggmCtx) hashNode(dst, in []byte, k nodeHashKey) {
+	var meta [8]byte
+	binary.BigEndian.PutUint32(meta[0:4], uint32(k.treeIdx)) //nolint:gosec // small tree index
+	binary.BigEndian.PutUint32(meta[4:8], uint32(k.idx))     //nolint:gosec // small node/leaf index
+	xof := sha3.NewSHAKE256()
+	_, _ = xof.Write([]byte(k.dom))
+	_, _ = xof.Write(g.iv)
+	_, _ = xof.Write(meta[:])
+	_, _ = xof.Write(in)
+	_, _ = xof.Read(dst)
+}
+
+func (g ggmCtx) expandTreeInterior(nodes [][]byte, treeIdx, nLeaves int) bool {
 	var pairBuf [64]byte
-	defer clearBytes(pairBuf[:])
+	defer subtleext.ClearBytes(pairBuf[:])
 	for idx := 1; idx < nLeaves; idx++ {
-		g.expandNode(pairBuf[:2*g.sec], nodes[idx], treeIdx, idx)
-		nodes[2*idx] = append([]byte(nil), pairBuf[:g.sec]...)
-		nodes[2*idx+1] = append([]byte(nil), pairBuf[g.sec:2*g.sec]...)
+		if nodes[idx] == nil {
+			continue
+		}
+		left, right, childOK := voleNodeChildrenBounds(idx, nLeaves)
+		if !childOK {
+			return false
+		}
+		g.hashNode(pairBuf[:2*g.sec], nodes[idx], nodeHashKey{domGGMPRG, int32(treeIdx), int32(idx)}) //nolint:gosec // bounded tree/node indices
+		nodes[left] = append([]byte(nil), pairBuf[:g.sec]...)
+		nodes[right] = append([]byte(nil), pairBuf[g.sec:2*g.sec]...)
+	}
+	return true
+}
+
+func (g ggmCtx) buildTree(treeIdx, depth int, root []byte) (ggmTree, bool) {
+	nLeaves, totalNodes, ok := voleTreeBounds(depth)
+	if !ok || len(root) != g.sec || g.sec <= 0 || g.sec > 32 {
+		return ggmTree{}, false
+	}
+	nodes := make([][]byte, totalNodes)
+	nodes[1] = append([]byte(nil), root...)
+	if !g.expandTreeInterior(nodes, treeIdx, nLeaves) {
+		wipeByteSlices(nodes)
+		return ggmTree{}, false
 	}
 	coms := make([][]byte, nLeaves)
 	for leaf := range nLeaves {
-		coms[leaf] = g.commitLeaf(nodes[nLeaves+leaf], treeIdx, leaf)
+		nodeIdx, leafOK := voleLeafNodeIndex(leaf, nLeaves)
+		if !leafOK {
+			wipeByteSlices(nodes)
+			return ggmTree{}, false
+		}
+		com := make([]byte, g.comLen)
+		g.hashNode(com, nodes[nodeIdx], nodeHashKey{domGGMCom, int32(treeIdx), int32(leaf)}) //nolint:gosec // bounded tree/leaf indices
+		coms[leaf] = com
 	}
-	return ggmTree{depth: depth, nodes: nodes, coms: coms}
-}
-
-func (g ggmCtx) expandNode(dst, node []byte, treeIdx, nodeIdx int) {
-	var meta [8]byte
-	binary.BigEndian.PutUint32(meta[0:4], uint32(treeIdx)) //nolint:gosec // small tree index
-	binary.BigEndian.PutUint32(meta[4:8], uint32(nodeIdx)) //nolint:gosec // small node index
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domGGMPRG))
-	_, _ = xof.Write(g.iv)
-	_, _ = xof.Write(meta[:])
-	_, _ = xof.Write(node)
-	_, _ = xof.Read(dst)
-}
-
-func (g ggmCtx) commitLeaf(seed []byte, treeIdx, leafIdx int) []byte {
-	var meta [8]byte
-	binary.BigEndian.PutUint32(meta[0:4], uint32(treeIdx)) //nolint:gosec // small tree index
-	binary.BigEndian.PutUint32(meta[4:8], uint32(leafIdx)) //nolint:gosec // small leaf index
-	out := make([]byte, g.comLen)
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domGGMCom))
-	_, _ = xof.Write(g.iv)
-	_, _ = xof.Write(meta[:])
-	_, _ = xof.Write(seed)
-	_, _ = xof.Read(out)
-	return out
-}
-
-func (g ggmCtx) expandLeafBits(dst, seed []byte, treeIdx, leafIdx int) {
-	var meta [8]byte
-	binary.BigEndian.PutUint32(meta[0:4], uint32(treeIdx)) //nolint:gosec // small tree index
-	binary.BigEndian.PutUint32(meta[4:8], uint32(leafIdx)) //nolint:gosec // small leaf index
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domLeaf))
-	_, _ = xof.Write(g.iv)
-	_, _ = xof.Write(meta[:])
-	_, _ = xof.Write(seed)
-	_, _ = xof.Read(dst)
+	return ggmTree{depth: depth, nodes: nodes, coms: coms}, true
 }
 
 func xorSlice(dst, src []byte) {
@@ -213,37 +264,54 @@ func xorSlice(dst, src []byte) {
 	}
 }
 
-func (g ggmCtx) treeVoleProver(cfg Config, tIdx int, tr ggmTree) (u []byte, vCols [][]byte) {
-	voleB := cfg.totalVoleBytes()
-	u = make([]byte, voleB)
-	vCols = make([][]byte, tr.depth)
-	for b := range tr.depth {
-		vCols[b] = make([]byte, voleB)
+func allocByteCols(depth, voleB int) [][]byte {
+	cols := make([][]byte, depth)
+	for b := range depth {
+		cols[b] = make([]byte, voleB)
 	}
-	nLeaves := 1 << tr.depth
-	leafBuf := make([]byte, voleB)
-	defer clearBytes(leafBuf)
-	for leaf := range nLeaves {
-		g.expandLeafBits(leafBuf, tr.nodes[nLeaves+leaf], tIdx, leaf)
-		xorSlice(u, leafBuf)
-		for b := range tr.depth {
-			if (leaf>>b)&1 == 1 {
-				xorSlice(vCols[b], leafBuf)
-			}
-		}
-	}
-	return u, vCols
+	return cols
 }
 
-func transposeVoleCols(cols [][]byte, totalBits int) []Elem {
+func (g ggmCtx) treeVoleProver(cfg Config, tIdx int, tr ggmTree) (u []byte, vCols [][]byte, ok bool) {
+	voleB := cfg.totalVoleBytes()
+	nLeaves, _, boundsOK := voleTreeBounds(tr.depth)
+	if !boundsOK || voleB <= 0 {
+		return nil, nil, false
+	}
+	u = make([]byte, voleB)
+	vCols = allocByteCols(tr.depth, voleB)
+	leafBuf := make([]byte, voleB)
+	defer subtleext.ClearBytes(leafBuf)
+	for leaf := range nLeaves {
+		nodeIdx, leafOK := voleLeafNodeIndex(leaf, nLeaves)
+		if !leafOK || nodeIdx >= len(tr.nodes) || len(tr.nodes[nodeIdx]) != g.sec {
+			subtleext.ClearBytes(u)
+			wipeByteSlices(vCols)
+			return nil, nil, false
+		}
+		g.hashNode(leafBuf, tr.nodes[nodeIdx], nodeHashKey{domLeaf, int32(tIdx), int32(leaf)}) //nolint:gosec // bounded tree/leaf indices
+		xorSlice(u, leafBuf)
+		xorLeafIntoCols(vCols, leafBuf, leaf)
+	}
+	return u, vCols, true
+}
+
+func transposeVoleCols(cols [][]byte, fieldBits, totalBits int) []Elem {
+	if len(cols) != fieldBits || totalBits < 0 {
+		return nil
+	}
+	needBytes := (totalBits + 7) >> 3
 	out := make([]Elem, totalBits)
 	for colIdx, col := range cols {
-		word := colIdx / 64
-		bitMask := uint64(1) << (colIdx & 63)
+		word, bitOff, ok := voleColWordBit(colIdx, fieldBits)
+		if !ok || len(col) < needBytes {
+			clearElems(out)
+			return nil
+		}
+		bitMask := uint64(1) << uint(bitOff)
 		for bit := range totalBits {
-			if (col[bit/8]>>(bit&7))&1 == 1 {
-				out[bit][word] |= bitMask
-			}
+			bVal := uint64((col[bit>>3] >> uint(bit&7)) & 1)
+			out[bit][word] |= (uint64(0) - bVal) & bitMask
 		}
 	}
 	return out
@@ -264,11 +332,8 @@ func computeHCom(sec int, iv []byte, trees []ggmTree) []byte {
 }
 
 type chall1In struct {
-	mu    []byte
-	hCom  []byte
-	corrs [][]byte
-	dCorr []byte
-	iv    []byte
+	mu, hCom, dCorr, iv []byte
+	corrs               [][]byte
 }
 
 func computeChall1(in chall1In) *sha3.SHAKE {
@@ -284,12 +349,7 @@ func computeChall1(in chall1In) *sha3.SHAKE {
 	return xof
 }
 
-type chall2In struct {
-	chall1Seed []byte
-	dCorr      []byte
-	a1Bytes    []byte
-	a0Bytes    []byte
-}
+type chall2In struct{ chall1Seed, dCorr, a1Bytes, a0Bytes []byte }
 
 func computeChall2(sec int, in chall2In) []byte {
 	out := make([]byte, sec)
@@ -303,72 +363,100 @@ func computeChall2(sec int, in chall2In) []byte {
 	return out
 }
 
-func extractTreeDelta(deltaBytes []byte, bitOff, depth int) int {
+func extractTreeDeltaChecked(deltaBytes []byte, bitOff, depth int) (int, bool) {
+	if !validVoleDepth(depth) {
+		return 0, false
+	}
+	totalBits := len(deltaBytes) * 8
 	val := 0
 	for b := range depth {
-		pos := bitOff + b
-		if (deltaBytes[pos/8]>>(pos&7))&1 == 1 {
-			val |= 1 << b
+		byteIdx, bitPos, ok := voleBitBytePos(bitOff+b, totalBits)
+		if !ok {
+			return 0, false
 		}
+		val |= int((deltaBytes[byteIdx]>>uint(bitPos))&1) << uint(b)
 	}
-	return val
+	return val, true
 }
 
-func openGGMPath(tr ggmTree, hiddenLeaf int, dst []byte) []byte {
-	nLeaves := 1 << tr.depth
-	cur := nLeaves + hiddenLeaf
+func openGGMPathChecked(tr ggmTree, hiddenLeaf int, dst []byte) ([]byte, bool) {
+	nLeaves, _, ok := voleTreeBounds(tr.depth)
+	if !ok {
+		return nil, false
+	}
+	cur, leafOK := voleLeafNodeIndex(hiddenLeaf, nLeaves)
+	if !leafOK {
+		return nil, false
+	}
 	for range tr.depth {
 		sib := cur ^ 1
+		if sib < 0 || sib >= len(tr.nodes) || len(tr.nodes[sib]) == 0 {
+			return nil, false
+		}
 		dst = append(dst, tr.nodes[sib]...)
 		cur >>= 1
 	}
-	return dst
+	return dst, true
 }
 
 type treeOpen struct {
-	tIdx      int
-	depth     int
-	hidden    int
-	pathBytes []byte
-	hiddenCom []byte
+	tIdx, depth, hidden  int
+	pathBytes, hiddenCom []byte
 }
 
-func (g ggmCtx) reconstructTreeAndVole(cfg Config, op treeOpen) (coms [][]byte, qCols [][]byte) {
-	nLeaves := 1 << op.depth
-	nodes := make([][]byte, 2*nLeaves)
-	cur := nLeaves + op.hidden
+func (g ggmCtx) reconstructTreeAndVole(cfg Config, op treeOpen) (coms [][]byte, qCols [][]byte, ok bool) {
+	nLeaves, totalNodes, boundsOK := voleTreeBounds(op.depth)
+	if !boundsOK || g.sec <= 0 || g.sec > 32 {
+		return nil, nil, false
+	}
+	nodes := make([][]byte, totalNodes)
+	if !g.seedReconstructedPath(nodes, op, nLeaves) || !g.expandTreeInterior(nodes, op.tIdx, nLeaves) {
+		return nil, nil, false
+	}
+	return g.collectReconstructedLeaves(cfg, op, nodes, nLeaves)
+}
+
+func (g ggmCtx) seedReconstructedPath(nodes [][]byte, op treeOpen, nLeaves int) bool {
+	cur, leafOK := voleLeafNodeIndex(op.hidden, nLeaves)
+	if !leafOK {
+		return false
+	}
 	for level := range op.depth {
+		lo, hi, spanOK := volePathLevelSpan(level, op.depth, g.sec)
 		sib := cur ^ 1
-		nodes[sib] = op.pathBytes[level*g.sec : (level+1)*g.sec]
+		if !spanOK || hi > len(op.pathBytes) || sib < 0 || sib >= len(nodes) {
+			return false
+		}
+		nodes[sib] = op.pathBytes[lo:hi]
 		cur >>= 1
 	}
-	var pairBuf [64]byte
-	defer clearBytes(pairBuf[:])
-	for idx := 1; idx < nLeaves; idx++ {
-		if nodes[idx] == nil {
-			continue
-		}
-		g.expandNode(pairBuf[:2*g.sec], nodes[idx], op.tIdx, idx)
-		nodes[2*idx] = append([]byte(nil), pairBuf[:g.sec]...)
-		nodes[2*idx+1] = append([]byte(nil), pairBuf[g.sec:2*g.sec]...)
+	return true
+}
+
+func (g ggmCtx) collectReconstructedLeaves(cfg Config, op treeOpen, nodes [][]byte, nLeaves int) (coms [][]byte, qCols [][]byte, ok bool) {
+	voleB := cfg.totalVoleBytes()
+	if voleB <= 0 {
+		return nil, nil, false
 	}
 	coms = make([][]byte, nLeaves)
-	voleB := cfg.totalVoleBytes()
-	qCols = make([][]byte, op.depth)
-	for b := range op.depth {
-		qCols[b] = make([]byte, voleB)
-	}
+	qCols = allocByteCols(op.depth, voleB)
 	leafBuf := make([]byte, voleB)
 	for leaf := range nLeaves {
 		if leaf == op.hidden {
 			coms[leaf] = op.hiddenCom
 			continue
 		}
-		coms[leaf] = g.commitLeaf(nodes[nLeaves+leaf], op.tIdx, leaf)
-		g.expandLeafBits(leafBuf, nodes[nLeaves+leaf], op.tIdx, leaf)
+		nodeIdx, nodeOK := voleLeafNodeIndex(leaf, nLeaves)
+		if !nodeOK || nodeIdx >= len(nodes) || len(nodes[nodeIdx]) != g.sec {
+			return nil, nil, false
+		}
+		com := make([]byte, g.comLen)
+		g.hashNode(com, nodes[nodeIdx], nodeHashKey{domGGMCom, int32(op.tIdx), int32(leaf)}) //nolint:gosec // bounded tree/leaf indices
+		coms[leaf] = com
+		g.hashNode(leafBuf, nodes[nodeIdx], nodeHashKey{domLeaf, int32(op.tIdx), int32(leaf)}) //nolint:gosec // bounded tree/leaf indices
 		xorLeafIntoCols(qCols, leafBuf, leaf^op.hidden)
 	}
-	return coms, qCols
+	return coms, qCols, true
 }
 
 func xorLeafIntoCols(qCols [][]byte, leafBuf []byte, diff int) {
@@ -380,94 +468,111 @@ func xorLeafIntoCols(qCols [][]byte, leafBuf []byte, diff int) {
 }
 
 // Prove executes VOLEitH commitment + QuickSilver constraint evaluation via evalFn
-// and returns the serialized non-interactive ZK proof.
+// and returns the serialized non-interactive ZK proof, or nil on any bounds/circuit failure.
 func Prove(cfg Config, in ProveInput, evalFn func(*ProverState)) []byte {
-	sec := cfg.secBytes()
-	iv, trees, u0, corrs, vCols := setupProverTrees(cfg, in.Rho)
-	hCom := computeHCom(sec, iv, trees)
-
-	// Commit witness correction dCorr = witness ^ u0 BEFORE deriving QuickSilver batching challenges.
-	dCorr := make([]byte, cfg.witnessBytes())
-	for i := range dCorr {
-		dCorr[i] = in.Witness[i] ^ u0[i]
+	lay, ok := cfg.proofLayout()
+	if !ok || evalFn == nil || len(in.Witness) != int(lay.witnessBytes) {
+		return nil
 	}
+	iv, trees, u0, corrs, vCols := setupProverTrees(cfg, in.Rho)
+	if u0 == nil {
+		return nil
+	}
+	defer wipeProverTemps(u0, corrs, vCols, trees)
+	return proveWithSetup(cfg, in, proverTreeSetup{lay, iv, u0, trees, corrs, vCols}, evalFn)
+}
 
-	chall1 := computeChall1(chall1In{mu: in.Mu, hCom: hCom, corrs: corrs, dCorr: dCorr, iv: iv})
+func proveWithSetup(cfg Config, in ProveInput, setup proverTreeSetup, evalFn func(*ProverState)) []byte {
+	sec := int(setup.lay.secBytes)
+	hCom := computeHCom(sec, setup.iv, setup.trees)
+	// Commit witness correction dCorr = witness ^ u0 BEFORE deriving QuickSilver batching challenges.
+	dCorr := make([]byte, setup.lay.witnessBytes)
+	for i := range dCorr {
+		dCorr[i] = in.Witness[i] ^ setup.u0[i]
+	}
+	chall1 := computeChall1(chall1In{mu: in.Mu, hCom: hCom, corrs: setup.corrs, dCorr: dCorr, iv: setup.iv})
 	var chall1Seed [32]byte
+	defer subtleext.ClearBytes(chall1Seed[:])
 	_, _ = chall1.Read(chall1Seed[:sec])
 
-	vAll := transposeVoleCols(vCols, cfg.totalVoleBits())
-	maskU := extractMaskU(cfg, u0)
-	maskV := cfg.Field.LiftPowerBasis(vAll[cfg.WitnessBits:])
-
-	ps := &ProverState{
-		Field:  cfg.Field,
-		W:      in.Witness,
-		VTags:  vAll[:cfg.WitnessBits],
-		MaskU:  maskU,
-		MaskV:  maskV,
-		chiXOF: chall1,
+	vAll := transposeVoleCols(setup.vCols, cfg.Field.Bits(), int(setup.lay.totalVoleBits))
+	defer clearElems(vAll)
+	maskU, okM := extractMaskUChecked(cfg, setup.u0)
+	if len(vAll) != int(setup.lay.totalVoleBits) || !okM {
+		return nil
 	}
+	ps := &ProverState{
+		Field: cfg.Field, W: in.Witness, VTags: vAll[:cfg.WitnessBits],
+		MaskU: maskU, MaskV: cfg.Field.LiftPowerBasis(vAll[cfg.WitnessBits:]), chiXOF: chall1,
+	}
+	defer wipeProverState(ps)
 	evalFn(ps)
+	if ps.Failed() {
+		return nil
+	}
+	return setup.finalizeProof(cfg, dCorr, chall1Seed[:sec], ps)
+}
 
-	a1Tilde := cfg.Field.Add(ps.A1, ps.MaskU)
-	a0Tilde := cfg.Field.Add(ps.A0, ps.MaskV)
+func (setup proverTreeSetup) finalizeProof(cfg Config, dCorr, chall1Seed []byte, ps *ProverState) []byte {
+	sec := int(setup.lay.secBytes)
 	var a1Buf, a0Buf [32]byte
-	cfg.Field.PutBytes(a1Buf[:sec], a1Tilde)
-	cfg.Field.PutBytes(a0Buf[:sec], a0Tilde)
-	chall2 := computeChall2(sec, chall2In{
-		chall1Seed: chall1Seed[:sec],
-		dCorr:      dCorr,
-		a1Bytes:    a1Buf[:sec],
-		a0Bytes:    a0Buf[:sec],
+	defer subtleext.ClearBytes(a1Buf[:])
+	defer subtleext.ClearBytes(a0Buf[:])
+	cfg.Field.PutBytes(a1Buf[:sec], cfg.Field.Add(ps.A1, ps.MaskU))
+	cfg.Field.PutBytes(a0Buf[:sec], cfg.Field.Add(ps.A0, ps.MaskV))
+	chall2 := computeChall2(sec, chall2In{chall1Seed, dCorr, a1Buf[:sec], a0Buf[:sec]})
+	return packProof(cfg, proofParts{
+		iv: setup.iv, dCorr: dCorr, corrs: setup.corrs, a1Bytes: a1Buf[:sec], chall2: chall2, trees: setup.trees,
 	})
-
-	proof := packProof(cfg, proofParts{
-		iv:      iv,
-		dCorr:   dCorr,
-		corrs:   corrs,
-		a1Bytes: a1Buf[:sec],
-		chall2:  chall2,
-		trees:   trees,
-	})
-	clearElems(vAll)
-	wipeProverState(ps)
-	clearBytes(chall1Seed[:])
-	clearBytes(a1Buf[:])
-	clearBytes(a0Buf[:])
-	wipeProverTemps(u0, corrs, vCols, trees)
-	return proof
 }
 
 //go:noinline
 func wipeProverState(ps *ProverState) {
-	ps.MaskU = Elem{}
-	ps.MaskV = Elem{}
-	ps.A1 = Elem{}
-	ps.A0 = Elem{}
+	if ps == nil {
+		return
+	}
+	ps.MaskU, ps.MaskV, ps.A1, ps.A0 = Elem{}, Elem{}, Elem{}, Elem{}
 	runtime.KeepAlive(ps)
 }
 
+type proverTreeSetup struct {
+	lay          voleProofLayout
+	iv, u0       []byte
+	trees        []ggmTree
+	corrs, vCols [][]byte
+}
+
 func setupProverTrees(cfg Config, rho []byte) (iv []byte, trees []ggmTree, u0 []byte, corrs, vCols [][]byte) {
-	sec := cfg.secBytes()
+	lay, ok := cfg.proofLayout()
+	if !ok {
+		return nil, nil, nil, nil, nil
+	}
 	xof := sha3.NewSHAKE256()
+	defer xof.Reset()
 	_, _ = xof.Write(rho)
-	iv = make([]byte, sec)
+	iv = make([]byte, lay.secBytes)
 	_, _ = xof.Read(iv)
-	g := ggmCtx{sec: sec, comLen: cfg.comBytes(), iv: iv}
+	g := ggmCtx{sec: int(lay.secBytes), comLen: int(lay.comBytes), iv: iv}
 
 	trees = make([]ggmTree, len(cfg.Depths))
 	corrs = make([][]byte, 0, len(cfg.Depths)-1)
 	vCols = make([][]byte, 0, cfg.Field.Bits())
-	rootBuf := make([]byte, sec)
-	defer clearBytes(rootBuf)
+	rootBuf := make([]byte, lay.secBytes)
+	defer subtleext.ClearBytes(rootBuf)
 
 	for tIdx, dU8 := range cfg.Depths {
-		d := int(dU8)
 		_, _ = xof.Read(rootBuf)
-		tr := g.buildTree(tIdx, d, rootBuf)
+		tr, treeOK := g.buildTree(tIdx, int(dU8), rootBuf)
+		if !treeOK {
+			wipeProverTemps(u0, corrs, vCols, trees)
+			return nil, nil, nil, nil, nil
+		}
 		trees[tIdx] = tr
-		uT, cols := g.treeVoleProver(cfg, tIdx, tr)
+		uT, cols, voleOK := g.treeVoleProver(cfg, tIdx, tr)
+		if !voleOK {
+			wipeProverTemps(u0, corrs, vCols, trees)
+			return nil, nil, nil, nil, nil
+		}
 		if tIdx == 0 {
 			u0 = uT
 		} else {
@@ -479,179 +584,211 @@ func setupProverTrees(cfg Config, rho []byte) (iv []byte, trees []ggmTree, u0 []
 	return iv, trees, u0, corrs, vCols
 }
 
+func extractMaskUChecked(cfg Config, u0 []byte) (Elem, bool) {
+	lo, hi, ok := voleExtractMaskBounds(cfg.witnessBytes(), len(u0), cfg.secBytes())
+	if !ok {
+		return Elem{}, false
+	}
+	return cfg.Field.FromBytes(u0[lo:hi]), true
+}
+
 func extractMaskU(cfg Config, u0 []byte) Elem {
-	maskBytes := u0[cfg.witnessBytes():]
-	return cfg.Field.FromBytes(maskBytes)
+	e, _ := extractMaskUChecked(cfg, u0)
+	return e
 }
 
 type proofParts struct {
-	iv      []byte
-	dCorr   []byte
-	corrs   [][]byte
-	a1Bytes []byte
-	chall2  []byte
-	trees   []ggmTree
+	iv, dCorr, a1Bytes, chall2 []byte
+	corrs                      [][]byte
+	trees                      []ggmTree
+}
+
+func (p proofParts) appendTreeOpening(lay voleProofLayout, tr ggmTree, bitOff int, out []byte) ([]byte, bool) {
+	hidden, hOK := extractTreeDeltaChecked(p.chall2, bitOff, tr.depth)
+	if !hOK || hidden < 0 || hidden >= len(tr.coms) || len(tr.coms[hidden]) != int(lay.comBytes) {
+		return nil, false
+	}
+	return openGGMPathChecked(tr, hidden, append(out, tr.coms[hidden]...))
 }
 
 func packProof(cfg Config, p proofParts) []byte {
-	out := make([]byte, 0, cfg.ProofSize())
-	out = append(out, p.iv...)
-	out = append(out, p.dCorr...)
+	lay, ok := cfg.proofLayout()
+	if !ok || len(p.trees) != len(cfg.Depths) {
+		return nil
+	}
+	out := append(append(make([]byte, 0, lay.proofSize), p.iv...), p.dCorr...)
 	for _, c := range p.corrs {
 		out = append(out, c...)
 	}
-	out = append(out, p.a1Bytes...)
-	out = append(out, p.chall2...)
+	out = append(append(out, p.a1Bytes...), p.chall2...)
 	bitOff := 0
 	for _, tr := range p.trees {
-		hidden := extractTreeDelta(p.chall2, bitOff, tr.depth)
+		var openOK bool
+		out, openOK = p.appendTreeOpening(lay, tr, bitOff, out)
+		if !openOK {
+			return nil
+		}
 		bitOff += tr.depth
-		out = append(out, tr.coms[hidden]...)
-		out = openGGMPath(tr, hidden, out)
+	}
+	if len(out) != int(lay.proofSize) {
+		return nil
 	}
 	return out
 }
 
 func wipeProverTemps(u0 []byte, corrs, vCols [][]byte, trees []ggmTree) {
-	clearBytes(u0)
-	for _, c := range corrs {
-		clearBytes(c)
-	}
-	for _, vc := range vCols {
-		clearBytes(vc)
-	}
+	subtleext.ClearBytes(u0)
+	wipeByteSlices(corrs)
+	wipeByteSlices(vCols)
 	for _, tr := range trees {
-		for _, n := range tr.nodes {
-			clearBytes(n)
-		}
+		wipeByteSlices(tr.nodes)
+	}
+}
+
+type parsedProof struct {
+	iv, dCorr, a1Bytes, chall2, openData []byte
+	corrs                                [][]byte
+}
+
+func parseProof(cfg Config, lay voleProofLayout, proof []byte) parsedProof {
+	corrs := make([][]byte, len(cfg.Depths)-1)
+	off := int(lay.corrsOff)
+	voleBytes := int(lay.totalVoleBytes)
+	for i := range corrs {
+		corrs[i] = proof[off : off+voleBytes]
+		off += voleBytes
+	}
+	return parsedProof{
+		iv: proof[lay.ivOff:lay.dCorrOff], dCorr: proof[lay.dCorrOff:lay.corrsOff], corrs: corrs,
+		a1Bytes: proof[lay.a1Off:lay.chall2Off], chall2: proof[lay.chall2Off:lay.openOff], openData: proof[lay.openOff:lay.proofSize],
 	}
 }
 
 // Verify checks a serialized VOLEitH + QuickSilver proof against mu using evalFn.
 func Verify(cfg Config, mu, proof []byte, evalFn func(*VerifierState)) bool {
-	if len(proof) != cfg.ProofSize() {
+	lay, ok := cfg.proofLayout()
+	if !ok || evalFn == nil || len(proof) != int(lay.proofSize) {
 		return false
 	}
-	sec := cfg.secBytes()
-	voleB := cfg.totalVoleBytes()
-	off := 0
-	iv := proof[off : off+sec]
-	off += sec
-	dCorr := proof[off : off+cfg.witnessBytes()]
-	off += cfg.witnessBytes()
-
-	corrs := make([][]byte, len(cfg.Depths)-1)
-	for i := range corrs {
-		corrs[i] = proof[off : off+voleB]
-		off += voleB
+	pp := parseProof(cfg, lay, proof)
+	hCom, qCols, openOK := reconstructAllTrees(cfg, pp)
+	if !openOK || !applyWitnessCorrection(qCols, pp.chall2, pp.dCorr) {
+		return false
 	}
-	a1Bytes := proof[off : off+sec]
-	off += sec
-	chall2 := proof[off : off+sec]
-	off += sec
-
-	hCom, qCols := reconstructAllTrees(cfg, verifyTreesIn{
-		iv:       iv,
-		chall2:   chall2,
-		corrs:    corrs,
-		openData: proof[off:],
-	})
-	applyWitnessCorrection(qCols, chall2, dCorr)
-
-	chall1 := computeChall1(chall1In{mu: mu, hCom: hCom, corrs: corrs, dCorr: dCorr, iv: iv})
+	chall1 := computeChall1(chall1In{mu: mu, hCom: hCom, corrs: pp.corrs, dCorr: pp.dCorr, iv: pp.iv})
 	var chall1Seed [32]byte
-	_, _ = chall1.Read(chall1Seed[:sec])
-
-	qAll := transposeVoleCols(qCols, cfg.totalVoleBits())
-	delta := cfg.Field.FromBytes(chall2)
+	_, _ = chall1.Read(chall1Seed[:lay.secBytes])
+	qAll := transposeVoleCols(qCols, cfg.Field.Bits(), int(lay.totalVoleBits))
+	if len(qAll) != int(lay.totalVoleBits) {
+		return false
+	}
 	vs := &VerifierState{
-		Field:  cfg.Field,
-		Delta:  delta,
-		QTags:  qAll[:cfg.WitnessBits],
-		MaskQ:  cfg.Field.LiftPowerBasis(qAll[cfg.WitnessBits:]),
-		chiXOF: chall1,
+		Field: cfg.Field, Delta: cfg.Field.FromBytes(pp.chall2), QTags: qAll[:cfg.WitnessBits],
+		MaskQ: cfg.Field.LiftPowerBasis(qAll[cfg.WitnessBits:]), chiXOF: chall1,
 	}
 	evalFn(vs)
+	if vs.Failed() {
+		return false
+	}
+	return verifyChall2(cfg, pp, chall1Seed[:lay.secBytes], vs)
+}
 
-	a1Tilde := cfg.Field.FromBytes(a1Bytes)
-	qTotal := cfg.Field.Add(vs.QAcc, vs.MaskQ)
-	a0Tilde := cfg.Field.Add(qTotal, cfg.Field.Mul(a1Tilde, delta))
+func verifyChall2(cfg Config, pp parsedProof, chall1Seed []byte, vs *VerifierState) bool {
+	sec := len(chall1Seed)
+	a1Tilde := cfg.Field.FromBytes(pp.a1Bytes)
+	a0Tilde := cfg.Field.Add(cfg.Field.Add(vs.QAcc, vs.MaskQ), cfg.Field.Mul(a1Tilde, vs.Delta))
 	var a0Buf [32]byte
 	cfg.Field.PutBytes(a0Buf[:sec], a0Tilde)
-	wantChall2 := computeChall2(sec, chall2In{
-		chall1Seed: chall1Seed[:sec],
-		dCorr:      dCorr,
-		a1Bytes:    a1Bytes,
-		a0Bytes:    a0Buf[:sec],
+	wantChall2 := computeChall2(sec, chall2In{chall1Seed, pp.dCorr, pp.a1Bytes, a0Buf[:sec]})
+	return subtle.ConstantTimeCompare(pp.chall2, wantChall2) == 1
+}
+
+type treeReconstructor struct {
+	cfg Config
+	g   ggmCtx
+	pp  parsedProof
+}
+
+func (tr treeReconstructor) reconstructOne(tIdx, bitOff, off int) (coms, cols [][]byte, nextOff int, ok bool) {
+	d := int(tr.cfg.Depths[tIdx])
+	span, okS := voleOpenEntryBounds(voleOpenCursor{
+		off: int32(off), depth: int32(d), secBytes: int32(tr.g.sec), comBytes: int32(tr.g.comLen), openLen: int32(len(tr.pp.openData)), //nolint:gosec // bounded by verified proof layout
 	})
-	return subtle.ConstantTimeCompare(chall2, wantChall2) == 1
+	hidden, okH := extractTreeDeltaChecked(tr.pp.chall2, bitOff, d)
+	if !okS || !okH {
+		return nil, nil, 0, false
+	}
+	coms, cols, okT := tr.g.reconstructTreeAndVole(tr.cfg, treeOpen{
+		tIdx: tIdx, depth: d, hidden: hidden,
+		pathBytes: tr.pp.openData[span.pathLo:span.pathHi], hiddenCom: tr.pp.openData[span.comLo:span.comHi],
+	})
+	if !okT || (tIdx > 0 && (tIdx-1 >= len(tr.pp.corrs) || !applyTreeCorr(cols, tr.pp.corrs[tIdx-1], hidden))) {
+		return nil, nil, 0, false
+	}
+	return coms, cols, int(span.nextOff), true
 }
 
-type verifyTreesIn struct {
-	iv       []byte
-	chall2   []byte
-	corrs    [][]byte
-	openData []byte
-}
-
-func reconstructAllTrees(cfg Config, in verifyTreesIn) ([]byte, [][]byte) {
-	g := ggmCtx{sec: cfg.secBytes(), comLen: cfg.comBytes(), iv: in.iv}
+func reconstructAllTrees(cfg Config, pp parsedProof) ([]byte, [][]byte, bool) {
+	g := ggmCtx{sec: cfg.secBytes(), comLen: cfg.comBytes(), iv: pp.iv}
+	if g.sec <= 0 || g.comLen <= 0 {
+		return nil, nil, false
+	}
 	hComXOF := sha3.NewSHAKE256()
 	_, _ = hComXOF.Write([]byte(domHCom))
-	_, _ = hComXOF.Write(in.iv)
+	_, _ = hComXOF.Write(pp.iv)
 
+	rec := treeReconstructor{cfg: cfg, g: g, pp: pp}
 	qCols := make([][]byte, 0, cfg.Field.Bits())
-	bitOff := 0
-	off := 0
+	bitOff, off := 0, 0
 	for tIdx, dU8 := range cfg.Depths {
-		d := int(dU8)
-		hidden := extractTreeDelta(in.chall2, bitOff, d)
-		hiddenCom := in.openData[off : off+g.comLen]
-		off += g.comLen
-		pathLen := d * g.sec
-		pathBytes := in.openData[off : off+pathLen]
-		off += pathLen
-
-		coms, cols := g.reconstructTreeAndVole(cfg, treeOpen{
-			tIdx: tIdx, depth: d, hidden: hidden,
-			pathBytes: pathBytes, hiddenCom: hiddenCom,
-		})
+		coms, cols, nextOff, ok := rec.reconstructOne(tIdx, bitOff, off)
+		if !ok {
+			return nil, nil, false
+		}
 		for _, c := range coms {
 			_, _ = hComXOF.Write(c)
 		}
-		if tIdx > 0 {
-			applyTreeCorr(cols, in.corrs[tIdx-1], hidden)
-		}
 		qCols = append(qCols, cols...)
-		bitOff += d
+		bitOff += int(dU8)
+		off = nextOff
 	}
 	hCom := make([]byte, 2*g.sec)
 	_, _ = hComXOF.Read(hCom)
-	return hCom, qCols
+	return hCom, qCols, true
 }
 
-func applyTreeCorr(cols [][]byte, corr []byte, hidden int) {
+func applyTreeCorr(cols [][]byte, corr []byte, hidden int) bool {
 	for b := range cols {
-		if (hidden>>b)&1 == 1 {
+		if len(cols[b]) != len(corr) {
+			return false
+		}
+		if (hidden>>uint(b))&1 == 1 {
 			xorSlice(cols[b], corr)
 		}
 	}
+	return true
 }
 
-func applyWitnessCorrection(qCols [][]byte, chall2, dCorr []byte) {
+func applyWitnessCorrection(qCols [][]byte, chall2, dCorr []byte) bool {
+	totalBits := len(chall2) * 8
 	for bitPos, col := range qCols {
-		if (chall2[bitPos/8]>>(bitPos&7))&1 == 1 {
-			for i := range dCorr {
-				col[i] ^= dCorr[i]
-			}
+		byteIdx, bitOff, ok := voleBitBytePos(bitPos, totalBits)
+		if !ok || len(col) < len(dCorr) {
+			return false
+		}
+		if (chall2[byteIdx]>>uint(bitOff))&1 == 1 {
+			xorSlice(col[:len(dCorr)], dCorr)
 		}
 	}
+	return true
 }
 
+// ClearValTags overwrites a slice of prover ValTag pairs with zeros and marks it live.
+//
 //go:noinline
-func clearBytes(b []byte) {
-	clear(b)
-	runtime.KeepAlive(b)
+func ClearValTags(s []ValTag) {
+	clear(s)
+	runtime.KeepAlive(s)
 }
 
 //go:noinline

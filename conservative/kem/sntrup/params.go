@@ -66,7 +66,7 @@ func SNTRUP1277() Parameters {
 }
 
 func (p Parameters) valid() bool {
-	return p.id == paramID761 || p.id == paramID1013 || p.id == paramID1277
+	return validSNTRUPParamIDCore(p.id)
 }
 
 // String returns the canonical parameter set name.

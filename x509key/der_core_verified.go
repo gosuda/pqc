@@ -149,6 +149,9 @@ func parseDERHeaderAtCore(src []byte, off int, end int) (span derTLVSpan, ok boo
 		return derTLVSpan{}, false
 	}
 	tag := src[off]
+	if src[off+1] == 0x80 {
+		return derTLVSpan{}, false
+	}
 	b1 := int(src[off+1])
 	if b1 < 0 || b1 >= 256 {
 		return derTLVSpan{}, false

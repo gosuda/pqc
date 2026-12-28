@@ -88,7 +88,7 @@ func HQC5() Parameters {
 }
 
 func (p Parameters) valid() bool {
-	return p.id == paramID1 || p.id == paramID3 || p.id == paramID5
+	return validHQCParamIDCore(p.id)
 }
 
 // String returns the canonical HQC v5.1 parameter set name, or "hqc-invalid" for zero values.

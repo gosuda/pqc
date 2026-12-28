@@ -128,8 +128,12 @@ type chainSpan struct {
 func (c xmssCtx) wotsChain(out, in *[32]byte, span chainSpan, a *adrs) {
 	*out = *in
 	start, steps := int(span.start), int(span.steps)
+	endStep, ok := xmssWOTSChainSpanCore(start, steps)
+	if !ok {
+		return
+	}
 	var ab, key, bm, masked [32]byte
-	for s := start; s < start+steps; s++ {
+	for s := start; s < endStep; s++ {
 		a.setHash(uint32(s & 0xFF))
 		a.setKeyAndMask(0)
 		a.bytes(&ab)
@@ -148,39 +152,28 @@ func (c xmssCtx) wotsChain(out, in *[32]byte, span chainSpan, a *adrs) {
 }
 
 func baseW16(msg *[32]byte, lengths *[67]uint8) {
-	var csum uint16
-	for i := range 32 {
-		hi := msg[i] >> 4
-		lo := msg[i] & 0x0F
-		lengths[2*i] = hi
-		lengths[2*i+1] = lo
-		csum += uint16(15-hi) + uint16(15-lo)
-	}
-	lengths[64] = uint8((csum >> 8) & 0x0F)
-	lengths[65] = uint8((csum >> 4) & 0x0F)
-	lengths[66] = uint8(csum & 0x0F)
+	xmssBaseW16Core(msg, lengths)
 }
 
 func (c xmssCtx) compressLTree(out *[32]byte, pk *[67][32]byte, a *adrs, leafIdx uint32) {
 	a.setType(adrsTypeLTree)
 	a.setLTree(leafIdx)
-	lLen := 67
+	lLen := xmssOTSLen
 	height := uint32(0)
-	for lLen > 1 && lLen <= 67 {
+	for lLen <= len(pk) {
+		pairs, hasOdd, nextLen, ok := xmssLTreeStepCore(lLen)
+		if !ok || pairs < 0 || pairs > len(pk)/2 {
+			break
+		}
 		a.setTreeHeight(height)
-		half := lLen >> 1
-		for i := range half {
-			if 2*i+1 < 67 {
-				a.setTreeIndex(uint32(i & 0xFFFF))
-				c.randHash(&pk[i], [2]*[32]byte{&pk[2*i], &pk[2*i+1]}, a)
-			}
+		for i := range pairs {
+			a.setTreeIndex(uint32(i & 0xFFFF))
+			c.randHash(&pk[i], [2]*[32]byte{&pk[2*i], &pk[2*i+1]}, a)
 		}
-		if lLen&1 != 0 {
-			pk[half] = pk[lLen-1]
-			lLen = half + 1
-		} else {
-			lLen = half
+		if hasOdd && lLen > 0 {
+			pk[pairs] = pk[lLen-1]
 		}
+		lLen = nextLen
 		height++
 	}
 	*out = pk[0]
@@ -207,24 +200,25 @@ func (c xmssCtx) wotsGenLeaf(out *[32]byte, loc treeCoord) {
 }
 
 func (c xmssCtx) hashSubtreeLevel(nodes [][32]byte, a *adrs, levelSize int) {
+	n := len(nodes)
 	for i := range levelSize {
-		a.setTreeIndex(uint32(i & 0x7FFFFFFF))
-		parent := levelSize + i
-		c0, c1 := 2*parent, 2*parent+1
-		if parent >= 0 && parent < len(nodes) && c0 >= 0 && c0 < len(nodes) && c1 >= 0 && c1 < len(nodes) {
-			c.randHash(&nodes[parent], [2]*[32]byte{&nodes[c0], &nodes[c1]}, a)
+		parent, c0, c1, ok := xmssSubtreeParentCore(levelSize, i, n)
+		if !ok || parent < 0 || parent >= c0 || c0 >= c1 || c1 >= n {
+			continue
 		}
+		a.setTreeIndex(uint32(i & 0x7FFFFFFF))
+		c.randHash(&nodes[parent], [2]*[32]byte{&nodes[c0], &nodes[c1]}, a)
 	}
 }
 
 func (c xmssCtx) buildSubtree(layer uint32, tree uint64) [][32]byte {
-	if c.p.treeH <= 0 || c.p.treeH > 20 {
+	leaves, totalNodes, ok := xmssSubtreeNodeCountCore(c.p.treeH)
+	if !ok {
 		return nil
 	}
-	leaves := 1 << uint8(c.p.treeH&31)
-	nodes := make([][32]byte, 2*leaves)
+	nodes := make([][32]byte, totalNodes)
 	for i := range leaves {
-		if idx := leaves + i; idx < len(nodes) {
+		if idx := leaves + i; idx >= 0 && idx < len(nodes) {
 			c.wotsGenLeaf(&nodes[idx], treeCoord{layer: layer, tree: tree, leafIdx: uint32(i & 0x7FFFFFFF)})
 		}
 	}
@@ -284,10 +278,14 @@ func (c xmssCtx) wotsPKFromSig(leafOut *[32]byte, sigBytes []byte, msg *[32]byte
 		if len(rem) < 32 {
 			break
 		}
+		start, steps, ok := xmssWOTSVerifySpanCore(lengths[i])
+		if !ok {
+			break
+		}
 		a.setChain(uint32(i))
 		copy(elem[:], rem[:32])
 		rem = rem[32:]
-		c.wotsChain(&pk[i], &elem, chainSpan{start: lengths[i], steps: 15 - lengths[i]}, &a)
+		c.wotsChain(&pk[i], &elem, chainSpan{start: start, steps: steps}, &a)
 	}
 	c.compressLTree(leafOut, &pk, &a, loc.leafIdx)
 }

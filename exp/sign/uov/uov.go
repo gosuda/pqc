@@ -1,8 +1,9 @@
 // Package uov implements an experimental clean-room v0 track of NIST Round 3
 // Unbalanced Oil and Vinegar (UOV) compact pkc+skc multivariate signatures over GF(256) and GF(16).
 //
-// This package lives in the permanently v0 experimental module. It is NOT constant-time
-// and sits outside L0-L3 formal verification and Binsec/Rel audits.
+// Secret-bearing keygen and signing compute paths use constant-time,
+// hardware-division-free GF(16)/GF(256) arithmetic, full-m-column masked Gaussian
+// elimination, and exp/internal/secretmem.Do erasure wrappers.
 package uov
 
 import (
@@ -12,10 +13,11 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"io"
-	"runtime"
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/exp/internal/secretmem"
+	"gosuda.org/pqc/exp/internal/subtleext"
 )
 
 const (
@@ -49,7 +51,11 @@ func OVIII() Parameters { return Parameters{id: 3, name: "OV-III", gf16: false, 
 
 func OVV() Parameters { return Parameters{id: 4, name: "OV-V", gf16: false, n: 244, m: 96, v: 148} }
 
-func (p Parameters) valid() bool { return p.id >= 1 && p.id <= 4 }
+func (p Parameters) coreSpec() uovParamSpec {
+	return uovParamSpec{id: p.id, gf16: p.gf16, n: int32(p.n), m: int32(p.m), v: int32(p.v)} //nolint:gosec // bounded UOV dimensions
+}
+
+func (p Parameters) valid() bool { return validUOVSpec(p.coreSpec()) }
 func (p Parameters) String() string {
 	if !p.valid() {
 		return "uov-invalid"
@@ -57,91 +63,112 @@ func (p Parameters) String() string {
 	return p.name
 }
 
-func (p Parameters) packBytes(elems int) int {
-	if p.gf16 {
-		return (elems + 1) / 2
-	}
-	return elems
+func (p Parameters) packBytes(elems int) (int, bool) {
+	return uovPackBytesCore(p.gf16, elems)
 }
 
-func (p Parameters) p3Elems() int { return (p.m * (p.m + 1) / 2) * p.m }
+func (p Parameters) p3Elems() int { return uovUpperCount(p.m) * p.m }
 
 // PublicKeySize returns the compact pkc public key size: seedPK(16B) || packed(P3).
 func (p Parameters) PublicKeySize() int {
-	if !p.valid() {
+	lay, ok := computeUOVSizes(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return seedPKSize + p.packBytes(p.p3Elems())
+	return int(lay.pkSize)
 }
 
 // PrivateKeySize returns the compact skc 32-byte private seed length.
 func (p Parameters) PrivateKeySize() int {
-	if !p.valid() {
+	lay, ok := computeUOVSizes(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return seedSKSize
+	return int(lay.skSize)
 }
 
 // SignatureSize returns the signature length: packed(s) || salt(16B).
 func (p Parameters) SignatureSize() int {
-	if !p.valid() {
+	lay, ok := computeUOVSizes(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return p.packBytes(p.n) + saltSize
+	return int(lay.sigSize)
 }
 
-func expandPublicParts(p Parameters, seedPK []byte) (p1, p2 []byte) {
-	p1Len := (p.v * (p.v + 1) / 2) * p.m
-	p2Len := p.v * p.m * p.m
-	raw := make([]byte, p.packBytes(p1Len)+p.packBytes(p2Len))
+func expandPublicParts(p Parameters, seedPK []byte) (p1, p2 []byte, ok bool) {
+	lay, okL := computeUOVSizes(p.coreSpec())
+	if !okL {
+		return nil, nil, false
+	}
+	raw := make([]byte, int(lay.p1Bytes)+int(lay.p2Bytes))
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte(domExpandPK))
 	_, _ = xof.Write([]byte{p.id})
 	_, _ = xof.Write(seedPK)
 	_, _ = xof.Read(raw)
-	split := p.packBytes(p1Len)
-	return unpackFieldVec(p.gf16, raw[:split], p1Len), unpackFieldVec(p.gf16, raw[split:], p2Len)
+	p1, ok1 := unpackFieldVec(p.gf16, raw[:lay.p1Bytes], int(lay.p1Elems))
+	p2, ok2 := unpackFieldVec(p.gf16, raw[lay.p1Bytes:], int(lay.p2Elems))
+	if !ok1 || !ok2 {
+		return nil, nil, false
+	}
+	return p1, p2, true
 }
 
-func expandSecretParts(p Parameters, seedSK []byte) (seedPK, oilMat []byte) {
+func expandSecretParts(p Parameters, seedSK []byte) (seedPK, oilMat []byte, ok bool) {
 	oLen := p.v * p.m
-	raw := make([]byte, seedPKSize+p.packBytes(oLen))
+	oBytes, okB := p.packBytes(oLen)
+	if !okB {
+		return nil, nil, false
+	}
+	raw := make([]byte, seedPKSize+oBytes)
+	defer clearBytes(raw)
 	xof := sha3.NewSHAKE256()
+	defer xof.Reset()
 	_, _ = xof.Write([]byte(domExpandSK))
 	_, _ = xof.Write([]byte{p.id})
 	_, _ = xof.Write(seedSK)
 	_, _ = xof.Read(raw)
 	seedPK = append([]byte(nil), raw[:seedPKSize]...)
-	oilMat = unpackFieldVec(p.gf16, raw[seedPKSize:], oLen)
-	clearBytes(raw)
-	return seedPK, oilMat
+	oilMat, ok = unpackFieldVec(p.gf16, raw[seedPKSize:], oLen)
+	if !ok {
+		return nil, nil, false
+	}
+	return seedPK, oilMat, true
 }
 
 // evalPublicMap evaluates P(x, y) = x^T P1 x + x^T P2 y + y^T P3 y in GF(q)^m.
-func (pk *PublicKey) evalPublicMap(s []byte) []byte {
+func (pk *PublicKey) evalPublicMap(s []byte) ([]byte, bool) {
 	p := pk.params
 	v, m := p.v, p.m
 	x, y := s[:v], s[v:]
-	out := evalUpperQuad(p, v, pk.p1, x)
+	out, ok1 := evalUpperQuad(p, v, pk.p1, x)
+	if !ok1 {
+		return nil, false
+	}
 	for i := range v {
-		if x[i] == 0 {
-			continue
-		}
 		for j := range m {
 			base := (i*m + j) * m
 			mulAddSlice(p, out, pk.p2[base:base+m], p.mul(x[i], y[j]))
 		}
 	}
-	p3Part := evalUpperQuad(p, m, pk.p3, y)
+	p3Part, ok3 := evalUpperQuad(p, m, pk.p3, y)
+	if !ok3 {
+		return nil, false
+	}
 	for eq := range m {
 		out[eq] ^= p3Part[eq]
 	}
-	return out
+	return out, true
 }
 
-func (pk *PublicKey) hashTarget(ctxStr string, msg, salt []byte) []byte {
+func (pk *PublicKey) hashTarget(ctxStr string, msg, salt []byte) ([]byte, bool) {
 	p := pk.params
-	raw := make([]byte, p.packBytes(p.m))
+	mBytes, okB := p.packBytes(p.m)
+	if !okB {
+		return nil, false
+	}
+	raw := make([]byte, mBytes)
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte(domMsgHash))
 	_, _ = xof.Write([]byte{p.id, byte(len(ctxStr))}) //nolint:gosec // context length validated <= 255
@@ -202,8 +229,11 @@ func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	cp := append([]byte(nil), encoded...)
-	p1, p2 := expandPublicParts(p, cp[:seedPKSize])
-	p3 := unpackFieldVec(p.gf16, cp[seedPKSize:], p.p3Elems())
+	p1, p2, ok1 := expandPublicParts(p, cp[:seedPKSize])
+	p3, ok3 := unpackFieldVec(p.gf16, cp[seedPKSize:], p.p3Elems())
+	if !ok1 || !ok3 {
+		return nil, pqc.ErrInvalidKey
+	}
 	return &PublicKey{
 		params:   p,
 		raw:      cp,
@@ -266,18 +296,46 @@ func GenerateKey(p Parameters) (*PrivateKey, error) {
 
 // NewPrivateKey expands a 32-byte UOV compact seed into a full signing keypair.
 func NewPrivateKey(p Parameters, seed []byte) (*PrivateKey, error) {
-	if !p.valid() {
+	lay, ok := computeUOVSizes(p.coreSpec())
+	if !ok {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if len(seed) != seedSKSize {
+	if len(seed) != int(lay.skSize) {
 		return nil, pqc.ErrInvalidKey
 	}
-	seedPK, oil := expandSecretParts(p, seed)
-	p1, p2 := expandPublicParts(p, seedPK)
-	f2, p3 := computeF2AndP3(p, p1, p2, oil)
-	pkRaw := make([]byte, 0, p.PublicKeySize())
-	pkRaw = append(pkRaw, seedPK...)
-	pkRaw = append(pkRaw, packFieldVec(p.gf16, p3)...)
+	var seedPK, oil, p1, p2, f2, p3, pkRaw []byte
+	var keyOK bool
+	secretmem.Do(func() {
+		var okS, okP, okF, okPack bool
+		seedPK, oil, okS = expandSecretParts(p, seed)
+		if !okS {
+			return
+		}
+		p1, p2, okP = expandPublicParts(p, seedPK)
+		if !okP {
+			clearBytes(oil)
+			return
+		}
+		f2, p3, okF = computeF2AndP3(p, p1, p2, oil)
+		if !okF {
+			clearBytes(oil)
+			return
+		}
+		var packedP3 []byte
+		packedP3, okPack = packFieldVec(p.gf16, p3)
+		if !okPack {
+			clearBytes(oil)
+			clearBytes(f2)
+			return
+		}
+		pkRaw = make([]byte, 0, lay.pkSize)
+		pkRaw = append(pkRaw, seedPK...)
+		pkRaw = append(pkRaw, packedP3...)
+		keyOK = true
+	})
+	if !keyOK {
+		return nil, pqc.ErrInvalidKey
+	}
 	pub := &PublicKey{
 		params:   p,
 		raw:      pkRaw,
@@ -424,8 +482,23 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if err != nil {
 		return nil, err
 	}
-	target := sk.pub.hashTarget(ctxStr, msg, salt[:])
-	return sk.solveAndPackLocked(target, salt)
+	target, okT := sk.pub.hashTarget(ctxStr, msg, salt[:])
+	if !okT {
+		return nil, pqc.ErrInvalidSignature
+	}
+	skey := uovSignKey{
+		params: sk.params,
+		p1:     sk.pub.p1,
+		seed:   sk.seed,
+		oil:    sk.oil,
+		f2:     sk.f2,
+	}
+	defer clearBytes(skey.seed[:])
+	var sig []byte
+	secretmem.Do(func() {
+		sig, err = skey.solveAndPack(target, salt)
+	})
+	return sig, err
 }
 
 // +checklocksread:sk.mu
@@ -440,72 +513,109 @@ func (sk *PrivateKey) deriveSaltLocked(r io.Reader, ctxStr string, msg []byte, d
 		}
 		return salt, nil
 	}
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domSalt))
-	_, _ = xof.Write([]byte{sk.params.id, byte(len(ctxStr))}) //nolint:gosec // context length validated <= 255
-	_, _ = xof.Write([]byte(ctxStr))
-	_, _ = xof.Write(sk.seed[:])
-	_, _ = xof.Write(msg)
-	_, _ = xof.Read(salt[:])
+	paramID := sk.params.id
+	seed := sk.seed
+	defer clearBytes(seed[:])
+	secretmem.Do(func() {
+		xof := sha3.NewSHAKE256()
+		defer xof.Reset()
+		_, _ = xof.Write([]byte(domSalt))
+		_, _ = xof.Write([]byte{paramID, byte(len(ctxStr))}) //nolint:gosec // context length validated <= 255
+		_, _ = xof.Write([]byte(ctxStr))
+		_, _ = xof.Write(seed[:])
+		_, _ = xof.Write(msg)
+		_, _ = xof.Read(salt[:])
+	})
 	return salt, nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) solveAndPackLocked(target []byte, salt [saltSize]byte) ([]byte, error) {
+type uovSignKey struct {
+	params Parameters
+	p1     []byte
+	seed   [seedSKSize]byte
+	oil    []byte
+	f2     []byte
+}
+
+func (sk *uovSignKey) trySignAttempt(ctr uint32, vBuf, target []byte, salt [saltSize]byte) (sig []byte, done bool, err error) {
 	p := sk.params
 	v, m := p.v, p.m
-	vBuf := make([]byte, p.packBytes(v))
+	var cBuf [4]byte
+	binary.BigEndian.PutUint32(cBuf[:], ctr)
+	xof := sha3.NewSHAKE256()
+	_, _ = xof.Write([]byte(domVinegar))
+	_, _ = xof.Write([]byte{p.id})
+	_, _ = xof.Write(sk.seed[:])
+	_, _ = xof.Write(target)
+	_, _ = xof.Write(salt[:])
+	_, _ = xof.Write(cBuf[:])
+	_, _ = xof.Read(vBuf)
+	xof.Reset()
+
+	vVec, okU := unpackFieldVec(p.gf16, vBuf, v)
+	if !okU {
+		return nil, false, pqc.ErrInvalidSignature
+	}
+	defer clearBytes(vVec)
+	y, fullRank, okS := sk.trySolveVinegar(vVec, target)
+	if !okS {
+		return nil, false, pqc.ErrInvalidSignature
+	}
+	if !fullRank {
+		return nil, false, nil
+	}
+	defer clearBytes(y)
+	s := make([]byte, p.n)
+	defer clearBytes(s)
+	copy(s[:v], vVec)
+	for i := range v {
+		for j := range m {
+			s[i] ^= p.mul(sk.oil[i*m+j], y[j])
+		}
+	}
+	copy(s[v:], y)
+	packed, okP := packFieldVec(p.gf16, s)
+	if !okP {
+		return nil, false, pqc.ErrInvalidSignature
+	}
+	return append(packed, salt[:]...), true, nil
+}
+
+func (sk *uovSignKey) solveAndPack(target []byte, salt [saltSize]byte) ([]byte, error) {
+	vBytes, okB := sk.params.packBytes(sk.params.v)
+	if !okB {
+		return nil, pqc.ErrInvalidSignature
+	}
+	vBuf := make([]byte, vBytes)
 	defer clearBytes(vBuf)
 
 	for ctr := range uint32(maxSignTries) {
-		var cBuf [4]byte
-		binary.BigEndian.PutUint32(cBuf[:], ctr)
-		xof := sha3.NewSHAKE256()
-		_, _ = xof.Write([]byte(domVinegar))
-		_, _ = xof.Write([]byte{p.id})
-		_, _ = xof.Write(sk.seed[:])
-		_, _ = xof.Write(target)
-		_, _ = xof.Write(salt[:])
-		_, _ = xof.Write(cBuf[:])
-		_, _ = xof.Read(vBuf)
-
-		vVec := unpackFieldVec(p.gf16, vBuf, v)
-		y, ok := sk.trySolveVinegarLocked(vVec, target)
-		if !ok {
-			clearBytes(vVec)
-			continue
+		sig, done, err := sk.trySignAttempt(ctr, vBuf, target, salt)
+		if err != nil {
+			return nil, err
 		}
-		s := make([]byte, p.n)
-		copy(s[:v], vVec)
-		for i := range v {
-			for j := range m {
-				s[i] ^= p.mul(sk.oil[i*m+j], y[j])
-			}
+		if done {
+			return sig, nil
 		}
-		copy(s[v:], y)
-		clearBytes(vVec)
-		clearBytes(y)
-		packed := packFieldVec(p.gf16, s)
-		clearBytes(s)
-		return append(packed, salt[:]...), nil
 	}
 	return nil, pqc.ErrInvalidSignature
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) trySolveVinegarLocked(vVec, target []byte) ([]byte, bool) {
+func (sk *uovSignKey) trySolveVinegar(vVec, target []byte) (sol []byte, fullRank, ok bool) {
 	p := sk.params
 	v, m := p.v, p.m
-	rhs := evalP1Only(p, sk.pub.p1, vVec)
+	rhs, okP1 := evalP1Only(p, sk.p1, vVec)
+	if !okP1 {
+		return nil, false, false
+	}
+	defer clearBytes(rhs)
 	for eq := range m {
 		rhs[eq] ^= target[eq]
 	}
 	lin := make([]byte, m*m)
+	defer clearBytes(lin)
 	for i := range v {
 		vi := vVec[i]
-		if vi == 0 {
-			continue
-		}
 		for j := range m {
 			fBase := (i*m + j) * m
 			for eq := range m {
@@ -513,9 +623,20 @@ func (sk *PrivateKey) trySolveVinegarLocked(vVec, target []byte) ([]byte, bool) 
 			}
 		}
 	}
-	defer clearBytes(lin)
-	defer clearBytes(rhs)
 	return solveLinearSystem(p, lin, rhs)
+}
+
+func (pk *PublicKey) verifySigBody(ctxStr string, msg, sig []byte, split int) error {
+	sVec, okS := unpackFieldVec(pk.params.gf16, sig[:split], pk.params.n)
+	want, okW := pk.hashTarget(ctxStr, msg, sig[split:])
+	if !okS || !okW {
+		return pqc.ErrInvalidSignature
+	}
+	got, okG := pk.evalPublicMap(sVec)
+	if !okG || subtle.ConstantTimeCompare(got, want) != 1 {
+		return pqc.ErrInvalidSignature
+	}
+	return nil
 }
 
 // Verify checks a UOV signature against pk, msg, and optional context.
@@ -527,23 +648,14 @@ func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
 	if err != nil {
 		return err
 	}
-	p := pk.params
-	if len(sig) != p.SignatureSize() {
+	split, ok := uovVerifyInputsValid(pk.params.coreSpec(), len(pk.raw), len(sig), len(ctxStr))
+	if !ok {
 		return pqc.ErrInvalidSignature
 	}
-	split := p.packBytes(p.n)
-	sVec := unpackFieldVec(p.gf16, sig[:split], p.n)
-	salt := sig[split:]
-	want := pk.hashTarget(ctxStr, msg, salt)
-	got := pk.evalPublicMap(sVec)
-	if subtle.ConstantTimeCompare(got, want) != 1 {
-		return pqc.ErrInvalidSignature
-	}
-	return nil
+	return pk.verifySigBody(ctxStr, msg, sig, split)
 }
 
 //go:noinline
 func clearBytes(b []byte) {
-	clear(b)
-	runtime.KeepAlive(b)
+	subtleext.ClearBytes(b)
 }

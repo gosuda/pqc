@@ -119,11 +119,11 @@ def _check_amd64_raw_opcode(raw: bytes, op: str, sym: str, pc: int) -> None:
         raise ElfAbiError(f"{sym}@0x{pc:x}: prefix-only instruction for {op}")
     b0 = tail[0]
 
-    # Reject forbidden raw x86-64 branch / call / div machine encodings.
-    if b0 in (0xE8, 0xE9, 0xEB) or (0x70 <= b0 <= 0x7F):
-        raise ElfAbiError(f"{sym}@0x{pc:x}: forbidden x86-64 branch/call opcode 0x{b0:02x} ({op})")
-    if b0 == 0x0F and len(tail) >= 2 and (0x80 <= tail[1] <= 0x8F):
-        raise ElfAbiError(f"{sym}@0x{pc:x}: forbidden x86-64 Jcc32 opcode 0x0f 0x{tail[1]:02x} ({op})")
+    # Reject forbidden raw x86-64 branch / call / far-ret / loop / syscall / div machine encodings.
+    if b0 in (0x9A, 0xC2, 0xCA, 0xCB, 0xCD, 0xE0, 0xE1, 0xE2, 0xE3, 0xE8, 0xE9, 0xEA, 0xEB) or (0x70 <= b0 <= 0x7F):
+        raise ElfAbiError(f"{sym}@0x{pc:x}: forbidden x86-64 control-flow/int opcode 0x{b0:02x} ({op})")
+    if b0 == 0x0F and len(tail) >= 2 and ((0x80 <= tail[1] <= 0x8F) or tail[1] in (0x05, 0x34)):
+        raise ElfAbiError(f"{sym}@0x{pc:x}: forbidden x86-64 Jcc32/SYSCALL opcode 0x0f 0x{tail[1]:02x} ({op})")
     if b0 == 0xFF and len(tail) >= 2:
         modrm_reg = (tail[1] >> 3) & 0x7
         if modrm_reg in (2, 3, 4, 5):
@@ -164,8 +164,8 @@ def _check_arm64_raw_opcode(word: int, op: str, sym: str, pc: int) -> None:
 
     # Cross-check critical ARM64 crypto/SHA3/RET opcodes against raw 32-bit word.
     if op == "RET":
-        if (word & 0xFFFFFC1F) != 0xD65F0000:
-            raise ElfAbiError(f"{sym}@0x{pc:x}: RET word mismatch 0x{word:08x}")
+        if word != 0xD65F03C0:
+            raise ElfAbiError(f"{sym}@0x{pc:x}: RET word mismatch 0x{word:08x} (expected exact RET X30 0xd65f03c0)")
     elif op == "AESE":
         if (word & 0xFFFFFC00) != 0x4E284800:
             raise ElfAbiError(f"{sym}@0x{pc:x}: AESE word mismatch 0x{word:08x}")
@@ -410,6 +410,13 @@ def _check_region_access(
     if region == "rodata":
         if is_store:
             raise ElfAbiError(f"{sym}@0x{pc:x}: {op} attempted write to read-only .rodata")
+        ro_info = name_map.get("__rodata__")
+        if eff_off < 0:
+            raise ElfAbiError(f"{sym}@0x{pc:x}: {op} negative .rodata offset {eff_off}")
+        if ro_info is not None and eff_off + width > ro_info["abi_bytes"]:
+            raise ElfAbiError(
+                f"{sym}@0x{pc:x}: {op} OOB .rodata load [{eff_off}, {eff_off + width}) outside [0, {ro_info['abi_bytes']})"
+            )
         return None
 
     info = name_map.get(region)
@@ -501,7 +508,10 @@ def verify_abi_bounds(
                 continue
 
             # RIP-relative or absolute rodata loads (e.g., VPBROADCASTW 0x22c32, Y12).
+            # Invalidate any tracked GPR pointer clobbered by loading a scalar from .rodata.
             if len(ops) >= 2 and (_RIP_MEM_RE.match(ops[0]) or _ABS_HEX_RE.match(ops[0])):
+                if ops[-1] in ptrs:
+                    ptrs.pop(ops[-1], None)
                 continue
 
             # Inspect all memory operands.
@@ -539,11 +549,14 @@ def verify_abi_bounds(
                 )
             elif m1 is not None or m2 is not None:
                 raise ElfAbiError(f"{sym}@0x{pc:x}: unexpected memory operand position in {op} {operands}")
-            elif len(ops) >= 2 and ops[-1] in ptrs and op in ("XORQ", "XORL", "SUBQ", "ANDQ", "ORQ", "SHRQ", "SHLQ", "MULQ"):
-                ptrs.pop(ops[-1], None)
             elif op == "MULQ":
                 ptrs.pop("AX", None)
                 ptrs.pop("DX", None)
+            elif op == "POPQ" and len(ops) == 1:
+                ptrs.pop(ops[0], None)
+            elif len(ops) >= 1 and ops[-1] in ptrs and op not in ("CMPQ", "CMPL", "CMPW", "CMPB", "TESTQ", "TESTL", "TESTW", "TESTB"):
+                # Fail closed: any unhandled instruction writing to a tracked GP pointer register invalidates it.
+                ptrs.pop(ops[-1], None)
 
         else:  # arm64
             # Prologue/epilogue stack frame push/pop of LR/FP.
@@ -669,8 +682,12 @@ def verify_abi_bounds(
                     ptrs[m0[1]] = (region, boff + m0[0])
                 if op == "MOVD" and len(ops) == 2 and arg_info is not None and arg_info["kind"] == "ptr":
                     ptrs[ops[1]] = (arg_info["name"], 0)
-                elif op in ("MOVD", "MOVW", "MOVWU", "MOVH", "MOVHU", "MOVB", "MOVBU") and len(ops) == 2:
-                    ptrs.pop(ops[1], None)
+                elif op == "LDP" and len(ops) == 2:
+                    pair = ops[1].strip().strip("()")
+                    for dst_r in (r.strip() for r in pair.split(",")):
+                        ptrs.pop(dst_r, None)
+                elif len(ops) >= 2 and ops[-1] in ptrs:
+                    ptrs.pop(ops[-1], None)
             elif m1 is not None:
                 if m1[1] not in ptrs:
                     raise ElfAbiError(f"{sym}@0x{pc:x}: {op} store to untracked base reg {m1[1]!r} ({operands})")
@@ -684,10 +701,9 @@ def verify_abi_bounds(
                 )
                 if op.endswith(".P"):
                     ptrs[m1[1]] = (region, boff + m1[0])
-            elif len(ops) >= 2 and ops[-1] in ptrs and op not in ("CMP", "TST"):
-                # Non-pointer scalar write clobbers tracked pointer register.
-                if op in ("ADD", "SUB", "ADDS", "ADC", "ADCS", "MUL", "UMULH", "EOR", "ORR", "AND", "LSR", "LSL"):
-                    ptrs.pop(ops[-1], None)
+            elif len(ops) >= 2 and ops[-1] in ptrs and op not in ("CMP", "CMN", "TST", "CCMP", "CCMN"):
+                # Fail closed: any unhandled instruction writing to a tracked GP pointer register invalidates it.
+                ptrs.pop(ops[-1], None)
 
     if frame_active != 0 or saved_fp != 0 or pending_r20_frame is not None:
         raise ElfAbiError(

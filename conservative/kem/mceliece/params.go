@@ -134,7 +134,7 @@ func make8192128(id uint8, name string, f bool) Parameters {
 }
 
 func (p Parameters) valid() bool {
-	return p.id >= paramID348864 && p.id <= paramID8192128f
+	return validMcElieceParamIDCore(p.id)
 }
 
 // String returns the canonical parameter set name.
@@ -171,7 +171,9 @@ func (p Parameters) SharedKeySize() int {
 }
 
 func (p Parameters) rowWordsAligned() int {
-	words := (p.n + 63) / 64
-	// Pad to multiple of 8 uint64 words so GF2XorBlock8 handles every row without tail branches.
-	return ((words + 7) / 8) * 8
+	lay, ok := lookupMcElieceParamLayoutCore(p.id)
+	if !ok {
+		return 0
+	}
+	return int(lay.RowWords)
 }

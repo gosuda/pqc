@@ -19,6 +19,7 @@ type RepoPackages struct {
 	ConservativeZero []string
 	ConservativeAll  []string
 	ExpFixedWidth    []string
+	ExpObjdump       []string
 	ExpZeroize       []string
 	ExpAll           []string
 }
@@ -70,16 +71,21 @@ var (
 		"./suite",
 	}
 	defaultExpCryptoPkgs = []string{
-		"./internal/voleith",
+		"./internal/subtleext", "./internal/voleith", "./internal/fndsaint",
 		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
 	}
+	defaultExpObjdumpPkgs = []string{
+		"./internal/subtleext", "./internal/voleith", "./internal/fndsaint",
+		"./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
+	}
 	defaultExpZeroizePkgs = []string{
-		"./internal/voleith",
+		"./internal/subtleext", "./internal/voleith",
 		"./cascade",
 		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
 	}
 	defaultExpAllPkgs = []string{
 		".",
+		"./internal/subtleext", "./internal/secretmem", "./internal/fndsaint",
 		"./internal/voleith", "./internal/sigtest", "./internal/slicealias",
 		"./cascade",
 		"./sign/fndsa", "./sign/faest", "./sign/mayo", "./sign/sdith", "./sign/uov",
@@ -109,6 +115,7 @@ func DefaultRepoPackages() RepoPackages {
 		ConservativeZero: slices.Clone(defaultConsZeroizePkgs),
 		ConservativeAll:  slices.Clone(defaultConsAllPkgs),
 		ExpFixedWidth:    slices.Clone(defaultExpCryptoPkgs),
+		ExpObjdump:       slices.Clone(defaultExpObjdumpPkgs),
 		ExpZeroize:       slices.Clone(defaultExpZeroizePkgs),
 		ExpAll:           slices.Clone(defaultExpAllPkgs),
 	}

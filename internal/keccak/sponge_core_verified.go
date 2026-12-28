@@ -13,8 +13,8 @@ const (
 	// RateSHAKE256 is the sponge rate in bytes for SHAKE256 and TurboSHAKE256.
 	RateSHAKE256 = 136
 
-	dsSHA3       uint8 = 0x06
-	dsSHAKE      uint8 = 0x1F
+	dsSHA3       byte  = 0x06
+	dsSHAKE      byte  = 0x1F
 	dsTurboSHAKE uint8 = 0x1F
 )
 
@@ -39,7 +39,7 @@ func resolveTurboDS(ds uint8) (resolved uint8, ok bool) {
 	if ds == 0 {
 		return dsTurboSHAKE, true
 	}
-	if ds > 0x7F {
+	if int(ds) < 1 || int(ds) > 0x7F {
 		return 0, false
 	}
 	return ds, true
@@ -51,13 +51,8 @@ decreases
 @*/
 
 func validSpongeState(rate, pos int, squeezing bool) bool {
-	if !validSpongeRate(rate) {
-		return false
-	}
-	if squeezing {
-		return pos >= 0 && pos <= rate
-	}
-	return pos >= 0 && pos < rate
+	return validSpongeRate(rate) &&
+		((squeezing && pos >= 0 && pos <= rate) || (!squeezing && pos >= 0 && pos < rate))
 }
 
 /*@
@@ -113,8 +108,8 @@ func spongePadBlock(buf *[RateSHAKE128]byte, rate, pos int, ds uint8) (ok bool) 
 		buf[i] = 0
 		i++
 	}
-	buf[pos] ^= ds
-	buf[rate-1] ^= 0x80
+	buf[pos] = buf[pos] ^ byte(ds)
+	buf[rate-1] = buf[rate-1] ^ byte(0x80)
 	return true
 }
 
@@ -222,11 +217,11 @@ func sponge4xPadLane(b *[RateSHAKE128]byte, src []byte, rate int) (words int, ok
 		b[i] = 0
 		i++
 	}
-	b[n] ^= dsSHAKE
+	b[n] = b[n] ^ dsSHAKE
 	if rate == RateSHAKE256 {
-		b[RateSHAKE256-1] ^= 0x80
+		b[RateSHAKE256-1] = b[RateSHAKE256-1] ^ byte(0x80)
 		return 17, true
 	}
-	b[RateSHAKE128-1] ^= 0x80
+	b[RateSHAKE128-1] = b[RateSHAKE128-1] ^ byte(0x80)
 	return 21, true
 }

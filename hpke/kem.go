@@ -262,10 +262,14 @@ func (k KEM) NewPrivateKey(b []byte) (*PrivateKey, error) {
 
 // FromStdlibPublicKey converts a supported Go stdlib crypto/hpke.PublicKey into an hpke.PublicKey.
 func FromStdlibPublicKey(pk stdhpke.PublicKey) (*PublicKey, error) {
-	if pk == nil || pk.KEM() == nil {
+	if pk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	k, err := NewKEM(pk.KEM().ID())
+	stdKEM := pk.KEM()
+	if stdKEM == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	k, err := NewKEM(stdKEM.ID())
 	if err != nil {
 		return nil, err
 	}
@@ -274,10 +278,14 @@ func FromStdlibPublicKey(pk stdhpke.PublicKey) (*PublicKey, error) {
 
 // FromStdlibPrivateKey converts a supported Go stdlib crypto/hpke.PrivateKey into an hpke.PrivateKey.
 func FromStdlibPrivateKey(sk stdhpke.PrivateKey) (*PrivateKey, error) {
-	if sk == nil || sk.KEM() == nil {
+	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	k, err := NewKEM(sk.KEM().ID())
+	stdKEM := sk.KEM()
+	if stdKEM == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	k, err := NewKEM(stdKEM.ID())
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +360,7 @@ func (pk *PublicKey) ToStdlibHPKEKey() (stdhpke.PublicKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	stdKEM, ok := stdlibKEM(pk.kem.desc.ID)
-	if !ok {
+	if !ok || stdKEM == nil {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	return stdKEM.NewPublicKey(pk.Bytes())
@@ -436,7 +444,7 @@ func (sk *PrivateKey) ToStdlibHPKEKey() (stdhpke.PrivateKey, error) {
 		return nil, err
 	}
 	stdKEM, ok := stdlibKEM(sk.kem.desc.ID)
-	if !ok {
+	if !ok || stdKEM == nil {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	raw, err := sk.Bytes()

@@ -1,5 +1,7 @@
 package uov
 
+import "gosuda.org/pqc/exp/internal/subtleext"
+
 // Constant-time GF(256) multiplication mod x^8 + x^4 + x^3 + x + 1 (0x11B).
 func gf256Mul(a, b byte) byte {
 	var res byte
@@ -61,41 +63,29 @@ func (p Parameters) inv(a byte) byte {
 	return gf256Inv(a)
 }
 
-func packFieldVec(gf16 bool, elems []byte) []byte {
-	if !gf16 {
-		return append([]byte(nil), elems...)
+func packFieldVec(gf16 bool, elems []byte) ([]byte, bool) {
+	need, ok := uovPackBytesCore(gf16, len(elems))
+	if !ok {
+		return nil, false
 	}
-	out := make([]byte, (len(elems)+1)/2)
-	for i := range elems {
-		if i%2 == 0 {
-			out[i/2] |= elems[i] & 0x0F
-		} else {
-			out[i/2] |= (elems[i] & 0x0F) << 4
-		}
+	out := make([]byte, need)
+	if !uovPackFieldVecVerified(gf16, elems, out) {
+		clearBytes(out)
+		return nil, false
 	}
-	return out
+	return out, true
 }
 
-func unpackFieldVec(gf16 bool, raw []byte, n int) []byte {
-	if !gf16 {
-		out := make([]byte, n)
-		copy(out, raw[:n])
-		return out
+func unpackFieldVec(gf16 bool, raw []byte, n int) ([]byte, bool) {
+	if n < 0 {
+		return nil, false
 	}
 	out := make([]byte, n)
-	for i := range n {
-		if i%2 == 0 {
-			out[i] = raw[i/2] & 0x0F
-		} else {
-			out[i] = (raw[i/2] >> 4) & 0x0F
-		}
+	if !uovUnpackFieldVecVerified(gf16, raw, n, out) {
+		clearBytes(out)
+		return nil, false
 	}
-	return out
-}
-
-// upperIdx returns the packed upper-triangular index for (i, j) with 0 <= i <= j < dim.
-func upperIdx(dim, i, j int) int {
-	return i*dim - i*(i-1)/2 + (j - i)
+	return out, true
 }
 
 type f2Builder struct {
@@ -106,9 +96,13 @@ type f2Builder struct {
 	f2   []byte
 }
 
-func (b *f2Builder) accumPair(i, k int) {
+func (b *f2Builder) accumPair(i, k int) bool {
 	v, m := b.p.v, b.p.m
-	p1Slice := b.p1[upperIdx(v, i, k)*m : (upperIdx(v, i, k)+1)*m]
+	lo, hi, ok := uovQuadMapSliceBounds(v, m, i, k)
+	if !ok {
+		return false
+	}
+	p1Slice := b.p1[lo:hi]
 	for j := range m {
 		dstI := (i*m + j) * m
 		okj := b.oil[k*m+j]
@@ -119,6 +113,7 @@ func (b *f2Builder) accumPair(i, k int) {
 			mulAddSlice(b.p, b.f2[dstK:dstK+m], p1Slice, b.oil[i*m+j])
 		}
 	}
+	return true
 }
 
 type p3EntryArgs struct {
@@ -140,9 +135,10 @@ func accumP3Entry(p Parameters, dst, temp []byte, args p3EntryArgs) {
 }
 
 // computeF2AndP3 derives F2 = (P1 + P1^T)*O + P2 (v*m*m) and P3 = Upper(O^T*(P1*O + P2)).
-func computeF2AndP3(p Parameters, p1, p2, oil []byte) (f2, p3 []byte) {
+func computeF2AndP3(p Parameters, p1, p2, oil []byte) (f2, p3 []byte, ok bool) {
 	v, m := p.v, p.m
 	temp := make([]byte, v*m*m)
+	defer clearBytes(temp)
 	f2 = make([]byte, v*m*m)
 	copy(temp, p2)
 	copy(f2, p2)
@@ -150,90 +146,103 @@ func computeF2AndP3(p Parameters, p1, p2, oil []byte) (f2, p3 []byte) {
 	b := f2Builder{p: p, p1: p1, oil: oil, temp: temp, f2: f2}
 	for i := range v {
 		for k := i; k < v; k++ {
-			b.accumPair(i, k)
+			if !b.accumPair(i, k) {
+				clearBytes(f2)
+				return nil, nil, false
+			}
 		}
 	}
 
 	p3 = make([]byte, p.p3Elems())
 	for a := range m {
 		for col := a; col < m; col++ {
-			p3Slice := p3[upperIdx(m, a, col)*m : (upperIdx(m, a, col)+1)*m]
+			lo, hi, okB := uovQuadMapSliceBounds(m, m, a, col)
+			if !okB {
+				clearBytes(f2)
+				clearBytes(p3)
+				return nil, nil, false
+			}
+			p3Slice := p3[lo:hi]
 			accumP3Entry(p, p3Slice, temp, p3EntryArgs{oil: oil, a: a, b: col})
 		}
 	}
-	clearBytes(temp)
-	return f2, p3
+	return f2, p3, true
 }
 
 func mulAddSlice(p Parameters, dst, src []byte, scalar byte) {
-	if scalar == 0 {
-		return
-	}
 	for eq := range dst {
 		dst[eq] ^= p.mul(src[eq], scalar)
 	}
 }
 
-func evalUpperQuad(p Parameters, dim int, mat, vec []byte) []byte {
+func evalUpperQuad(p Parameters, dim int, mat, vec []byte) ([]byte, bool) {
 	m := p.m
 	out := make([]byte, m)
 	for i := range dim {
-		if vec[i] == 0 {
-			continue
-		}
 		for j := i; j < dim; j++ {
-			base := upperIdx(dim, i, j) * m
-			mulAddSlice(p, out, mat[base:base+m], p.mul(vec[i], vec[j]))
+			lo, hi, ok := uovQuadMapSliceBounds(dim, m, i, j)
+			if !ok {
+				return nil, false
+			}
+			mulAddSlice(p, out, mat[lo:hi], p.mul(vec[i], vec[j]))
 		}
 	}
-	return out
+	return out, true
 }
 
-func evalP1Only(p Parameters, p1, vVec []byte) []byte {
+func evalP1Only(p Parameters, p1, vVec []byte) ([]byte, bool) {
 	return evalUpperQuad(p, p.v, p1, vVec)
 }
 
-// solveLinearSystem solves mat * y = rhs (m x m) over GF(q) via Gaussian elimination.
-func solveLinearSystem(p Parameters, mat []byte, rhs []byte) ([]byte, bool) {
+// solveLinearSystem solves mat * y = rhs (m x m) over GF(q) via full-m-column
+// constant-time masked Gaussian elimination.
+func solveLinearSystem(p Parameters, mat []byte, rhs []byte) (sol []byte, fullRank, ok bool) {
 	m := p.m
-	aug := make([]byte, m*(m+1))
+	stride, augLen, okL := uovLinSysLayout(m)
+	if !okL {
+		return nil, false, false
+	}
+	aug := make([]byte, augLen)
 	for r := range m {
-		copy(aug[r*(m+1):r*(m+1)+m], mat[r*m:(r+1)*m])
-		aug[r*(m+1)+m] = rhs[r]
+		copy(aug[r*stride:r*stride+m], mat[r*m:(r+1)*m])
+		aug[r*stride+m] = rhs[r]
 	}
 	defer clearBytes(aug)
 
+	okMask := uint8(1)
 	for col := range m {
-		if !pivotRow(p, aug, m, col) {
-			return nil, false
-		}
+		okMask &= pivotRow(p, aug, m, col)
 		eliminateCol(p, aug, m, col)
+	}
+	if !subtleext.DeclassifyBool(okMask != 0, "uov-rank-retry") { // pqc:declassify=mayo_uov_rank_retry_msg_independent
+		return nil, false, true
 	}
 	y := make([]byte, m)
 	for r := range m {
-		y[r] = aug[r*(m+1)+m]
+		y[r] = aug[r*stride+m]
 	}
-	return y, true
+	return y, true, true
 }
 
-func pivotRow(p Parameters, aug []byte, m, col int) bool {
+func pivotRow(p Parameters, aug []byte, m, col int) uint8 {
 	stride := m + 1
+	pivSlice := aug[col*stride : (col+1)*stride]
 	for r := col + 1; r < m; r++ {
-		if aug[col*stride+col] == 0 && aug[r*stride+col] != 0 {
-			for c := col; c < stride; c++ {
-				aug[col*stride+c] ^= aug[r*stride+c]
-			}
+		need := subtleext.IsZeroU8(pivSlice[col])
+		has := subtleext.IsNonZeroU8(aug[r*stride+col])
+		mask := subtleext.SelectMaskU8(need & has)
+		row := aug[r*stride : (r+1)*stride]
+		for c := col; c < stride; c++ {
+			pivSlice[c] ^= row[c] & mask
 		}
 	}
-	piv := aug[col*stride+col]
-	if piv == 0 {
-		return false
-	}
+	piv := pivSlice[col]
+	pivOK := subtleext.IsNonZeroU8(piv)
 	invPiv := p.inv(piv)
 	for c := col; c < stride; c++ {
-		aug[col*stride+c] = p.mul(aug[col*stride+c], invPiv)
+		pivSlice[c] = p.mul(pivSlice[c], invPiv)
 	}
-	return true
+	return pivOK
 }
 
 func eliminateCol(p Parameters, aug []byte, m, col int) {
@@ -244,9 +253,6 @@ func eliminateCol(p Parameters, aug []byte, m, col int) {
 			continue
 		}
 		f := aug[r*stride+col]
-		if f == 0 {
-			continue
-		}
 		row := aug[r*stride : (r+1)*stride]
 		for c := col; c < stride; c++ {
 			row[c] ^= p.mul(f, pivRow[c])

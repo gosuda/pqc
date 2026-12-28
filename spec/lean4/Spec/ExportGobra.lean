@@ -128,6 +128,12 @@ def scalarGobraStubs : String :=
   "requires hi < 36028797018963968 && carryIn < 4611686018427387904\n" ++
   "decreases\n" ++
   "pure func X448CarryStep(lo, hi, carryIn uint64) (r uint64)\n\n" ++
+  "ensures 0 <= r && r <= 252 && int(r) % 4 == 0\n" ++
+  "decreases\n" ++
+  "pure func X448ClampLow(b0 uint8) (r uint8)\n\n" ++
+  "ensures 128 <= r && r <= 255\n" ++
+  "decreases\n" ++
+  "pure func X448ClampHigh(b55 uint8) (r uint8)\n\n" ++
   "requires acc(dst) && acc(src) && dst != src\n" ++
   "ensures  acc(dst) && acc(src)\n" ++
   "func GF2XorBlock8(dst, src *[8]uint64)\n"

@@ -45,10 +45,16 @@ func (pk *PublicKey) encapsulateSeedValidated(spec paramSpec, pkT, seed []byte) 
 	}
 	defer subtleext.ClearBytes(ssT)
 	ctT := ephT.PublicKey().Bytes()
-	ss := spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: ssPQ, SST: ssT, CTT: ctT, PKT: pkT})
+	ss, combineOK := spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: ssPQ, SST: ssT, CTT: ctT, PKT: pkT})
+	if !combineOK {
+		return nil, nil, pqc.ErrInvalidKey
+	}
 
 	ct := make([]byte, spec.ctSize)
-	writeHybridCT(ct, ctPQ, ctT, pk.params.id)
+	if !writeHybridCT(ct, ctPQ, ctT, pk.params.id) {
+		subtleext.Clear32(&ss)
+		return nil, nil, pqc.ErrInvalidKey
+	}
 	out := append([]byte(nil), ss[:]...)
 	subtleext.Clear32(&ss)
 	return out, ct, nil

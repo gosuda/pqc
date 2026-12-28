@@ -81,16 +81,9 @@ func splitKaratsubaScratch(scratch []uint64, high int) (aSum, bSum, z1, sub []ui
 	return aSum, bSum, z1, sub, ok
 }
 
-// karatsubaMul computes dst[0..2*n-1] = a[0..n-1] * b[0..n-1] in GF(2)[x] using
-// recursive Karatsuba over uint64 words with caller-supplied scratch (zero allocs).
-func karatsubaMul(dst, a, b, scratch []uint64) {
+func karatsubaSplitMul(dst, a, b, scratch []uint64) {
 	n := len(a)
-	if n <= 0 || n > maxVecWords || len(b) < n || len(dst) < 2*n {
-		return
-	}
-	a, b, dst = a[:n], b[:n], dst[:2*n]
-	if n <= 16 {
-		schoolbookMul(dst, a, b)
+	if len(b) < n || len(dst) < 2*n {
 		return
 	}
 	half := n >> 1
@@ -115,6 +108,22 @@ func karatsubaMul(dst, a, b, scratch []uint64) {
 	if _, dstMid, okMid := takeU64(dst, half); okMid {
 		xorSliceInto(dstMid, z1)
 	}
+}
+
+// karatsubaMul computes dst[0..2*n-1] = a[0..n-1] * b[0..n-1] in GF(2)[x] using
+// recursive Karatsuba over uint64 words with caller-supplied scratch (zero allocs).
+func karatsubaMul(dst, a, b, scratch []uint64) {
+	n := len(a)
+	sp, okStep := planHQCKaratsubaStepCore(n, len(b), len(dst), len(scratch))
+	if !okStep || n <= 0 || n > maxVecWords || len(b) < n || len(dst) < 2*n {
+		return
+	}
+	a, b, dst = a[:n], b[:n], dst[:2*n]
+	if sp.UseBase {
+		schoolbookMul(dst, a, b)
+		return
+	}
+	karatsubaSplitMul(dst, a, b, scratch)
 }
 
 func shiftedProdWord(prod []uint64, idx int, bitShift uint8) uint64 {
@@ -169,11 +178,12 @@ func gf2xAdd(p Parameters, dst, a, b *[maxVecWords]uint64) {
 }
 
 func vecToBytes(p Parameters, dst []byte, src *[maxVecWords]uint64) {
-	vb := p.vecBytes
-	if vb <= 0 || vb > maxVecBytes || len(dst) < vb {
+	vl, ok := validateHQCVecLayoutCore(p.id, len(dst))
+	vb := int(vl.VecBytes)
+	if !ok || vb <= 0 || vb > maxVecBytes || len(dst) < vb {
 		return
 	}
-	fullWords := vb >> 3
+	fullWords := int(vl.FullWords)
 	out := dst[:vb]
 	for i := range fullWords {
 		if len(out) >= 8 && i < maxVecWords {
@@ -181,7 +191,7 @@ func vecToBytes(p Parameters, dst []byte, src *[maxVecWords]uint64) {
 			out = out[8:]
 		}
 	}
-	writeTailBytes(out, src, fullWords, vb&7)
+	writeTailBytes(out, src, fullWords, int(vl.RemBytes))
 }
 
 func writeTailBytes(out []byte, src *[maxVecWords]uint64, wordIdx, rem int) {
@@ -194,21 +204,26 @@ func writeTailBytes(out []byte, src *[maxVecWords]uint64, wordIdx, rem int) {
 	}
 }
 
-func bytesToVec(p Parameters, dst *[maxVecWords]uint64, src []byte) {
-	nw, vb := p.vecWords, p.vecBytes
-	if nw <= 0 || nw > maxVecWords || vb <= 0 || vb > maxVecBytes || len(src) < vb {
-		return
-	}
-	clear(dst[:nw])
-	fullWords := vb >> 3
-	in := src[:vb]
+func readFullVecWords(dst *[maxVecWords]uint64, in []byte, fullWords int) []byte {
 	for i := range fullWords {
 		if len(in) >= 8 && i < maxVecWords {
 			dst[i] = binary.LittleEndian.Uint64(in[:8])
 			in = in[8:]
 		}
 	}
-	readTailBytes(dst, in, fullWords, vb&7)
+	return in
+}
+
+func bytesToVec(p Parameters, dst *[maxVecWords]uint64, src []byte) {
+	vl, ok := validateHQCVecLayoutCore(p.id, len(src))
+	nw, vb := int(vl.VecWords), int(vl.VecBytes)
+	if !ok || nw <= 0 || nw > maxVecWords || vb <= 0 || vb > maxVecBytes || len(src) < vb {
+		return
+	}
+	clear(dst[:nw])
+	fullWords := int(vl.FullWords)
+	in := readFullVecWords(dst, src[:vb], fullWords)
+	readTailBytes(dst, in, fullWords, int(vl.RemBytes))
 	dst[nw-1] &= p.lastMask
 }
 
@@ -260,7 +275,8 @@ func isDupInPrefix(support *[maxW]uint32, count int, cand uint32) uint32 {
 // using unbiased 24-bit rejection modulo n via verified HQCBarrettReduceN and HQCCTDupCheckStep.
 // Never called during encapsulation or decapsulation.
 func sampleFixedWeightKeyGen(p Parameters, dst *[maxVecWords]uint64, xof *keccak.Sponge, wt int) {
-	if wt <= 0 || wt > maxW || p.n <= wt {
+	n, ok := validateHQCSupportWeightCore(p.id, wt)
+	if !ok || wt <= 0 || wt > maxW || n <= wt {
 		return
 	}
 	var support [maxW]uint32
@@ -301,7 +317,8 @@ func resolveSupportCT(support *[maxW]uint32, wt uint32) {
 // (HQC v5.1 SampleFixedWeightVect) for Encaps and Decaps with zero secret-dependent
 // rejection loops or XOF squeezes.
 func sampleFixedWeightCT(p Parameters, dst *[maxVecWords]uint64, xof *keccak.Sponge, wt int) {
-	if wt <= 0 || wt > maxW || p.n <= wt {
+	n, ok := validateHQCSupportWeightCore(p.id, wt)
+	if !ok || wt <= 0 || wt > maxW || n <= wt {
 		return
 	}
 	var raw [maxW * 4]byte

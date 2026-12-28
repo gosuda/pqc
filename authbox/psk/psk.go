@@ -225,7 +225,7 @@ func (k *PSK) AppendBinary(dst []byte) ([]byte, error) {
 	if err := k.snapshot(&raw); err != nil {
 		return nil, err
 	}
-	return appendGPQK(dst, pqc.KeyKindAuthPSK, k.suite.prof.Spec.ID, raw[:]), nil
+	return appendGPQK(dst, pqc.KeyKindAuthPSK, k.suite.prof.Spec.ID, raw[:])
 }
 
 // Destroy wipes PSK material from k.
@@ -317,7 +317,7 @@ func (pk *RecipientPublicKey) AppendBinary(dst []byte) ([]byte, error) {
 	if pk == nil || !pk.suite.valid() || pk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	return appendGPQK(dst, pqc.KeyKindAuthPSKRecipPK, pk.suite.prof.Spec.ID, pk.raw.Raw), nil
+	return appendGPQK(dst, pqc.KeyKindAuthPSKRecipPK, pk.suite.prof.Spec.ID, pk.raw.Raw)
 }
 
 // Equal reports whether x is a RecipientPublicKey with identical SuiteID and bytes.
@@ -439,7 +439,7 @@ func (sk *RecipientPrivateKey) AppendBinary(dst []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer subtleext.Clear32(&seed)
-	return appendGPQK(dst, pqc.KeyKindAuthPSKRecipSK, sk.suite.prof.Spec.ID, seed[:]), nil
+	return appendGPQK(dst, pqc.KeyKindAuthPSKRecipSK, sk.suite.prof.Spec.ID, seed[:])
 }
 
 // Destroy wipes private key material from sk.
@@ -687,13 +687,15 @@ func validatePSKOpenArgs(recipSK *RecipientPrivateKey, preSharedKey *PSK, pskID,
 	return headerLen, nil
 }
 
-func appendGPQK(dst []byte, kind pqc.KeyKind, suiteID pqc.SuiteID, raw []byte) []byte {
-	_, _ = validateGPQKPayloadLenCore(uint8(kind), len(raw))
+func appendGPQK(dst []byte, kind pqc.KeyKind, suiteID pqc.SuiteID, raw []byte) ([]byte, error) {
+	if _, ok := validateGPQKPayloadLenCore(uint8(kind), len(raw)); !ok {
+		return nil, pqc.ErrInvalidKey
+	}
 	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
 		Version: pqc.WireVersion,
 		KeyKind: kind,
 		SuiteID: suiteID,
 	})
 	dst = append(dst, hdr[:]...)
-	return append(dst, raw...)
+	return append(dst, raw...), nil
 }

@@ -182,11 +182,12 @@ func nttInvUnscaled(a []uint64) {
 }
 
 func nextPow2(x int) (int, uint8) {
-	n := 4
-	logN := uint8(2)
-	for n < x && n < nttMaxN {
-		n <<= 1
-		logN++
+	if x < 1 {
+		return 4, 2
+	}
+	n, logN, ok := planSNTRUPNTTLenCore(x)
+	if !ok {
+		return nttMaxN, 12
 	}
 	return n, logN
 }
@@ -512,11 +513,15 @@ func splitJumpScratch(scratch []int16, j, k int) (m1, m2 rqMat2, fMid, gMid, rem
 // using caller-supplied scratch (0 heap allocations) and verified kernels.DivStepInner.
 func rqJumpDivSteps(in rqJumpIn, out rqMat2, scratch []int16) int32 {
 	t := int(in.t)
-	if t <= jumpDivBase {
+	sp, okStep := planSNTRUPJumpStepCore(t, len(in.f), len(in.g), len(scratch))
+	if !okStep {
+		return in.delta
+	}
+	if sp.UseBase {
 		return rqDivStepsBase(in, out)
 	}
-	j := t >> 1
-	k := t - j
+	j := int(sp.J)
+	k := int(sp.K)
 
 	m1, m2, fMid, gMid, rem, okS := splitJumpScratch(scratch, j, k)
 	fLo, _, okF := takeI16(in.f, j)
@@ -600,14 +605,18 @@ func writeJumpRecipOut(p Parameters, out *[maxP]int16, v []int16, scale int32) {
 }
 
 func rqRecip3JumpCore(p Parameters, out *[maxP]int16, in *[maxP]int8, w rqJumpWork) bool {
+	plan, okPlan := planSNTRUPJumpWorkCore(p.id)
+	if !okPlan || len(w.outPool) < int(plan.PoolNeed) || len(w.scratch) < int(plan.ScratchMin) {
+		return false
+	}
 	fgInit, okInit := initRQJumpPolys(p, w.fBuf, w.gBuf, in)
 	if !okInit {
 		return false
 	}
-	t := 2*p.p - 1
+	t := int(plan.DivSteps)
 	fWork, _, okF := takeI16(w.fBuf, t)
 	gWork, _, okG := takeI16(w.gBuf, t)
-	mOut, _, okM := splitRQMat2(w.outPool, t+1)
+	mOut, _, okM := splitRQMat2(w.outPool, int(plan.MatLen))
 	if !okF || !okG || !okM {
 		return false
 	}
@@ -657,7 +666,11 @@ func rqRecip3Jump4096(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
 
 // rqRecip3Jump computes out = (3*in)^(-1) in R/q via constant-time Bernstein-Yang JumpDivSteps.
 func rqRecip3Jump(p Parameters, out *[maxP]int16, in *[maxP]int8) bool {
-	if p.p <= maxP2048 {
+	plan, ok := planSNTRUPJumpWorkCore(p.id)
+	if !ok {
+		return false
+	}
+	if plan.Use2048 {
 		return rqRecip3Jump2048(p, out, in)
 	}
 	return rqRecip3Jump4096(p, out, in)

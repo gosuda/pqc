@@ -84,7 +84,7 @@ func sampleNTT(rho *[32]byte, col, row uint8) (res poly) {
 	var buf /*@ @ @*/ [keccak.RateSHAKE128]byte
 	b := buf[:]
 	j := 0
-	//@ invariant 0 <= j && j <= 256 && acc(&out) && acc(&xof) && len(b) == keccak.RateSHAKE128
+	//@ invariant 0 <= j && j <= 256 && acc(&out) && acc(&xof) && xof.rate == keccak.RateSHAKE128 && 0 <= xof.pos && xof.pos <= xof.rate && len(b) == keccak.RateSHAKE128
 	//@ invariant forall k int :: 0 <= k && k < len(b) ==> acc(&b[k])
 	//@ invariant forall n int :: 0 <= n && n < j ==> 0 <= out[n] && out[n] < 3329
 	for j < 256 {
@@ -123,7 +123,7 @@ func sampleNTT4x(rho *[32]byte, cols, rows [4]uint8, out *[4]poly) {
 	var p3 /*@ @ @*/ poly
 	c0, c1, c2, c3 := 0, 0, 0, 0
 	//@ invariant 0 <= c0 && c0 <= 256 && 0 <= c1 && c1 <= 256 && 0 <= c2 && c2 <= 256 && 0 <= c3 && c3 <= 256
-	//@ invariant acc(&p0) && acc(&p1) && acc(&p2) && acc(&p3) && acc(&xof)
+	//@ invariant acc(&p0) && acc(&p1) && acc(&p2) && acc(&p3) && acc(&xof) && xof.rate == keccak.RateSHAKE128
 	//@ invariant len(b0) == keccak.RateSHAKE128 && len(b1) == keccak.RateSHAKE128 && len(b2) == keccak.RateSHAKE128 && len(b3) == keccak.RateSHAKE128
 	//@ invariant forall k int :: 0 <= k && k < len(b0) ==> acc(&b0[k])
 	//@ invariant forall k int :: 0 <= k && k < len(b1) ==> acc(&b1[k])

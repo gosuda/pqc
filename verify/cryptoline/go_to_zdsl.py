@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import elf_abi_check  # noqa: E402
 import phase2_scalar_specs  # noqa: E402
 import simd_lifter  # noqa: E402
 
@@ -914,7 +915,7 @@ class _Lifter:
             raise ValueError(f"forbidden runtime.morestack in {self.symbol}")
         if op in FORBIDDEN_OPS:
             raise ValueError(f"forbidden instruction {op} {ops} in {self.symbol}")
-        if op in ("RET", "NOP", "INT"):
+        if op in ("RET", "NOP"):
             return
         if self.lift_mode == "s64_barrett":
             self._lift_amd64_s64(insn)
@@ -1712,6 +1713,11 @@ def emit_zdsl(
         if arch == "amd64":
             return simd_lifter.lift_simd_amd64(elf, symbol, insns)
         return simd_lifter.lift_simd_arm64(elf, symbol, insns)
+
+    if elf_path is not None:
+        elf = simd_lifter.Elf64Image(elf_path)
+        raw_tuples = [(ins.pc, ins.raw_hex, ins.op, ins.ops) for ins in insns]
+        elf_abi_check.verify_raw_elf_bytes(elf.read_vaddr, raw_tuples, arch, symbol)
 
     spec = KERNEL_SPECS.get(short)
     if spec is None:

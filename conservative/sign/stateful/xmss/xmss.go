@@ -37,10 +37,7 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
-	if len(encoding) != 68 {
-		return nil, pqc.ErrInvalidKey
-	}
-	if binary.BigEndian.Uint32(encoding[0:4]) != params.oid {
+	if !xmssValidatePKHeaderCore(encoding, params.oid) {
 		return nil, pqc.ErrInvalidKey
 	}
 	pk := &PublicKey{params: params, ok: true}
@@ -417,10 +414,11 @@ func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, erro
 	}
 
 	var sig []byte
+	var signErr error
 	secretmem.Do(func() {
-		sig = signAtIndex(key, res.Start, msg)
+		sig, signErr = signAtIndex(key, res.Start, msg)
 	})
-	return sig, nil
+	return sig, signErr
 }
 
 type xmssSignKey struct {
@@ -431,24 +429,44 @@ type xmssSignKey struct {
 	topTree [][32]byte
 }
 
-func writeAuthNodes(rem []byte, nodes [][32]byte, startNode, treeH int) []byte {
+func sliceBytes(s []byte, lo, hi int) ([]byte, bool) {
+	if lo < 0 || hi < lo || hi > len(s) {
+		return nil, false
+	}
+	return s[lo:hi], true
+}
+
+func layerSlices(sig []byte, dims xmssParamDims, layer int) (otsSig, authPath []byte, ok bool) {
+	otsLo, otsHi, authLo, authHi, okLay := xmssLayerSliceBoundsCore(dims, layer)
+	otsSig, okOTS := sliceBytes(sig, otsLo, otsHi)
+	authPath, okAuth := sliceBytes(sig, authLo, authHi)
+	if !okLay || !okOTS || !okAuth {
+		return nil, nil, false
+	}
+	return otsSig, authPath, true
+}
+
+func writeAuthNodes(rem []byte, nodes [][32]byte, startNode, treeH int) ([]byte, bool) {
 	nodeIdx := startNode
 	for range treeH {
-		sib := nodeIdx ^ 1
-		if len(rem) < 32 || sib < 0 || sib >= len(nodes) {
-			break
+		sib, parent, _, ok := xmssAuthSiblingCore(nodeIdx, len(nodes))
+		if !ok || sib < 0 || sib >= len(nodes) || len(rem) < 32 {
+			return nil, false
 		}
 		copy(rem[:32], nodes[sib][:])
 		rem = rem[32:]
-		nodeIdx >>= 1
+		nodeIdx = parent
 	}
-	return rem
+	return rem, true
 }
 
-func (kctx xmssCtx) signLayer(topTree [][32]byte, curMsg *[32]byte, coord treeCoord, rem []byte) ([]byte, bool) {
+func (kctx xmssCtx) signLayer(topTree [][32]byte, curMsg *[32]byte, coord treeCoord, rem []byte) ([]byte, error) {
 	p := kctx.p
+	leaves, _, okL := xmssSubtreeNodeCountCore(p.treeH)
+	if !okL || uint64(coord.leafIdx) >= uint64(leaves) { //nolint:gosec // leaves in [2, xmssMaxLeaves]
+		return nil, pqc.ErrInvalidKey
+	}
 	otsBytes := p.otsLen * 32
-	leaves := 1 << uint8(p.treeH&31)
 	nodes := topTree
 	ephemeral := int(coord.layer) != p.layers-1
 	if ephemeral {
@@ -456,101 +474,60 @@ func (kctx xmssCtx) signLayer(topTree [][32]byte, curMsg *[32]byte, coord treeCo
 		defer subtleext.Clear32Slice(nodes)
 	}
 	if otsBytes <= 0 || len(rem) < otsBytes || len(nodes) < 2 {
-		return rem, false
+		return nil, pqc.ErrInvalidKey
 	}
 	kctx.wotsSign(rem[:otsBytes], curMsg, coord)
-	nextRem := writeAuthNodes(rem[otsBytes:], nodes, leaves+int(coord.leafIdx), p.treeH)
+	nextRem, okAuth := writeAuthNodes(rem[otsBytes:], nodes, leaves+int(coord.leafIdx), p.treeH)
+	if !okAuth {
+		return nil, pqc.ErrInvalidKey
+	}
 	*curMsg = nodes[1]
-	return nextRem, true
+	return nextRem, nil
 }
 
-func signAtIndex(key xmssSignKey, idx uint64, msg []byte) []byte {
+func signAtIndex(key xmssSignKey, idx uint64, msg []byte) ([]byte, error) {
 	p := key.p
+	sigSize := p.SignatureSize()
+	if sigSize <= 0 || key.pub == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	var idx32, r, digest [32]byte
+	defer subtleext.Clear32(&r)
 	binary.BigEndian.PutUint64(idx32[24:32], idx)
 	kctx := xmssCtx{p: p, skSeed: key.skSeed, pubSeed: &key.pub.pubSeed}
 	kctx.prf(&r, key.skPRF, &idx32)
 	hashMsgIn(p, &digest, msgHashReq{r: &r, root: &key.pub.root, idx: idx, msg: msg})
 
-	sig := make([]byte, p.SignatureSize())
-	rem := writeSigPrefix(sig, p.idxBytes, idx, &r)
+	sig := make([]byte, sigSize)
+	nextOff, okPrefix := xmssEncodeIdxPrefixCore(sig, p.idxBytes, idx, &r)
+	rem, okRem := sliceBytes(sig, nextOff, len(sig))
+	if !okPrefix || !okRem {
+		subtleext.ClearBytes(sig)
+		return nil, pqc.ErrInvalidKey
+	}
 	curMsg := digest
-	treeMask := (uint64(1) << uint8(p.treeH&31)) - 1
-	curTreeIdx := idx >> uint8(p.treeH&31)
-	curLeafIdx := uint32((idx & treeMask) & 0xFFFFFFFF)
+	curTreeIdx := idx
 
 	for layer := range p.layers {
-		coord := treeCoord{layer: uint32(layer & 0xFF), tree: curTreeIdx, leafIdx: curLeafIdx}
-		var ok bool
-		rem, ok = kctx.signLayer(key.topTree, &curMsg, coord, rem)
-		if !ok {
-			break
+		curLeafIdx, nextTreeIdx, okStep := xmssStepTreeCoordCore(curTreeIdx, p.treeH)
+		if !okStep {
+			subtleext.ClearBytes(sig)
+			return nil, pqc.ErrInvalidKey
 		}
-		curLeafIdx = uint32((curTreeIdx & treeMask) & 0xFFFFFFFF)
-		curTreeIdx >>= uint8(p.treeH & 31)
+		curTreeIdx = nextTreeIdx
+		coord := treeCoord{layer: uint32(layer & 0xFF), tree: curTreeIdx, leafIdx: curLeafIdx}
+		var err error
+		rem, err = kctx.signLayer(key.topTree, &curMsg, coord, rem)
+		if err != nil {
+			subtleext.ClearBytes(sig)
+			return nil, err
+		}
 	}
-	subtleext.Clear32(&r)
-	return sig
-}
-
-func takeBytes(s []byte, n int) (head, tail []byte, ok bool) {
-	if n < 0 || len(s) < n {
-		return nil, nil, false
+	if len(rem) != 0 {
+		subtleext.ClearBytes(sig)
+		return nil, pqc.ErrInvalidKey
 	}
-	return s[:n], s[n:], true
-}
-
-func writeSigPrefix(sig []byte, idxB int, idx uint64, r *[32]byte) []byte {
-	if idxB <= 0 || idxB > 8 {
-		return nil
-	}
-	idxPart, rem, ok := takeBytes(sig, idxB)
-	if !ok {
-		return nil
-	}
-	rPart, rest, ok := takeBytes(rem, 32)
-	if !ok {
-		return nil
-	}
-	for b := range idxPart {
-		shift := uint8(((idxB - 1 - b) * 8) & 63)
-		idxPart[b] = byte((idx >> shift) & 0xFF)
-	}
-	copy(rPart, r[:])
-	return rest
-}
-
-func parseVerifyPrefix(p Parameters, sig []byte) (idx uint64, r [32]byte, rem []byte, ok bool) {
-	idxB := p.idxBytes
-	if len(sig) != p.SignatureSize() || idxB <= 0 || idxB > 8 {
-		return 0, r, nil, false
-	}
-	idxPart, tail, ok := takeBytes(sig, idxB)
-	if !ok {
-		return 0, r, nil, false
-	}
-	rPart, rest, ok := takeBytes(tail, 32)
-	if !ok {
-		return 0, r, nil, false
-	}
-	for _, bv := range idxPart {
-		idx = (idx << 8) | uint64(bv)
-	}
-	if idx >= p.MaxSignatures() {
-		return 0, r, nil, false
-	}
-	copy(r[:], rPart)
-	return idx, r, rest, true
-}
-
-func takeLayerSig(rem []byte, otsBytes, authBytes int) (otsSig, authPath, nextRem []byte, ok bool) {
-	if otsBytes <= 0 || authBytes <= 0 {
-		return nil, nil, nil, false
-	}
-	var ok1, ok2 bool
-	otsSig, rem, ok1 = takeBytes(rem, otsBytes)
-	authPath, nextRem, ok2 = takeBytes(rem, authBytes)
-	return otsSig, authPath, nextRem, ok1 && ok2
+	return sig, nil
 }
 
 // Verify verifies an RFC 8391 / SP 800-208 XMSS or XMSS^MT signature against pk.
@@ -559,7 +536,9 @@ func Verify(pk *PublicKey, msg, sig []byte) error {
 		return pqc.ErrInvalidKey
 	}
 	p := pk.params
-	idx, r, rem, ok := parseVerifyPrefix(p, sig)
+	dims := p.dims()
+	var r [32]byte
+	idx, _, ok := xmssDecodeSigPrefixCore(sig, dims, p.MaxSignatures(), &r)
 	if !ok {
 		return pqc.ErrInvalidSignature
 	}
@@ -567,23 +546,19 @@ func Verify(pk *PublicKey, msg, sig []byte) error {
 	hashMsgIn(p, &cur, msgHashReq{r: &r, root: &pk.root, idx: idx, msg: msg})
 
 	vctx := xmssCtx{p: p, pubSeed: &pk.pubSeed}
-	treeMask := (uint64(1) << uint8(p.treeH&31)) - 1
-	curTreeIdx := idx >> uint8(p.treeH&31)
-	curLeafIdx := uint32((idx & treeMask) & 0xFFFFFFFF)
-	otsBytes, authBytes := p.otsLen*32, p.treeH*32
+	curTreeIdx := idx
 	for layer := range p.layers {
-		var otsSig, authPath []byte
-		otsSig, authPath, rem, ok = takeLayerSig(rem, otsBytes, authBytes)
-		if !ok {
+		otsSig, authPath, okLay := layerSlices(sig, dims, layer)
+		curLeafIdx, nextTreeIdx, okStep := xmssStepTreeCoordCore(curTreeIdx, p.treeH)
+		if !okLay || !okStep {
 			return pqc.ErrInvalidSignature
 		}
+		curTreeIdx = nextTreeIdx
 		loc := treeCoord{layer: uint32(layer & 0xFF), tree: curTreeIdx, leafIdx: curLeafIdx}
 		var leaf, root [32]byte
 		vctx.wotsPKFromSig(&leaf, otsSig, &cur, loc)
 		vctx.computeRootFromAuth(&root, &leaf, authPath, loc)
 		cur = root
-		curLeafIdx = uint32((curTreeIdx & treeMask) & 0xFFFFFFFF)
-		curTreeIdx >>= uint8(p.treeH & 31)
 	}
 	if subtle.ConstantTimeCompare(cur[:], pk.root[:]) != 1 {
 		return pqc.ErrInvalidSignature

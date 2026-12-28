@@ -155,6 +155,9 @@ func packSinglePK(p Parameters, id, root []byte) []byte {
 
 func buildPublicKey(p Parameters, rootI, rootTree []byte) *PublicKey {
 	single := packSinglePK(p, rootI, nodeSlice(rootTree, 1, p.m))
+	if single == nil {
+		return nil
+	}
 	if p.levels == 1 {
 		return &PublicKey{params: p, raw: single, ok: true}
 	}
@@ -177,11 +180,28 @@ func computeKeyID(p Parameters, pubRaw []byte) [32]byte {
 	return out
 }
 
+func buildRootTreeAndPub(params Parameters, rootI, rootSeed []byte) ([]byte, *PublicKey, bool) {
+	rootTree, okTree := buildMerkleTree(params, rootI, rootSeed)
+	if !okTree {
+		return nil, nil, false
+	}
+	pub := buildPublicKey(params, rootI, rootTree)
+	if pub == nil {
+		subtleext.ClearBytes(rootTree)
+		return nil, nil, false
+	}
+	return rootTree, pub, true
+}
+
+func validGenerateInputs(params Parameters, store stateful.StateStore, wrapKey []byte) bool {
+	return params.valid() && params.m > 0 && params.m <= 32 && store != nil && len(wrapKey) == stateful.WrapKeySize
+}
+
 // GenerateKey generates a new LMS/HSS keypair, atomically initializes store over [0, MaxSignatures),
 // seals the secret material under wrapKey, and returns (sealedBlob, *PrivateKey, error).
 func GenerateKey(ctx context.Context, params Parameters, store stateful.StateStore, wrapKey []byte) ([]byte, *PrivateKey, error) {
 	m := params.m
-	if !params.valid() || m <= 0 || m > 32 || store == nil || len(wrapKey) != stateful.WrapKeySize {
+	if m <= 0 || m > 32 || !validGenerateInputs(params, store, wrapKey) {
 		return nil, nil, pqc.ErrInvalidInput
 	}
 	var rootSeed [32]byte
@@ -190,8 +210,10 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	_, _ = rand.Read(rootI[:])
 	defer subtleext.Clear32(&rootSeed)
 
-	rootTree := buildMerkleTree(params, rootI[:], rootSeed[:m])
-	pub := buildPublicKey(params, rootI[:], rootTree)
+	rootTree, pub, okTree := buildRootTreeAndPub(params, rootI[:], rootSeed[:m])
+	if !okTree {
+		return nil, nil, pqc.ErrInvalidInput
+	}
 	keyID := computeKeyID(params, pub.raw)
 
 	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
@@ -219,6 +241,25 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	return blob, sk, nil
 }
 
+func lookupOpenParams(paramID uint32, plainLen int) (Parameters, bool) {
+	params, ok := lookupParamsByID(paramID)
+	m := params.m
+	if !ok || m <= 0 || m > 32 || plainLen != idSize+m {
+		return Parameters{}, false
+	}
+	return params, true
+}
+
+func unpackLMSKeyMaterial(plain []byte, rootI *[idSize]byte, rootSeed *[32]byte, m int) bool {
+	id, seed, ok := takeBytes(plain, idSize)
+	if !ok || m <= 0 || m > 32 || len(seed) != m {
+		return false
+	}
+	copy(rootI[:], id)
+	copy(rootSeed[:m], seed)
+	return true
+}
+
 // OpenPrivateKey decrypts sealedBlob, verifies keyID already exists in store (failing with
 // pqc.ErrStateNotFound if absent rather than resetting to 0), and acquires a fresh fencing lease.
 func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.StateStore, wrapKey []byte) (*PrivateKey, error) {
@@ -231,9 +272,8 @@ func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.State
 	}
 	defer subtleext.ClearBytes(plain)
 
-	params, ok := lookupParamsByID(paramID)
-	m := params.m
-	if !ok || m <= 0 || m > 32 || len(plain) != idSize+m {
+	params, ok := lookupOpenParams(paramID, len(plain))
+	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
 	if _, _, err := store.Current(ctx, keyID); err != nil {
@@ -247,10 +287,13 @@ func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.State
 	var rootI [idSize]byte
 	var rootSeed [32]byte
 	defer subtleext.Clear32(&rootSeed)
-	copy(rootI[:], plain[:idSize])
-	copy(rootSeed[:m], plain[idSize:])
-	rootTree := buildMerkleTree(params, rootI[:], rootSeed[:m])
-	pub := buildPublicKey(params, rootI[:], rootTree)
+	if !unpackLMSKeyMaterial(plain, &rootI, &rootSeed, params.m) {
+		return nil, pqc.ErrInvalidKey
+	}
+	rootTree, pub, okTree := buildRootTreeAndPub(params, rootI[:], rootSeed[:])
+	if !okTree {
+		return nil, pqc.ErrInvalidKey
+	}
 
 	return &PrivateKey{
 		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
@@ -460,6 +503,34 @@ func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, erro
 	return sig, signErr
 }
 
+func clearTreeMat(mat treeMat, owned bool) {
+	if owned {
+		subtleext.ClearBytes(mat.seed)
+		subtleext.ClearBytes(mat.tree)
+	}
+}
+
+func buildChildSubtree(p Parameters, rootMat treeMat, lv int, childTreeIdx uint64) (treeMat, []byte, bool) {
+	m := p.m
+	if m <= 0 || m > 32 {
+		return treeMat{}, nil, false
+	}
+	childI, childSeed := deriveSubtreeMaterial(p, rootMat.seed, rootMat.id, subtreeLoc{level: uint32((lv + 1) & 0xFF), treeIdx: childTreeIdx})
+	defer subtleext.Clear32(&childSeed)
+	childTree, okTree := buildMerkleTree(p, childI[:], childSeed[:m])
+	if !okTree {
+		return treeMat{}, nil, false
+	}
+	childPK := packSinglePK(p, childI[:], nodeSlice(childTree, 1, m))
+	if childPK == nil {
+		subtleext.ClearBytes(childTree)
+		return treeMat{}, nil, false
+	}
+	childSeedCopy := make([]byte, m)
+	copy(childSeedCopy, childSeed[:m])
+	return treeMat{id: childI[:], seed: childSeedCopy, tree: childTree}, childPK, true
+}
+
 func signAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, msg []byte) ([]byte, error) {
 	m := p.m
 	if m <= 0 || m > 32 || len(rootMat.seed) < m {
@@ -471,7 +542,19 @@ func signAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, msg []byte) ([
 	defer subtleext.Clear32(&cRand)
 
 	if p.levels == 1 {
-		return signSingleTree(p, rootMat, uint32(globalIdx&0xFFFFFFFF), [2][]byte{cRand[:m], msg}), nil
+		sig, ok := signSingleTree(p, rootMat, uint32(globalIdx&0xFFFFFFFF), [2][]byte{cRand[:m], msg})
+		if !ok {
+			return nil, pqc.ErrInvalidKey
+		}
+		return sig, nil
+	}
+	return signHSSAtIndex(p, rootMat, globalIdx, [2][]byte{cRand[:m], msg})
+}
+
+func signHSSAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, cRandMsg [2][]byte) ([]byte, error) {
+	m := p.m
+	if m <= 0 || m > 32 {
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, 0, p.SignatureSize())
 	var nspk [4]byte
@@ -485,33 +568,35 @@ func signAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, msg []byte) ([
 		shift := uint8(((p.levels - 1 - lv) * p.h) & 63)
 		q := uint32(((globalIdx >> shift) & perTreeMask) & 0xFFFFFFFF)
 		childTreeIdx := globalIdx >> shift
-		childI, childSeed := deriveSubtreeMaterial(p, rootMat.seed, rootMat.id, subtreeLoc{level: uint32((lv + 1) & 0xFF), treeIdx: childTreeIdx})
-		childTree := buildMerkleTree(p, childI[:], childSeed[:m])
-		childPK := packSinglePK(p, childI[:], nodeSlice(childTree, 1, m))
-
+		child, childPK, okChild := buildChildSubtree(p, rootMat, lv, childTreeIdx)
+		if !okChild {
+			clearTreeMat(parent, parentOwned)
+			subtleext.ClearBytes(out)
+			return nil, pqc.ErrInvalidKey
+		}
 		var subC [32]byte
 		deriveSubtreeRand(p, subC[:m], parent.seed, subtreeLoc{level: uint32(lv & 0xFF), treeIdx: childTreeIdx})
-		sigLv := signSingleTree(p, parent, q, [2][]byte{subC[:m], childPK})
+		sigLv, okSig := signSingleTree(p, parent, q, [2][]byte{subC[:m], childPK})
 		subtleext.Clear32(&subC)
-		if parentOwned {
-			subtleext.ClearBytes(parent.seed)
-			subtleext.ClearBytes(parent.tree)
+		clearTreeMat(parent, parentOwned)
+		if !okSig {
+			clearTreeMat(child, true)
+			subtleext.ClearBytes(out)
+			return nil, pqc.ErrInvalidKey
 		}
-
 		out = append(out, sigLv...)
 		out = append(out, childPK...)
-		childSeedCopy := make([]byte, m)
-		copy(childSeedCopy, childSeed[:m])
-		subtleext.Clear32(&childSeed)
-		parent = treeMat{id: childI[:], seed: childSeedCopy, tree: childTree}
+		parent = child
 		parentOwned = true
 	}
 	leafQ := uint32((globalIdx & perTreeMask) & 0xFFFFFFFF)
-	out = append(out, signSingleTree(p, parent, leafQ, [2][]byte{cRand[:m], msg})...)
-	if parentOwned {
-		subtleext.ClearBytes(parent.seed)
-		subtleext.ClearBytes(parent.tree)
+	leafSig, okLeaf := signSingleTree(p, parent, leafQ, cRandMsg)
+	clearTreeMat(parent, parentOwned)
+	if !okLeaf {
+		subtleext.ClearBytes(out)
+		return nil, pqc.ErrInvalidKey
 	}
+	out = append(out, leafSig...)
 	return out, nil
 }
 
@@ -533,47 +618,48 @@ func deriveSubtreeRand(p Parameters, out, seed []byte, loc subtreeLoc) {
 	xof.Zeroize()
 }
 
-type hssSizes struct {
-	singleSig int32
-	singlePK  int32
+func parseHSSVerifyHeader(dims lmsParamDims, pkRaw, sig []byte) (curPK []byte, singleSig int, ok bool) {
+	_, singlePK, sSig, fullSig, okSizes := lmsSizesCore(dims)
+	if !okSizes || len(sig) != fullSig || len(pkRaw) != 4+singlePK || len(pkRaw) < 4 {
+		return nil, 0, false
+	}
+	nspk, okN := lmsReadU32BECore(sig, 0)
+	if !okN || int(nspk) != int(dims.levels)-1 {
+		return nil, 0, false
+	}
+	return pkRaw[4:], sSig, true
 }
 
-func verifyHSSLevelStep(p Parameters, curPK, rem []byte, sizes hssSizes) (nextPK, nextRem []byte, ok bool) {
-	lvSig, rest, ok1 := takeBytes(rem, int(sizes.singleSig))
-	nextPK, nextRem, ok2 := takeBytes(rest, int(sizes.singlePK))
-	if !ok1 || !ok2 || !verifySingleTree(p, curPK, nextPK, lvSig) {
-		return nil, nil, false
+func hssLevelSlices(dims lmsParamDims, sig []byte, lv int) (lvSig, nextPK []byte, pkHi int, ok bool) {
+	sigLo, sigHi, pkLo, pkHi, okLv := lmsHSSLevelBoundsCore(dims, lv)
+	if !okLv {
+		return nil, nil, 0, false
 	}
-	return nextPK, nextRem, true
-}
-
-func initHSSVerify(p Parameters, pkRaw, sig []byte) (curPK, rem []byte, sizes hssSizes, ok bool) {
-	singleSig := 4 + (4 + p.m + p.p*p.m) + 4 + p.h*p.m
-	singlePK := 24 + p.m
-	if len(sig) < 4 || int(binary.BigEndian.Uint32(sig[0:4])) != p.levels-1 || singleSig <= 0 || singlePK <= 0 {
-		return nil, nil, hssSizes{}, false
+	lvSig, okSig := sliceRange(sig, sigLo, sigHi)
+	nextPK, okPK := sliceRange(sig, pkLo, pkHi)
+	if !okSig || !okPK {
+		return nil, nil, 0, false
 	}
-	_, pkTail, ok1 := takeBytes(pkRaw, 4)
-	curPK, _, ok2 := takeBytes(pkTail, singlePK)
-	if !ok1 || !ok2 {
-		return nil, nil, hssSizes{}, false
-	}
-	return curPK, sig[4:], hssSizes{singleSig: int32(singleSig & 0x7FFFFFFF), singlePK: int32(singlePK & 0x7FFFFFFF)}, true
+	return lvSig, nextPK, pkHi, true
 }
 
 func verifyHSSChain(p Parameters, pkRaw, msg, sig []byte) error {
-	curPK, rem, sizes, ok := initHSSVerify(p, pkRaw, sig)
+	dims := p.dims()
+	curPK, singleSig, ok := parseHSSVerifyHeader(dims, pkRaw, sig)
 	if !ok {
 		return pqc.ErrInvalidSignature
 	}
-	for range p.levels - 1 {
-		curPK, rem, ok = verifyHSSLevelStep(p, curPK, rem, sizes)
-		if !ok {
+	leafOff := 4
+	for lv := range p.levels - 1 {
+		lvSig, nextPK, pkHi, okLv := hssLevelSlices(dims, sig, lv)
+		if !okLv || !verifySingleTree(p, curPK, nextPK, lvSig) {
 			return pqc.ErrInvalidSignature
 		}
+		curPK = nextPK
+		leafOff = pkHi
 	}
-	sLen := int(sizes.singleSig)
-	if sLen <= 0 || len(rem) < sLen || !verifySingleTree(p, curPK, msg, rem[:sLen]) {
+	leafSig, okLeaf := sliceRange(sig, leafOff, len(sig))
+	if !okLeaf || len(leafSig) != singleSig || !verifySingleTree(p, curPK, msg, leafSig) {
 		return pqc.ErrInvalidSignature
 	}
 	return nil

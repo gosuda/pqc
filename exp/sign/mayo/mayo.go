@@ -1,8 +1,9 @@
 // Package mayo implements an experimental clean-room v0 track of NIST Round 3
 // MAYO whipped UOV multivariate signatures over GF(16).
 //
-// This package lives in the permanently v0 experimental module. It is NOT constant-time
-// and sits outside L0-L3 formal verification and Binsec/Rel audits.
+// Secret-bearing keygen and signing compute paths use constant-time,
+// hardware-division-free GF(16) arithmetic, masked RREF elimination, and
+// exp/internal/secretmem.Do erasure wrappers.
 package mayo
 
 import (
@@ -12,10 +13,11 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"io"
-	"runtime"
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/exp/internal/secretmem"
+	"gosuda.org/pqc/exp/internal/subtleext"
 )
 
 const (
@@ -58,7 +60,11 @@ func MAYO5() Parameters {
 	return Parameters{id: 4, name: "MAYO-5", n: 154, m: 142, o: 12, k: 12, tail: [4]byte{8, 1, 1, 0}}
 }
 
-func (p Parameters) valid() bool { return p.id >= 1 && p.id <= 4 }
+func (p Parameters) coreSpec() mayoParamSpec {
+	return mayoParamSpec{id: p.id, n: int32(p.n), m: int32(p.m), o: int32(p.o), k: int32(p.k)} //nolint:gosec // bounded MAYO dimensions
+}
+
+func (p Parameters) valid() bool { return validMAYOSpec(p.coreSpec()) }
 func (p Parameters) String() string {
 	if !p.valid() {
 		return "mayo-invalid"
@@ -66,33 +72,36 @@ func (p Parameters) String() string {
 	return p.name
 }
 func (p Parameters) v() int       { return p.n - p.o }
-func (p Parameters) p3Elems() int { return (p.o * (p.o + 1) / 2) * p.m }
+func (p Parameters) p3Elems() int { return mayoUpperCount(p.o) * p.m }
 
 // PublicKeySize returns seedPK(16B) || packed(P3).
 func (p Parameters) PublicKeySize() int {
-	if !p.valid() {
+	lay, ok := computeMAYOSizes(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return seedPKSize + (p.p3Elems()+1)/2
+	return int(lay.pkSize)
 }
 
 // PrivateKeySize returns the 32-byte compact private seed length.
 func (p Parameters) PrivateKeySize() int {
-	if !p.valid() {
+	lay, ok := computeMAYOSizes(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return seedSKSize
+	return int(lay.skSize)
 }
 
 // SignatureSize returns packed(k*n nibbles) || salt(24B).
 func (p Parameters) SignatureSize() int {
-	if !p.valid() {
+	lay, ok := computeMAYOSizes(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return (p.k*p.n+1)/2 + saltSize
+	return int(lay.sigSize)
 }
 
-func expandPublicParts(p Parameters, seedPK []byte) (p1, p2 []byte) {
+func expandPublicParts(p Parameters, seedPK []byte) (p1, p2 []byte, ok bool) {
 	v := p.v()
 	p1Len := (v * (v + 1) / 2) * p.m
 	p2Len := v * p.o * p.m
@@ -104,21 +113,30 @@ func expandPublicParts(p Parameters, seedPK []byte) (p1, p2 []byte) {
 	_, _ = xof.Write([]byte{p.id})
 	_, _ = xof.Write(seedPK)
 	_, _ = xof.Read(raw)
-	return unpackNibbles(raw[:b1], p1Len), unpackNibbles(raw[b1:], p2Len)
+	p1, ok1 := unpackNibbles(raw[:b1], p1Len)
+	p2, ok2 := unpackNibbles(raw[b1:], p2Len)
+	if !ok1 || !ok2 {
+		return nil, nil, false
+	}
+	return p1, p2, true
 }
 
-func expandSecretParts(p Parameters, seedSK []byte) (seedPK, oil []byte) {
+func expandSecretParts(p Parameters, seedSK []byte) (seedPK, oil []byte, ok bool) {
 	oLen := p.v() * p.o
 	raw := make([]byte, seedPKSize+(oLen+1)/2)
+	defer clearBytes(raw)
 	xof := sha3.NewSHAKE256()
+	defer xof.Reset()
 	_, _ = xof.Write([]byte(domExpandSK))
 	_, _ = xof.Write([]byte{p.id})
 	_, _ = xof.Write(seedSK)
 	_, _ = xof.Read(raw)
 	seedPK = append([]byte(nil), raw[:seedPKSize]...)
-	oil = unpackNibbles(raw[seedPKSize:], oLen)
-	clearBytes(raw)
-	return seedPK, oil
+	oil, ok = unpackNibbles(raw[seedPKSize:], oLen)
+	if !ok {
+		return nil, nil, false
+	}
+	return seedPK, oil, true
 }
 
 func resolveContext(opts crypto.SignerOpts) (string, error) {
@@ -170,8 +188,11 @@ func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	cp := append([]byte(nil), encoded...)
-	p1, p2 := expandPublicParts(p, cp[:seedPKSize])
-	p3 := unpackNibbles(cp[seedPKSize:], p.p3Elems())
+	p1, p2, ok1 := expandPublicParts(p, cp[:seedPKSize])
+	p3, ok3 := unpackNibbles(cp[seedPKSize:], p.p3Elems())
+	if !ok1 || !ok3 {
+		return nil, pqc.ErrInvalidKey
+	}
 	return &PublicKey{
 		params:   p,
 		raw:      cp,
@@ -182,7 +203,7 @@ func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
 	}, nil
 }
 
-func (pk *PublicKey) hashTarget(ctxStr string, msg, salt []byte) []byte {
+func (pk *PublicKey) hashTarget(ctxStr string, msg, salt []byte) ([]byte, bool) {
 	p := pk.params
 	raw := make([]byte, (p.m+1)/2)
 	xof := sha3.NewSHAKE256()
@@ -246,18 +267,46 @@ func GenerateKey(p Parameters) (*PrivateKey, error) {
 }
 
 func NewPrivateKey(p Parameters, seed []byte) (*PrivateKey, error) {
-	if !p.valid() {
+	lay, ok := computeMAYOSizes(p.coreSpec())
+	if !ok {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if len(seed) != seedSKSize {
+	if len(seed) != int(lay.skSize) {
 		return nil, pqc.ErrInvalidKey
 	}
-	seedPK, oil := expandSecretParts(p, seed)
-	p1, p2 := expandPublicParts(p, seedPK)
-	lMat, p3 := computeLAndP3(p, p1, p2, oil)
-	pkRaw := make([]byte, 0, p.PublicKeySize())
-	pkRaw = append(pkRaw, seedPK...)
-	pkRaw = append(pkRaw, packNibbles(p3)...)
+	var seedPK, oil, p1, p2, lMat, p3, pkRaw []byte
+	var keyOK bool
+	secretmem.Do(func() {
+		var okS, okP, okL, okPack bool
+		seedPK, oil, okS = expandSecretParts(p, seed)
+		if !okS {
+			return
+		}
+		p1, p2, okP = expandPublicParts(p, seedPK)
+		if !okP {
+			clearBytes(oil)
+			return
+		}
+		lMat, p3, okL = computeLAndP3(p, p1, p2, oil)
+		if !okL {
+			clearBytes(oil)
+			return
+		}
+		var packedP3 []byte
+		packedP3, okPack = packNibbles(p3)
+		if !okPack {
+			clearBytes(oil)
+			clearBytes(lMat)
+			return
+		}
+		pkRaw = make([]byte, 0, lay.pkSize)
+		pkRaw = append(pkRaw, seedPK...)
+		pkRaw = append(pkRaw, packedP3...)
+		keyOK = true
+	})
+	if !keyOK {
+		return nil, pqc.ErrInvalidKey
+	}
 	pub := &PublicKey{
 		params:   p,
 		raw:      pkRaw,
@@ -404,8 +453,23 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if err != nil {
 		return nil, err
 	}
-	target := sk.pub.hashTarget(ctxStr, msg, salt[:])
-	return sk.solveAndPackLocked(target, salt)
+	target, okT := sk.pub.hashTarget(ctxStr, msg, salt[:])
+	if !okT {
+		return nil, pqc.ErrInvalidSignature
+	}
+	skey := mayoSignKey{
+		params: sk.params,
+		p1:     sk.pub.p1,
+		seed:   sk.seed,
+		oil:    sk.oil,
+		lMat:   sk.lMat,
+	}
+	defer clearBytes(skey.seed[:])
+	var sig []byte
+	secretmem.Do(func() {
+		sig, err = skey.solveAndPack(target, salt)
+	})
+	return sig, err
 }
 
 // +checklocksread:sk.mu
@@ -420,18 +484,31 @@ func (sk *PrivateKey) deriveSaltLocked(r io.Reader, ctxStr string, msg []byte, d
 		}
 		return salt, nil
 	}
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domSalt))
-	_, _ = xof.Write([]byte{sk.params.id, byte(len(ctxStr))}) //nolint:gosec // context validated <= 255
-	_, _ = xof.Write([]byte(ctxStr))
-	_, _ = xof.Write(sk.seed[:])
-	_, _ = xof.Write(msg)
-	_, _ = xof.Read(salt[:])
+	paramID := sk.params.id
+	seed := sk.seed
+	defer clearBytes(seed[:])
+	secretmem.Do(func() {
+		xof := sha3.NewSHAKE256()
+		defer xof.Reset()
+		_, _ = xof.Write([]byte(domSalt))
+		_, _ = xof.Write([]byte{paramID, byte(len(ctxStr))}) //nolint:gosec // context validated <= 255
+		_, _ = xof.Write([]byte(ctxStr))
+		_, _ = xof.Write(seed[:])
+		_, _ = xof.Write(msg)
+		_, _ = xof.Read(salt[:])
+	})
 	return salt, nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) solveAndPackLocked(target []byte, salt [saltSize]byte) ([]byte, error) {
+type mayoSignKey struct {
+	params Parameters
+	p1     []byte
+	seed   [seedSKSize]byte
+	oil    []byte
+	lMat   []byte
+}
+
+func (sk *mayoSignKey) solveAndPack(target []byte, salt [saltSize]byte) ([]byte, error) {
 	p := sk.params
 	v, o, k := p.v(), p.o, p.k
 	sampleLen := (k*v + k*o + 1) / 2
@@ -449,32 +526,47 @@ func (sk *PrivateKey) solveAndPackLocked(target []byte, salt [saltSize]byte) ([]
 		_, _ = xof.Write(salt[:])
 		_, _ = xof.Write(cBuf[:])
 		_, _ = xof.Read(sampleRaw)
+		xof.Reset()
 
-		allNibbles := unpackNibbles(sampleRaw, k*v+k*o)
+		allNibbles, okU := unpackNibbles(sampleRaw, k*v+k*o)
+		if !okU {
+			return nil, pqc.ErrInvalidSignature
+		}
 		vVecs, freeVals := allNibbles[:k*v], allNibbles[k*v:]
-		xSol, ok := sk.trySolveWhippedLocked(vVecs, target, freeVals)
-		if !ok {
+		xSol, fullRank, okS := sk.trySolveWhipped(vVecs, target, freeVals)
+		if !okS {
+			clearBytes(allNibbles)
+			return nil, pqc.ErrInvalidSignature
+		}
+		if !fullRank {
 			clearBytes(allNibbles)
 			continue
 		}
-		sigElems := sk.assembleSignatureLocked(vVecs, xSol)
+		sigElems := sk.assembleSignature(vVecs, xSol)
 		clearBytes(allNibbles)
 		clearBytes(xSol)
-		packed := packNibbles(sigElems)
+		packed, okP := packNibbles(sigElems)
 		clearBytes(sigElems)
+		if !okP {
+			return nil, pqc.ErrInvalidSignature
+		}
 		return append(packed, salt[:]...), nil
 	}
 	return nil, pqc.ErrInvalidSignature
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) trySolveWhippedLocked(vVecs, target, freeVals []byte) ([]byte, bool) {
+func (sk *mayoSignKey) trySolveWhipped(vVecs, target, freeVals []byte) (sol []byte, fullRank, ok bool) {
 	p := sk.params
 	v, o, k, m := p.v(), p.o, p.k, p.m
 	mBlocks := make([][]byte, k)
 	for i := range k {
-		mBlocks[i] = sk.computeViTimesLLocked(vVecs[i*v : (i+1)*v])
+		mBlocks[i] = sk.computeViTimesL(vVecs[i*v : (i+1)*v])
 	}
+	defer func() {
+		for i := range k {
+			clearBytes(mBlocks[i])
+		}
+	}()
 	rhs := append([]byte(nil), target...)
 	cols := k * o
 	aMat := make([]byte, m*cols)
@@ -487,7 +579,10 @@ func (sk *PrivateKey) trySolveWhippedLocked(vVecs, target, freeVals []byte) ([]b
 		vi := vVecs[i*v : (i+1)*v]
 		for j := i; j < k; j++ {
 			vj := vVecs[j*v : (j+1)*v]
-			term := evalVinegarPair(p, sk.pub.p1, vi, vj)
+			term, okV := evalVinegarPair(p, sk.p1, vi, vj)
+			if !okV {
+				return nil, false, false
+			}
 			addShiftedModF(p, rhs, term, ell)
 			clearBytes(term)
 			ct.addBlock(j*o, mBlocks[i], ell)
@@ -497,21 +592,19 @@ func (sk *PrivateKey) trySolveWhippedLocked(vVecs, target, freeVals []byte) ([]b
 			ell++
 		}
 	}
-	for i := range k {
-		clearBytes(mBlocks[i])
+	ls, okLS := newLinSys(m, cols, aMat, rhs)
+	if !okLS {
+		return nil, false, false
 	}
-	return solveUnderdetermined(newLinSys(m, cols, aMat, rhs), freeVals)
+	sol, fullRank = solveUnderdetermined(ls, freeVals)
+	return sol, fullRank, true
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) computeViTimesLLocked(vi []byte) []byte {
+func (sk *mayoSignKey) computeViTimesL(vi []byte) []byte {
 	p := sk.params
 	v, o, m := p.v(), p.o, p.m
 	out := make([]byte, o*m)
 	for row := range v {
-		if vi[row] == 0 {
-			continue
-		}
 		for col := range o {
 			lBase := (row*o + col) * m
 			mulAddGF16(out[col*m:(col+1)*m], sk.lMat[lBase:lBase+m], vi[row])
@@ -520,8 +613,7 @@ func (sk *PrivateKey) computeViTimesLLocked(vi []byte) []byte {
 	return out
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) assembleSignatureLocked(vVecs, xSol []byte) []byte {
+func (sk *mayoSignKey) assembleSignature(vVecs, xSol []byte) []byte {
 	p := sk.params
 	v, o, k := p.v(), p.o, p.k
 	out := make([]byte, k*p.n)
@@ -540,6 +632,19 @@ func (sk *PrivateKey) assembleSignatureLocked(vVecs, xSol []byte) []byte {
 	return out
 }
 
+func (pk *PublicKey) verifySigBody(ctxStr string, msg, sig []byte, split int) error {
+	sAll, okS := unpackNibbles(sig[:split], pk.params.k*pk.params.n)
+	want, okW := pk.hashTarget(ctxStr, msg, sig[split:])
+	if !okS || !okW {
+		return pqc.ErrInvalidSignature
+	}
+	got, okG := pk.evalWhippedMap(sAll)
+	if !okG || subtle.ConstantTimeCompare(got, want) != 1 {
+		return pqc.ErrInvalidSignature
+	}
+	return nil
+}
+
 // Verify checks a MAYO signature against pk, msg, and optional context.
 func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
 	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
@@ -549,23 +654,14 @@ func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
 	if err != nil {
 		return err
 	}
-	p := pk.params
-	if len(sig) != p.SignatureSize() {
+	split, ok := mayoVerifyInputsValid(pk.params.coreSpec(), len(pk.raw), len(sig), len(ctxStr))
+	if !ok {
 		return pqc.ErrInvalidSignature
 	}
-	split := (p.k*p.n + 1) / 2
-	sAll := unpackNibbles(sig[:split], p.k*p.n)
-	salt := sig[split:]
-	want := pk.hashTarget(ctxStr, msg, salt)
-	got := pk.evalWhippedMap(sAll)
-	if subtle.ConstantTimeCompare(got, want) != 1 {
-		return pqc.ErrInvalidSignature
-	}
-	return nil
+	return pk.verifySigBody(ctxStr, msg, sig, split)
 }
 
 //go:noinline
 func clearBytes(b []byte) {
-	clear(b)
-	runtime.KeepAlive(b)
+	subtleext.ClearBytes(b)
 }

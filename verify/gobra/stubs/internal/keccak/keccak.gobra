@@ -29,12 +29,20 @@ func NewSHAKE128() (s Sponge)
 ensures s.rate == RateSHAKE256 && s.pos == 0 && !s.squeezing && !s.rounds12
 func NewSHAKE256() (s Sponge)
 
-requires acc(s) && forall i int :: 0 <= i && i < len(p) ==> acc(&p[i], 1/8)
-ensures  acc(s) && forall i int :: 0 <= i && i < len(p) ==> acc(&p[i], 1/8)
+requires acc(s)
+requires (s.rate == RateSHA3256 || s.rate == RateSHA3512 || s.rate == RateSHAKE128 || s.rate == RateSHAKE256)
+requires 0 <= s.pos && s.pos < s.rate && !s.squeezing
+requires forall i int :: 0 <= i && i < len(p) ==> acc(&p[i], 1/8)
+ensures  acc(s) && s.rate == old(s.rate) && 0 <= s.pos && s.pos < s.rate && !s.squeezing
+ensures  forall i int :: 0 <= i && i < len(p) ==> acc(&p[i], 1/8)
 func (s *Sponge) Write(p []byte)
 
-requires acc(s) && forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
-ensures  acc(s) && forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
+requires acc(s)
+requires (s.rate == RateSHA3256 || s.rate == RateSHA3512 || s.rate == RateSHAKE128 || s.rate == RateSHAKE256)
+requires 0 <= s.pos && s.pos <= s.rate
+requires forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
+ensures  acc(s) && s.rate == old(s.rate) && 0 <= s.pos && s.pos <= s.rate && s.squeezing
+ensures  forall i int :: 0 <= i && i < len(out) ==> acc(&out[i])
 func (s *Sponge) Read(out []byte)
 
 requires acc(s)
@@ -47,7 +55,7 @@ requires forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/8)
 requires forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/8)
 requires forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/8)
 requires forall i int :: 0 <= i && i < len(in3) ==> acc(&in3[i], 1/8)
-ensures  acc(s)
+ensures  acc(s) && s.rate == RateSHAKE128
 ensures  forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/8)
@@ -60,7 +68,7 @@ requires forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/8)
 requires forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/8)
 requires forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/8)
 requires forall i int :: 0 <= i && i < len(in3) ==> acc(&in3[i], 1/8)
-ensures  acc(s)
+ensures  acc(s) && s.rate == RateSHAKE256
 ensures  forall i int :: 0 <= i && i < len(in0) ==> acc(&in0[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(in1) ==> acc(&in1[i], 1/8)
 ensures  forall i int :: 0 <= i && i < len(in2) ==> acc(&in2[i], 1/8)
@@ -68,13 +76,13 @@ ensures  forall i int :: 0 <= i && i < len(in3) ==> acc(&in3[i], 1/8)
 func (s *Sponge4x) InitSHAKE256x4(in0, in1, in2, in3 []byte)
 
 requires acc(s)
-requires (len(out0) == RateSHAKE128 || len(out0) == RateSHAKE256)
+requires (s.rate == RateSHAKE128 || s.rate == RateSHAKE256) && len(out0) == s.rate
 requires len(out1) == len(out0) && len(out2) == len(out0) && len(out3) == len(out0)
 requires forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
 requires forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
 requires forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])
 requires forall i int :: 0 <= i && i < len(out3) ==> acc(&out3[i])
-ensures  acc(s)
+ensures  acc(s) && s.rate == old(s.rate)
 ensures  forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
 ensures  forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
 ensures  forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])
@@ -82,12 +90,13 @@ ensures  forall i int :: 0 <= i && i < len(out3) ==> acc(&out3[i])
 func (s *Sponge4x) SqueezeBlocks(out0, out1, out2, out3 []byte)
 
 requires acc(s)
+requires s.rate == RateSHAKE128 || s.rate == RateSHAKE256
 requires len(out0) == len(out1) && len(out1) == len(out2) && len(out2) == len(out3)
 requires forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
 requires forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
 requires forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])
 requires forall i int :: 0 <= i && i < len(out3) ==> acc(&out3[i])
-ensures  acc(s)
+ensures  acc(s) && s.rate == old(s.rate)
 ensures  forall i int :: 0 <= i && i < len(out0) ==> acc(&out0[i])
 ensures  forall i int :: 0 <= i && i < len(out1) ==> acc(&out1[i])
 ensures  forall i int :: 0 <= i && i < len(out2) ==> acc(&out2[i])

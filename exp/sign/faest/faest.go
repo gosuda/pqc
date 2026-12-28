@@ -2,21 +2,23 @@
 // FAEST v2 signatures based on the AES one-way function and VOLE-in-the-Head
 // QuickSilver ZK proofs.
 //
-// This package lives in the permanently v0 experimental module. It is NOT constant-time
-// and sits outside L0-L3 formal verification and Binsec/Rel audits.
+// Secret-bearing keygen and signing compute paths use constant-time,
+// hardware-division-free table-free AES arithmetic, VOLEitH witness evaluation,
+// Layer 1 Gobra-verified parameter, layout, and key-schedule bounds cores, and
+// exp/internal/secretmem.Do erasure wrappers.
 package faest
 
 import (
 	"crypto"
-	"crypto/aes"
 	"crypto/rand"
 	"crypto/sha3"
 	"crypto/subtle"
 	"io"
-	"runtime"
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/exp/internal/secretmem"
+	"gosuda.org/pqc/exp/internal/subtleext"
 	"gosuda.org/pqc/exp/internal/voleith"
 )
 
@@ -82,7 +84,7 @@ func (p Parameters) voleCfg() voleith.Config {
 	}
 }
 
-func (p Parameters) valid() bool { return p.id >= 1 && p.id <= 4 }
+func (p Parameters) valid() bool { return validFAESTParamID(p.id) }
 func (p Parameters) String() string {
 	if !p.valid() {
 		return "faest-invalid"
@@ -90,28 +92,39 @@ func (p Parameters) String() string {
 	return p.name
 }
 
+func (p Parameters) layout() (faestCircuitLayout, bool) {
+	spec, ok := faestParamSpecForID(p.id)
+	if !ok {
+		return faestCircuitLayout{}, false
+	}
+	return faestComputeLayout(spec)
+}
+
 // PublicKeySize returns len(x) + len(y) = 2 * blocks * 16 bytes.
 func (p Parameters) PublicKeySize() int {
-	if !p.valid() {
+	lay, ok := p.layout()
+	if !ok {
 		return 0
 	}
-	return 2 * p.blocks * 16
+	return int(lay.pkSize)
 }
 
 // PrivateKeySize returns len(k) + len(x) bytes.
 func (p Parameters) PrivateKeySize() int {
-	if !p.valid() {
+	lay, ok := p.layout()
+	if !ok {
 		return 0
 	}
-	return p.keyBytes + p.blocks*16
+	return int(lay.skSize)
 }
 
 // SignatureSize returns the VOLEitH QuickSilver proof byte length.
 func (p Parameters) SignatureSize() int {
-	if !p.valid() {
+	lay, ok := p.layout()
+	if !ok {
 		return 0
 	}
-	return p.voleCfg().ProofSize()
+	return int(lay.sigSize)
 }
 
 func hashMu(p Parameters, pkRaw []byte, ctxStr string, msg []byte) []byte {
@@ -150,7 +163,7 @@ func resolveSignOptions(o *pqc.SignOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
+	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 || !validFAESTContextLen(len(o.Context)) {
 		return "", pqc.ErrInvalidInput
 	}
 	return o.Context, nil
@@ -215,27 +228,40 @@ func GenerateKey(p Parameters) (*PrivateKey, error) {
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
 	}
-	defer clearBytes(raw)
+	defer subtleext.ClearBytes(raw)
 	return NewPrivateKey(p, raw)
 }
 
 func NewPrivateKey(p Parameters, raw []byte) (*PrivateKey, error) {
-	if !p.valid() {
+	spec, ok := faestParamSpecForID(p.id)
+	if !ok {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if len(raw) != p.PrivateKeySize() {
+	if !faestValidateKeyLengths(spec, p.PublicKeySize(), len(raw)) {
 		return nil, pqc.ErrInvalidKey
+	}
+	if _, ksOK := faestCountKeyScheduleSBoxes(spec); !ksOK {
+		return nil, pqc.ErrUnsupportedSuite
 	}
 	k := append([]byte(nil), raw[:p.keyBytes]...)
 	x := append([]byte(nil), raw[p.keyBytes:]...)
-	blk, err := aes.NewCipher(k)
-	if err != nil {
-		clearBytes(k)
+	var y []byte
+	var encOK bool
+	secretmem.Do(func() {
+		w, ksInvs, ksOK := expandPlainKeySchedule(p, k)
+		defer subtleext.ClearBytes(w)
+		defer subtleext.ClearBytes(ksInvs)
+		if !ksOK {
+			return
+		}
+		var encInvs []byte
+		y, encInvs, encOK = encryptPlainBlocks(p, w, x)
+		defer subtleext.ClearBytes(encInvs)
+	})
+	if !encOK || len(y) != p.blocks*faestBlockSize {
+		subtleext.ClearBytes(k)
+		subtleext.ClearBytes(x)
 		return nil, pqc.ErrInvalidKey
-	}
-	y := make([]byte, p.blocks*16)
-	for i := range p.blocks {
-		blk.Encrypt(y[i*16:(i+1)*16], x[i*16:(i+1)*16])
 	}
 	pkRaw := append(append([]byte(nil), x...), y...)
 	return &PrivateKey{
@@ -344,8 +370,8 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	}
 	a, errA := sk.Bytes()
 	b, errB := other.Bytes()
-	defer clearBytes(a)
-	defer clearBytes(b)
+	defer subtleext.ClearBytes(a)
+	defer subtleext.ClearBytes(b)
 	return errA == nil && errB == nil && len(a) > 0 && len(b) > 0 && subtle.ConstantTimeCompare(a, b) == 1
 }
 
@@ -359,6 +385,18 @@ func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpt
 
 func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
 	return sk.signCore(nil, msg, opts, true)
+}
+
+func readExtraNonce(r io.Reader, deterministic bool) ([32]byte, error) {
+	var extra [32]byte
+	if deterministic {
+		return extra, nil
+	}
+	if r == nil {
+		r = rand.Reader
+	}
+	_, err := io.ReadFull(r, extra[:])
+	return extra, err
 }
 
 func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, deterministic bool) ([]byte, error) {
@@ -377,46 +415,53 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if sk.pub == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	mu := hashMu(sk.params, sk.pub.raw, ctxStr, msg)
-	rho, err := sk.deriveRhoLocked(r, mu, deterministic)
+	extra, err := readExtraNonce(r, deterministic)
+	defer subtleext.ClearBytes(extra[:])
 	if err != nil {
 		return nil, err
 	}
-	defer clearBytes(rho)
-
-	xIn := sk.x
-	witness, y := computeAESWitness(sk.params, sk.key, xIn)
-	defer clearBytes(witness)
-	vc := sk.params.voleCfg()
-	in := voleith.ProveInput{Mu: mu, Rho: rho, Witness: witness}
-	proof := voleith.Prove(vc, in, func(ps *voleith.ProverState) {
-		cr := &circuitRunner{p: sk.params, field: vc.Field, prover: ps}
-		cr.evalAESCircuit(xIn, y)
+	p := sk.params
+	key, xIn := sk.key, sk.x
+	mu := hashMu(p, sk.pub.raw, ctxStr, msg)
+	vc := p.voleCfg()
+	var proof []byte
+	var signOK bool
+	secretmem.Do(func() {
+		rho := deriveFAESTRho(p.id, key, mu, extra[:])
+		defer subtleext.ClearBytes(rho)
+		witness, y, okW := computeAESWitness(p, key, xIn)
+		defer subtleext.ClearBytes(witness)
+		if !okW {
+			return
+		}
+		in := voleith.ProveInput{Mu: mu, Rho: rho, Witness: witness}
+		evalOK := false
+		proof = voleith.Prove(vc, in, func(ps *voleith.ProverState) {
+			cr := &circuitRunner{p: p, field: vc.Field, prover: ps}
+			evalOK = cr.evalAESCircuit(xIn, y)
+			if !evalOK {
+				ps.MarkFailed()
+			}
+		})
+		signOK = evalOK && len(proof) == p.SignatureSize()
+		subtleext.ClearBytes(extra[:])
 	})
+	if !signOK {
+		return nil, pqc.ErrInvalidSignature
+	}
 	return proof, nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) deriveRhoLocked(r io.Reader, mu []byte, deterministic bool) ([]byte, error) {
-	var extra [32]byte
-	if !deterministic {
-		if r == nil {
-			r = rand.Reader
-		}
-		if _, err := io.ReadFull(r, extra[:]); err != nil {
-			return nil, err
-		}
-	}
+func deriveFAESTRho(paramID uint8, key, mu, extra []byte) []byte {
 	rho := make([]byte, 32)
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte(domRho))
-	_, _ = xof.Write([]byte{sk.params.id})
-	_, _ = xof.Write(sk.key)
+	_, _ = xof.Write([]byte{paramID})
+	_, _ = xof.Write(key)
 	_, _ = xof.Write(mu)
-	_, _ = xof.Write(extra[:])
+	_, _ = xof.Write(extra)
 	_, _ = xof.Read(rho)
-	clearBytes(extra[:])
-	return rho, nil
+	return rho
 }
 
 // Verify checks a FAEST VOLEitH signature against pk, msg, and optional context.
@@ -429,25 +474,24 @@ func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
 		return err
 	}
 	p := pk.params
-	if len(sig) != p.SignatureSize() {
+	spec, ok := faestParamSpecForID(p.id)
+	if !ok || !faestValidateSigLen(spec, len(sig)) {
 		return pqc.ErrInvalidSignature
 	}
-	xLen := p.blocks * 16
+	xLen := p.blocks * faestBlockSize
 	x, y := pk.raw[:xLen], pk.raw[xLen:]
 	mu := hashMu(p, pk.raw, ctxStr, msg)
 	vc := p.voleCfg()
-	ok := voleith.Verify(vc, mu, sig, func(vs *voleith.VerifierState) {
+	evalOK := false
+	verified := voleith.Verify(vc, mu, sig, func(vs *voleith.VerifierState) {
 		cr := &circuitRunner{p: p, field: vc.Field, verif: vs, delta: vs.Delta}
-		cr.evalAESCircuit(x, y)
+		evalOK = cr.evalAESCircuit(x, y)
+		if !evalOK {
+			vs.MarkFailed()
+		}
 	})
-	if !ok {
+	if !verified || !evalOK {
 		return pqc.ErrInvalidSignature
 	}
 	return nil
-}
-
-//go:noinline
-func clearBytes(b []byte) {
-	clear(b)
-	runtime.KeepAlive(b)
 }

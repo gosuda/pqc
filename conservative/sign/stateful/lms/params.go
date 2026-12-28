@@ -73,8 +73,21 @@ func HSS2LevelSHA256M32H5W8() Parameters {
 	}
 }
 
+func (p Parameters) dims() lmsParamDims {
+	return lmsParamDims{
+		lmsType: uint32(p.lmsType),
+		otsType: uint32(p.otsType),
+		levels:  int32(p.levels), //nolint:gosec // parameter dimensions validated by validLMSDimsCore
+		m:       int32(p.m),      //nolint:gosec // parameter dimensions validated by validLMSDimsCore
+		h:       int32(p.h),      //nolint:gosec // parameter dimensions validated by validLMSDimsCore
+		w:       int32(p.w),      //nolint:gosec // parameter dimensions validated by validLMSDimsCore
+		p:       int32(p.p),      //nolint:gosec // parameter dimensions validated by validLMSDimsCore
+		ls:      int32(p.ls),     //nolint:gosec // parameter dimensions validated by validLMSDimsCore
+	}
+}
+
 func (p Parameters) valid() bool {
-	return p.m > 0 && p.h > 0 && p.w > 0 && p.p > 0 && p.levels >= 1 && p.levels <= 8
+	return validLMSDimsCore(p.dims())
 }
 
 func (p Parameters) paramID() uint32 {
@@ -119,24 +132,18 @@ func (p Parameters) MaxSignatures() uint64 {
 
 // PublicKeySize returns the RFC 8554 encoded public key size in bytes, or 0 for zero values.
 func (p Parameters) PublicKeySize() int {
-	if !p.valid() {
+	pkSize, _, _, _, ok := lmsSizesCore(p.dims())
+	if !ok {
 		return 0
 	}
-	if p.levels > 1 {
-		return 4 + 24 + p.m
-	}
-	return 24 + p.m
+	return pkSize
 }
 
 // SignatureSize returns the RFC 8554 encoded signature size in bytes, or 0 for zero values.
 func (p Parameters) SignatureSize() int {
-	if !p.valid() {
+	_, _, _, fullSigSize, ok := lmsSizesCore(p.dims())
+	if !ok {
 		return 0
 	}
-	singleSig := 4 + (4 + p.m + p.p*p.m) + 4 + p.h*p.m
-	if p.levels == 1 {
-		return singleSig
-	}
-	singlePK := 24 + p.m
-	return 4 + (p.levels-1)*(singleSig+singlePK) + singleSig
+	return fullSigSize
 }

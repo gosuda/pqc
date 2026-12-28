@@ -297,11 +297,14 @@ func (sw *StreamWriter) emitDelegateFrameLocked(spec pqc.SuiteSpec) (retErr erro
 	if err != nil {
 		return err
 	}
-	defer func() {
+	if ephSK == nil {
+		return pqc.ErrInvalidKey
+	}
+	defer func(sk crypto.Signer) {
 		if retErr != nil && sig.destroyPrivateKey != nil {
-			sig.destroyPrivateKey(ephSK)
+			sig.destroyPrivateKey(sk)
 		}
-	}()
+	}(ephSK)
 
 	ephPKBytes, err := sig.publicKeyBytes(ephSK.Public())
 	if err != nil || len(ephPKBytes) != spec.SigPKSize {

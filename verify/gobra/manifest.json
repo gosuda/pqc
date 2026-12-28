@@ -57,6 +57,21 @@
           "symbol": "gosuda.org/pqc/authbox.checkStreamEOF",
           "self_validates_scalars": true,
           "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/authbox.initAuthStreamState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/authbox.canVerifyDelegateFrame",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/authbox.canVerifyDataOrFinalFrame",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -110,6 +125,11 @@
           "symbol": "gosuda.org/pqc/internal/cascade.stepCascadeFinalize",
           "self_validates_scalars": true,
           "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/cascade.canUseCascadeDEM",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -156,13 +176,20 @@
       ],
       "stubs": [
         "verify/gobra/stubs/kem/mlkem/siblings.gobra",
-        "verify/gobra/stubs/kem/mlkem/sample_deps.gobra"
+        "verify/gobra/stubs/kem/mlkem/sample_deps.gobra",
+        "verify/gobra/stubs/kem/mlkem/bitpack_iface.gobra"
       ],
       "mirrors": [
         {
           "stub": "verify/gobra/stubs/kem/mlkem/sample_deps.gobra",
           "sources": [
             "kem/mlkem/core_verified.go"
+          ]
+        },
+        {
+          "stub": "verify/gobra/stubs/kem/mlkem/bitpack_iface.gobra",
+          "sources": [
+            "kem/mlkem/bitpack.go"
           ]
         }
       ],
@@ -192,13 +219,22 @@
       ],
       "stubs": [
         "verify/gobra/stubs/sign/mldsa/siblings.gobra",
-        "verify/gobra/stubs/sign/mldsa/sample_deps.gobra"
+        "verify/gobra/stubs/sign/mldsa/sample_deps.gobra",
+        "verify/gobra/stubs/sign/mldsa/pack_iface.gobra",
+        "verify/gobra/stubs/sign/mldsa/pack_leaves.gobra"
       ],
       "mirrors": [
         {
           "stub": "verify/gobra/stubs/sign/mldsa/sample_deps.gobra",
           "sources": [
             "sign/mldsa/core_verified.go"
+          ]
+        },
+        {
+          "stub": "verify/gobra/stubs/sign/mldsa/pack_iface.gobra",
+          "sources": [
+            "sign/mldsa/pack.go",
+            "sign/mldsa/sample.go"
           ]
         }
       ],
@@ -228,7 +264,8 @@
       ],
       "stubs": [
         "verify/gobra/stubs/sign/mldsa/siblings.gobra",
-        "verify/gobra/stubs/sign/mldsa/verify_iface.gobra"
+        "verify/gobra/stubs/sign/mldsa/verify_iface.gobra",
+        "verify/gobra/stubs/sign/mldsa/pack_iface.gobra"
       ],
       "mirrors": [
         {
@@ -236,6 +273,13 @@
           "sources": [
             "sign/mldsa/core_verified.go",
             "sign/mldsa/core_verified_sample.go"
+          ]
+        },
+        {
+          "stub": "verify/gobra/stubs/sign/mldsa/pack_iface.gobra",
+          "sources": [
+            "sign/mldsa/pack.go",
+            "sign/mldsa/sample.go"
           ]
         }
       ],
@@ -255,17 +299,90 @@
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.verifyPureInternal",
           "self_validates_scalars": true,
-          "caller_preconds": []
+          "caller_preconds": [
+            {
+              "param": 0,
+              "field": "tr",
+              "kind": "non_nil"
+            }
+          ]
         },
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.verifyHashInternal",
           "self_validates_scalars": true,
-          "caller_preconds": []
+          "caller_preconds": [
+            {
+              "param": 0,
+              "field": "tr",
+              "kind": "non_nil"
+            },
+            {
+              "param": 0,
+              "field": "oid",
+              "kind": "non_nil"
+            }
+          ]
         },
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.verifyExternalMuInternal",
           "self_validates_scalars": true,
           "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/mldsa.verifyMuInternal",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 2,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/mldsa.computePureMu",
+          "self_validates_scalars": false,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "len_le",
+              "max": 255
+            },
+            {
+              "param": 1,
+              "kind": "scalar_range",
+              "min": 0,
+              "max": 255
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/mldsa.computeHashMu",
+          "self_validates_scalars": false,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "len_le",
+              "max": 255
+            },
+            {
+              "param": 1,
+              "kind": "scalar_range",
+              "min": 0,
+              "max": 255
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            }
+          ]
         }
       ],
       "shard": "root",
@@ -283,13 +400,20 @@
       ],
       "stubs": [
         "verify/gobra/stubs/kem/mlkem/siblings.gobra",
-        "verify/gobra/stubs/kem/mlkem/sample_iface.gobra"
+        "verify/gobra/stubs/kem/mlkem/sample_iface.gobra",
+        "verify/gobra/stubs/kem/mlkem/bitpack_iface.gobra"
       ],
       "mirrors": [
         {
           "stub": "verify/gobra/stubs/kem/mlkem/sample_iface.gobra",
           "sources": [
             "kem/mlkem/core_verified_sample.go"
+          ]
+        },
+        {
+          "stub": "verify/gobra/stubs/kem/mlkem/bitpack_iface.gobra",
+          "sources": [
+            "kem/mlkem/bitpack.go"
           ]
         }
       ],
@@ -307,11 +431,44 @@
       "entrypoints": [
         {
           "symbol": "gosuda.org/pqc/kem/mlkem.keyGenInternal",
-          "self_validates_scalars": true,
+          "self_validates_scalars": false,
           "caller_preconds": [
+            {
+              "param": 0,
+              "field": "k",
+              "kind": "scalar_enum",
+              "values": [
+                2,
+                3,
+                4
+              ]
+            },
+            {
+              "param": 0,
+              "field": "eta1",
+              "kind": "scalar_enum",
+              "values": [
+                2,
+                3
+              ]
+            },
             {
               "param": 1,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                1,
+                3
+              ],
+              "kind": "disjoint"
             },
             {
               "params": [
@@ -324,13 +481,129 @@
         },
         {
           "symbol": "gosuda.org/pqc/kem/mlkem.decapsInternal",
-          "self_validates_scalars": true,
+          "self_validates_scalars": false,
           "caller_preconds": [
+            {
+              "param": 0,
+              "field": "k",
+              "kind": "scalar_enum",
+              "values": [
+                2,
+                3,
+                4
+              ]
+            },
+            {
+              "param": 0,
+              "field": "eta1",
+              "kind": "scalar_enum",
+              "values": [
+                2,
+                3
+              ]
+            },
             {
               "param": 3,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                1,
+                3
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                2,
+                3
+              ],
+              "kind": "disjoint"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/kem/mlkem.(paramSpec).encapsInternal",
+          "self_validates_scalars": false,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "field": "k",
+              "kind": "scalar_enum",
+              "values": [
+                2,
+                3,
+                4
+              ]
+            },
+            {
+              "param": 0,
+              "field": "eta1",
+              "kind": "scalar_enum",
+              "values": [
+                2,
+                3
+              ]
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            },
+            {
+              "param": 3,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                1,
+                3
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                1,
+                4
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                2,
+                3
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                2,
+                4
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                3,
+                4
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/kem/mlkem.validateEKCanonical",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/kem/mlkem.validateExpandedDK",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/kem/mlkem.sliceRange",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -349,13 +622,21 @@
       "stubs": [
         "verify/gobra/stubs/sign/mldsa/siblings.gobra",
         "verify/gobra/stubs/sign/mldsa/sign_leaves.gobra",
-        "verify/gobra/stubs/sign/mldsa/sample_iface.gobra"
+        "verify/gobra/stubs/sign/mldsa/sample_iface.gobra",
+        "verify/gobra/stubs/sign/mldsa/pack_iface.gobra"
       ],
       "mirrors": [
         {
           "stub": "verify/gobra/stubs/sign/mldsa/sample_iface.gobra",
           "sources": [
             "sign/mldsa/core_verified_sample.go"
+          ]
+        },
+        {
+          "stub": "verify/gobra/stubs/sign/mldsa/pack_iface.gobra",
+          "sources": [
+            "sign/mldsa/pack.go",
+            "sign/mldsa/sample.go"
           ]
         }
       ],
@@ -372,11 +653,45 @@
       "entrypoints": [
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.keyGenInternal",
-          "self_validates_scalars": true,
+          "self_validates_scalars": false,
           "caller_preconds": [
+            {
+              "param": 0,
+              "field": "k",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                6,
+                8
+              ]
+            },
+            {
+              "param": 0,
+              "field": "l",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                5,
+                7
+              ]
+            },
             {
               "param": 1,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                1,
+                3
+              ],
+              "kind": "disjoint"
             },
             {
               "params": [
@@ -389,11 +704,31 @@
         },
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.(*expandedSK).signMu",
-          "self_validates_scalars": true,
+          "self_validates_scalars": false,
           "caller_preconds": [
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "field": "k",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                6,
+                8
+              ]
+            },
+            {
+              "param": 1,
+              "field": "l",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                5,
+                7
+              ]
             },
             {
               "param": 2,
@@ -402,8 +737,87 @@
             {
               "param": 3,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                2,
+                4
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                3,
+                4
+              ],
+              "kind": "disjoint"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/mldsa.decodeSK",
+          "self_validates_scalars": false,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "field": "k",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                6,
+                8
+              ]
+            },
+            {
+              "param": 0,
+              "field": "l",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                5,
+                7
+              ]
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/mldsa.derivePKFromExpandedSK",
+          "self_validates_scalars": false,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "field": "k",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                6,
+                8
+              ]
+            },
+            {
+              "param": 0,
+              "field": "l",
+              "kind": "scalar_enum",
+              "values": [
+                4,
+                5,
+                7
+              ]
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/mldsa.sliceRange",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -421,7 +835,14 @@
       "stubs": [
         "verify/gobra/stubs/internal/subtleext/scalar_leaves.gobra"
       ],
-      "mirrors": [],
+      "mirrors": [
+        {
+          "stub": "verify/gobra/stubs/internal/subtleext/ct_iface.gobra",
+          "sources": [
+            "internal/subtleext/subtleext_ct.go"
+          ]
+        }
+      ],
       "required_core_symbols": [
         "Copy32",
         "Copy56",
@@ -648,8 +1069,60 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.resolveTurboDS",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.spongeRateLanes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.sponge4xValidAbsorbLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.sponge4xValidSqueezeLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.sponge4xEqualLens",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.validSponge4xRate",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.validSpongeState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.validSpongeRate",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/keccak.sponge4xLaneParams",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -703,6 +1176,21 @@
         },
         {
           "symbol": "gosuda.org/pqc/internal/wire.validateStreamHeaderBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/wire.validateFixedHeaderMatch",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/wire.encodeLP16Header",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/wire.encodeLP64Header",
           "self_validates_scalars": true,
           "caller_preconds": []
         }
@@ -800,6 +1288,91 @@
           "symbol": "gosuda.org/pqc/sign/slhdsa.htLayerSliceBounds",
           "self_validates_scalars": true,
           "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.adrsSetLayerBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.adrsSetTreeBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.adrsSetKeyPairBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.adrsSetChainOrHeightBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.adrsSetHashOrIndexBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.adrsGetKeyPairBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.wotsLenForN",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.wotsChainSpanValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.forsAuthPathBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.xmssAuthSliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/slhdsa.sliceRange",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -824,11 +1397,10 @@
         "initX448LadderSchedule",
         "stepX448LadderSchedule",
         "x448ReadScalarBit",
-        "x448SharedSecretIsZero",
         "x448AcceptSharedSecret"
       ],
-      "min_funcs": 12,
-      "min_loops": 2,
+      "min_funcs": 11,
+      "min_loops": 1,
       "timeout_sec": 480,
       "serial": false,
       "entrypoints": [
@@ -874,17 +1446,27 @@
           ]
         },
         {
-          "symbol": "gosuda.org/pqc/x448.x448SharedSecretIsZero",
+          "symbol": "gosuda.org/pqc/x448.x448AcceptSharedSecret",
           "self_validates_scalars": true,
-          "caller_preconds": [
-            {
-              "param": 0,
-              "kind": "non_nil"
-            }
-          ]
+          "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/x448.x448AcceptSharedSecret",
+          "symbol": "gosuda.org/pqc/x448.x448LadderFinished",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/x448.validX448SeedLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/x448.validX448SharedLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/x448.validX448KeyLen",
           "self_validates_scalars": true,
           "caller_preconds": []
         }
@@ -1014,6 +1596,36 @@
               "kind": "non_nil"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/ed448.ed448DecodeXSignValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/ed448.initEd448WindowSchedule",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/ed448.ed448WindowFinished",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/ed448.validEd448ContextLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/ed448.validEd448PHFlag",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/ed448.validEd448KeySigLens",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -1045,7 +1657,7 @@
         "aegisOpenTagDecision"
       ],
       "min_funcs": 15,
-      "min_loops": 6,
+      "min_loops": 4,
       "timeout_sec": 480,
       "serial": false,
       "entrypoints": [
@@ -1076,6 +1688,13 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1086,6 +1705,13 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1096,6 +1722,13 @@
             {
               "param": 1,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1116,6 +1749,13 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1159,7 +1799,7 @@
         "gcmsivOpenTagDecision"
       ],
       "min_funcs": 17,
-      "min_loops": 12,
+      "min_loops": 9,
       "timeout_sec": 480,
       "serial": false,
       "entrypoints": [
@@ -1302,11 +1942,74 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
         {
           "symbol": "gosuda.org/pqc/internal/aesgcmsiv.gcmsivOpenTagDecision",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/aesgcmsiv.gcmsivCopyFullBlock",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/aesgcmsiv.gcmsivPadLastBlock",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/aesgcmsiv.gcmsivWriteBlock",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/aesgcmsiv.validGCMSIVParams",
           "self_validates_scalars": true,
           "caller_preconds": []
         }
@@ -1433,6 +2136,11 @@
           "symbol": "gosuda.org/pqc/internal/boxaead.stepStreamAfterFrameCore",
           "self_validates_scalars": true,
           "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/boxaead.needsAutoRekeyCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -1550,8 +2258,25 @@
             {
               "param": 1,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/hpke.checkHPKEUint16LenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/hpke.validHPKEKEMIDCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -1600,6 +2325,20 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1635,6 +2374,20 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1647,6 +2400,16 @@
               "kind": "non_nil"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/kem/hybrid/xwing.validXWingSeedLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/kem/hybrid/xwing.validXWingPKLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -1704,13 +2467,42 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                3
+              ],
+              "kind": "disjoint"
             }
           ]
         },
         {
           "symbol": "gosuda.org/pqc/kem/hybrid/mlkemecdh.packHybridCiphertextCore",
           "self_validates_scalars": true,
-          "caller_preconds": []
+          "caller_preconds": [
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                3
+              ],
+              "kind": "disjoint"
+            }
+          ]
         },
         {
           "symbol": "gosuda.org/pqc/kem/hybrid/mlkemecdh.buildHybridCombinerInputCore",
@@ -1721,6 +2513,11 @@
               "kind": "non_nil"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/kem/hybrid/mlkemecdh.validHybridParamIDCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -1810,13 +2607,42 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
             }
           ]
         },
         {
           "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed25519.packComposite25519SigCore",
           "self_validates_scalars": true,
-          "caller_preconds": []
+          "caller_preconds": [
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
         },
         {
           "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed25519.encodeComposite25519HeaderCore",
@@ -1833,6 +2659,13 @@
             {
               "param": 2,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                3
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1849,6 +2682,16 @@
               "kind": "non_nil"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed25519.validComposite25519SeedLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed25519.validComposite25519PKLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -1934,6 +2777,13 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1944,6 +2794,13 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1954,6 +2811,20 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1964,6 +2835,20 @@
             {
               "param": 2,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1982,6 +2867,13 @@
             {
               "param": 2,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                3
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -1998,6 +2890,21 @@
               "kind": "non_nil"
             }
           ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed448.validComposite448SeedLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed448.validComposite448PKLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed448.validComposite448SigLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "root",
@@ -2048,6 +2955,13 @@
             {
               "param": 0,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -2058,6 +2972,13 @@
             {
               "param": 1,
               "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
             }
           ]
         },
@@ -2088,6 +3009,16 @@
         },
         {
           "symbol": "gosuda.org/pqc/authbox/psk.validateGPQKPayloadLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/authbox/psk.validPSKRawLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/authbox/psk.validPSKSuiteMetaCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         }
@@ -2233,6 +3164,1219 @@
           "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.CurrentRangeState",
           "self_validates_scalars": true,
           "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.LeaseMatches",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.ValidRangeState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_subtleext",
+      "pkg": "gosuda.org/pqc/conservative/internal/subtleext",
+      "files": [
+        "conservative/internal/subtleext/subtleext_ct.go"
+      ],
+      "stubs": [
+        "verify/gobra/stubs/conservative/internal/subtleext/scalar_leaves.gobra"
+      ],
+      "mirrors": [
+        {
+          "stub": "verify/gobra/stubs/conservative/internal/subtleext/ct_iface.gobra",
+          "sources": [
+            "conservative/internal/subtleext/subtleext_ct.go"
+          ]
+        }
+      ],
+      "required_core_symbols": [
+        "Copy32",
+        "Copy56",
+        "CopySlice",
+        "Equal32",
+        "Equal56",
+        "EqualBytes",
+        "IsZero56"
+      ],
+      "min_funcs": 7,
+      "min_loops": 7,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/subtleext.Copy32",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/subtleext.Copy56",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/subtleext.CopySlice",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/subtleext.Equal32",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/subtleext.Equal56",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/subtleext.EqualBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/subtleext.IsZero56",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_keccak",
+      "pkg": "gosuda.org/pqc/conservative/internal/keccak",
+      "files": [
+        "conservative/internal/keccak/sponge_core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validSpongeRate",
+        "validSpongeDS",
+        "validSpongeState",
+        "spongeRateLanes",
+        "spongeAbsorbPlan",
+        "spongePadBlock",
+        "spongeSqueezePlan"
+      ],
+      "min_funcs": 7,
+      "min_loops": 1,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/keccak.validSpongeRate",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/keccak.validSpongeState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/keccak.spongeRateLanes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/keccak.spongeAbsorbPlan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/keccak.spongePadBlock",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/internal/keccak.spongeSqueezePlan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_statecore_blob",
+      "pkg": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore",
+      "files": [
+        "conservative/sign/stateful/internal/statecore/blob_core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validBlobSchemeCore",
+        "validWrapKeyLenCore",
+        "computeBlobSealLayoutCore",
+        "copyWrapKeyCore",
+        "encodeSchemeIDBECore",
+        "encodeBlobHeaderCore",
+        "hasBlobMagicAndVersionCore",
+        "parseBlobHeaderCore"
+      ],
+      "min_funcs": 8,
+      "min_loops": 4,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.computeBlobSealLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.copyWrapKeyCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.encodeSchemeIDBECore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.encodeBlobHeaderCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 2,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.parseBlobHeaderCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 3,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                3
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_lms",
+      "pkg": "gosuda.org/pqc/conservative/sign/stateful/lms",
+      "files": [
+        "conservative/sign/stateful/lms/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validLMSDimsCore",
+        "lmsSizesCore",
+        "lmsCoefCore",
+        "lmsChecksumCore",
+        "lmsChainVerifySpanCore",
+        "lmsTreeBufferBytesCore",
+        "lmsNodeSliceBoundsCore",
+        "lmsAuthStepCore",
+        "lmsSingleTreeSigLayoutCore",
+        "lmsHSSLevelBoundsCore",
+        "lmsReadU32BECore"
+      ],
+      "min_funcs": 20,
+      "min_loops": 5,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.validLMSDimsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsSizesCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsCoefCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsChecksumCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsChainVerifySpanCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsTreeBufferBytesCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsNodeSliceBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsAuthStepCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsSingleTreeSigLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsHSSLevelBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/lms.lmsReadU32BECore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_xmss",
+      "pkg": "gosuda.org/pqc/conservative/sign/stateful/xmss",
+      "files": [
+        "conservative/sign/stateful/xmss/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validXMSSDimsCore",
+        "xmssSizesCore",
+        "xmssBaseW16Core",
+        "xmssWOTSChainSpanCore",
+        "xmssWOTSVerifySpanCore",
+        "xmssLTreeStepCore",
+        "xmssSubtreeNodeCountCore",
+        "xmssSubtreeParentCore",
+        "xmssAuthSiblingCore",
+        "xmssStepTreeCoordCore",
+        "xmssLayerSliceBoundsCore",
+        "xmssEncodeIdxPrefixCore",
+        "xmssDecodeSigPrefixCore",
+        "xmssValidatePKHeaderCore"
+      ],
+      "min_funcs": 16,
+      "min_loops": 6,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.validXMSSDimsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssSizesCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssBaseW16Core",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssWOTSChainSpanCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssWOTSVerifySpanCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssLTreeStepCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssSubtreeNodeCountCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssSubtreeParentCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssAuthSiblingCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssStepTreeCoordCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssLayerSliceBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssEncodeIdxPrefixCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 3,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                3
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssDecodeSigPrefixCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 3,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                3
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/xmss.xmssValidatePKHeaderCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_suite",
+      "pkg": "gosuda.org/pqc/conservative/suite",
+      "files": [
+        "conservative/suite/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "isConservativeSuiteIDCore",
+        "validConsSuiteMetaCore",
+        "lookupConservativeSuiteCore",
+        "computeConsSuiteOverheadCore",
+        "validateCons2StageLayoutCore",
+        "validateCons3StageLayoutCore",
+        "validateConsStagesSliceCore",
+        "validateConsHeaderFlagsCore"
+      ],
+      "min_funcs": 19,
+      "min_loops": 1,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/suite.lookupConservativeSuiteCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/suite.computeConsSuiteOverheadCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/suite.validateCons2StageLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/suite.validateCons3StageLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/suite.validateConsStagesSliceCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/suite.validateConsHeaderFlagsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_sntrup",
+      "pkg": "gosuda.org/pqc/conservative/kem/sntrup",
+      "files": [
+        "conservative/kem/sntrup/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validSNTRUPParamIDCore",
+        "lookupSNTRUPParamLayoutCore",
+        "validateSNTRUPPKLenCore",
+        "validateSNTRUPEncapLensCore",
+        "validateSNTRUPDecapLensCore",
+        "computeSNTRUPSKLayoutCore",
+        "validateSNTRUPCodecBoundsCore",
+        "validateSNTRUPRadixStepCore",
+        "validateSNTRUPShortPolyBoundsCore",
+        "validateSNTRUPR3RecipPlanCore",
+        "planSNTRUPJumpWorkCore",
+        "planSNTRUPJumpStepCore",
+        "planSNTRUPNTTLenCore"
+      ],
+      "min_funcs": 13,
+      "min_loops": 1,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validSNTRUPParamIDCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.lookupSNTRUPParamLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validateSNTRUPPKLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validateSNTRUPEncapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validateSNTRUPDecapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.computeSNTRUPSKLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validateSNTRUPCodecBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validateSNTRUPRadixStepCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validateSNTRUPShortPolyBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.validateSNTRUPR3RecipPlanCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.planSNTRUPJumpWorkCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.planSNTRUPJumpStepCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/sntrup.planSNTRUPNTTLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_openssh",
+      "pkg": "gosuda.org/pqc/conservative/kem/openssh",
+      "files": [
+        "conservative/kem/openssh/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validOpenSSHPKLenCore",
+        "validOpenSSHSeedLenCore",
+        "validOpenSSHEncapsSeedLenCore",
+        "validateOpenSSHEncapOutLensCore",
+        "validateOpenSSHDecapLensCore",
+        "splitOpenSSHExpandedSeedCore",
+        "packOpenSSHPublicKeyCore",
+        "splitOpenSSHPublicKeyCore",
+        "packOpenSSHCiphertextCore",
+        "splitOpenSSHCiphertextCore",
+        "buildOpenSSHCombinerInputCore"
+      ],
+      "min_funcs": 11,
+      "min_loops": 11,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.validOpenSSHPKLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.validOpenSSHSeedLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.validOpenSSHEncapsSeedLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.validateOpenSSHEncapOutLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.validateOpenSSHDecapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.splitOpenSSHExpandedSeedCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.packOpenSSHPublicKeyCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.splitOpenSSHPublicKeyCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.packOpenSSHCiphertextCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.splitOpenSSHCiphertextCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/openssh.buildOpenSSHCombinerInputCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            },
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_hqc",
+      "pkg": "gosuda.org/pqc/conservative/kem/hqc",
+      "files": [
+        "conservative/kem/hqc/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validHQCParamIDCore",
+        "lookupHQCParamLayoutCore",
+        "validateHQCPKCanonicalCore",
+        "validateHQCEncapLensCore",
+        "validateHQCDecapLensCore",
+        "validateHQCFOLayoutCore",
+        "splitHQCKThetaCore",
+        "validateHQCGF256ExpCore",
+        "validateHQCRSBoundsCore",
+        "validateHQCRMBoundsCore",
+        "validateHQCVecLayoutCore",
+        "validateHQCSupportWeightCore",
+        "planHQCKaratsubaStepCore"
+      ],
+      "min_funcs": 13,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validHQCParamIDCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.lookupHQCParamLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCPKCanonicalCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCEncapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCDecapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCFOLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.splitHQCKThetaCore",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCGF256ExpCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCRSBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCRMBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCVecLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.validateHQCSupportWeightCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/hqc.planHQCKaratsubaStepCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_frodo",
+      "pkg": "gosuda.org/pqc/conservative/kem/frodo",
+      "files": [
+        "conservative/kem/frodo/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validFrodoParamIDCore",
+        "lookupFrodoParamLayoutCore",
+        "validateFrodoPKLenCore",
+        "validateFrodoSeedSplitCore",
+        "validateFrodoEncapLensCore",
+        "validateFrodoDecapLensCore",
+        "computeFrodoCTLayoutCore",
+        "computeFrodoSKLayoutCore",
+        "computeFrodoFOPlanCore",
+        "validateFrodoPackBoundsCore",
+        "validateFrodoMuEncodeBoundsCore",
+        "validateFrodoTileRowBoundsCore"
+      ],
+      "min_funcs": 12,
+      "min_loops": 0,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validFrodoParamIDCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.lookupFrodoParamLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validateFrodoPKLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validateFrodoSeedSplitCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validateFrodoEncapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validateFrodoDecapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.computeFrodoCTLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.computeFrodoSKLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.computeFrodoFOPlanCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validateFrodoPackBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validateFrodoMuEncodeBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/frodo.validateFrodoTileRowBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "conservative",
+      "module": "gosuda.org/pqc/conservative",
+      "include_dirs": [
+        "verify/gobra/stubs/conservative"
+      ]
+    },
+    {
+      "id": "conservative_mceliece",
+      "pkg": "gosuda.org/pqc/conservative/kem/mceliece",
+      "files": [
+        "conservative/kem/mceliece/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validMcElieceParamIDCore",
+        "lookupMcElieceParamLayoutCore",
+        "validateMcElieceGFParamsCore",
+        "validateMcEliecePKLenCore",
+        "validateMcElieceEncapLensCore",
+        "validateMcElieceDecapLensCore",
+        "computeMcElieceSKLayoutCore",
+        "computeMcElieceBenesPlanCore",
+        "computeMcElieceBenesLayerStepCore",
+        "validateMcElieceBMBoundsCore",
+        "validateMcElieceSupportBoundsCore",
+        "computeMcElieceSyndromeLayoutCore",
+        "validateMcElieceSemiSysSplitCore"
+      ],
+      "min_funcs": 15,
+      "min_loops": 1,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validMcElieceParamIDCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.lookupMcElieceParamLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validateMcElieceGFParamsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validateMcEliecePKLenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validateMcElieceEncapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validateMcElieceDecapLensCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.computeMcElieceSKLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.computeMcElieceBenesPlanCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.computeMcElieceBenesLayerStepCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validateMcElieceBMBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validateMcElieceSupportBoundsCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.computeMcElieceSyndromeLayoutCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/kem/mceliece.validateMcElieceSemiSysSplitCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "conservative",
@@ -2287,12 +4431,802 @@
           "symbol": "gosuda.org/pqc/exp/cascade.stepTransportOpenCore",
           "self_validates_scalars": true,
           "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepKEMRatchetInitCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepKEMRatchetCommitCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.isExpectedFlightDirection",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepSymRekeySendCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepSymRekeyRecvCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.isReplayWindowRejected",
+          "self_validates_scalars": true,
+          "caller_preconds": []
         }
       ],
       "shard": "exp",
       "module": "gosuda.org/pqc/exp",
       "include_dirs": [
-        "verify/gobra/stubs"
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_internal_subtleext",
+      "pkg": "gosuda.org/pqc/exp/internal/subtleext",
+      "files": [
+        "exp/internal/subtleext/subtleext_ct.go"
+      ],
+      "stubs": [
+        "verify/gobra/stubs/exp/internal/subtleext/scalar_leaves.gobra"
+      ],
+      "mirrors": [],
+      "required_core_symbols": [
+        "Copy32",
+        "CopySlice",
+        "EqualBytes"
+      ],
+      "min_funcs": 3,
+      "min_loops": 3,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/subtleext.Copy32",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 1,
+              "kind": "non_nil"
+            },
+            {
+              "param": 2,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/subtleext.CopySlice",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 1,
+              "kind": "len_eq_param",
+              "other": 2
+            },
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/subtleext.EqualBytes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_internal_fndsaint",
+      "pkg": "gosuda.org/pqc/exp/internal/fndsaint",
+      "files": [
+        "exp/internal/fndsaint/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "ValidLogN",
+        "ValidNTTInput",
+        "ValidNormInputs",
+        "CenteredModQBound",
+        "DegreeForLogN",
+        "NTTStageSpan",
+        "NTTButterflyBounds",
+        "NTTRootIndexValid",
+        "CheckCanonicalCoeffs",
+        "NormTermBound",
+        "AccumulateNormBound"
+      ],
+      "min_funcs": 11,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.ValidLogN",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.ValidNTTInput",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.ValidNormInputs",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.DegreeForLogN",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NTTStageSpan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NTTButterflyBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NTTRootIndexValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.CheckCanonicalCoeffs",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.NormTermBound",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/fndsaint.AccumulateNormBound",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_sign_fndsa",
+      "pkg": "gosuda.org/pqc/exp/sign/fndsa",
+      "files": [
+        "exp/sign/fndsa/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validFNDSASpec",
+        "validFNDSASeedLen",
+        "validFNDSAContextLen",
+        "computeFNDSAPublicKeySize",
+        "computeFNDSASigLayout",
+        "validateFNDSASigHeader",
+        "validateFNDSAPublicKeyHeader",
+        "fndsaPackPK14BitVerified",
+        "fndsaUnpackPK14BitVerified",
+        "fndsaValidCompCoeff",
+        "fndsaBitPosInBounds"
+      ],
+      "min_funcs": 16,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validFNDSASpec",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validFNDSASeedLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validFNDSAContextLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.computeFNDSAPublicKeySize",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.computeFNDSASigLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validateFNDSASigHeader",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.validateFNDSAPublicKeyHeader",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaPackPK14BitVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaUnpackPK14BitVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaValidCompCoeff",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/fndsa.fndsaBitPosInBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_sign_mayo",
+      "pkg": "gosuda.org/pqc/exp/sign/mayo",
+      "files": [
+        "exp/sign/mayo/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validMAYOSpec",
+        "computeMAYOSizes",
+        "mayoUpperIdxVerified",
+        "mayoPackNibblesVerified",
+        "mayoUnpackNibblesVerified",
+        "mayoLinSysLayout",
+        "mayoMatrixRowBounds",
+        "mayoWhippedTermCount",
+        "mayoVerifyInputsValid"
+      ],
+      "min_funcs": 15,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.validMAYOSpec",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoNibbleByteLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoUpperCount",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.computeMAYOSizes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoUpperIdxVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoPackNibblesVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoUnpackNibblesVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "params": [
+                0,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoLinSysLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoMatrixRowBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoWhippedTermCount",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/mayo.mayoVerifyInputsValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_sign_uov",
+      "pkg": "gosuda.org/pqc/exp/sign/uov",
+      "files": [
+        "exp/sign/uov/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validUOVSpec",
+        "uovPackBytesCore",
+        "computeUOVSizes",
+        "uovUpperIdxVerified",
+        "uovQuadMapSliceBounds",
+        "uovPackFieldVecVerified",
+        "uovUnpackFieldVecVerified",
+        "uovLinSysLayout",
+        "uovVerifyInputsValid"
+      ],
+      "min_funcs": 15,
+      "min_loops": 4,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.validUOVSpec",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovUpperCount",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovPackBytesCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.computeUOVSizes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovUpperIdxVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovQuadMapSliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovPackFieldVecVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "params": [
+                1,
+                2
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovUnpackFieldVecVerified",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "params": [
+                1,
+                3
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovLinSysLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/uov.uovVerifyInputsValid",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_internal_voleith_core",
+      "pkg": "gosuda.org/pqc/exp/internal/voleith",
+      "files": [
+        "exp/internal/voleith/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validVoleFieldSpec",
+        "voleFieldByteSizes",
+        "voleSumDepths",
+        "voleTreeBounds",
+        "voleNodeChildrenBounds",
+        "voleLeafNodeIndex",
+        "voleColWordBit",
+        "voleBitBytePos",
+        "voleWitnessByteSpan",
+        "voleExtractMaskBounds",
+        "voleComputeProofLayout",
+        "voleOpenEntryBounds",
+        "volePathLevelSpan"
+      ],
+      "min_funcs": 15,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleFieldByteSizes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.validVoleDepth",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleSumDepths",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleTreeBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleNodeChildrenBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleLeafNodeIndex",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleColWordBit",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleBitBytePos",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleWitnessByteSpan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleExtractMaskBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleComputeProofLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.voleOpenEntryBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/internal/voleith.volePathLevelSpan",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_faest_core",
+      "pkg": "gosuda.org/pqc/exp/sign/faest",
+      "files": [
+        "exp/sign/faest/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validFAESTParamID",
+        "validFAESTParamSpec",
+        "faestParamSpecForID",
+        "faestComputeLayout",
+        "faestValidateKeyLengths",
+        "faestValidateSigLen",
+        "faestStepKeySchedule",
+        "faestCountKeyScheduleSBoxes",
+        "faestBlockSliceBounds",
+        "faestRoundKeySliceBounds",
+        "faestWitnessByteOffset",
+        "faestXORBlock16"
+      ],
+      "min_funcs": 17,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.validFAESTParamID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.validFAESTContextLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestParamSpecForID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestComputeLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestValidateKeyLengths",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestValidateSigLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestStepKeySchedule",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestCountKeyScheduleSBoxes",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestBlockSliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestRoundKeySliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestWitnessByteOffset",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/faest.faestXORBlock16",
+          "self_validates_scalars": true,
+          "caller_preconds": [
+            {
+              "param": 0,
+              "kind": "non_nil"
+            },
+            {
+              "params": [
+                0,
+                1
+              ],
+              "kind": "disjoint"
+            }
+          ]
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
+      ]
+    },
+    {
+      "id": "exp_sdith_core",
+      "pkg": "gosuda.org/pqc/exp/sign/sdith",
+      "files": [
+        "exp/sign/sdith/core_verified.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "validSDitHParamID",
+        "validSDitHParamSpec",
+        "sdithValidBarrettRecip",
+        "sdithParamSpecForID",
+        "sdithComputeLayout",
+        "sdithValidateKeySigLens",
+        "sdithBlockSliceBounds",
+        "sdithLocatorCoeffBounds",
+        "sdithWitnessLocatorIndex",
+        "sdithSyndromeRowBounds",
+        "sdithEvalPoint",
+        "sdithShuffleModulus",
+        "sdithInitPermIdentity",
+        "sdithVerifyBlockCoverage",
+        "sdithWitnessSplitBounds",
+        "sdithCheckMonicLocatorLen"
+      ],
+      "min_funcs": 19,
+      "min_loops": 2,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.validSDitHParamID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.validSDitHContextLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithParamSpecForID",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithComputeLayout",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithValidateKeySigLens",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithBlockSliceBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithLocatorCoeffBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithWitnessLocatorIndex",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithSyndromeRowBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithEvalPoint",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithShuffleModulus",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithInitPermIdentity",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithVerifyBlockCoverage",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithWitnessSplitBounds",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/sign/sdith.sdithCheckMonicLocatorLen",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ],
+      "shard": "exp",
+      "module": "gosuda.org/pqc/exp",
+      "include_dirs": [
+        "verify/gobra/stubs/exp"
       ]
     }
   ]

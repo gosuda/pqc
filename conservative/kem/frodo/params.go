@@ -99,7 +99,7 @@ func make1344(id uint8, name string, useAES bool) Parameters {
 }
 
 func (p Parameters) valid() bool {
-	return p.id >= paramID640AES && p.id <= paramID1344SHAKE
+	return validFrodoParamIDCore(p.id)
 }
 
 func (p Parameters) cdf() (tbl [13]uint16, n int) {

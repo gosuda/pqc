@@ -126,14 +126,15 @@ type syndromeBufs struct {
 }
 
 func computeSyndrome(p Parameters, ctOut, pkRaw, eBytes []byte) {
-	ctB, rowB, nBytes := p.ctBytes, p.pkRowBytes, p.n>>3
-	if ctB <= 0 || ctB > len(ctOut) || rowB <= 0 || rowB > maxNBytes || nBytes <= 0 || nBytes > len(eBytes) {
+	sl, ok := computeMcElieceSyndromeLayoutCore(p.id, len(ctOut), len(pkRaw), len(eBytes))
+	ctB, rowB, nBytes := int(sl.CTBytes), int(sl.PKRowBytes), int(sl.NBytes)
+	if !ok || ctB <= 0 || ctB > len(ctOut) || rowB <= 0 || rowB > maxNBytes || nBytes <= 0 || nBytes > len(eBytes) {
 		return
 	}
 	clear(ctOut[:ctB])
 	var eTail [maxNBytes]byte
 	extractETail(p, &eTail, eBytes)
-	accumSyndromeRows(syndromeBufs{ctOut: ctOut, pkRaw: pkRaw, eBytes: eBytes, eTail: eTail[:rowB]}, p.mt)
+	accumSyndromeRows(syndromeBufs{ctOut: ctOut, pkRaw: pkRaw, eBytes: eBytes, eTail: eTail[:rowB]}, int(sl.MT))
 	subtleext.ClearBytes(eTail[:rowB])
 }
 
@@ -170,8 +171,8 @@ type decapKeySnap struct {
 }
 
 func recoverSupport(p Parameters, support *[maxQ]uint16, cbits []byte) {
-	q, n := p.q, p.n
-	if q <= 0 || q > maxQ || n <= 0 || n > q {
+	q, n, ok := validateMcElieceSupportBoundsCore(p.id, len(support), len(cbits))
+	if !ok || q <= 0 || q > maxQ || n <= 0 || n > q {
 		return
 	}
 	for i := range q {
@@ -282,14 +283,7 @@ type goppaSyndIn struct {
 	vec     []byte
 }
 
-func computeGoppaSyndromes(p Parameters, syndOut []uint16, in goppaSyndIn) {
-	t, n := p.t, p.n
-	if t <= 0 || t > maxT || n <= 0 || len(syndOut) < 2*t || len(in.support) < n {
-		return
-	}
-	syndOut = syndOut[:2*t]
-	support := in.support[:n]
-	clear(syndOut)
+func accumGoppaSyndromes(p Parameters, syndOut, support []uint16, in goppaSyndIn) {
 	for i := range support {
 		bIdx := i >> 3
 		if bIdx >= len(in.vec) {
@@ -306,4 +300,16 @@ func computeGoppaSyndromes(p Parameters, syndOut []uint16, in goppaSyndIn) {
 			cur = gfMul(p, cur, alpha)
 		}
 	}
+}
+
+func computeGoppaSyndromes(p Parameters, syndOut []uint16, in goppaSyndIn) {
+	t, t2, ok := validateMcElieceBMBoundsCore(p.id, len(in.g), len(syndOut))
+	n := p.n
+	if !ok || t <= 0 || t > maxT || t2 <= 0 || n <= 0 || len(syndOut) < t2 || len(in.support) < n {
+		return
+	}
+	syndOut = syndOut[:t2]
+	support := in.support[:n]
+	clear(syndOut)
+	accumGoppaSyndromes(p, syndOut, support, in)
 }

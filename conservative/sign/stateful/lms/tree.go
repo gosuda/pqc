@@ -42,42 +42,6 @@ func hashSum(p Parameters, out []byte, parts ...[]byte) {
 	subtleext.Clear32(&full)
 }
 
-func wShiftLog(w int) uint8 {
-	switch w {
-	case 1:
-		return 3
-	case 2:
-		return 2
-	case 4:
-		return 1
-	default:
-		return 0
-	}
-}
-
-func coef(s []byte, i, w int) uint32 {
-	sh := wShiftLog(w)
-	elemsMask := (1 << sh) - 1
-	byteIdx := i >> sh
-	if byteIdx < 0 || byteIdx >= len(s) {
-		return 0
-	}
-	b := s[byteIdx]
-	shift := uint8(((elemsMask - (i & elemsMask)) * w) & 7)
-	mask := uint32((1 << uint8(w&15)) - 1)
-	return (uint32(b) >> shift) & mask
-}
-
-func checksum(p Parameters, q []byte) uint16 {
-	var sum uint32
-	u := p.m << wShiftLog(p.w)
-	maxDigit := uint32((1 << uint8(p.w&15)) - 1)
-	for i := range u {
-		sum += maxDigit - coef(q, i, p.w)
-	}
-	return uint16((sum << uint8(p.ls&15)) & 0xFFFF)
-}
-
 type otsCoord struct {
 	q uint32
 	i uint16
@@ -95,6 +59,13 @@ func takeBytes(s []byte, n int) (head, tail []byte, ok bool) {
 		return nil, nil, false
 	}
 	return s[:n], s[n:], true
+}
+
+func sliceRange(s []byte, lo, hi int) ([]byte, bool) {
+	if lo < 0 || hi < lo || hi > len(s) {
+		return nil, false
+	}
+	return s[lo:hi], true
 }
 
 func deriveOTSChainStart(p Parameters, out []byte, mat treeMat, c otsCoord) {
@@ -163,88 +134,123 @@ func otsPublicKey(p Parameters, out []byte, mat treeMat, q uint32) {
 }
 
 func nodeSlice(nodes []byte, idx, m int) []byte {
-	if idx < 0 || m <= 0 {
+	lo, hi, ok := lmsNodeSliceBoundsCore(len(nodes), idx, m)
+	if !ok || lo < 0 || hi < lo || hi > len(nodes) {
 		return nil
 	}
-	start := idx * m
-	if start < 0 || start > len(nodes) {
-		return nil
-	}
-	rem := nodes[start:]
-	if len(rem) < m {
-		return nil
-	}
-	return rem[:m]
+	return nodes[lo:hi]
 }
 
-func buildMerkleTree(p Parameters, id, seed []byte) []byte {
+func fillMerkleLeaves(p Parameters, nodes []byte, mat treeMat, leaves int) bool {
 	m := p.m
-	if m <= 0 || m > 32 || len(id) < idSize || p.h <= 0 || p.h > 25 {
-		return nil
+	id, _, okID := takeBytes(mat.id, idSize)
+	if m <= 0 || m > 32 || !okID {
+		return false
 	}
-	leaves := 1 << uint8(p.h&31)
-	nodes := make([]byte, 2*leaves*m)
-	var dLeaf, dIntr [2]byte
+	var dLeaf [2]byte
 	binary.BigEndian.PutUint16(dLeaf[:], dLEAF)
-	binary.BigEndian.PutUint16(dIntr[:], dINTR)
 	var rBuf [4]byte
 	var otsPK [32]byte
-	mat := treeMat{id: id, seed: seed}
-
+	defer subtleext.Clear32(&otsPK)
 	for q := range leaves {
 		otsPublicKey(p, otsPK[:m], mat, uint32(q&0x7FFFFFFF))
 		r := leaves + q
+		dst := nodeSlice(nodes, r, m)
+		if dst == nil {
+			return false
+		}
 		binary.BigEndian.PutUint32(rBuf[:], uint32(r&0x7FFFFFFF))
-		hashSum(p, nodeSlice(nodes, r, m), id[:idSize], rBuf[:], dLeaf[:], otsPK[:m])
+		hashSum(p, dst, id, rBuf[:], dLeaf[:], otsPK[:m])
 	}
-	for r := leaves - 1; r >= 1; r-- {
-		binary.BigEndian.PutUint32(rBuf[:], uint32(r&0x7FFFFFFF))
-		hashSum(p, nodeSlice(nodes, r, m), id[:idSize], rBuf[:], dIntr[:], nodeSlice(nodes, 2*r, m), nodeSlice(nodes, 2*r+1, m))
-	}
-	subtleext.Clear32(&otsPK)
-	return nodes
+	return true
 }
 
-func writeAuthPath(p Parameters, rem, tree []byte, q uint32) {
+func fillMerkleInternal(p Parameters, nodes, id []byte, leaves int) bool {
+	m := p.m
+	idHead, _, okID := takeBytes(id, idSize)
+	if !okID {
+		return false
+	}
+	var dIntr [2]byte
+	binary.BigEndian.PutUint16(dIntr[:], dINTR)
+	var rBuf [4]byte
+	for r := leaves - 1; r >= 1; r-- {
+		dst := nodeSlice(nodes, r, m)
+		left := nodeSlice(nodes, 2*r, m)
+		right := nodeSlice(nodes, 2*r+1, m)
+		if dst == nil || left == nil || right == nil {
+			return false
+		}
+		binary.BigEndian.PutUint32(rBuf[:], uint32(r&0x7FFFFFFF))
+		hashSum(p, dst, idHead, rBuf[:], dIntr[:], left, right)
+	}
+	return true
+}
+
+func buildMerkleTree(p Parameters, id, seed []byte) ([]byte, bool) {
+	m := p.m
+	if m <= 0 || m > 32 || len(id) < idSize || len(seed) < m {
+		return nil, false
+	}
+	leaves, totalBytes, ok := lmsTreeBufferBytesCore(p.h, m)
+	if !ok {
+		return nil, false
+	}
+	nodes := make([]byte, totalBytes)
+	mat := treeMat{id: id, seed: seed}
+	if !fillMerkleLeaves(p, nodes, mat, leaves) || !fillMerkleInternal(p, nodes, id, leaves) {
+		subtleext.ClearBytes(nodes)
+		return nil, false
+	}
+	return nodes, true
+}
+
+func writeAuthPath(p Parameters, rem, tree []byte, q uint32) bool {
 	m, h := p.m, p.h
-	if h <= 0 || h > 25 || m <= 0 || len(rem) < 4 {
-		return
+	leaves, _, ok := lmsTreeBufferBytesCore(h, m)
+	if !ok || len(rem) < 4 || q >= uint32(leaves) { //nolint:gosec // leaves in [2, lmsMaxLeaves]
+		return false
 	}
 	binary.BigEndian.PutUint32(rem[0:4], uint32(p.lmsType))
 	rem = rem[4:]
-	nodeIdx := (1 << uint8(h&31)) + int(q)
+	nodeIdx := uint32(leaves) + q //nolint:gosec // leaves <= 2^25
 	for range h {
-		if len(rem) < m {
-			break
+		sib, parent, _, stepOK := lmsAuthStepCore(nodeIdx, leaves)
+		dst, nextRem, okRem := takeBytes(rem, m)
+		sibNode := nodeSlice(tree, int(sib), m)
+		if !stepOK || !okRem || sibNode == nil {
+			return false
 		}
-		copy(rem[:m], nodeSlice(tree, nodeIdx^1, m))
-		rem = rem[m:]
-		nodeIdx >>= 1
+		copy(dst, sibNode)
+		rem = nextRem
+		nodeIdx = parent
 	}
+	return len(rem) == 0
 }
 
-func writeOTSChains(p Parameters, rem []byte, mat treeMat, qAndHash otsSignIn) []byte {
+func writeOTSChains(p Parameters, rem []byte, mat treeMat, qAndHash otsSignIn) ([]byte, bool) {
 	m := p.m
 	if m <= 0 || m > 32 {
-		return rem
+		return nil, false
 	}
 	var tmp [32]byte
+	defer subtleext.Clear32(&tmp)
 	for i := range p.p {
-		a := int(coef(qAndHash.qHash, i, p.w))
+		d, okC := lmsCoefCore(qAndHash.qHash, i, p.w)
+		if !okC || len(rem) < m {
+			return nil, false
+		}
+		a := int(d)
 		c := otsCoord{q: qAndHash.q, i: uint16(i & 0xFFFF)}
 		deriveOTSChainStart(p, tmp[:m], mat, c)
 		for j := range a {
 			c.j = byte(j & 0xFF)
 			otsChainStep(p, tmp[:m], mat.id, c)
 		}
-		if len(rem) < m {
-			break
-		}
 		copy(rem[:m], tmp[:m])
 		rem = rem[m:]
 	}
-	subtleext.Clear32(&tmp)
-	return rem
+	return rem, true
 }
 
 type otsSignIn struct {
@@ -268,12 +274,10 @@ func readU32Pair(src []byte) (a, b uint32, tail []byte, ok bool) {
 	return binary.BigEndian.Uint32(src[0:4]), binary.BigEndian.Uint32(src[4:8]), src[8:], true
 }
 
-func signSingleTree(p Parameters, mat treeMat, q uint32, cRandMsg [2][]byte) []byte {
-	m, pp, h := p.m, p.p, p.h
-	id, _, okID := takeBytes(mat.id, idSize)
-	cRand, _, okCR := takeBytes(cRandMsg[0], m)
-	if m <= 0 || m > 32 || !okID || !okCR || pp <= 0 || h <= 0 {
-		return nil
+func computeLMSSigHash(p Parameters, id []byte, q uint32, cRandMsg [2][]byte) ([34]byte, bool) {
+	m := p.m
+	if m <= 0 || m > 32 {
+		return [34]byte{}, false
 	}
 	var qBuf [4]byte
 	var dMesg [2]byte
@@ -281,20 +285,59 @@ func signSingleTree(p Parameters, mat treeMat, q uint32, cRandMsg [2][]byte) []b
 	binary.BigEndian.PutUint16(dMesg[:], dMESG)
 
 	var qHash [34]byte
-	hashSum(p, qHash[:m], id, qBuf[:], dMesg[:], cRand, cRandMsg[1])
-	binary.BigEndian.PutUint16(qHash[m:m+2], checksum(p, qHash[:m]))
+	hashSum(p, qHash[:m], id, qBuf[:], dMesg[:], cRandMsg[0], cRandMsg[1])
+	csum, okCS := lmsChecksumCore(qHash[:m], p.m, p.w, p.ls)
+	if !okCS {
+		return [34]byte{}, false
+	}
+	binary.BigEndian.PutUint16(qHash[m:m+2], csum)
+	return qHash, true
+}
 
-	sig := make([]byte, 4+(4+m+pp*m)+4+h*m)
+func writeLMSSigHeader(sig []byte, p Parameters, q uint32, cRand []byte) ([]byte, bool) {
 	tail, ok1 := putU32Pair(sig, q, uint32(p.otsType))
-	cDst, rem, ok2 := takeBytes(tail, m)
+	cDst, rem, ok2 := takeBytes(tail, p.m)
 	if !ok1 || !ok2 {
-		return sig
+		return nil, false
 	}
 	copy(cDst, cRand)
+	return rem, true
+}
 
-	rem = writeOTSChains(p, rem, mat, otsSignIn{q: q, qHash: qHash[:m+2]})
-	writeAuthPath(p, rem, mat.tree, q)
-	return sig
+func prepareSingleTreeSign(p Parameters, mat treeMat, cRandIn []byte) (id, cRand []byte, sigSize int, ok bool) {
+	m := p.m
+	_, _, sigSize, _, okSizes := lmsSizesCore(p.dims())
+	id, _, okID := takeBytes(mat.id, idSize)
+	cRand, _, okCR := takeBytes(cRandIn, m)
+	if !okSizes || !okID || !okCR || len(mat.seed) < m {
+		return nil, nil, 0, false
+	}
+	return id, cRand, sigSize, true
+}
+
+func signSingleTree(p Parameters, mat treeMat, q uint32, cRandMsg [2][]byte) ([]byte, bool) {
+	m := p.m
+	id, cRand, singleSigSize, okPrep := prepareSingleTreeSign(p, mat, cRandMsg[0])
+	if !okPrep || m <= 0 || m > 32 {
+		return nil, false
+	}
+	qHash, okHash := computeLMSSigHash(p, id, q, [2][]byte{cRand, cRandMsg[1]})
+	if !okHash {
+		return nil, false
+	}
+
+	sig := make([]byte, singleSigSize)
+	rem, okHdr := writeLMSSigHeader(sig, p, q, cRand)
+	if !okHdr {
+		subtleext.ClearBytes(sig)
+		return nil, false
+	}
+	rem, okOTS := writeOTSChains(p, rem, mat, otsSignIn{q: q, qHash: qHash[:m+2]})
+	if !okOTS || !writeAuthPath(p, rem, mat.tree, q) {
+		subtleext.ClearBytes(sig)
+		return nil, false
+	}
+	return sig, true
 }
 
 type otsVerifyIn struct {
@@ -304,12 +347,29 @@ type otsVerifyIn struct {
 	q     uint32
 }
 
+type otsChainSpan struct {
+	coord    otsCoord
+	start    int32
+	remSteps int32
+}
+
+func advanceOTSChainSteps(p Parameters, buf, id []byte, span otsChainSpan) {
+	c := span.coord
+	for j := int(span.start); j < int(span.start)+int(span.remSteps); j++ {
+		c.j = byte(j & 0xFF)
+		otsChainStep(p, buf, id, c)
+	}
+}
+
+func validOTSDims(m, pp int) bool {
+	return m > 0 && m <= 32 && pp > 0 && pp <= 67
+}
+
 func recoverOTSPKHelper(p Parameters, kcOut *[32]byte, in otsVerifyIn) ([]byte, bool) {
 	m, pp := p.m, p.p
-	if m <= 0 || m > 32 || pp <= 0 || pp > 67 {
+	if !validOTSDims(m, pp) {
 		return nil, false
 	}
-	maxSteps := (1 << uint8(p.w&15)) - 1
 	var zAll [67 * 32]byte
 	zRem := zAll[:pp*m]
 	var tmp [32]byte
@@ -318,14 +378,18 @@ func recoverOTSPKHelper(p Parameters, kcOut *[32]byte, in otsVerifyIn) ([]byte, 
 		if len(rem) < m || len(zRem) < m {
 			return nil, false
 		}
-		a := int(coef(in.qHash, i, p.w))
+		d, okC := lmsCoefCore(in.qHash, i, p.w)
+		start, remSteps, spanOK := lmsChainVerifySpanCore(int(d), p.w)
+		if !okC || !spanOK {
+			return nil, false
+		}
 		copy(tmp[:m], rem[:m])
 		rem = rem[m:]
-		c := otsCoord{q: in.q, i: uint16(i & 0xFFFF)}
-		for j := a; j < maxSteps; j++ {
-			c.j = byte(j & 0xFF)
-			otsChainStep(p, tmp[:m], in.id, c)
-		}
+		advanceOTSChainSteps(p, tmp[:m], in.id, otsChainSpan{
+			coord:    otsCoord{q: in.q, i: uint16(i & 0xFFFF)},
+			start:    int32(start & 0xFF),
+			remSteps: int32(remSteps & 0xFF),
+		})
 		copy(zRem[:m], tmp[:m])
 		zRem = zRem[m:]
 	}
@@ -345,7 +409,8 @@ type authWalkIn struct {
 
 func walkAuthPathToRoot(p Parameters, cur *[32]byte, in authWalkIn) bool {
 	m := p.m
-	if m <= 0 || m > 32 {
+	leaves, _, ok := lmsTreeBufferBytesCore(p.h, m)
+	if !ok || m <= 0 || m > 32 {
 		return false
 	}
 	var dIntr [2]byte
@@ -354,14 +419,14 @@ func walkAuthPathToRoot(p Parameters, cur *[32]byte, in authWalkIn) bool {
 	rem := in.rem
 	nodeIdx := in.nodeIdx
 	for range p.h {
-		if len(rem) < m {
+		_, parent, isRight, stepOK := lmsAuthStepCore(nodeIdx, leaves)
+		if !stepOK || len(rem) < m {
 			return false
 		}
 		sib := rem[:m]
 		rem = rem[m:]
-		parent := nodeIdx >> 1
 		binary.BigEndian.PutUint32(rBuf[:], parent)
-		if nodeIdx&1 == 1 {
+		if isRight {
 			hashSum(p, cur[:m], in.id, rBuf[:], dIntr[:], sib, cur[:m])
 		} else {
 			hashSum(p, cur[:m], in.id, rBuf[:], dIntr[:], cur[:m], sib)
@@ -372,11 +437,13 @@ func walkAuthPathToRoot(p Parameters, cur *[32]byte, in authWalkIn) bool {
 }
 
 func validSingleTreePKHeader(p Parameters, pkRaw []byte) bool {
-	if p.m <= 0 || p.m > 32 || p.p <= 0 || p.p > 67 || p.h <= 0 || p.h > 25 || len(pkRaw) != 24+p.m {
+	_, singlePK, _, _, ok := lmsSizesCore(p.dims())
+	if !ok || len(pkRaw) != singlePK {
 		return false
 	}
-	return LMSType(binary.BigEndian.Uint32(pkRaw[0:4])) == p.lmsType &&
-		LMOTSType(binary.BigEndian.Uint32(pkRaw[4:8])) == p.otsType
+	gotLMS, ok1 := lmsReadU32BECore(pkRaw, 0)
+	gotOTS, ok2 := lmsReadU32BECore(pkRaw, 4)
+	return ok1 && ok2 && LMSType(gotLMS) == p.lmsType && LMOTSType(gotOTS) == p.otsType
 }
 
 type parsedSingleTreeSig struct {
@@ -394,18 +461,33 @@ func splitPKIDAndRoot(pkRaw []byte, m int) (id, root []byte, ok bool) {
 	return id, root, ok1 && ok2 && ok3
 }
 
+func splitSigCRandAndRem(sig []byte, cOff, otsOff int, okLay bool) (cRand, rem []byte, ok bool) {
+	if !okLay {
+		return nil, nil, false
+	}
+	cRand, ok1 := sliceRange(sig, cOff, otsOff)
+	rem, ok2 := sliceRange(sig, otsOff, len(sig))
+	return cRand, rem, ok1 && ok2
+}
+
 func parseSingleTreeSigHeader(p Parameters, pkRaw, sig []byte) (parsedSingleTreeSig, bool) {
-	if !validSingleTreePKHeader(p, pkRaw) {
+	if !validSingleTreePKHeader(p, pkRaw) || len(sig) > lmsMaxTreeBytes {
 		return parsedSingleTreeSig{}, false
 	}
-	m := p.m
-	if len(sig) != 4+(4+m+p.p*m)+4+p.h*m {
+	q, otsT, _, ok1 := readU32Pair(sig)
+	leaves, _, okL := lmsTreeBufferBytesCore(p.h, p.m)
+	if !ok1 || !okL {
 		return parsedSingleTreeSig{}, false
 	}
-	q, otsT, tail, ok1 := readU32Pair(sig)
-	cRand, rem, ok2 := takeBytes(tail, m)
-	id, root, ok3 := splitPKIDAndRoot(pkRaw, m)
-	if !ok1 || !ok2 || !ok3 || q >= uint32(1)<<uint8(p.h&31) || LMOTSType(otsT) != p.otsType {
+	cOff, otsOff, _, _, _, _, okLay := lmsSingleTreeSigLayoutCore(p.dims(), lmsSigLayoutQuery{
+		sigLen: int32(len(sig)),   //nolint:gosec // bounded <= lmsMaxTreeBytes
+		pkLen:  int32(len(pkRaw)), //nolint:gosec // validSingleTreePKHeader checks len(pkRaw) <= 56
+		q:      q,
+		leaves: int32(leaves), //nolint:gosec // leaves in [2, lmsMaxLeaves]
+	})
+	id, root, ok3 := splitPKIDAndRoot(pkRaw, p.m)
+	cRand, rem, okSlice := splitSigCRandAndRem(sig, cOff, otsOff, okLay)
+	if !ok3 || !okSlice || LMOTSType(otsT) != p.otsType {
 		return parsedSingleTreeSig{}, false
 	}
 	return parsedSingleTreeSig{q: q, id: id, root: root, cRand: cRand, rem: rem}, true
@@ -430,7 +512,11 @@ func verifySingleTree(p Parameters, pkRaw, msg, sig []byte) bool {
 
 	var qHash [34]byte
 	hashSum(p, qHash[:m], id, qBuf[:], dMesg[:], cRand, msg)
-	binary.BigEndian.PutUint16(qHash[m:m+2], checksum(p, qHash[:m]))
+	csum, okCS := lmsChecksumCore(qHash[:m], p.m, p.w, p.ls)
+	if !okCS {
+		return false
+	}
+	binary.BigEndian.PutUint16(qHash[m:m+2], csum)
 
 	var kc [32]byte
 	rem, ok = recoverOTSPKHelper(p, &kc, otsVerifyIn{id: id, qHash: qHash[:m+2], rem: rem, q: q})

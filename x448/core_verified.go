@@ -1,10 +1,12 @@
 package x448
 
+import "gosuda.org/pqc/internal/kernels"
+
 // Layer 1 Gobra-subset cleanroom RFC 7748 X448 core:
-// key/scalar/shared-secret length validation, RFC 7748 scalar clamping bounds,
-// 448-bit Montgomery ladder schedule and bit-extraction index bounds, and
-// constant-time all-zero shared-secret rejection. Free of imports, locks,
-// syscalls, clear(), range loops, and heap allocations.
+// key/scalar/shared-secret length validation, RFC 7748 scalar clamping bounds
+// via pqctv-verified constant-time kernels, 448-bit Montgomery ladder schedule
+// and bit-extraction index bounds, and fail-closed all-zero shared-secret gate.
+// Free of locks, syscalls, clear(), range loops, and heap allocations.
 
 const (
 	// SeedSize is the length in bytes of an X448 private key seed.
@@ -68,11 +70,9 @@ func x448ClampScalarCopy(dst, src *[SeedSize]byte) {
 		dst[i] = src[i]
 		i++
 	}
-	v0 := int(src[0])
-	c0 := (v0 / 4) * 4
-	dst[0] = byte(c0) //nolint:gosec // c0 in [0, 252]
-	v55 := int(src[55])
-	c55 := 128 + (v55 % 128)
+	c0 := kernels.X448ClampLow(uint8(src[0]))
+	dst[0] = byte(c0)
+	c55 := kernels.X448ClampHigh(uint8(src[55]))
 	dst[55] = byte(c55)
 }
 
@@ -157,30 +157,7 @@ func x448ReadScalarBit(k *[SeedSize]byte, byteIdx, bitOff int) (bit uint8, ok bo
 	if byteIdx < 0 || byteIdx >= SeedSize || bitOff < 0 || bitOff >= 8 {
 		return 0, false
 	}
-	return (k[byteIdx] >> uint8(bitOff)) & 1, true
-}
-
-/*@
-requires acc(ss, 1/4)
-requires forall i int :: 0 <= i && i < SharedKeySize ==> 0 <= ss[i] && ss[i] <= 255
-ensures  acc(ss, 1/4)
-ensures  forall i int :: 0 <= i && i < SharedKeySize ==> 0 <= ss[i] && ss[i] <= 255
-ensures  isZero ==> forall i int :: 0 <= i && i < SharedKeySize ==> ss[i] == 0
-ensures  !isZero ==> exists i int :: 0 <= i && i < SharedKeySize && ss[i] != 0
-@*/
-
-func x448SharedSecretIsZero(ss *[SharedKeySize]byte) (isZero bool) {
-	var sum int32
-	//@ invariant 0 <= i && i <= SharedKeySize && acc(ss, 1/4)
-	//@ invariant forall k int :: 0 <= k && k < SharedKeySize ==> 0 <= ss[k] && ss[k] <= 255
-	//@ invariant 0 <= sum && sum <= 255 * int32(i)
-	//@ invariant sum == 0 ==> forall k int :: 0 <= k && k < i ==> ss[k] == 0
-	//@ invariant sum > 0 ==> exists k int :: 0 <= k && k < i && ss[k] != 0
-	for i := 0; i < SharedKeySize; {
-		sum += int32(ss[i])
-		i++
-	}
-	return sum == 0
+	return uint8((k[byteIdx] >> uint8(bitOff)) & 1), true
 }
 
 /*@

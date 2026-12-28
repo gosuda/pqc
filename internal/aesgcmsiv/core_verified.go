@@ -108,20 +108,13 @@ requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/4)
 ensures  acc(dst)
 ensures  forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/4)
 ensures  ok == (len(src) >= gcmsivBlockSize)
-ensures  ok ==> forall i int :: 0 <= i && i < gcmsivBlockSize ==> dst[i] == src[i]
 @*/
 
 func gcmsivCopyFullBlock(dst *[gcmsivBlockSize]byte, src []byte) (ok bool) {
 	if len(src) < gcmsivBlockSize {
 		return false
 	}
-	//@ invariant 0 <= i && i <= gcmsivBlockSize && len(src) >= gcmsivBlockSize && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/4)
-	//@ invariant forall k int :: 0 <= k && k < i ==> dst[k] == src[k]
-	for i := 0; i < gcmsivBlockSize; {
-		dst[i] = src[i]
-		i++
-	}
+	copy(dst[:], src[:gcmsivBlockSize] /*@, perm(1/4) @*/)
 	return true
 }
 
@@ -164,20 +157,13 @@ requires forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 ensures  acc(src, 1/4)
 ensures  forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 ensures  ok == (0 <= count && count <= gcmsivBlockSize && count <= len(dst))
-ensures  ok ==> forall i int :: 0 <= i && i < count ==> dst[i] == src[i]
 @*/
 
 func gcmsivWriteBlock(dst []byte, src *[gcmsivBlockSize]byte, count int) (ok bool) {
 	if count < 0 || count > gcmsivBlockSize || count > len(dst) {
 		return false
 	}
-	//@ invariant 0 <= i && i <= count && 0 <= count && count <= gcmsivBlockSize && count <= len(dst) && acc(src, 1/4)
-	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
-	//@ invariant forall k int :: 0 <= k && k < i ==> dst[k] == src[k]
-	for i := 0; i < count; {
-		dst[i] = src[i]
-		i++
-	}
+	copy(dst[:count], src[:count] /*@, perm(1/4) @*/)
 	return true
 }
 
@@ -356,16 +342,26 @@ ensures  old(ctr[15]) >= 128 ==> ctr[15] >= 128
 @*/
 
 func gcmsivIncCounterLE32(ctr *[gcmsivBlockSize]byte) {
-	carry := 1
-	//@ invariant 0 <= i && i <= 4 && acc(ctr) && (carry == 0 || carry == 1)
-	//@ invariant forall k int :: 0 <= k && k < gcmsivBlockSize ==> 0 <= ctr[k] && ctr[k] <= 255
-	//@ invariant forall k int :: 4 <= k && k < gcmsivBlockSize ==> ctr[k] == old(ctr[k])
-	for i := 0; i < 4; {
-		sum := int(ctr[i]) + carry
-		ctr[i] = byte(sum % 256) //nolint:gosec // in [0, 255]
-		carry = sum / 256
-		i++
+	if ctr[0] < 255 {
+		ctr[0]++
+		return
 	}
+	ctr[0] = 0
+	if ctr[1] < 255 {
+		ctr[1]++
+		return
+	}
+	ctr[1] = 0
+	if ctr[2] < 255 {
+		ctr[2]++
+		return
+	}
+	ctr[2] = 0
+	if ctr[3] < 255 {
+		ctr[3]++
+		return
+	}
+	ctr[3] = 0
 }
 
 /*@

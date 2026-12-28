@@ -56,7 +56,7 @@ type aTileGen struct {
 
 func newATileGen(p Parameters, seedA *[lenSeedA]byte) aTileGen {
 	var blk cipher.Block
-	if p.useAES {
+	if p.useAES && seedA != nil {
 		// seedA is fixed at 16 bytes (AES-128), so aes.NewCipher never fails.
 		blk, _ = aes.NewCipher(seedA[:])
 	}
@@ -75,7 +75,7 @@ func (g aTileGen) genRowTile(tile *[4][maxN]uint16, rowBase int) {
 
 func genARowTileSHAKE(p Parameters, tile *[4][maxN]uint16, rowBase int, seedA *[lenSeedA]byte) {
 	n := p.n
-	if n <= 0 || n > maxN {
+	if n <= 0 || n > maxN || tile == nil || seedA == nil {
 		return
 	}
 	var in [2 + lenSeedA]byte
@@ -100,7 +100,7 @@ func genARowTileSHAKE(p Parameters, tile *[4][maxN]uint16, rowBase int, seedA *[
 
 func genARowTileAES(p Parameters, tile *[4][maxN]uint16, rowBase int, blk cipher.Block) {
 	n := p.n
-	if n <= 0 || n > maxN {
+	if n <= 0 || n > maxN || tile == nil || blk == nil {
 		return
 	}
 	var pt, ct [16]byte
@@ -138,9 +138,9 @@ type tileCtx struct {
 }
 
 func (g aTileGen) mulAddASTile(out *[maxN * nBar]uint16, sT *[nBar][maxN]uint16, e *[maxN * nBar]uint16, tc tileCtx) {
-	n := g.p.n
 	row := int(tc.row)
-	if n <= 0 || n > maxN || row < 0 || row > maxN-4 {
+	n, ok := validateFrodoTileRowBoundsCore(g.p.id, row)
+	if !ok || n <= 0 || n > maxN || row < 0 || row > maxN-4 {
 		return
 	}
 	for r := range 4 {
@@ -167,14 +167,15 @@ func (g aTileGen) mulAddASPlusE(out *[maxN * nBar]uint16, sT *[nBar][maxN]uint16
 	clear(tile[:])
 }
 
-type rowSpan struct {
+type tileSpan struct {
+	id  uint8
 	row int32
-	n   int32
 }
 
-func mulAddSATile(out, sp *[nBar][maxN]uint16, tile *[4][maxN]uint16, span rowSpan) {
-	row, n := int(span.row), int(span.n)
-	if n <= 0 || n > maxN || row < 0 || row > maxN-4 {
+func mulAddSATile(out, sp *[nBar][maxN]uint16, tile *[4][maxN]uint16, span tileSpan) {
+	row := int(span.row)
+	n, ok := validateFrodoTileRowBoundsCore(span.id, row)
+	if !ok || n <= 0 || n > maxN || row < 0 || row > maxN-4 {
 		return
 	}
 	for m := range nBar {
@@ -204,7 +205,7 @@ func (g aTileGen) mulAddSAPlusE(out, sp, ep *[nBar][maxN]uint16) {
 	var tile [4][maxN]uint16
 	for row := 0; row+4 <= n; row += 4 {
 		g.genRowTile(&tile, row)
-		mulAddSATile(out, sp, &tile, rowSpan{row: int32(row & 0x7FFFFFFF), n: int32(n & 0x7FFFFFFF)})
+		mulAddSATile(out, sp, &tile, tileSpan{id: g.p.id, row: int32(row & 0x7FFFFFFF)})
 	}
 	for m := range nBar {
 		for j := range n {
@@ -248,34 +249,36 @@ func mulBS(p Parameters, out *[nBar * nBar]uint16, bp *[nBar][maxN]uint16, sT *[
 	}
 }
 
+func readMuBits(mu []byte, bitPos, extB int) uint16 {
+	var val uint16
+	for b := range extB {
+		byteIdx := (bitPos + b) >> 3
+		bitOff := uint8((bitPos + b) & 7)
+		if byteIdx >= 0 && byteIdx < len(mu) {
+			val |= uint16((mu[byteIdx]>>bitOff)&1) << uint8(b&7)
+		}
+	}
+	return val
+}
+
 // encodeMu encodes lenMu bytes into an 8x8 matrix of D-bit entries (shifted by D - B).
 func encodeMu(p Parameters, out *[nBar * nBar]uint16, mu []byte) {
-	extB := p.extBits
-	if extB <= 0 || extB > 8 || p.dBits < extB {
+	extB, sh, ok := validateFrodoMuEncodeBoundsCore(p.id, len(mu))
+	if !ok || extB <= 0 || extB > 8 || sh <= 0 || sh >= 16 {
 		return
 	}
 	bBits := uint8(extB & 0xF)
-	shift := uint8((p.dBits - extB) & 0xF)
+	shift := uint8(sh & 0xF)
 	mask := uint16((1 << bBits) - 1)
-	bitPos := 0
 	for i := range nBar * nBar {
-		var val uint16
-		for b := range extB {
-			byteIdx := bitPos >> 3
-			bitOff := uint8(bitPos & 7)
-			if byteIdx >= 0 && byteIdx < len(mu) {
-				val |= uint16((mu[byteIdx]>>bitOff)&1) << uint8(b&7)
-			}
-			bitPos++
-		}
-		out[i] = (val & mask) << shift
+		out[i] = (readMuBits(mu, i*extB, extB) & mask) << shift
 	}
 }
 
 // decodeMu decodes an 8x8 matrix (mod q) back into lenMu bytes with nearest-integer rounding.
 func decodeMu(p Parameters, muOut []byte, mat *[nBar * nBar]uint16) {
-	extB := p.extBits
-	if extB <= 0 || extB > 8 || p.dBits <= extB || p.lenMu <= 0 || p.lenMu > len(muOut) {
+	extB, sh, ok := validateFrodoMuEncodeBoundsCore(p.id, len(muOut))
+	if !ok || extB <= 0 || extB > 8 || sh <= 0 || sh >= 16 || p.lenMu <= 0 || p.lenMu > len(muOut) {
 		return
 	}
 	clear(muOut[:p.lenMu])
@@ -306,6 +309,11 @@ func writeDecodedBits(p Parameters, muOut []byte, mat *[nBar * nBar]uint16) {
 
 // packMatrix packs nEntries of dBits (15 or 16) in big-endian bit-stream order per ISO FrodoKEM.
 func packMatrix(p Parameters, dst []byte, vals []uint16) {
+	needBytes, ok := validateFrodoPackBoundsCore(p.dBits, len(vals), len(dst))
+	if !ok || needBytes <= 0 || len(dst) < needBytes {
+		return
+	}
+	dst = dst[:needBytes]
 	if p.dBits == 16 {
 		out := dst
 		for _, v := range vals {
@@ -351,6 +359,11 @@ func packMatrix(p Parameters, dst []byte, vals []uint16) {
 
 // unpackMatrix unpacks nEntries of dBits (15 or 16) from big-endian bit-stream order per ISO FrodoKEM.
 func unpackMatrix(p Parameters, dst []uint16, src []byte) {
+	needBytes, ok := validateFrodoPackBoundsCore(p.dBits, len(dst), len(src))
+	if !ok || needBytes <= 0 || len(src) < needBytes {
+		return
+	}
+	src = src[:needBytes]
 	if p.dBits == 16 {
 		in := src
 		for i := range dst {
@@ -484,4 +497,66 @@ func ctEqualMatrices(m ctMatPair, n int) uint8 {
 		eq &= ctEqualU16(m.bp[r][:n], m.bpCheck[r][:n])
 	}
 	return eq
+}
+
+func takeBytes(s []byte, n int) (head, tail []byte, ok bool) {
+	if n < 0 || len(s) < n {
+		return nil, nil, false
+	}
+	return s[:n], s[n:], true
+}
+
+func validFrodoEncapPlan(fo frodoFOPlan, ssLen, ctLen int) bool {
+	ctB := int(fo.CTBytes)
+	if ctB <= 0 || ctB > maxCTBytes || ctLen != ctB {
+		return false
+	}
+	return validFrodoDecapPlan(fo, ssLen) && ssLen == int(fo.LenSS)
+}
+
+func validFrodoDecapPlan(fo frodoFOPlan, ssOutLen int) bool {
+	lenSE, lenSS, lenPKH := int(fo.LenSeedSE), int(fo.LenSS), int(fo.LenPKH)
+	return lenSE > 0 && lenSE <= maxSeedSE && lenSS > 0 && lenSS <= 32 && lenPKH > 0 && lenPKH <= 32 && ssOutLen >= lenSS
+}
+
+func splitEncapCTParts(ctSlice []byte, c1B, c2B, saltLen int) (c1Dst, c2Dst, saltDst []byte, ok bool) {
+	var ctRem []byte
+	c1Dst, ctRem, ok = takeBytes(ctSlice, c1B)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	c2Dst, saltDst, ok = takeBytes(ctRem, c2B)
+	if !ok || len(saltDst) < saltLen {
+		return nil, nil, nil, false
+	}
+	return c1Dst, c2Dst, saltDst, true
+}
+
+func unpackCTParts(p Parameters, bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint16, ct []byte) (salt []byte, ok bool) {
+	ctLay, okCT := computeFrodoCTLayoutCore(p.id, len(ct))
+	c1B, c2B, n := int(ctLay.C1End), int(ctLay.C2End-ctLay.C1End), p.n
+	if !okCT || n <= 0 || n > maxN || c1B <= 0 || c2B <= 0 || len(ct) < c1B {
+		return nil, false
+	}
+	ctC1 := ct[:c1B]
+	rem := ct[c1B:]
+	if len(rem) < c2B {
+		return nil, false
+	}
+	var bpFlat [nBar * maxN]uint16
+	unpackMatrix(p, bpFlat[:nBar*n], ctC1)
+	unflattenNBarRows(bp, &bpFlat, n)
+	unpackMatrix(p, cMat[:], rem[:c2B])
+	clear(bpFlat[:])
+	return rem[c2B:], true
+}
+
+//go:noinline
+func frodoFOSelect(dst, kRej, kOK []byte, eq uint8) {
+	n := min(len(dst), len(kRej), len(kOK))
+	d, r, k := dst[:n], kRej[:n], kOK[:n]
+	for i := range d {
+		d[i] = r[i]
+	}
+	subtleext.CopySlice(eq, d, k)
 }

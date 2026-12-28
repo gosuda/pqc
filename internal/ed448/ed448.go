@@ -3,6 +3,7 @@
 package ed448
 
 import (
+	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/kernels"
 	"gosuda.org/pqc/internal/subtleext"
@@ -306,9 +307,9 @@ type ed448Input struct {
 	phFlag byte
 }
 
-func signWithPH(sk *[PrivateKeySize]byte, in ed448Input, sig *[SignatureSize]byte) {
+func signWithPH(sk *[PrivateKeySize]byte, in ed448Input, sig *[SignatureSize]byte) error {
 	if !validEd448ContextLen(len(in.ctx)) || !validEd448PHFlag(in.phFlag) {
-		panic("ed448: context length exceeds 255 bytes")
+		return pqc.ErrInvalidInput
 	}
 	var h [114]byte
 	xof := keccak.NewSHAKE256()
@@ -344,17 +345,18 @@ func signWithPH(sk *[PrivateKeySize]byte, in ed448Input, sig *[SignatureSize]byt
 	subtleext.ClearU64(r[:])
 	subtleext.ClearU64(bigS[:])
 	clearProjPoint(&rPt)
+	return nil
 }
 
 // Sign signs msg with the 114-byte Ed448 private key and optional RFC 8032 context (len <= 255).
-func Sign(sk *[PrivateKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) {
-	signWithPH(sk, ed448Input{msg: msg, ctx: ctx, phFlag: 0}, sig)
+func Sign(sk *[PrivateKeySize]byte, msg, ctx []byte, sig *[SignatureSize]byte) error {
+	return signWithPH(sk, ed448Input{msg: msg, ctx: ctx, phFlag: 0}, sig)
 }
 
 // SignPreHash signs a 64-byte SHAKE256 pre-hash digest under RFC 8032 Ed448ph (phflag=1)
 // with an optional context (len <= 255).
-func SignPreHash(sk *[PrivateKeySize]byte, phDigest *[64]byte, ctx []byte, sig *[SignatureSize]byte) {
-	signWithPH(sk, ed448Input{msg: phDigest[:], ctx: ctx, phFlag: 1}, sig)
+func SignPreHash(sk *[PrivateKeySize]byte, phDigest *[64]byte, ctx []byte, sig *[SignatureSize]byte) error {
+	return signWithPH(sk, ed448Input{msg: phDigest[:], ctx: ctx, phFlag: 1}, sig)
 }
 
 func verifyWithPH(pk *[PublicKeySize]byte, in ed448Input, sig *[SignatureSize]byte) bool {

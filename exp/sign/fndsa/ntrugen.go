@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/big"
 	"runtime"
+
+	"gosuda.org/pqc/exp/internal/fndsaint"
 )
 
 // sampleGaussianPoly draws n small integer coefficients centered at 0 with std dev sigma.
@@ -29,7 +31,7 @@ func checkOrthoNorm(f, g []int8) bool {
 		gf[i] = float64(g[i])
 		sqNorm += ff[i]*ff[i] + gf[i]*gf[i]
 	}
-	limit := 1.17 * 1.17 * float64(qMod)
+	limit := 1.17 * 1.17 * float64(fndsaint.Q)
 	if sqNorm > limit {
 		return false
 	}
@@ -43,7 +45,7 @@ func checkOrthoNorm(f, g []int8) bool {
 			return false
 		}
 		// Parseval: ||(q*f*/denom, q*g*/denom)||^2 = (2/n) * sum_{k=0}^{n/2-1} q^2 / denom[k].
-		orthoSum += (float64(qMod) * float64(qMod)) / d
+		orthoSum += (float64(fndsaint.Q) * float64(fndsaint.Q)) / d
 	}
 	orthoNorm := (2.0 / float64(n)) * orthoSum
 	return orthoNorm <= limit
@@ -279,7 +281,7 @@ func ntruSolve(f, g []*big.Int) (bigF, bigG []*big.Int, ok bool) {
 			return nil, nil, false
 		}
 		// f0*u + g0*v = 1 => f0*(q*u) - g0*(-q*v) = q.
-		qBig := big.NewInt(qMod)
+		qBig := big.NewInt(fndsaint.Q)
 		bigG = []*big.Int{new(big.Int).Mul(u, qBig)}
 		bigF = []*big.Int{new(big.Int).Neg(new(big.Int).Mul(v, qBig))}
 		return bigF, bigG, true
@@ -299,7 +301,7 @@ func ntruSolve(f, g []*big.Int) (bigF, bigG []*big.Int, ok bool) {
 // solveNTRUBasis generates (f, g, F, G, h) from seed satisfying f*G - g*F = q and h = g*f^{-1} mod q.
 func solveNTRUBasis(logn uint8, seed []byte) (f, g, bigF, bigG []int8, h []uint16, ok bool) {
 	n := 1 << logn
-	sigmaFG := 1.17 * math.Sqrt(float64(qMod)/float64(2*n))
+	sigmaFG := 1.17 * math.Sqrt(float64(fndsaint.Q)/float64(2*n))
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte(domKeygen))
 	_, _ = xof.Write([]byte{logn})
@@ -313,7 +315,7 @@ func solveNTRUBasis(logn uint8, seed []byte) (f, g, bigF, bigG []int8, h []uint1
 			clearInt8(g)
 			continue
 		}
-		h, ok = computePublicH(f, g, logn)
+		h, ok = fndsaint.ComputePublicH(f, g, logn)
 		if !ok {
 			clearInt8(f)
 			clearInt8(g)
@@ -394,7 +396,7 @@ func verifyNTRUEquation(f, g, bigF, bigG []int8) bool {
 		}
 		want := int64(0)
 		if k == 0 {
-			want = qMod
+			want = fndsaint.Q
 		}
 		if acc != want {
 			return false

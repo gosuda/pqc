@@ -80,7 +80,7 @@ func buildForgedLinearProof(cfg Config, in ProveInput, targetC byte) []byte {
 	var chall1Seed [32]byte
 	_, _ = chall1.Read(chall1Seed[:sec])
 
-	vAll := transposeVoleCols(vCols, cfg.totalVoleBits())
+	vAll := transposeVoleCols(vCols, cfg.Field.Bits(), cfg.totalVoleBits())
 	ps := &ProverState{
 		Field: cfg.Field, W: in.Witness, VTags: vAll[:cfg.WitnessBits],
 		MaskU: extractMaskU(cfg, u0), MaskV: cfg.Field.LiftPowerBasis(vAll[cfg.WitnessBits:]),
@@ -117,5 +117,66 @@ func TestDCorrBoundIntoChall1(t *testing.T) {
 	_, _ = x2.Read(b2[:])
 	if bytes.Equal(b1[:], b2[:]) {
 		t.Fatal("chall1 did not bind dCorr")
+	}
+}
+
+func TestVoleCoreVerifiedBounds(t *testing.T) {
+	for _, cfg := range testFieldConfigs() {
+		lay, ok := cfg.proofLayout()
+		if !ok || int(lay.proofSize) != cfg.ProofSize() {
+			t.Fatalf("proofLayout failed for GF(2^%d): ok=%v size=%d", cfg.Field.Bits(), ok, lay.proofSize)
+		}
+		nLeaves, totalNodes, ok := voleTreeBounds(int(cfg.Depths[0]))
+		if !ok || nLeaves != 256 || totalNodes != 512 {
+			t.Fatalf("voleTreeBounds(8) = (%d, %d, %v)", nLeaves, totalNodes, ok)
+		}
+	}
+}
+
+func TestVoleCoreVerifiedRejectsInvalid(t *testing.T) {
+	bad := []struct {
+		name string
+		ok   bool
+	}{
+		{"depth=0", func() bool { _, _, ok := voleTreeBounds(0); return ok }()},
+		{"depth>max", func() bool { _, _, ok := voleTreeBounds(voleMaxTreeDepth + 1); return ok }()},
+		{"sumDepths", func() bool { _, ok := voleSumDepths([]uint8{8, 8}, 128); return ok }()},
+		{"colWordBit", func() bool { _, _, ok := voleColWordBit(128, 128); return ok }()},
+		{"bitBytePos", func() bool { _, _, ok := voleBitBytePos(128, 128); return ok }()},
+		{"witnessSpan", func() bool { _, _, ok := voleWitnessByteSpan(3, 24); return ok }()},
+		{"maskBounds", func() bool { _, _, ok := voleExtractMaskBounds(10, 20, 16); return ok }()},
+		{"openEntry", func() bool {
+			_, ok := voleOpenEntryBounds(voleOpenCursor{off: 0, depth: 8, secBytes: 16, comBytes: 32, openLen: 32})
+			return ok
+		}()},
+		{"pathSpan", func() bool { _, _, ok := volePathLevelSpan(8, 8, 16); return ok }()},
+	}
+	for _, tc := range bad {
+		if tc.ok {
+			t.Fatalf("%s unexpectedly accepted", tc.name)
+		}
+	}
+}
+
+func TestTransposeVoleColsBranchless(t *testing.T) {
+	const totalBits = 40
+	cols := make([][]byte, 256)
+	for c := range cols {
+		cols[c] = make([]byte, totalBits/8)
+		for b := range cols[c] {
+			cols[c][b] = byte((c*37 + b*13 + 7) & 0xFF)
+		}
+	}
+	got := transposeVoleCols(cols, 256, totalBits)
+	for bit := range totalBits {
+		var want Elem
+		for colIdx, col := range cols {
+			if (col[bit/8]>>(bit&7))&1 == 1 {
+				want[colIdx/64] |= uint64(1) << (colIdx & 63)
+			}
+		}
+		if got[bit] != want {
+			t.Fatalf("transpose mismatch at bit %d: got %x want %x", bit, got[bit], want)
+		}
 	}
 }

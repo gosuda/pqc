@@ -1,0 +1,481 @@
+package audit
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func testRepoRoot(t *testing.T) string {
+	t.Helper()
+	return filepath.Join("..", "..", "..")
+}
+
+func readRealCIYAML(t *testing.T, repoRoot string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatalf("read .github/workflows/ci.yml: %v", err)
+	}
+	return string(raw)
+}
+
+func findStepIDLine(t *testing.T, lines []string, stepID string) int {
+	t.Helper()
+	idNeedle := "id: " + stepID
+	dashIDNeedle := "- id: " + stepID
+	for i, line := range lines {
+		if trimmed := strings.TrimSpace(line); trimmed == idNeedle || trimmed == dashIDNeedle {
+			return i
+		}
+	}
+	t.Fatalf("step id %q not found in ci.yml", stepID)
+	return -1
+}
+
+func findYAMLStepRange(t *testing.T, lines []string, stepID string) (int, int) {
+	t.Helper()
+	idIdx := findStepIDLine(t, lines, stepID)
+	start := idIdx
+	for start > 0 && !isYAMLSeqLine(strings.TrimSpace(lines[start])) {
+		start--
+	}
+	dashIndent := leadingSpaces(lines[start])
+	end := idIdx + 1
+	for end < len(lines) {
+		trimmed := strings.TrimSpace(lines[end])
+		if trimmed != "" && trimmed[0] != '#' && leadingSpaces(lines[end]) <= dashIndent {
+			break
+		}
+		end++
+	}
+	return start, end
+}
+
+type stepReplacement struct {
+	stepID      string
+	old         string
+	replacement string
+}
+
+func replaceInYAMLStep(t *testing.T, ciYAML string, edit stepReplacement) string {
+	t.Helper()
+	lines := strings.Split(strings.ReplaceAll(ciYAML, "\r\n", "\n"), "\n")
+	start, end := findYAMLStepRange(t, lines, edit.stepID)
+	block := strings.Join(lines[start:end], "\n")
+	if n := strings.Count(block, edit.old); n != 1 {
+		t.Fatalf("expected exactly 1 occurrence of %q in step %q, found %d", edit.old, edit.stepID, n)
+	}
+	mutatedBlock := strings.Replace(block, edit.old, edit.replacement, 1)
+	out := make([]string, 0, len(lines))
+	out = append(out, lines[:start]...)
+	out = append(out, strings.Split(mutatedBlock, "\n")...)
+	out = append(out, lines[end:]...)
+	return strings.Join(out, "\n")
+}
+
+func removeYAMLStepByID(t *testing.T, ciYAML, stepID string) string {
+	t.Helper()
+	lines := strings.Split(strings.ReplaceAll(ciYAML, "\r\n", "\n"), "\n")
+	start, end := findYAMLStepRange(t, lines, stepID)
+	kept := make([]string, 0, len(lines)-(end-start))
+	kept = append(kept, lines[:start]...)
+	kept = append(kept, lines[end:]...)
+	return strings.Join(kept, "\n")
+}
+
+func TestCICacheRealRepo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	if err := CheckCICache(ctx, testRepoRoot(t)); err != nil {
+		t.Fatalf("CheckCICache failed on real repository: %v", err)
+	}
+}
+
+func TestCICacheNegativeMutations(t *testing.T) {
+	t.Parallel()
+	root := testRepoRoot(t)
+	origYAML := readRealCIYAML(t, root)
+
+	cases := []struct {
+		name         string
+		mutate       func(t *testing.T, yaml string) string
+		wantContains []string
+	}{
+		{
+			name: "remove_pqctv_verified_pkg_dir",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-pqctv-proofs", ", 'conservative/internal/subtleext/**'", ""})
+			},
+			wantContains: []string{"cache-pqctv-proofs", "conservative/internal/subtleext/"},
+		},
+		{
+			name: "remove_pqctv_smt_asm_pkg_dir",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-pqctv-proofs", ", 'internal/aegis256/**'", ""})
+			},
+			wantContains: []string{"cache-pqctv-proofs", "internal/aegis256/"},
+		},
+		{
+			name: "remove_pqctv_smt2_glob",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-pqctv-proofs", ", 'spec/generated/*.smt2'", ""})
+			},
+			wantContains: []string{"cache-pqctv-proofs", "spec/generated/"},
+		},
+		{
+			name: "remove_gobra_conservative_lean_exporter",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-gobra-conservative-proofs", ", 'spec/lean4/Spec/ExportBitopsCons.lean'", ""})
+			},
+			wantContains: []string{"cache-gobra-conservative-proofs", "spec/lean4/Spec/ExportBitopsCons.lean"},
+		},
+		{
+			name: "remove_gobra_conservative_kem_dir",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-gobra-conservative-proofs", ", 'conservative/kem/**'", ""})
+			},
+			wantContains: []string{"cache-gobra-conservative-proofs", "conservative/kem/"},
+		},
+		{
+			name: "remove_gobra_exp_sign_dir",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-gobra-exp-proofs", ", 'exp/sign/**'", ""})
+			},
+			wantContains: []string{"cache-gobra-exp-proofs", "exp/sign/"},
+		},
+		{
+			name: "remove_cryptoline_simd_contracts",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoline-proofs", ", 'spec/generated/simd_contracts.json'", ""})
+			},
+			wantContains: []string{"cache-cryptoline-proofs", "spec/generated/simd_contracts.json"},
+		},
+		{
+			name: "remove_binsec_target_pkg_dir",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-binsec-proofs", ", 'conservative/kem/sntrup/**'", ""})
+			},
+			wantContains: []string{"cache-binsec-proofs", "conservative/kem/sntrup/"},
+		},
+		{
+			name: "remove_proverif_generated_go",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-proverif-proofs", ", 'exp/cascade/protocol_gen.go'", ""})
+			},
+			wantContains: []string{"cache-proverif-proofs", "exp/cascade/protocol_gen.go"},
+		},
+		{
+			name: "remove_lean4_ci_script",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-lean4-build", ", 'scripts/lean4_ci.sh'", ""})
+			},
+			wantContains: []string{"cache-lean4-build", "scripts/lean4_ci.sh"},
+		},
+		{
+			name: "remove_pqctv_transitive_prehash_pkg_dir",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-pqctv-proofs", ", 'internal/prehash/**'", ""})
+			},
+			wantContains: []string{"cache-pqctv-proofs", "internal/prehash/"},
+		},
+		{
+			name: "remove_gobra_root_go_sum",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-gobra-root-proofs", ", 'go.sum'", ""})
+			},
+			wantContains: []string{"cache-gobra-root-proofs", "go.sum"},
+		},
+		{
+			name: "add_unknown_formal_cache_step",
+			mutate: func(_ *testing.T, y string) string {
+				return y + `
+  formal-mystery:
+    steps:
+      - id: cache-mystery-proofs
+        uses: actions/cache@v4
+        with:
+          key: mystery-${{ hashFiles('Makefile') }}
+`
+			},
+			wantContains: []string{"unrecognized formal cache step", "cache-mystery-proofs"},
+		},
+		{
+			name: "bump_gobra_image_without_updating_cache_key",
+			mutate: func(t *testing.T, y string) string {
+				const oldPin = "GOBRA_IMAGE: ghcr.io/viperproject/gobra@sha256:5e96431b06c2e6209aa767df9153bb4cf8b2620598598f1d7d3f3a74c09c14f9"
+				const newPin = "GOBRA_IMAGE: ghcr.io/viperproject/gobra@sha256:deadbeef06c2e6209aa767df9153bb4cf8b2620598598f1d7d3f3a74c09c14f9"
+				if !strings.Contains(y, oldPin) {
+					t.Fatalf("expected %q in ci.yml", oldPin)
+				}
+				return strings.Replace(y, oldPin, newPin, 1)
+			},
+			wantContains: []string{"cache-gobra-root-proofs", "GOBRA_IMAGE", "deadbeef"},
+		},
+		{
+			name: "bump_binsec_image_without_updating_cache_key",
+			mutate: func(t *testing.T, y string) string {
+				const oldPin = "BINSEC_IMAGE: binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f"
+				const newPin = "BINSEC_IMAGE: binsec/binsec@sha256:cafebabef055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f"
+				if !strings.Contains(y, oldPin) {
+					t.Fatalf("expected %q in ci.yml", oldPin)
+				}
+				return strings.Replace(y, oldPin, newPin, 1)
+			},
+			wantContains: []string{"cache-binsec-proofs", "BINSEC_IMAGE", "cafebabe"},
+		},
+		{
+			name: "bump_cryptoline_commit_without_updating_cache_key",
+			mutate: func(t *testing.T, y string) string {
+				const oldPin = "CRYPTOLINE_COMMIT: 4e56a0bdb1933838533d333fedc48a45d22d8455"
+				const newPin = "CRYPTOLINE_COMMIT: feedfaceb1933838533d333fedc48a45d22d8455"
+				if !strings.Contains(y, oldPin) {
+					t.Fatalf("expected %q in ci.yml", oldPin)
+				}
+				return strings.Replace(y, oldPin, newPin, 1)
+			},
+			wantContains: []string{"cache-cryptoline-proofs", "CRYPTOLINE_COMMIT", "feedface"},
+		},
+		{
+			name: "remove_entire_proverif_cache_step",
+			mutate: func(t *testing.T, y string) string {
+				return removeYAMLStepByID(t, y, "cache-proverif-proofs")
+			},
+			wantContains: []string{"missing required formal cache step", "cache-proverif-proofs"},
+		},
+		{
+			name: "remove_entire_gobra_root_cache_step",
+			mutate: func(t *testing.T, y string) string {
+				return removeYAMLStepByID(t, y, "cache-gobra-root-proofs")
+			},
+			wantContains: []string{"missing required formal cache step", "cache-gobra-root-proofs"},
+		},
+		{
+			name: "remove_entire_lean4_cache_step",
+			mutate: func(t *testing.T, y string) string {
+				return removeYAMLStepByID(t, y, "cache-lean4-build")
+			},
+			wantContains: []string{"missing required formal cache step", "cache-lean4-*"},
+		},
+		{
+			name: "remove_entire_binsec_cache_step",
+			mutate: func(t *testing.T, y string) string {
+				return removeYAMLStepByID(t, y, "cache-binsec-proofs")
+			},
+			wantContains: []string{"missing required formal cache step", "cache-binsec-proofs"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mutated := tc.mutate(t, origYAML)
+			err := checkCICacheWithYAML(root, mutated)
+			if err == nil {
+				t.Fatalf("mutation %s unexpectedly passed checkCICacheWithYAML", tc.name)
+			}
+			msg := err.Error()
+			for _, want := range tc.wantContains {
+				if !strings.Contains(msg, want) {
+					t.Errorf("mutation %s error %q missing expected substring %q", tc.name, msg, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCICacheGlobMatcher(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{"Makefile", "Makefile", true},
+		{"Makefile", "sub/Makefile", false},
+		{"*.go", "doc.go", true},
+		{"*.go", "internal/kernels/mvp.go", false},
+		{"dir/*.ext", "dir/a.ext", true},
+		{"dir/*.ext", "dir/sub/a.ext", false},
+		{"dir/**", "dir/a.go", true},
+		{"dir/**", "dir/a/b/c.go", true},
+		{"dir/**", "dir", false},
+		{"dir/**", "dir2/a.go", false},
+		{"verify/pqctv*.yml", "verify/pqctv.yml", true},
+		{"verify/pqctv*.yml", "verify/pqctv_cons_bitops.yml", true},
+		{"verify/pqctv*.yml", "verify/sub/pqctv.yml", false},
+		{"spec/lean4/Spec/**/*.lean", "spec/lean4/Spec/MLKEM.lean", true},
+		{"spec/lean4/Spec/**/*.lean", "spec/lean4/Spec/Sub/Foo.lean", true},
+		{"spec/lean4/Spec/**/*.lean", "spec/lean4/Spec/Sub/Foo.txt", false},
+		{"**/go.mod", "go.mod", true},
+		{"**/go.mod", "conservative/go.mod", true},
+		{"a/?.go", "a/x.go", true},
+		{"a/?.go", "a/xy.go", false},
+		{"./Makefile", "Makefile", true},
+		{"", "Makefile", false},
+		{"Makefile", "", false},
+	}
+	for _, tc := range cases {
+		if got := matchHashFilesGlob(tc.pattern, tc.path); got != tc.want {
+			t.Errorf("matchHashFilesGlob(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
+		}
+	}
+	if hashFilesCallMatches([]string{"dir/**", "!dir/secret.go"}, "dir/secret.go") {
+		t.Fatal("negation pattern !dir/secret.go should exclude dir/secret.go")
+	}
+	if !hashFilesCallMatches([]string{"dir/**", "!dir/secret.go"}, "dir/public.go") {
+		t.Fatal("negation pattern !dir/secret.go should still match dir/public.go")
+	}
+}
+
+func TestCICacheParserFeatures(t *testing.T) {
+	t.Parallel()
+	yamlDoc := `
+jobs:
+  multi:
+    steps:
+      - name: Script containing misleading text
+        run: |
+          id: cache-fake-proofs
+          uses: actions/cache@v4
+          key: ${{ hashFiles('nope') }}
+      - id: cache-pqctv-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/test
+          key: >-
+            prefix-${{ hashFiles('Makefile', 'go.work') }}-${{ hashFiles("go.mod") }}
+          restore-keys: |
+            prefix-${{ hashFiles('ignored.txt') }}
+`
+	steps, err := parseFormalCacheSteps(yamlDoc)
+	if err != nil {
+		t.Fatalf("parseFormalCacheSteps unexpected error: %v", err)
+	}
+	if _, fake := steps["cache-fake-proofs"]; fake {
+		t.Fatal("parser erroneously extracted step from inside run: | block")
+	}
+	step, ok := steps["cache-pqctv-proofs"]
+	if !ok || len(step.HashFilesCalls) != 2 {
+		t.Fatalf("expected cache-pqctv-proofs with 2 hashFiles calls, got ok=%v calls=%v", ok, step.HashFilesCalls)
+	}
+	for _, wantFile := range []string{"Makefile", "go.work", "go.mod"} {
+		if !stepMatchesFile(step, wantFile) {
+			t.Errorf("expected step to match %q", wantFile)
+		}
+	}
+	if stepMatchesFile(step, "ignored.txt") {
+		t.Error("restore-keys hashFiles leaked into key globs")
+	}
+}
+
+func TestCICacheParserErrors(t *testing.T) {
+	t.Parallel()
+	badKeys := []string{
+		"prefix-${{ hashFiles() }}",
+		"prefix-${{ hashFiles('Makefile',) }}",
+		"prefix-${{ hashFiles('Makefile' }}",
+		"prefix-${{ hashFiles(Makefile) }}",
+		"prefix-${{ hashFiles('') }}",
+	}
+	for _, bad := range badKeys {
+		if _, err := extractHashFilesCalls(bad); err == nil {
+			t.Errorf("extractHashFilesCalls(%q) unexpectedly succeeded", bad)
+		}
+	}
+}
+
+func TestCICacheEnvExprFallbackAccepted(t *testing.T) {
+	t.Parallel()
+	root := testRepoRoot(t)
+	mutated := replaceInYAMLStep(t, readRealCIYAML(t, root), stepReplacement{
+		"cache-cryptoline-proofs",
+		"cryptoline-proofs-4e56a0bd-",
+		"cryptoline-proofs-${{ env.CRYPTOLINE_COMMIT }}-",
+	})
+	if err := checkCICacheWithYAML(root, mutated); err != nil {
+		t.Fatalf("cache key referencing ${{ env.CRYPTOLINE_COMMIT }} unexpectedly failed: %v", err)
+	}
+}
+
+func TestCICacheFutureShardedBinsec(t *testing.T) {
+	t.Parallel()
+	root := testRepoRoot(t)
+	withoutMono := removeYAMLStepByID(t, readRealCIYAML(t, root), "cache-binsec-proofs")
+	shardedBinsec := `
+  formal-binsec-sharded:
+    env:
+      BINSEC_IMAGE: binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+    steps:
+      - id: cache-binsec-root-proofs
+        uses: actions/cache@v4
+        with:
+          key: binsec-root-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'kem/mlkem/**', 'sign/mldsa/**') }}
+      - id: cache-binsec-conservative-proofs
+        uses: actions/cache@v4
+        with:
+          key: binsec-cons-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'verify/binsec/**', 'internal/subtleext/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/slicealias/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**') }}
+      - id: cache-binsec-exp-proofs
+        uses: actions/cache@v4
+        with:
+          key: binsec-exp-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.work.sum', 'exp/go.mod', 'exp/go.sum', 'verify/binsec/**', 'exp/**') }}
+`
+	if err := checkCICacheWithYAML(root, withoutMono+shardedBinsec); err != nil {
+		t.Fatalf("valid sharded binsec layout failed: %v", err)
+	}
+	missingExpShard := removeYAMLStepByID(t, withoutMono+shardedBinsec, "cache-binsec-exp-proofs")
+	if err := checkCICacheWithYAML(root, missingExpShard); err == nil || !strings.Contains(err.Error(), "cache-binsec-exp-proofs") {
+		t.Fatalf("missing sharded binsec exp step err = %v, want cache-binsec-exp-proofs error", err)
+	}
+	missingHQC := replaceInYAMLStep(t, withoutMono+shardedBinsec, stepReplacement{"cache-binsec-conservative-proofs", ", 'conservative/kem/hqc/**'", ""})
+	if err := checkCICacheWithYAML(root, missingHQC); err == nil || !strings.Contains(err.Error(), "conservative/kem/hqc/") {
+		t.Fatalf("missing hqc in sharded binsec err = %v, want conservative/kem/hqc/ error", err)
+	}
+
+	shardTxt := "# comment\ngosuda.org/pqc/exp/sign/fndsa.binsecSign|S:64\n./sign/mayo\ngosuda.org/pqc/exp/sign/uov\n"
+	gotPkgs := extractBinsecShardTxtPackages(root, "exp", shardTxt)
+	wantPkgs := []string{"exp/sign/fndsa", "exp/sign/mayo", "exp/sign/uov"}
+	if strings.Join(gotPkgs, ",") != strings.Join(wantPkgs, ",") {
+		t.Fatalf("extractBinsecShardTxtPackages = %v, want %v", gotPkgs, wantPkgs)
+	}
+}
+
+func TestCICacheFutureShardedLean4(t *testing.T) {
+	t.Parallel()
+	root := testRepoRoot(t)
+	withoutLeanMono := removeYAMLStepByID(t, readRealCIYAML(t, root), "cache-lean4-build")
+	shardedLean := `
+  formal-lean4-sharded:
+    steps:
+      - id: cache-lean4-specs-build
+        uses: actions/cache@v4
+        with:
+          key: lean4-specs-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'spec/lean4/Spec/Scalar.lean', 'spec/lean4/Spec/MLKEM.lean') }}
+      - id: cache-lean4-refinement-build
+        uses: actions/cache@v4
+        with:
+          key: lean4-ref-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'spec/lean4/Spec/**') }}
+`
+	if err := checkCICacheWithYAML(root, withoutLeanMono+shardedLean); err != nil {
+		t.Fatalf("valid sharded lean4 layout failed: %v", err)
+	}
+	incompleteLean := replaceInYAMLStep(t, withoutLeanMono+shardedLean, stepReplacement{"cache-lean4-refinement-build", "'spec/lean4/Spec/**'", "'spec/lean4/Spec/MLDSA.lean'"})
+	if err := checkCICacheWithYAML(root, incompleteLean); err == nil || !strings.Contains(err.Error(), "do not cover") {
+		t.Fatalf("incomplete sharded lean4 err = %v, want uncovered .lean error", err)
+	}
+}
+
+func TestCICacheMissingWorkflowFileAndCanceledContext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	if err := CheckCICache(ctx, t.TempDir()); err == nil {
+		t.Fatal("CheckCICache on empty TempDir unexpectedly succeeded")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := CheckCICache(canceled, testRepoRoot(t)); err == nil {
+		t.Fatal("CheckCICache with canceled context unexpectedly succeeded")
+	}
+}

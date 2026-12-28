@@ -225,18 +225,18 @@ func initR3BitState(st *[r3Words]r3Lane, in *[maxP]int8, n int) int {
 
 // r3Recip computes out = in^(-1) in R/3 via bitsliced Bernstein-Yang constant-time divsteps.
 func r3Recip(p Parameters, out, in *[maxP]int8) bool {
-	n := p.p
-	if n <= 1 || n > maxP {
+	n, expWords, iters, okPlan := validateSNTRUPR3RecipPlanCore(p.id)
+	if !okPlan || n > maxP {
 		return false
 	}
 	var st [r3Words]r3Lane
 	words := initR3BitState(&st, in, n)
-	if words <= 0 || words > r3Words {
+	if words != expWords || words > r3Words {
 		clearR3State(&st)
 		return false
 	}
 	delta := int32(1)
-	for range 2*n - 1 {
+	for range iters {
 		delta = r3DivStepBit(&st, delta)
 	}
 	f0 := int8(st[0].fp&1) - int8(st[0].fm&1)
@@ -351,8 +351,8 @@ func minmaxU32(a, b *uint32) {
 
 // shortFromList converts p uniform uint32 values into a weight-w short polynomial in {-1, 0, 1}.
 func shortFromList(p Parameters, out *[maxP]int8, list *[maxP]uint32) {
-	n, w := p.p, p.w
-	if w < 0 || w > n || n > maxP {
+	n, w, ok := validateSNTRUPShortPolyBoundsCore(p.id)
+	if !ok || w < 0 || w > n || n > maxP {
 		return
 	}
 	var sorted [maxP]uint32
@@ -383,14 +383,14 @@ func smallFromList(p Parameters, out *[maxP]int8, list *[maxP]uint32) {
 
 // weightMask returns 1 if the Hamming weight of r equals p.w and 0 otherwise, in constant time.
 func weightMask(p Parameters, r *[maxP]int8) uint8 {
-	n := p.p
-	if n <= 0 || n > maxP {
+	n, w, ok := validateSNTRUPShortPolyBoundsCore(p.id)
+	if !ok || n <= 0 || n > maxP {
 		return 0
 	}
 	var wt uint32
 	for i := range n {
 		wt += uint32(r[i] & 1)
 	}
-	diff := wt ^ uint32(p.w&0xFFFF)
+	diff := wt ^ uint32(w&0xFFFF)
 	return 1 ^ subtleext.IsNonZeroU32(diff)
 }

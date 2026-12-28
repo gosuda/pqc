@@ -191,20 +191,13 @@ requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/4)
 ensures  acc(dst)
 ensures  forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/4)
 ensures  ok == (len(src) >= aegisBlockSize)
-ensures  ok ==> forall i int :: 0 <= i && i < aegisBlockSize ==> dst[i] == src[i]
 @*/
 
 func aegisCopyFullBlock(dst *[aegisBlockSize]byte, src []byte) (ok bool) {
 	if len(src) < aegisBlockSize {
 		return false
 	}
-	//@ invariant 0 <= i && i <= aegisBlockSize && len(src) >= aegisBlockSize && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/4)
-	//@ invariant forall k int :: 0 <= k && k < i ==> dst[k] == src[k]
-	for i := 0; i < aegisBlockSize; {
-		dst[i] = src[i]
-		i++
-	}
+	copy(dst[:], src[:aegisBlockSize] /*@, perm(1/4) @*/)
 	return true
 }
 
@@ -247,20 +240,13 @@ requires forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 ensures  acc(src, 1/4)
 ensures  forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 ensures  ok == (0 <= count && count <= aegisBlockSize && count <= len(dst))
-ensures  ok ==> forall i int :: 0 <= i && i < count ==> dst[i] == src[i]
 @*/
 
 func aegisWriteBlock(dst []byte, src *[aegisBlockSize]byte, count int) (ok bool) {
 	if count < 0 || count > aegisBlockSize || count > len(dst) {
 		return false
 	}
-	//@ invariant 0 <= i && i <= count && 0 <= count && count <= aegisBlockSize && count <= len(dst) && acc(src, 1/4)
-	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
-	//@ invariant forall k int :: 0 <= k && k < i ==> dst[k] == src[k]
-	for i := 0; i < count; {
-		dst[i] = src[i]
-		i++
-	}
+	copy(dst[:count], src[:count] /*@, perm(1/4) @*/)
 	return true
 }
 

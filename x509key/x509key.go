@@ -557,6 +557,9 @@ type rfcChoiceCodec struct {
 
 //go:noinline
 func decodeRFCChoiceBoth(fromSeed func([]byte) (rfcChoiceKey, error), val []byte) (rfcChoiceKey, error) {
+	if fromSeed == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	seed, expanded, err := parseBothChoiceSequence(val)
 	if err != nil {
 		return nil, err
@@ -564,6 +567,9 @@ func decodeRFCChoiceBoth(fromSeed func([]byte) (rfcChoiceKey, error), val []byte
 	derived, err := fromSeed(seed)
 	if err != nil {
 		return nil, err
+	}
+	if derived == nil {
+		return nil, pqc.ErrInvalidKey
 	}
 	derivedExp, err := derived.ExpandedBytes()
 	if err != nil {

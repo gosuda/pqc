@@ -14,7 +14,7 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	if pk == nil || !pk.ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	if len(seed) != EncapsSeedSize {
+	if !validOpenSSHEncapsSeedLenCore(len(seed)) {
 		return nil, nil, pqc.ErrInvalidInput
 	}
 	pqSS, pqCT, err := pk.pq.EncapsulateWithSeedForKAT(seed[:32])
@@ -32,9 +32,12 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	}
 	defer subtleext.ClearBytes(xSS)
 
+	var ctBuf [CiphertextSize]byte
+	if !packOpenSSHCiphertextCore(&ctBuf, pqCT, ephSK.PublicKey().Bytes()) {
+		return nil, nil, pqc.ErrInvalidKey
+	}
 	ct := make([]byte, CiphertextSize)
-	copy(ct[:sntrupCTSize], pqCT)
-	copy(ct[sntrupCTSize:], ephSK.PublicKey().Bytes())
+	copy(ct, ctBuf[:])
 	var ssBuf [SharedKeySize]byte
 	combineOpenSSH(&ssBuf, pqSS, xSS)
 	ss := make([]byte, SharedKeySize)

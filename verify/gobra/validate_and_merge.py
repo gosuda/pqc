@@ -16,6 +16,7 @@ VALID_PRECOND_KINDS = {
     "non_nil",
     "len_eq",
     "len_ge",
+    "len_le",
     "len_eq_param",
     "disjoint",
     "scalar_range",
@@ -26,14 +27,15 @@ MULTI_RET_PURE_RE = re.compile(
     r"^\s*pure\s+func\s+[^(\n]+\([^)]*\)\s*\([^)]*,[^)]*\)", re.M
 )
 RESERVED_IDENT_RE = re.compile(
-    r"(?:\bvar\s+(?:[A-Za-z0-9_]+\s*,\s*)*(?:acc|in)\b"
-    r"|(?:\(|,\s*)(?:acc|in)(?:\s*,|\s+(?:\*|\[|\w))"
-    r"|\b(?:acc|in)\s*(?:,\s*[A-Za-z0-9_]+\s*)*:="
-    r"|^\s*(?:acc|in)(?:\s*,|\s+(?:\*|\[|\w)))"
+    r"(?:\bvar\s+(?:[A-Za-z0-9_]+\s*,\s*)*(?:acc|in|seq|set|mset|dict)\b"
+    r"|(?:\(|,\s*)(?:acc|in|seq|set|mset|dict)(?:\s*,|\s+(?:\*|\[|\w))"
+    r"|\b(?:acc|in|seq|set|mset|dict)\s*(?:,\s*[A-Za-z0-9_]+\s*)*:="
+    r"|^\s*(?:acc|in|seq|set|mset|dict)(?:\s*,|\s+(?:\*|\[|\w)))"
 )
+LOCAL_CONST_RE = re.compile(r"^[ \t]+const\b", re.M)
 FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)\(")
 FOR_RE = re.compile(r"^\s*for\b")
-TRUSTED_RE = re.compile(r"(?:^|\s)trusted(?:\s|$)")
+TRUSTED_RE = re.compile(r"(?:^|\s)(?:trusted|assume|inhale|exhale)(?:\s|$|\()")
 VACUOUS_ENSURES_RE = re.compile(
     r"ensures\s+(?:true\b|.*==>\s*true\b)"
 )
@@ -48,6 +50,7 @@ FORBIDDEN_GO_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("floating-point/complex type", re.compile(r"\b(?:float32|float64|complex64|complex128)\b")),
     ("for range loop", re.compile(r"\bfor\s+range\b|:=\s*range\b")),
     ("package-level var array", re.compile(r"^var\s+[A-Za-z0-9_]+\s*=\s*\[", re.M)),
+    ("unary bitwise complement ^", re.compile(r"(?:=|[(,\s])\^[A-Za-z0-9_]")),
 )
 FORBIDDEN_GO_SUBSTRINGS = ('"runtime"', '"sync"', '"crypto/subtle"', "clear(")
 
@@ -124,7 +127,9 @@ def parse_go_proved_decls(
             if raw.startswith("func ") and raw.rstrip().endswith("{"):
                 sig = raw.rstrip()[:-1].rstrip()
                 k = i - 1
-                while k >= 0 and lines[k].strip() == "":
+                while k >= 0 and (
+                    lines[k].strip() == "" or lines[k].lstrip().startswith("//")
+                ):
                     k -= 1
                 spec_lines: list[str] = []
                 if k >= 0 and lines[k].strip() == "@*/":
@@ -381,12 +386,12 @@ def validate_stub_file(root: Path, rel: str) -> None:
             )
         code_part = line.split("//", 1)[0]
         if TRUSTED_RE.search(code_part):
-            raise SystemExit(f"forbidden trusted annotation in {rel}:{line_no}")
+            raise SystemExit(f"forbidden trusted/assume/inhale/exhale annotation in {rel}:{line_no}")
         if not stripped.startswith(("requires", "ensures")) and RESERVED_IDENT_RE.search(
             code_part
         ):
             raise SystemExit(
-                f"reserved Gobra keyword (acc/in) used as identifier in {rel}:{line_no}: {line.strip()}"
+                f"reserved Gobra keyword (acc/in/seq/set/mset/dict) used as identifier in {rel}:{line_no}: {line.strip()}"
             )
 
 
@@ -401,10 +406,14 @@ def validate_go_file(root: Path, rel: str) -> tuple[int, int, set[str]]:
         raise SystemExit(f"unsupported Gobra operator '<==>' in {rel}")
     if VACUOUS_ENSURES_RE.search(txt):
         raise SystemExit(f"vacuous Gobra ensures postcondition in {rel}")
-    # Check Gobra /*@ ... @*/ contract blocks for forbidden trusted annotation.
+    # Check Gobra /*@ ... @*/ contract blocks and single-line //@ annotations for forbidden trusted/assume/inhale/exhale.
     for m in re.finditer(r"/\*@(.*?)@\*/", txt, re.S):
         if TRUSTED_RE.search(m.group(1)):
-            raise SystemExit(f"forbidden Gobra trusted annotation in {rel}")
+            raise SystemExit(f"forbidden Gobra trusted/assume/inhale/exhale annotation in {rel}")
+    for line_no, raw_ln in enumerate(txt.splitlines(), 1):
+        s_ln = raw_ln.lstrip()
+        if s_ln.startswith("//@") and TRUSTED_RE.search(s_ln[3:]):
+            raise SystemExit(f"forbidden single-line Gobra trusted/assume/inhale/exhale annotation in {rel}:{line_no}")
     code = "\n".join(line.split("//", 1)[0] for line in txt.splitlines())
     for bad in FORBIDDEN_GO_SUBSTRINGS:
         if bad in code:
@@ -415,10 +424,14 @@ def validate_go_file(root: Path, rel: str) -> tuple[int, int, set[str]]:
             raise SystemExit(
                 f"gobra subset violation ({desc}) in {rel}: matched {m.group(0)!r}"
             )
+    if LOCAL_CONST_RE.search(code):
+        raise SystemExit(
+            f"gobra subset violation (function-local const crashes Gobra Desugar) in {rel}: hoist const to package level"
+        )
     for line_no, cl in enumerate(code.splitlines(), 1):
         if RESERVED_IDENT_RE.search(cl):
             raise SystemExit(
-                f"reserved Gobra keyword (acc/in) used as Go identifier in {rel}:{line_no}: {cl.strip()}"
+                f"reserved Gobra keyword (acc/in/seq/set/mset/dict) used as Go identifier in {rel}:{line_no}: {cl.strip()}"
             )
     lines = txt.splitlines()
     fn_count = 0
@@ -428,11 +441,29 @@ def validate_go_file(root: Path, rel: str) -> tuple[int, int, set[str]]:
         if m:
             fn_count += 1
             fn = m.group(1)
-            header = "\n".join(lines[max(0, idx - 32) : idx])
+            k = idx - 1
+            saw_doc_comment = False
+            while k >= 0 and (lines[k].strip() == "" or lines[k].lstrip().startswith("//")):
+                st = lines[k].lstrip()
+                if st.startswith("//") and not st.startswith(("//ct:", "//go:")):
+                    saw_doc_comment = True
+                k -= 1
+            header = ""
+            if k >= 0 and lines[k].strip().endswith("@*/"):
+                if saw_doc_comment:
+                    raise SystemExit(
+                        f"doc comment between /*@ ... @*/ contract and func {fn} in {rel}:{idx + 1} (move doc comment above /*@)"
+                    )
+                end_k = k
+                while k >= 0 and "/*@" not in lines[k]:
+                    k -= 1
+                if k >= 0:
+                    header = "\n".join(lines[k : end_k + 1])
             has_pure = (
                 ("/*@ pure @*/" in header)
                 or ("/*@\npure\n" in header and "@*/" in header)
                 or ("/*@ pure\n" in header and "@*/" in header)
+                or bool(re.search(r"^\s*pure\s*$", header, re.M))
             )
             has_req_ens = (
                 "/*@" in header
@@ -442,6 +473,19 @@ def validate_go_file(root: Path, rel: str) -> tuple[int, int, set[str]]:
             )
             if not (has_pure or has_req_ens):
                 raise SystemExit(f"missing /*@ ... @*/ Gobra contract on {fn} in {rel}")
+            if has_pure:
+                body_lines: list[str] = []
+                bidx = idx + 1
+                while bidx < len(lines) and lines[bidx] != "}":
+                    body_lines.append(lines[bidx].split("//", 1)[0])
+                    bidx += 1
+                body_txt = "\n".join(body_lines)
+                if re.search(r"\b(?:if|for|switch)\b", body_txt) or len(
+                    re.findall(r"\breturn\b", body_txt)
+                ) != 1:
+                    raise SystemExit(
+                        f"gobra pure function {fn} in {rel}:{idx + 1} must have a single return expression body (no if/for/switch)"
+                    )
         if FOR_RE.match(line):
             loop_count += 1
             prev = lines[idx - 1].lstrip() if idx > 0 else ""
@@ -481,7 +525,7 @@ def build_merged_manifest(root: Path) -> dict[str, Any]:
 
 def validate_repo_invariants(root: Path) -> None:
     stubs = root / "verify" / "gobra" / "stubs"
-    for marker in ("go.mod", "conservative/go.mod"):
+    for marker in ("go.mod", "conservative/go.mod", "exp/go.mod"):
         if not (stubs / marker).is_file():
             raise SystemExit(f"missing Gobra module marker: verify/gobra/stubs/{marker}")
 
@@ -546,6 +590,42 @@ def validate_repo_invariants(root: Path) -> None:
             raise SystemExit(
                 f"ExportPhase2.lean / conservative scalar.gobra missing bound {must_have!r}"
             )
+
+    # Check ExportBitopsRoot.lean and ExportBitopsCons.lean sync with generated SMT and Gobra stubs.
+    export_br = (root / "spec/lean4/Spec/ExportBitopsRoot.lean").read_text(encoding="utf-8")
+    for stub_rel, must_have in (
+        ("spec/generated/root_bitops.smt2", "spec_subtle_is_zero_u8"),
+        ("spec/generated/root_bitops.smt2", "spec_mlkem_unpack11_pair3"),
+        ("spec/generated/root_bitops.smt2", "spec_mldsa_unpack_z20_lane1"),
+        ("verify/gobra/stubs/internal/subtleext/scalar_leaves.gobra", "pure func SelectMaskU8(cond uint8) (res uint8)"),
+        ("verify/gobra/stubs/kem/mlkem/bitpack_leaves.gobra", "pure func unpack11Pair3(b8, b9, b10 uint8) (packed uint32)"),
+        ("verify/gobra/stubs/sign/mldsa/pack_leaves.gobra", "pure func unpackZ20Lane1(b2, b3, b4 uint8) (val uint32)"),
+    ):
+        stxt = (root / stub_rel).read_text(encoding="utf-8")
+        if must_have not in export_br or must_have not in stxt:
+            raise SystemExit(f"ExportBitopsRoot.lean / {stub_rel} missing synced decl {must_have!r}")
+
+    export_bc = (root / "spec/lean4/Spec/ExportBitopsCons.lean").read_text(encoding="utf-8")
+    for stub_rel, must_have in (
+        ("spec/generated/cons_bitops.smt2", "spec_cons_subtle_is_zero_u8"),
+        ("spec/generated/cons_bitops.smt2", "spec_cons_subtle_to_i8"),
+        ("verify/gobra/stubs/conservative/internal/subtleext/scalar_leaves.gobra", "pure func SelectMaskU8(cond uint8) (res uint8)"),
+        ("verify/gobra/stubs/conservative/internal/subtleext/scalar_leaves.gobra", "pure func ToI8(u uint8) (res int8)"),
+    ):
+        stxt = (root / stub_rel).read_text(encoding="utf-8")
+        if must_have not in export_bc or must_have not in stxt:
+            raise SystemExit(f"ExportBitopsCons.lean / {stub_rel} missing synced decl {must_have!r}")
+
+    export_be = (root / "spec/lean4/Spec/ExportBitopsExp.lean").read_text(encoding="utf-8")
+    for stub_rel, must_have in (
+        ("spec/generated/exp_bitops.smt2", "spec_exp_subtle_is_zero_u8"),
+        ("spec/generated/exp_bitops.smt2", "spec_exp_subtle_eq_mask_u16"),
+        ("verify/gobra/stubs/exp/internal/subtleext/scalar_leaves.gobra", "pure func SelectMaskU8(cond uint8) (res uint8)"),
+        ("verify/gobra/stubs/exp/internal/subtleext/scalar_leaves.gobra", "pure func EqMaskU16(a, b uint16) (res uint16)"),
+    ):
+        stxt = (root / stub_rel).read_text(encoding="utf-8")
+        if must_have not in export_be or must_have not in stxt:
+            raise SystemExit(f"ExportBitopsExp.lean / {stub_rel} missing synced decl {must_have!r}")
 
     # Check promoted ML-KEM and ML-DSA samplers/verifiers remain proved in real Go code.
     mlkem_sib = (stubs / "kem/mlkem/siblings.gobra").read_text(encoding="utf-8")
@@ -659,6 +739,106 @@ def validate_repo_invariants(root: Path) -> None:
             )
 
 
+def _split_go_params(param_str: str) -> list[tuple[str, str]]:
+    s = param_str.strip()
+    if not s:
+        return []
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    out: list[tuple[str, str]] = []
+    pending: list[str] = []
+    for part in parts:
+        toks = part.split(None, 1)
+        if len(toks) == 1:
+            pending.append(toks[0])
+        else:
+            name, typ = toks[0], toks[1].strip()
+            for pn in pending:
+                out.append((pn, typ))
+            pending = []
+            out.append((name, typ))
+    return out
+
+
+def _param_alias_key(typ: str) -> tuple[str, str] | None:
+    if typ.startswith("[]"):
+        return ("slice_or_arr", typ[2:])
+    m = re.match(r"^\*\[[^\]]+\](.+)$", typ)
+    if m:
+        return ("slice_or_arr", m.group(1))
+    if typ.startswith("*"):
+        return ("ptr", typ[1:])
+    return None
+
+
+def _params_can_alias(t1: str, t2: str) -> bool:
+    k1, k2 = _param_alias_key(t1), _param_alias_key(t2)
+    if not k1 or not k2 or k1[1] != k2[1]:
+        return False
+    if t1 == t2:
+        return True
+    return (t1.startswith("[]") and k2[0] == "slice_or_arr") or (
+        t2.startswith("[]") and k1[0] == "slice_or_arr"
+    )
+
+
+def _extract_entrypoint_aliasing(
+    root: Path, files: list[str]
+) -> dict[str, tuple[list[int], list[tuple[int, int]]]]:
+    out: dict[str, tuple[list[int], list[tuple[int, int]]]] = {}
+    for rel in files:
+        lines = (root / rel).read_text(encoding="utf-8").splitlines()
+        for idx, line in enumerate(lines):
+            m = re.match(
+                r"^func\s+(?:\(([^)]+)\)\s+)?([A-Za-z0-9_]+)\(([^)]*)\)", line
+            )
+            if not m:
+                continue
+            recv, name, pstr = m.group(1), m.group(2), m.group(3)
+            k = idx - 1
+            while k >= 0 and (lines[k].strip() == "" or lines[k].lstrip().startswith("//")):
+                k -= 1
+            req = ""
+            if k >= 0 and lines[k].strip().endswith("@*/"):
+                ek = k
+                while k >= 0 and "/*@" not in lines[k]:
+                    k -= 1
+                if k >= 0:
+                    req = "\n".join(
+                        ln for ln in lines[k : ek + 1] if ("requires" in ln or "preserves" in ln)
+                    )
+            params: list[tuple[str, str]] = []
+            key = name
+            if recv:
+                rt = recv.strip().split(None, 1)
+                if len(rt) == 2:
+                    params.append((rt[0], rt[1]))
+                    key = f"({rt[1]}).{name}"
+            params.extend(_split_go_params(pstr))
+            writes: set[int] = set()
+            reads: set[int] = set()
+            ptrs: set[int] = set()
+            for pi, (pn, pt) in enumerate(params):
+                if pt.startswith("*"):
+                    ptrs.add(pi)
+                if re.search(rf"acc\(&?{re.escape(pn)}(?:\[[^\]]+\])?\s*(?:,\s*write\s*)?\)", req):
+                    writes.add(pi)
+                elif re.search(rf"acc\(&?{re.escape(pn)}(?:\[[^\]]+\])?\s*,", req):
+                    reads.add(pi)
+            pairs: list[tuple[int, int]] = []
+            for i in range(len(params)):
+                for j in range(i + 1, len(params)):
+                    if (
+                        (i in writes or j in writes)
+                        and (i in writes or i in reads)
+                        and (j in writes or j in reads)
+                        and _params_can_alias(params[i][1], params[j][1])
+                    ):
+                        pairs.append((i, j))
+            out[key] = (sorted(ptrs & (writes | reads)), pairs)
+            out[name] = (sorted(ptrs & (writes | reads)), pairs)
+    return out
+
+
 def validate_all_targets(root: Path, manifest: dict[str, Any], check_manifest_sync: bool) -> None:
     for t in manifest["targets"]:
         tid = t["id"]
@@ -695,8 +875,37 @@ def validate_all_targets(root: Path, manifest: dict[str, Any], check_manifest_sy
             validate_stub_file(root, stub)
         for mirror in t.get("mirrors") or []:
             verify_gobra_mirror(root, mirror["stub"], mirror["sources"])
+        alias_info = _extract_entrypoint_aliasing(root, files)
         for ep in t.get("entrypoints") or []:
             validate_entrypoint(tid, ep)
+            ep_key = ep["symbol"].removeprefix(t["pkg"] + ".")
+            if ep_key not in alias_info:
+                ep_key = ep["symbol"].rsplit(".", 1)[-1]
+            if ep_key not in alias_info:
+                raise SystemExit(
+                    f"entrypoint {ep['symbol']} in target {tid} does not match any verified Go function in {files}"
+                )
+            need_nn, need_dj = alias_info[ep_key]
+            have_nn = {
+                pc["param"]
+                for pc in ep["caller_preconds"]
+                if pc["kind"] == "non_nil" and "field" not in pc
+            }
+            have_dj = {
+                (min(pc["params"][0], pc["params"][1]), max(pc["params"][0], pc["params"][1]))
+                for pc in ep["caller_preconds"]
+                if pc["kind"] == "disjoint"
+            }
+            miss_nn = [p for p in need_nn if p not in have_nn]
+            miss_dj = [p for p in need_dj if p not in have_dj]
+            if miss_nn:
+                raise SystemExit(
+                    f"entrypoint {ep['symbol']} in target {tid} missing non_nil caller_preconds for params {miss_nn}"
+                )
+            if miss_dj:
+                raise SystemExit(
+                    f"entrypoint {ep['symbol']} in target {tid} missing disjoint caller_preconds for param pairs {miss_dj}"
+                )
 
     if check_manifest_sync:
         manifest_path = root / "verify" / "gobra" / "manifest.json"
@@ -717,7 +926,14 @@ def target_content_hash(root: Path, t: dict[str, Any], extra_salt: str) -> str:
     h.update(extra_salt.encode("utf-8"))
     h.update(b"\0")
     h.update(json.dumps(t, sort_keys=True).encode("utf-8"))
-    paths: set[str] = set(t.get("files") or []) | set(t.get("stubs") or [])
+    paths: set[str] = (
+        set(t.get("files") or [])
+        | set(t.get("stubs") or [])
+        | {"verify/gobra/run_gobra.sh", "verify/gobra/validate_and_merge.py"}
+    )
+    for mirror in t.get("mirrors") or []:
+        paths.add(mirror["stub"])
+        paths.update(mirror.get("sources") or [])
     for inc in t.get("include_dirs") or []:
         inc_p = root / inc
         if inc_p.is_dir():

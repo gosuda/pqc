@@ -33,7 +33,10 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	}
 	defer subtleext.ClearBytes(ssX)
 	ctX := ephX.PublicKey().Bytes()
-	ss := combineSharedSecret(ssPQ, ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
+	ss, combineOK := combineSharedSecret(ssPQ, ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
+	if !combineOK {
+		return nil, nil, pqc.ErrInvalidKey
+	}
 
 	var ctBuf [CiphertextSize]byte
 	if !packXWingCiphertextCore(&ctBuf, ctPQ, ctX) {

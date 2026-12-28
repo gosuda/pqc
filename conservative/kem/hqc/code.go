@@ -1,6 +1,8 @@
 package hqc
 
 import (
+	"slices"
+
 	"gosuda.org/pqc/conservative/internal/kernels"
 	"gosuda.org/pqc/conservative/internal/subtleext"
 )
@@ -30,6 +32,9 @@ func gfInv(a uint8) uint8 {
 
 // gfPow computes a^exp in GF(2^8) for public exp in 0..255.
 func gfPow(a uint8, exp int) uint8 {
+	if !validateHQCGF256ExpCore(exp) {
+		return 0
+	}
 	res := uint8(1)
 	base := a
 	e := exp
@@ -62,33 +67,41 @@ func rsGenPoly(delta int, g *[2*maxDelta + 1]uint8) {
 	}
 }
 
-func rsEncode(p Parameters, out *[maxN1]uint8, msg []byte) {
-	t2 := 2 * p.delta
-	k, n1 := p.k, p.n1
-	if t2 <= 0 || t2 > 2*maxDelta || k <= 0 || k > len(msg) || n1 <= t2 || n1 > maxN1 {
+func rsPolyRemainder(rem []uint8, g *[2*maxDelta + 1]uint8, msg []byte) {
+	if len(rem) == 0 || len(rem) > 2*maxDelta {
 		return
 	}
-	var g [2*maxDelta + 1]uint8
-	rsGenPoly(p.delta, &g)
-
-	var remArr [2 * maxDelta]uint8
-	rem := remArr[:t2]
 	lastIdx := len(rem) - 1
-	for i := k - 1; i >= 0; i-- {
-		fb := msg[i] ^ rem[lastIdx]
+	for _, mb := range slices.Backward(msg) {
+		fb := mb ^ rem[lastIdx]
 		for j := lastIdx; j >= 1; j-- {
 			rem[j] = rem[j-1] ^ kernels.HQCGFMul(fb, g[j])
 		}
 		rem[0] = kernels.HQCGFMul(fb, g[0])
 	}
+}
+
+func rsEncode(p Parameters, out *[maxN1]uint8, msg []byte) {
+	rs, ok := validateHQCRSBoundsCore(p.id, len(msg))
+	t2, k, n1 := int(rs.TwoDelta), int(rs.K), int(rs.N1)
+	if !ok || t2 <= 0 || t2 > 2*maxDelta || k <= 0 || k > len(msg) || n1 <= t2 || n1 > maxN1 {
+		return
+	}
+	var g [2*maxDelta + 1]uint8
+	rsGenPoly(int(rs.Delta), &g)
+
+	var remArr [2 * maxDelta]uint8
+	rem := remArr[:t2]
+	rsPolyRemainder(rem, &g, msg[:k])
 	copy(out[:t2], rem)
 	copy(out[t2:n1], msg[:k])
 	subtleext.ClearBytes(remArr[:])
 }
 
 func computeSyndromes(p Parameters, synd *[2 * maxDelta]uint8, r *[maxN1]uint8) {
-	t2, n1 := 2*p.delta, p.n1
-	if t2 <= 0 || t2 > 2*maxDelta || n1 <= 0 || n1 > maxN1 {
+	rs, ok := validateHQCRSBoundsCore(p.id, p.k)
+	t2, n1 := int(rs.TwoDelta), int(rs.N1)
+	if !ok || t2 <= 0 || t2 > 2*maxDelta || n1 <= 0 || n1 > maxN1 {
 		return
 	}
 	aj := uint8(1)
@@ -261,8 +274,9 @@ func rsApplyCorrections(msgOut []byte, r *[maxN1]uint8, msgStart int, polys rsFo
 // rsDecode performs constant-time HQC v5.1 Reed-Solomon decoding over GF(2^8) mod 0x11b
 // (syndromes, Berlekamp-Massey, message-only Chien search, and Z/sigma_odd Forney evaluation).
 func rsDecode(p Parameters, msgOut []byte, r *[maxN1]uint8) {
-	delta, n1, k := p.delta, p.n1, p.k
-	if delta <= 0 || delta > maxDelta || n1 <= 2*delta || n1 > maxN1 || k <= 0 || k > len(msgOut) {
+	rs, ok := validateHQCRSBoundsCore(p.id, len(msgOut))
+	delta, n1, k := int(rs.Delta), int(rs.N1), int(rs.K)
+	if !ok || delta <= 0 || delta > maxDelta || n1 <= 2*delta || n1 > maxN1 || k <= 0 || k > len(msgOut) {
 		return
 	}
 	var synd [2 * maxDelta]uint8
@@ -276,7 +290,7 @@ func rsDecode(p Parameters, msgOut []byte, r *[maxN1]uint8) {
 	computeZPoly(delta, &zPoly, &sigma, &synd)
 	extractSigmaOdd(delta, &sigOdd, &sigma)
 
-	rsApplyCorrections(msgOut[:k], r, n1-k, rsForneyPolys{
+	rsApplyCorrections(msgOut[:k], r, int(rs.MsgStart), rsForneyPolys{
 		sig: sigma[:delta+1],
 		z:   zPoly[:delta+1],
 		odd: sigOdd[:delta+1],
@@ -408,17 +422,11 @@ func fillRMCodeword(seg []uint64, lo, hi uint64, mult int) {
 	}
 }
 
-// rmrsEncode encodes a k-byte message into an n1*n2-bit codeword stored in dst.
-func rmrsEncode(p Parameters, dst *[maxVecWords]uint64, msg []byte) {
-	nw, n1, mult := p.vecWords, p.n1, p.rmMult
-	if nw <= 0 || nw > maxVecWords || n1 <= 0 || n1 > maxN1 || mult <= 0 || mult > 8 {
+func rmrsEncodeLoop(rem []uint64, rsCW *[maxN1]uint8, n1, mult int) {
+	if n1 <= 0 || n1 > maxN1 || mult <= 0 || mult > 8 {
 		return
 	}
-	clear(dst[:nw])
-	var rsCW [maxN1]uint8
-	rsEncode(p, &rsCW, msg)
 	wordsPerSym := 2 * mult
-	rem := dst[:nw]
 	for i := range n1 {
 		lo, hi := rmEncodeByte(rsCW[i])
 		if len(rem) < wordsPerSym {
@@ -427,18 +435,27 @@ func rmrsEncode(p Parameters, dst *[maxVecWords]uint64, msg []byte) {
 		fillRMCodeword(rem[:wordsPerSym], lo, hi, mult)
 		rem = rem[wordsPerSym:]
 	}
+}
+
+// rmrsEncode encodes a k-byte message into an n1*n2-bit codeword stored in dst.
+func rmrsEncode(p Parameters, dst *[maxVecWords]uint64, msg []byte) {
+	rm, ok := validateHQCRMBoundsCore(p.id)
+	nw, n1, mult := int(rm.VecWords), int(rm.N1), int(rm.Mult)
+	if !ok || nw <= 0 || nw > maxVecWords || n1 <= 0 || n1 > maxN1 || mult <= 0 || mult > 8 {
+		return
+	}
+	clear(dst[:nw])
+	var rsCW [maxN1]uint8
+	rsEncode(p, &rsCW, msg)
+	rmrsEncodeLoop(dst[:nw], &rsCW, n1, mult)
 	subtleext.ClearBytes(rsCW[:])
 }
 
-// rmrsDecode decodes an n1*n2-bit received vector back into a k-byte message in constant time.
-func rmrsDecode(p Parameters, msgOut []byte, src *[maxVecWords]uint64) {
-	nw, n1, mult := p.vecWords, p.n1, p.rmMult
-	if nw <= 0 || nw > maxVecWords || n1 <= 0 || n1 > maxN1 || mult <= 0 || mult > 8 {
+func rmrsDecodeLoop(rsRec *[maxN1]uint8, rem []uint64, n1, mult int) {
+	if n1 <= 0 || n1 > maxN1 || mult <= 0 || mult > 8 {
 		return
 	}
-	var rsRec [maxN1]uint8
 	wordsPerSym := 2 * mult
-	rem := src[:nw]
 	for i := range n1 {
 		if len(rem) < wordsPerSym {
 			break
@@ -446,6 +463,17 @@ func rmrsDecode(p Parameters, msgOut []byte, src *[maxVecWords]uint64) {
 		rsRec[i] = rmDecodeByte(rem[:wordsPerSym], mult)
 		rem = rem[wordsPerSym:]
 	}
+}
+
+// rmrsDecode decodes an n1*n2-bit received vector back into a k-byte message in constant time.
+func rmrsDecode(p Parameters, msgOut []byte, src *[maxVecWords]uint64) {
+	rm, ok := validateHQCRMBoundsCore(p.id)
+	nw, n1, mult := int(rm.VecWords), int(rm.N1), int(rm.Mult)
+	if !ok || nw <= 0 || nw > maxVecWords || n1 <= 0 || n1 > maxN1 || mult <= 0 || mult > 8 {
+		return
+	}
+	var rsRec [maxN1]uint8
+	rmrsDecodeLoop(&rsRec, src[:nw], n1, mult)
 	rsDecode(p, msgOut, &rsRec)
 	subtleext.ClearBytes(rsRec[:])
 }

@@ -52,7 +52,10 @@ func TestXMSSForkDetectionAndMetaDigest(t *testing.T) {
 	var lp64 [8]byte
 	for round := range kemtest.TestVectorIterations {
 		stream.Read(msg[:])
-		sig := signAtIndex(key, uint64(round), msg[:])
+		sig, err := signAtIndex(key, uint64(round), msg[:])
+		if err != nil {
+			t.Fatalf("round %d signAtIndex failed: %v", round, err)
+		}
 		if err := Verify(pub, msg[:], sig); err != nil {
 			t.Fatalf("round %d Verify failed: %v", round, err)
 		}

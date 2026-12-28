@@ -46,12 +46,19 @@ type Report struct {
 	CHarnessIRPath string
 }
 
+type ssaPkgCacheKey struct {
+	goarch  string
+	tags    string
+	pkgPath string
+}
+
 type repoVerifySession struct {
 	repoRoot       string
 	manifest       Manifest
 	manifestSpecs  map[string]KernelSpec
 	specSMTRaw     []byte
 	driverSrc      string
+	pkgCache       map[ssaPkgCacheKey]*ssa.Package
 	queries        map[string]string
 	scalarPreconds map[string][]bigInterval
 }
@@ -72,10 +79,12 @@ func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Repor
 		{file: filepath.Join("verify", "pqctv_phase2.yml"), driver: phase2CHarnessDriverSrc, required: true},
 		{file: filepath.Join("verify", "pqctv_phase3.yml"), driver: phase3CHarnessDriverSrc, required: true},
 		{file: filepath.Join("verify", "pqctv_root_bitops.yml"), required: true},
-		{file: filepath.Join("verify", "pqctv_cons_bitops.yml"), required: false},
+		{file: filepath.Join("verify", "pqctv_cons_bitops.yml"), required: true},
+		{file: filepath.Join("verify", "pqctv_exp_bitops.yml"), required: true},
 	}
 	var total Report
 	total.CheckedTargets = len(StandardTargets)
+	pkgCache := make(map[ssaPkgCacheKey]*ssa.Package)
 	for _, mf := range manifests {
 		path := filepath.Join(repoRoot, mf.file)
 		if _, err := os.Stat(path); err != nil {
@@ -84,7 +93,12 @@ func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Repor
 			}
 			return Report{}, err
 		}
-		rep, err := verifyManifest(ctx, manifestSpec{repoRoot: repoRoot, manifestPath: path, driverSrc: mf.driver}, opts)
+		rep, err := verifyManifest(ctx, manifestSpec{
+			repoRoot:     repoRoot,
+			manifestPath: path,
+			driverSrc:    mf.driver,
+			pkgCache:     pkgCache,
+		}, opts)
 		if err != nil {
 			return Report{}, err
 		}
@@ -109,10 +123,11 @@ type manifestSpec struct {
 	repoRoot     string
 	manifestPath string
 	driverSrc    string
+	pkgCache     map[ssaPkgCacheKey]*ssa.Package
 }
 
 func verifyManifest(ctx context.Context, spec manifestSpec, opts VerifyOptions) (Report, error) {
-	sess, err := initVerifySession(spec.repoRoot, spec.manifestPath, spec.driverSrc)
+	sess, err := initVerifySession(spec)
 	if err != nil {
 		return Report{}, err
 	}
@@ -124,12 +139,12 @@ func verifyManifest(ctx context.Context, spec manifestSpec, opts VerifyOptions) 
 	return sess.finishExternalChecks(ctx, opts)
 }
 
-func initVerifySession(repoRoot, manifestPath, driverSrc string) (*repoVerifySession, error) {
-	manifest, err := ParseManifest(manifestPath)
+func initVerifySession(spec manifestSpec) (*repoVerifySession, error) {
+	manifest, err := ParseManifest(spec.manifestPath)
 	if err != nil {
 		return nil, err
 	}
-	specSMTRaw, err := readSpecSMT(repoRoot, manifest)
+	specSMTRaw, err := readSpecSMT(spec.repoRoot, manifest)
 	if err != nil {
 		return nil, err
 	}
@@ -138,11 +153,12 @@ func initVerifySession(repoRoot, manifestPath, driverSrc string) (*repoVerifySes
 		specMap[k.GoPkg+"."+k.GoFunc] = k
 	}
 	return &repoVerifySession{
-		repoRoot:       repoRoot,
+		repoRoot:       spec.repoRoot,
 		manifest:       manifest,
 		manifestSpecs:  specMap,
 		specSMTRaw:     specSMTRaw,
-		driverSrc:      driverSrc,
+		driverSrc:      spec.driverSrc,
+		pkgCache:       spec.pkgCache,
 		queries:        make(map[string]string),
 		scalarPreconds: make(map[string][]bigInterval),
 	}, nil
@@ -167,11 +183,10 @@ func (s *repoVerifySession) finishExternalChecks(ctx context.Context, opts Verif
 }
 
 func (s *repoVerifySession) verifyTarget(ctx context.Context, tgt ArchTarget) error {
-	pkgs, err := loadTargetPackages(ctx, s.repoRoot, s.manifest, tgt)
+	pkgMap, err := s.loadTargetSSAPackageMap(ctx, tgt)
 	if err != nil {
 		return err
 	}
-	pkgMap := buildSSAPackageMap(pkgs)
 	for _, ks := range s.manifest.Kernels {
 		if err := s.verifyKernelOnTarget(pkgMap, ks, tgt); err != nil {
 			return err
@@ -180,20 +195,64 @@ func (s *repoVerifySession) verifyTarget(ctx context.Context, tgt ArchTarget) er
 	return nil
 }
 
-func loadTargetPackages(ctx context.Context, repoRoot string, m Manifest, tgt ArchTarget) ([]*packages.Package, error) {
-	pkgSet := make(map[string]bool)
-	var patterns []string
-	for _, k := range m.Kernels {
-		if !pkgSet[k.GoPkg] {
-			pkgSet[k.GoPkg] = true
-			patterns = append(patterns, k.GoPkg)
+func (s *repoVerifySession) loadTargetSSAPackageMap(ctx context.Context, tgt ArchTarget) (map[string]*ssa.Package, error) {
+	pkgMap, dirOrder, byDir := s.collectUncachedManifestPkgs(tgt)
+	for _, dir := range dirOrder {
+		pkgs, err := loadPackagesInDir(ctx, dir, byDir[dir], tgt)
+		if err != nil {
+			return nil, err
+		}
+		for path, sp := range buildSSAPackageMap(pkgs) {
+			pkgMap[path] = sp
+			if s.pkgCache != nil {
+				s.pkgCache[ssaPkgCacheKey{goarch: tgt.GOARCH, tags: tgt.Tags, pkgPath: path}] = sp
+			}
 		}
 	}
+	return pkgMap, nil
+}
+
+func (s *repoVerifySession) collectUncachedManifestPkgs(tgt ArchTarget) (map[string]*ssa.Package, []string, map[string][]string) {
+	pkgMap := make(map[string]*ssa.Package)
+	seen := make(map[string]bool)
+	byDir := make(map[string][]string)
+	var dirOrder []string
+	for _, k := range s.manifest.Kernels {
+		if seen[k.GoPkg] {
+			continue
+		}
+		seen[k.GoPkg] = true
+		if s.pkgCache != nil {
+			if sp, ok := s.pkgCache[ssaPkgCacheKey{goarch: tgt.GOARCH, tags: tgt.Tags, pkgPath: k.GoPkg}]; ok {
+				pkgMap[k.GoPkg] = sp
+				continue
+			}
+		}
+		dir := pkgModuleDir(s.repoRoot, k.GoPkg)
+		if _, ok := byDir[dir]; !ok {
+			dirOrder = append(dirOrder, dir)
+		}
+		byDir[dir] = append(byDir[dir], k.GoPkg)
+	}
+	return pkgMap, dirOrder, byDir
+}
+
+func pkgModuleDir(repoRoot, pkgPath string) string {
+	if pkgPath == "gosuda.org/pqc/exp" || strings.HasPrefix(pkgPath, "gosuda.org/pqc/exp/") {
+		return filepath.Join(repoRoot, "exp")
+	}
+	if pkgPath == "gosuda.org/pqc/conservative" || strings.HasPrefix(pkgPath, "gosuda.org/pqc/conservative/") {
+		return filepath.Join(repoRoot, "conservative")
+	}
+	return repoRoot
+}
+
+func loadPackagesInDir(ctx context.Context, dir string, patterns []string, tgt ArchTarget) ([]*packages.Package, error) {
 	cfg := &packages.Config{
 		Context: ctx,
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax |
 			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps,
-		Dir: repoRoot,
+		Dir: dir,
 		Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+tgt.GOARCH),
 	}
 	if tgt.Tags != "" {
@@ -215,11 +274,11 @@ func loadTargetPackages(ctx context.Context, repoRoot string, m Manifest, tgt Ar
 }
 
 func buildSSAPackageMap(pkgs []*packages.Package) map[string]*ssa.Package {
-	prog, ssaPkgs := ssautil.AllPackages(pkgs, ssa.SanityCheckFunctions)
-	prog.Build()
+	_, ssaPkgs := ssautil.AllPackages(pkgs, ssa.SanityCheckFunctions)
 	pkgMap := make(map[string]*ssa.Package, len(ssaPkgs))
 	for _, sp := range ssaPkgs {
 		if sp != nil && sp.Pkg != nil {
+			sp.Build()
 			pkgMap[sp.Pkg.Path()] = sp
 		}
 	}

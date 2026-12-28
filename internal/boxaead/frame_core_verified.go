@@ -372,7 +372,7 @@ func validateWriteFrameCore(st streamCoreState, frameType uint8, payloadLen int)
 requires acc(dst)
 ensures  acc(dst)
 ensures  ok == validStreamFrameTypeCore(frameType)
-ensures  ok ==> dst[4] == frameType
+ensures  ok ==> dst[4] == byte(frameType)
 @*/
 
 func encodeStreamFrameHeaderCore(dst *[coreFrameHeaderSize]byte, ptLen uint32, frameType uint8) (ok bool) {
@@ -383,14 +383,14 @@ func encodeStreamFrameHeaderCore(dst *[coreFrameHeaderSize]byte, ptLen uint32, f
 	dst[1] = byte((ptLen >> 16) & 0xFF)
 	dst[2] = byte((ptLen >> 8) & 0xFF)
 	dst[3] = byte(ptLen & 0xFF)
-	dst[4] = frameType
+	dst[4] = byte(frameType)
 	return true
 }
 
 /*@
 requires acc(hdr, 1/8)
 ensures  acc(hdr, 1/8)
-ensures  ok ==> (0 <= res.PlaintextLen && res.FrameType == hdr[4])
+ensures  ok ==> (0 <= res.PlaintextLen && res.FrameType == uint8(hdr[4]))
 @*/
 
 func decodeStreamFrameHeaderCore(hdr *[coreFrameHeaderSize]byte) (res streamFrameHeader, ok bool) {
@@ -404,7 +404,7 @@ func decodeStreamFrameHeaderCore(hdr *[coreFrameHeaderSize]byte) (res streamFram
 	ptLen := uint32(b0)*16777216 + uint32(b1)*65536 + uint32(b2)*256 + uint32(b3)
 	return streamFrameHeader{
 		PlaintextLen: ptLen,
-		FrameType:    hdr[4],
+		FrameType:    uint8(hdr[4]),
 	}, true
 }
 
@@ -438,7 +438,7 @@ requires acc(dst) && acc(prefix, 1/8)
 ensures  acc(dst) && acc(prefix, 1/8)
 ensures  ok == ((params.PrefixLen == 3 || params.PrefixLen == 15 || params.PrefixLen == 23) && validStreamFrameTypeCore(params.FrameType))
 ensures  ok ==> (nonceLen == params.PrefixLen + 9 && (nonceLen == 12 || nonceLen == 24 || nonceLen == 32))
-ensures  ok ==> dst[params.PrefixLen+8] == params.FrameType
+ensures  ok ==> dst[params.PrefixLen+8] == byte(params.FrameType)
 ensures  ok ==> forall k int :: 0 <= k && k < params.PrefixLen ==> dst[k] == prefix[k]
 ensures  ok ==> forall k int :: nonceLen <= k && k < 32 ==> dst[k] == 0
 ensures  !ok ==> nonceLen == 0
@@ -462,16 +462,16 @@ func buildStreamNonceCore(dst *[32]byte, prefix *[coreMaxNoncePrefix]byte, param
 		dst[j] = prefix[j]
 		j++
 	}
-	seq := params.Seq
-	dst[pLen] = byte((seq >> 56) & 0xFF)
-	dst[pLen+1] = byte((seq >> 48) & 0xFF)
-	dst[pLen+2] = byte((seq >> 40) & 0xFF)
-	dst[pLen+3] = byte((seq >> 32) & 0xFF)
-	dst[pLen+4] = byte((seq >> 24) & 0xFF)
-	dst[pLen+5] = byte((seq >> 16) & 0xFF)
-	dst[pLen+6] = byte((seq >> 8) & 0xFF)
-	dst[pLen+7] = byte(seq & 0xFF)
-	dst[pLen+8] = params.FrameType
+	seqNum := params.Seq
+	dst[pLen] = byte((seqNum >> 56) & 0xFF)
+	dst[pLen+1] = byte((seqNum >> 48) & 0xFF)
+	dst[pLen+2] = byte((seqNum >> 40) & 0xFF)
+	dst[pLen+3] = byte((seqNum >> 32) & 0xFF)
+	dst[pLen+4] = byte((seqNum >> 24) & 0xFF)
+	dst[pLen+5] = byte((seqNum >> 16) & 0xFF)
+	dst[pLen+6] = byte((seqNum >> 8) & 0xFF)
+	dst[pLen+7] = byte(seqNum & 0xFF)
+	dst[pLen+8] = byte(params.FrameType)
 	return pLen + 9, true
 }
 
@@ -479,7 +479,7 @@ func buildStreamNonceCore(dst *[32]byte, prefix *[coreMaxNoncePrefix]byte, param
 requires acc(dst)
 ensures  acc(dst)
 ensures  ok == validStreamFrameTypeCore(params.FrameType)
-ensures  ok ==> dst[16] == params.FrameType
+ensures  ok ==> dst[16] == byte(params.FrameType)
 @*/
 
 func buildStreamFrameAADHeaderCore(dst *[coreFrameAADHeaderLen]byte, params streamAADParams) (ok bool) {
@@ -487,7 +487,7 @@ func buildStreamFrameAADHeaderCore(dst *[coreFrameAADHeaderLen]byte, params stre
 		return false
 	}
 	epoch := params.Epoch
-	seq := params.Seq
+	seqNum := params.Seq
 	ptLen := params.PTLen
 	dst[0] = byte((epoch >> 56) & 0xFF)
 	dst[1] = byte((epoch >> 48) & 0xFF)
@@ -497,15 +497,15 @@ func buildStreamFrameAADHeaderCore(dst *[coreFrameAADHeaderLen]byte, params stre
 	dst[5] = byte((epoch >> 16) & 0xFF)
 	dst[6] = byte((epoch >> 8) & 0xFF)
 	dst[7] = byte(epoch & 0xFF)
-	dst[8] = byte((seq >> 56) & 0xFF)
-	dst[9] = byte((seq >> 48) & 0xFF)
-	dst[10] = byte((seq >> 40) & 0xFF)
-	dst[11] = byte((seq >> 32) & 0xFF)
-	dst[12] = byte((seq >> 24) & 0xFF)
-	dst[13] = byte((seq >> 16) & 0xFF)
-	dst[14] = byte((seq >> 8) & 0xFF)
-	dst[15] = byte(seq & 0xFF)
-	dst[16] = params.FrameType
+	dst[8] = byte((seqNum >> 56) & 0xFF)
+	dst[9] = byte((seqNum >> 48) & 0xFF)
+	dst[10] = byte((seqNum >> 40) & 0xFF)
+	dst[11] = byte((seqNum >> 32) & 0xFF)
+	dst[12] = byte((seqNum >> 24) & 0xFF)
+	dst[13] = byte((seqNum >> 16) & 0xFF)
+	dst[14] = byte((seqNum >> 8) & 0xFF)
+	dst[15] = byte(seqNum & 0xFF)
+	dst[16] = byte(params.FrameType)
 	dst[17] = byte((ptLen >> 24) & 0xFF)
 	dst[18] = byte((ptLen >> 16) & 0xFF)
 	dst[19] = byte((ptLen >> 8) & 0xFF)

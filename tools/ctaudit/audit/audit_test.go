@@ -25,6 +25,7 @@ func TestRepoPassesAllGates(t *testing.T) {
 	}{
 		{"CheckBCE(conservative)", func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) }},
 		{"CheckObjdump(conservative)", func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) }},
+		{"CheckObjdump(exp)", func() error { return audit.CheckObjdump(ctx, expRoot, pkgs.ExpObjdump) }},
 		{"CheckFixedWidth(conservative)", func() error { return audit.CheckFixedWidth(ctx, consRoot, pkgs.ConservativeFW) }},
 		{"CheckFixedWidth(exp)", func() error { return audit.CheckFixedWidth(ctx, expRoot, pkgs.ExpFixedWidth) }},
 		{"CheckZeroizeObjdump(root)", func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) }},
@@ -39,6 +40,7 @@ func TestRepoPassesAllGates(t *testing.T) {
 		{"CheckUnsafeAllowlist", func() error { return audit.CheckUnsafeAllowlist(ctx, root) }},
 		{"CheckAsmSafety", func() error { return audit.CheckAsmSafety(ctx, root) }},
 		{"CheckDocs", func() error { return audit.CheckDocs(ctx, root) }},
+		{"CheckCICache", func() error { return audit.CheckCICache(ctx, root) }},
 	}
 	for _, g := range gates {
 		if err := g.run(); err != nil {

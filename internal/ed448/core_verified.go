@@ -1,11 +1,13 @@
 package ed448
 
+import "gosuda.org/pqc/internal/kernels"
+
 // Layer 1 Gobra-subset cleanroom RFC 8032 Ed448 core:
 // key/scalar/signature/context length validation, RFC 8032 point top-byte and
-// sign-zero checks, small-order point rejection gates, scalar clamping bounds,
-// radix-56 limb/carry canonical bounds, signed comb geometry, and 4-bit window
-// schedule/nibble indexing. Free of imports, locks, syscalls, clear(), range
-// loops, and heap allocations.
+// sign-zero checks, small-order point rejection gates, constant-time scalar
+// clamping via pqctv-verified kernels, radix-56 limb/carry canonical bounds,
+// signed comb geometry, and 4-bit window schedule/nibble indexing. Free of
+// locks, syscalls, clear(), range loops, and heap allocations.
 
 const (
 	// SeedSize is the length in bytes of an Ed448 private key seed.
@@ -145,10 +147,10 @@ ensures  forall i int :: 1 <= i && i < 55 ==> s[i] == old(s[i])
 @*/
 
 func clampEd448ScalarVerified(s *[SeedSize]byte) {
-	v0 := int(s[0])
-	s[0] = byte((v0 / 4) * 4) //nolint:gosec // in [0, 252]
-	v55 := int(s[55])
-	s[55] = byte(128 + (v55 % 128))
+	c0 := kernels.X448ClampLow(uint8(s[0]))
+	s[0] = byte(c0)
+	c55 := kernels.X448ClampHigh(uint8(s[55]))
+	s[55] = byte(c55)
 	s[56] = 0
 }
 

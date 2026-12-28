@@ -27,20 +27,21 @@ func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
-	if len(encoding) != params.pkBytes {
+	mt, rowB, rem, ok := validateMcEliecePKLenCore(params.id, len(encoding))
+	if !ok || len(encoding) != params.pkBytes {
 		return nil, pqc.ErrInvalidKey
 	}
-	if rem := params.k & 7; rem != 0 && params.pkRowBytes > 0 {
-		padMask := byte(0xFF) << uint8(rem)
+	if rem != 0 && rowB > 0 {
+		padMask := byte(0xFF) << uint8(rem&7)
 		cur := encoding
-		for range params.mt {
-			if len(cur) < params.pkRowBytes {
+		for range mt {
+			if len(cur) < rowB {
 				return nil, pqc.ErrInvalidKey
 			}
-			if cur[params.pkRowBytes-1]&padMask != 0 {
+			if cur[rowB-1]&padMask != 0 {
 				return nil, pqc.ErrInvalidKey
 			}
-			cur = cur[params.pkRowBytes:]
+			cur = cur[rowB:]
 		}
 	}
 	buf := make([]byte, params.pkBytes)
@@ -95,7 +96,7 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
-	if len(sharedKey) != SharedKeySize || len(ciphertext) != pk.params.ctBytes {
+	if _, _, ok := validateMcElieceEncapLensCore(pk.params.id, len(sharedKey), len(ciphertext)); !ok {
 		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
@@ -422,11 +423,10 @@ func (ws *Workspace) generateSeededLocked(seed, pkDst, skDst []byte) error {
 }
 
 func unpackGoppaPoly(g *[maxT + 1]uint16, rem []byte, p Parameters) ([]byte, bool) {
-	t := p.t
-	if t <= 0 || t > maxT {
+	gfMask, t, ok := validateMcElieceGFParamsCore(p.id)
+	if !ok || t <= 0 || t > maxT {
 		return nil, false
 	}
-	gfMask := uint16((p.q - 1) & 0xFFFF)
 	for i := range t {
 		if len(rem) < 2 {
 			return nil, false
@@ -443,8 +443,9 @@ func unpackGoppaPoly(g *[maxT + 1]uint16, rem []byte, p Parameters) ([]byte, boo
 }
 
 func validSKRawSize(params Parameters, skRaw []byte) bool {
+	skLay, ok := computeMcElieceSKLayoutCore(params.id, len(skRaw))
 	sLen := params.n >> 3
-	return len(skRaw) == params.skBytes && len(skRaw) >= 40 && params.t > 0 && params.t <= maxT && sLen > 0 && sLen <= maxNBytes && params.cbitsBytes > 0
+	return ok && len(skRaw) == int(skLay.SEnd) && len(skRaw) >= 40 && params.t > 0 && params.t <= maxT && sLen > 0 && sLen <= maxNBytes && params.cbitsBytes > 0
 }
 
 func newPrivateKeyFromParts(params Parameters, skRaw []byte, pub *PublicKey) (*PrivateKey, error) {
@@ -581,6 +582,27 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	return ss, nil
 }
 
+// +checklocksread:sk.mu
+func (sk *PrivateKey) validateDecapInputs(sharedKey, ciphertext []byte) (int, error) {
+	if sk.destroyed {
+		return 0, pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil || !sk.params.valid() {
+		return 0, pqc.ErrInvalidKey
+	}
+	ssOK, ctOK, ctB := validateMcElieceDecapLensCore(sk.params.id, len(sharedKey), len(ciphertext))
+	if !ctOK {
+		return 0, pqc.ErrInvalidCiphertext
+	}
+	if !ssOK {
+		return 0, pqc.ErrShortBuffer
+	}
+	if ctB <= 0 || ctB > maxCTBytes || len(ciphertext) != ctB {
+		return 0, pqc.ErrInvalidKey
+	}
+	return ctB, nil
+}
+
 // DecapsulateTo decapsulates ciphertext in constant time using Goppa Berlekamp-Massey decoding.
 func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if sk == nil {
@@ -588,18 +610,12 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
+	ctB, err := sk.validateDecapInputs(sharedKey, ciphertext)
+	if err != nil {
+		return err
 	}
-	ctB := sk.params.ctBytes
-	if sk.pub == nil || !sk.params.valid() || ctB <= 0 || ctB > maxCTBytes {
+	if ctB <= 0 || ctB > maxCTBytes || len(ciphertext) != ctB {
 		return pqc.ErrInvalidKey
-	}
-	if len(ciphertext) != ctB {
-		return pqc.ErrInvalidCiphertext
-	}
-	if len(sharedKey) != SharedKeySize {
-		return pqc.ErrShortBuffer
 	}
 	var ctLocal [maxCTBytes]byte
 	copy(ctLocal[:ctB], ciphertext)

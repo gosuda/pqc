@@ -155,6 +155,14 @@ requires hi < 36028797018963968 && carryIn < 4611686018427387904
 decreases
 pure func X448CarryStep(lo, hi, carryIn uint64) (r uint64)
 
+ensures 0 <= r && r <= 252 && int(r) % 4 == 0
+decreases
+pure func X448ClampLow(b0 uint8) (r uint8)
+
+ensures 128 <= r && r <= 255
+decreases
+pure func X448ClampHigh(b55 uint8) (r uint8)
+
 requires acc(dst) && acc(src) && dst != src
 ensures  acc(dst) && acc(src)
 func GF2XorBlock8(dst, src *[8]uint64)

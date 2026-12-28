@@ -58,7 +58,8 @@ func radixEncodePairs(out []byte, rs, ms []uint16, outBuf *[2][(maxP + 1) / 2]ui
 // radixEncode implements libntruprime's recursive radix encoder Encode(R, M).
 func radixEncode(dst []byte, r, m []uint16) int {
 	n := len(m)
-	if n == 0 || len(r) < n || n > maxP {
+	st, ok := validateSNTRUPRadixStepCore(n, len(r), len(m))
+	if !ok || n > maxP || len(r) < n {
 		return 0
 	}
 	if n == 1 {
@@ -67,7 +68,7 @@ func radixEncode(dst []byte, r, m []uint16) int {
 	var next [2][(maxP + 1) / 2]uint16
 	remOut, outLen := radixEncodePairs(dst, r[:n], m[:n], &next)
 	written := len(dst) - len(remOut)
-	if outLen >= 0 && outLen <= len(next[0]) {
+	if outLen == int(st.NextLen) && outLen >= 0 && outLen <= len(next[0]) {
 		written += radixEncode(remOut, next[0][:outLen], next[1][:outLen])
 	}
 	return written
@@ -93,7 +94,8 @@ type radixDecodeScratch struct {
 // radixDecode implements libntruprime's recursive radix decoder Decode(S, M).
 func radixDecode(dst []uint16, src []byte, m []uint16) {
 	n := len(m)
-	if n == 0 || len(dst) < n || n > maxP {
+	st, ok := validateSNTRUPRadixStepCore(n, len(dst), len(m))
+	if !ok || n > maxP || len(dst) < n {
 		return
 	}
 	if n == 1 {
@@ -102,7 +104,7 @@ func radixDecode(dst []uint16, src []byte, m []uint16) {
 	}
 	var sc radixDecodeScratch
 	remSrc, outLen := radixDecodeBottom(src, m[:n], &sc)
-	if outLen >= 0 && outLen <= len(sc.r2) {
+	if outLen == int(st.NextLen) && outLen >= 0 && outLen <= len(sc.r2) {
 		radixDecode(sc.r2[:outLen], remSrc, sc.m2[:outLen])
 	}
 	radixDecodeUnpack(dst[:n], m[:n], &sc)
@@ -191,14 +193,13 @@ func radixDecodeUnpack(ds, ms []uint16, sc *radixDecodeScratch) {
 }
 
 func rqEncode(p Parameters, dst []byte, f *[maxP]int16) {
-	n := p.p
-	if n <= 0 || n > maxP {
+	n, _, qu, ok := validateSNTRUPCodecBoundsCore(p.id, len(dst), sntrupCoreCodecRQ)
+	if !ok || n <= 0 || n > maxP {
 		return
 	}
 	var r [maxP]uint16
 	var m [maxP]uint16
 	q12 := int32(p.q12 & 0x7FFF)
-	qu := uint16(p.q & 0xFFFF)
 	for i := range n {
 		r[i] = uint16((int32(f[i]) + q12) & 0xFFFF)
 		m[i] = qu
@@ -208,14 +209,12 @@ func rqEncode(p Parameters, dst []byte, f *[maxP]int16) {
 
 // rqDecodeStrict decodes an Rq public key and verifies canonical encoding by exact re-encoding.
 func rqDecodeStrict(p Parameters, out *[maxP]int16, src []byte) bool {
-	n := p.p
-	rqB := p.rqBytes
-	if len(src) != rqB || n <= 0 || n > maxP || rqB <= 0 || rqB > maxPKBytes {
+	n, rqB, qu, ok := validateSNTRUPCodecBoundsCore(p.id, len(src), sntrupCoreCodecRQ)
+	if !ok || len(src) != rqB || n <= 0 || n > maxP || rqB <= 0 || rqB > maxPKBytes {
 		return false
 	}
 	var r [maxP]uint16
 	var m [maxP]uint16
-	qu := uint16(p.q & 0xFFFF)
 	for i := range n {
 		m[i] = qu
 	}
@@ -230,14 +229,13 @@ func rqDecodeStrict(p Parameters, out *[maxP]int16, src []byte) bool {
 }
 
 func roundedEncode(p Parameters, dst []byte, f *[maxP]int16) {
-	n := p.p
-	if n <= 0 || n > maxP {
+	n, _, mu, ok := validateSNTRUPCodecBoundsCore(p.id, len(dst), sntrupCoreCodecRounded)
+	if !ok || n <= 0 || n > maxP {
 		return
 	}
 	var r [maxP]uint16
 	var m [maxP]uint16
 	q12 := int32(p.q12 & 0x7FFF)
-	mu := uint16(((p.q + 2) / 3) & 0xFFFF)
 	for i := range n {
 		r[i] = div3U16(uint16((int32(f[i]) + q12) & 0xFFFF))
 		m[i] = mu
@@ -246,13 +244,12 @@ func roundedEncode(p Parameters, dst []byte, f *[maxP]int16) {
 }
 
 func roundedDecode(p Parameters, out *[maxP]int16, src []byte) {
-	n := p.p
-	if n <= 0 || n > maxP {
+	n, _, mu, ok := validateSNTRUPCodecBoundsCore(p.id, len(src), sntrupCoreCodecRounded)
+	if !ok || n <= 0 || n > maxP {
 		return
 	}
 	var r [maxP]uint16
 	var m [maxP]uint16
-	mu := uint16(((p.q + 2) / 3) & 0xFFFF)
 	for i := range n {
 		m[i] = mu
 	}
@@ -264,8 +261,8 @@ func roundedDecode(p Parameters, out *[maxP]int16, src []byte) {
 }
 
 func smallEncode(p Parameters, dst []byte, f *[maxP]int8) {
-	n := p.p
-	if n <= 0 || n > maxP {
+	n, _, _, ok := validateSNTRUPCodecBoundsCore(p.id, len(dst), sntrupCoreCodecSmall)
+	if !ok || n > maxP {
 		return
 	}
 	out := dst
@@ -296,8 +293,8 @@ func decodeSmallChunk(out *[maxP]int8, b uint8, base, n int) uint8 {
 }
 
 func smallDecode(p Parameters, out *[maxP]int8, src []byte) bool {
-	n := p.p
-	if len(src) != p.smallBytes || n <= 0 || n > maxP {
+	n, smB, _, ok := validateSNTRUPCodecBoundsCore(p.id, len(src), sntrupCoreCodecSmall)
+	if !ok || len(src) != smB || n <= 0 || n > maxP {
 		return false
 	}
 	in := src

@@ -71,14 +71,19 @@ func validateX25519PublicKey(pub *ecdh.PublicKey) error {
 // NewPublicKey parses a 1190-byte sntrup761x25519-sha512 public key.
 // Rejects low-order X25519 points at parse time so Encapsulate never panics on wire inputs.
 func NewPublicKey(encoding []byte) (*PublicKey, error) {
-	if len(encoding) != PublicKeySize {
+	if !validOpenSSHPKLenCore(len(encoding)) {
 		return nil, pqc.ErrInvalidKey
 	}
-	pq, err := sntrup.NewPublicKey(sntrup.SNTRUP761(), encoding[:sntrupPKSize])
+	var pqRaw [opensshCoreSNTRUPPKSize]byte
+	var xRaw [opensshCoreX25519Size]byte
+	if !splitOpenSSHPublicKeyCore(&pqRaw, &xRaw, encoding) {
+		return nil, pqc.ErrInvalidKey
+	}
+	pq, err := sntrup.NewPublicKey(sntrup.SNTRUP761(), pqRaw[:])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	x25, err := ecdh.X25519().NewPublicKey(encoding[sntrupPKSize:])
+	x25, err := ecdh.X25519().NewPublicKey(xRaw[:])
 	if err != nil || validateX25519PublicKey(x25) != nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -121,16 +126,23 @@ func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
 	return ss, ct
 }
 
-// EncapsulateTo writes the 64-byte shared secret and 1071-byte ciphertext into exact-length buffers.
-func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+func (pk *PublicKey) validateEncapInputs(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
-	if len(sharedKey) != SharedKeySize || len(ciphertext) != CiphertextSize {
+	if !validateOpenSSHEncapOutLensCore(len(sharedKey), len(ciphertext)) {
 		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
 		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
+// EncapsulateTo writes the 64-byte shared secret and 1071-byte ciphertext into exact-length buffers.
+func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
+	if err := pk.validateEncapInputs(sharedKey, ciphertext); err != nil {
+		return err
 	}
 	var ephSeed [x25519Size]byte
 	_, _ = rand.Read(ephSeed[:])
@@ -147,27 +159,40 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	defer subtleext.ClearBytes(xSS)
 
 	var pqSS [sntrup.SharedKeySize]byte
-	var ctBuf [CiphertextSize]byte
-	if err := pk.pq.EncapsulateTo(pqSS[:], ctBuf[:sntrupCTSize]); err != nil {
+	var pqCT [opensshCoreSNTRUPCTSize]byte
+	if err := pk.pq.EncapsulateTo(pqSS[:], pqCT[:]); err != nil {
 		return err
 	}
 	defer subtleext.Clear32(&pqSS)
-	copy(ctBuf[sntrupCTSize:], ephSK.PublicKey().Bytes())
+
+	var ctBuf [CiphertextSize]byte
+	if !packOpenSSHCiphertextCore(&ctBuf, pqCT[:], ephSK.PublicKey().Bytes()) {
+		return pqc.ErrInvalidKey
+	}
 
 	var ssBuf [SharedKeySize]byte
-	combineOpenSSH(&ssBuf, pqSS[:], xSS)
+	if !combineOpenSSH(&ssBuf, pqSS[:], xSS) {
+		subtleext.ClearBytes(ssBuf[:])
+		subtleext.ClearBytes(ctBuf[:])
+		subtleext.ClearBytes(sharedKey)
+		subtleext.ClearBytes(ciphertext)
+		return pqc.ErrInvalidKey
+	}
 	copy(ciphertext, ctBuf[:])
 	copy(sharedKey, ssBuf[:])
 	subtleext.ClearBytes(ssBuf[:])
+	subtleext.ClearBytes(ctBuf[:])
 	return nil
 }
 
-func combineOpenSSH(out *[SharedKeySize]byte, pqSS, xSS []byte) {
-	var in [sntrup.SharedKeySize + x25519Size]byte
-	copy(in[:sntrup.SharedKeySize], pqSS)
-	copy(in[sntrup.SharedKeySize:], xSS)
-	*out = sha512.Sum512(in[:])
-	subtleext.ClearBytes(in[:])
+func combineOpenSSH(out *[SharedKeySize]byte, pqSS, xSS []byte) bool {
+	var inBuf [opensshCoreCombinerInputSize]byte
+	if !buildOpenSSHCombinerInputCore(&inBuf, pqSS, xSS) {
+		return false
+	}
+	*out = sha512.Sum512(inBuf[:])
+	subtleext.ClearBytes(inBuf[:])
+	return true
 }
 
 // PrivateKey is a sntrup761x25519-sha512 decapsulation key implementing crypto.Decapsulator.
@@ -195,10 +220,10 @@ func GenerateKey() (*PrivateKey, error) {
 
 // NewPrivateKey derives a sntrup761x25519-sha512 private key from a 32-byte seed.
 func NewPrivateKey(seed []byte) (*PrivateKey, error) {
-	if len(seed) != SeedSize {
+	if !validOpenSSHSeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
-	var expanded [64]byte
+	var expanded [opensshCoreExpandedSeedSize]byte
 	xof := keccak.NewSHAKE256()
 	xof.Write([]byte(skgenDomain))
 	xof.Write(seed)
@@ -206,19 +231,27 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	xof.Zeroize()
 	defer subtleext.ClearBytes(expanded[:])
 
-	pqSK, err := sntrup.NewPrivateKey(sntrup.SNTRUP761(), expanded[:32])
+	var pqSeed [opensshCoreSeedSize]byte
+	var xSeed [opensshCoreX25519Size]byte
+	splitOpenSSHExpandedSeedCore(&pqSeed, &xSeed, &expanded)
+	defer subtleext.Clear32(&pqSeed)
+	defer subtleext.Clear32(&xSeed)
+
+	pqSK, err := sntrup.NewPrivateKey(sntrup.SNTRUP761(), pqSeed[:])
 	if err != nil {
 		return nil, err
 	}
-	xSK, err := ecdh.X25519().NewPrivateKey(expanded[32:64])
+	xSK, err := ecdh.X25519().NewPrivateKey(xSeed[:])
 	if err != nil {
 		pqSK.Destroy()
 		return nil, err
 	}
 
 	var rawPK [PublicKeySize]byte
-	copy(rawPK[:sntrupPKSize], pqSK.PublicKey().Bytes())
-	copy(rawPK[sntrupPKSize:], xSK.PublicKey().Bytes())
+	if !packOpenSSHPublicKeyCore(&rawPK, pqSK.PublicKey().Bytes(), xSK.PublicKey().Bytes()) {
+		pqSK.Destroy()
+		return nil, pqc.ErrInvalidKey
+	}
 	pub := &PublicKey{pq: pqSK.PublicKey(), x25: xSK.PublicKey(), raw: rawPK, ok: true}
 
 	var seedBuf [SeedSize]byte
@@ -266,7 +299,7 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk.pub == nil {
 		return pqc.ErrInvalidKey
 	}
-	if len(dst) != SeedSize {
+	if !validOpenSSHSeedLenCore(len(dst)) {
 		return pqc.ErrShortBuffer
 	}
 	copy(dst, sk.seed[:])
@@ -280,6 +313,7 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	}
 	ss := make([]byte, SharedKeySize)
 	if err := sk.DecapsulateTo(ss, ciphertext); err != nil {
+		subtleext.ClearBytes(ss)
 		return nil, err
 	}
 	return ss, nil
@@ -293,10 +327,11 @@ func (sk *PrivateKey) validateDecapInputs(sharedKey, ciphertext []byte) error {
 	if sk.pub == nil || sk.pq == nil || sk.x25 == nil {
 		return pqc.ErrInvalidKey
 	}
-	if len(ciphertext) != CiphertextSize {
+	ssOK, ctOK := validateOpenSSHDecapLensCore(len(sharedKey), len(ciphertext))
+	if !ctOK {
 		return pqc.ErrInvalidCiphertext
 	}
-	if len(sharedKey) != SharedKeySize {
+	if !ssOK {
 		return pqc.ErrShortBuffer
 	}
 	return nil
@@ -312,11 +347,15 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if err := sk.validateDecapInputs(sharedKey, ciphertext); err != nil {
 		return err
 	}
-	var ctLocal [CiphertextSize]byte
-	copy(ctLocal[:], ciphertext)
-	defer subtleext.ClearBytes(ctLocal[:])
+	var pqCT [opensshCoreSNTRUPCTSize]byte
+	var xCT [opensshCoreX25519Size]byte
+	if !splitOpenSSHCiphertextCore(&pqCT, &xCT, ciphertext) {
+		return pqc.ErrInvalidCiphertext
+	}
+	defer subtleext.ClearBytes(pqCT[:])
+	defer subtleext.Clear32(&xCT)
 
-	peerX, err := ecdh.X25519().NewPublicKey(ctLocal[sntrupCTSize:])
+	peerX, err := ecdh.X25519().NewPublicKey(xCT[:])
 	if err != nil {
 		return pqc.ErrInvalidCiphertext
 	}
@@ -327,15 +366,21 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	defer subtleext.ClearBytes(xSS)
 
 	var pqSS [sntrup.SharedKeySize]byte
-	if err := sk.pq.DecapsulateTo(pqSS[:], ctLocal[:sntrupCTSize]); err != nil {
+	if err := sk.pq.DecapsulateTo(pqSS[:], pqCT[:]); err != nil {
 		return err
 	}
 	defer subtleext.Clear32(&pqSS)
 
 	var ssBuf [SharedKeySize]byte
+	var ok bool
 	secretmem.Do(func() {
-		combineOpenSSH(&ssBuf, pqSS[:], xSS)
+		ok = combineOpenSSH(&ssBuf, pqSS[:], xSS)
 	})
+	if !ok {
+		subtleext.ClearBytes(ssBuf[:])
+		subtleext.ClearBytes(sharedKey)
+		return pqc.ErrInvalidCiphertext
+	}
 	copy(sharedKey, ssBuf[:])
 	subtleext.ClearBytes(ssBuf[:])
 	return nil

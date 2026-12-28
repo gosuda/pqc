@@ -1,8 +1,11 @@
 // Package fndsa implements an experimental clean-room v0 track of FIPS 206 / FN-DSA
 // (Falcon) NTRU lattice signatures over Z_12289[x]/(x^N + 1) for N = 512 and N = 1024.
 //
-// This package lives in the permanently v0 experimental module. It is NOT constant-time
-// and sits outside L0-L3 formal verification and Binsec/Rel audits.
+// Pure-integer mod-12289 NTT arithmetic and norm verification are delegated to
+// constant-time, hardware-division-free exp/internal/fndsaint, and keygen/sign
+// compute cores execute under exp/internal/secretmem.Do. Floating-point FFT,
+// NTRU tower key generation, discrete Gaussian ffSampling, and Golomb-Rice
+// compEncode remain documented experimental non-constant-time paths.
 package fndsa
 
 import (
@@ -17,6 +20,9 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/exp/internal/fndsaint"
+	"gosuda.org/pqc/exp/internal/secretmem"
+	"gosuda.org/pqc/exp/internal/subtleext"
 )
 
 const (
@@ -54,7 +60,26 @@ func FNDSA1024() Parameters {
 	}
 }
 
-func (p Parameters) valid() bool { return p.id == 1 || p.id == 2 }
+func (p Parameters) coreSpec() fndsaParamSpec {
+	var deg int32
+	if p.logn == fndsaLogN512 || p.logn == fndsaLogN1024 {
+		deg = int32(1) << p.logn
+	}
+	var pkSize int32
+	if deg > 0 {
+		pkSize = 1 + (deg*14)/8
+	}
+	return fndsaParamSpec{
+		id:      p.id,
+		logn:    p.logn,
+		degree:  deg,
+		pkSize:  pkSize,
+		sigSize: int32(p.sigSize), //nolint:gosec // sigSize in {666, 1280}
+		beta2:   p.beta2,
+	}
+}
+
+func (p Parameters) valid() bool { return validFNDSASpec(p.coreSpec()) }
 func (p Parameters) String() string {
 	if !p.valid() {
 		return "fndsa-invalid"
@@ -65,10 +90,11 @@ func (p Parameters) degree() int { return 1 << p.logn }
 
 // PublicKeySize returns 897 bytes (FN-DSA-512) or 1793 bytes (FN-DSA-1024).
 func (p Parameters) PublicKeySize() int {
-	if !p.valid() {
+	sz, ok := computeFNDSAPublicKeySize(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return 1 + (p.degree()*14)/8
+	return sz
 }
 
 // PrivateKeySize returns the 48-byte seed size.
@@ -81,10 +107,11 @@ func (p Parameters) PrivateKeySize() int {
 
 // SignatureSize returns 666 bytes (FN-DSA-512) or 1280 bytes (FN-DSA-1024).
 func (p Parameters) SignatureSize() int {
-	if !p.valid() {
+	lay, ok := computeFNDSASigLayout(p.coreSpec())
+	if !ok {
 		return 0
 	}
-	return p.sigSize
+	return int(lay.totalLen)
 }
 
 func resolveContext(opts crypto.SignerOpts) (string, error) {
@@ -111,7 +138,7 @@ func resolveSignOptions(o *pqc.SignOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
+	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 || !validFNDSAContextLen(len(o.Context)) {
 		return "", pqc.ErrInvalidInput
 	}
 	return o.Context, nil
@@ -129,7 +156,7 @@ func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
 	if !p.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	h, ok := unpackPublicKey(encoded, p.logn)
+	h, ok := unpackPublicKey(p, encoded)
 	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -195,21 +222,33 @@ func NewPrivateKey(p Parameters, seed []byte) (*PrivateKey, error) {
 	if !p.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if len(seed) != seedSize {
+	if !validFNDSASeedLen(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
-	f, g, bigF, bigG, h, ok := solveNTRUBasis(p.logn, seed)
-	if !ok {
+	var (
+		basis basisFFT
+		tree  *ldlTree
+		h     []uint16
+		pkRaw []byte
+		ok    bool
+	)
+	secretmem.Do(func() {
+		var f, g, bigF, bigG []int8
+		f, g, bigF, bigG, h, ok = solveNTRUBasis(p.logn, seed)
+		if !ok {
+			return
+		}
+		basis = buildBasisFFT(f, g, bigF, bigG)
+		clearInt8(f)
+		clearInt8(g)
+		clearInt8(bigF)
+		clearInt8(bigG)
+		tree = buildLDLTree(basis, p.sigma)
+		pkRaw = packPublicKey(h, p.logn)
+	})
+	if !ok || pkRaw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	basis := buildBasisFFT(f, g, bigF, bigG)
-	clearInt8(f)
-	clearInt8(g)
-	clearInt8(bigF)
-	clearInt8(bigG)
-	tree := buildLDLTree(basis, p.sigma)
-
-	pkRaw := packPublicKey(h, p.logn)
 	pub := &PublicKey{
 		params:   p,
 		raw:      pkRaw,
@@ -361,7 +400,18 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 		return nil, err
 	}
 	c := sk.pub.hashToPoint(nonce[:], ctxStr, msg)
-	return sk.sampleAndEncodeLocked(c, nonce)
+	skey := fndsaSignKey{
+		params: sk.params,
+		seed:   sk.seed,
+		basis:  sk.basis,
+		tree:   sk.tree,
+	}
+	defer clearBytes(skey.seed[:])
+	var sig []byte
+	secretmem.Do(func() {
+		sig, err = skey.sampleAndEncode(c, nonce)
+	})
+	return sig, err
 }
 
 // +checklocksread:sk.mu
@@ -376,15 +426,27 @@ func (sk *PrivateKey) deriveNonceLocked(r io.Reader, ctxStr string, msg []byte, 
 		}
 		return nonce, nil
 	}
-	xof := sha3.NewSHAKE256()
-	defer xof.Reset()
-	_, _ = xof.Write([]byte(domNonce))
-	_, _ = xof.Write([]byte{sk.params.id, byte(len(ctxStr))}) //nolint:gosec // bounded <= 255
-	_, _ = xof.Write([]byte(ctxStr))
-	_, _ = xof.Write(sk.seed[:])
-	_, _ = xof.Write(msg)
-	_, _ = xof.Read(nonce[:])
+	paramID := sk.params.id
+	seed := sk.seed
+	defer clearBytes(seed[:])
+	secretmem.Do(func() {
+		xof := sha3.NewSHAKE256()
+		defer xof.Reset()
+		_, _ = xof.Write([]byte(domNonce))
+		_, _ = xof.Write([]byte{paramID, byte(len(ctxStr))}) //nolint:gosec // bounded <= 255
+		_, _ = xof.Write([]byte(ctxStr))
+		_, _ = xof.Write(seed[:])
+		_, _ = xof.Write(msg)
+		_, _ = xof.Read(nonce[:])
+	})
 	return nonce, nil
+}
+
+type fndsaSignKey struct {
+	params Parameters
+	seed   [seedSize]byte
+	basis  basisFFT
+	tree   *ldlTree
 }
 
 func encodePointBytes(c []uint16) []byte {
@@ -395,15 +457,14 @@ func encodePointBytes(c []uint16) []byte {
 	return out
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) targetBasisFFT(c []uint16) (t0, t1 []complex128) {
+func (sk *fndsaSignKey) targetBasisFFT(c []uint16) (t0, t1 []complex128) {
 	n := len(c)
 	cFloat := make([]float64, n)
 	for i := range n {
 		cFloat[i] = float64(c[i])
 	}
 	cHat := fftReal(cFloat)
-	invQ := complex(1.0/float64(qMod), 0)
+	invQ := complex(1.0/float64(fndsaint.Q), 0)
 	t0 = make([]complex128, n/2)
 	t1 = make([]complex128, n/2)
 	for i := range n / 2 {
@@ -413,15 +474,18 @@ func (sk *PrivateKey) targetBasisFFT(c []uint16) (t0, t1 []complex128) {
 	return t0, t1
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) ([]byte, error) {
+func (sk *fndsaSignKey) sampleAndEncode(c []uint16, nonce [nonceSize]byte) ([]byte, error) {
 	p := sk.params
+	lay, ok := computeFNDSASigLayout(p.coreSpec())
+	if !ok {
+		return nil, pqc.ErrInvalidKey
+	}
 	n := p.degree()
 	t0, t1 := sk.targetBasisFFT(c)
 	defer clearComplex128(t0)
 	defer clearComplex128(t1)
 	cBytes := encodePointBytes(c)
-	compLen := p.sigSize - 1 - nonceSize
+	compLen := int(lay.compLen)
 
 	for ctr := range uint32(maxSignTries) {
 		var cBuf [4]byte
@@ -461,10 +525,10 @@ func (sk *PrivateKey) sampleAndEncodeLocked(c []uint16, nonce [nonceSize]byte) (
 		if !ok {
 			continue
 		}
-		sig := make([]byte, p.sigSize)
-		sig[0] = 0x30 | p.logn
-		copy(sig[1:1+nonceSize], nonce[:])
-		copy(sig[1+nonceSize:], comp)
+		sig := make([]byte, lay.totalLen)
+		sig[0] = lay.headerByte
+		copy(sig[lay.nonceOff:lay.nonceEnd], nonce[:])
+		copy(sig[lay.compOff:], comp)
 		return sig, nil
 	}
 	return nil, pqc.ErrInvalidSignature
@@ -480,67 +544,51 @@ func clearFloatSlice(s []float64) {
 
 //go:noinline
 func clearInt16Slice(s []int16) {
-	for i := range s {
-		s[i] = 0
-	}
-	runtime.KeepAlive(s)
+	subtleext.ClearI16(s)
 }
 
-func validateVerifyInputs(pk *PublicKey, sig []byte, opts *pqc.SignOptions) (string, error) {
+func validateVerifyInputs(pk *PublicKey, sig []byte, opts *pqc.SignOptions) (string, int, error) {
 	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
-		return "", pqc.ErrInvalidKey
+		return "", 0, pqc.ErrInvalidKey
 	}
 	ctxStr, err := resolveContext(opts)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	if len(sig) != pk.params.sigSize || sig[0] != (0x30|pk.params.logn) {
-		return "", pqc.ErrInvalidSignature
+	compOff, _, ok := validateFNDSASigHeader(pk.params.coreSpec(), sig)
+	if !ok {
+		return "", 0, pqc.ErrInvalidSignature
 	}
-	return ctxStr, nil
+	return ctxStr, compOff, nil
 }
 
 // Verify checks a padded FN-DSA signature against pk, msg, and optional context.
 func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-	ctxStr, err := validateVerifyInputs(pk, sig, opts)
+	ctxStr, compOff, err := validateVerifyInputs(pk, sig, opts)
 	if err != nil {
 		return err
 	}
 	p := pk.params
-	nonce := sig[1 : 1+nonceSize]
-	s2, ok := compDecode(sig[1+nonceSize:], p.degree())
+	nonce := sig[1:compOff]
+	s2, ok := compDecode(sig[compOff:], p.degree())
 	if !ok {
 		return pqc.ErrInvalidSignature
 	}
 	c := pk.hashToPoint(nonce, ctxStr, msg)
 	s2Mod := make([]uint16, p.degree())
 	for i, v := range s2 {
-		s2Mod[i] = modQ(int32(v))
+		s2Mod[i] = fndsaint.ModQ(int32(v))
 	}
-	prod := polyMulModQ(s2Mod, pk.h, p.logn)
-	if !verifyNormBound(c, prod, s2, p.beta2) {
+	prod := fndsaint.PolyMulModQ(s2Mod, pk.h, p.logn)
+	if !fndsaint.VerifyNormBound(c, prod, s2, p.beta2) {
 		return pqc.ErrInvalidSignature
 	}
 	return nil
 }
 
-func verifyNormBound(c, prod []uint16, s2 []int16, beta2 uint64) bool {
-	var normSq uint64
-	for i, v2 := range s2 {
-		diff := int32(modSub(c[i], prod[i]))
-		if diff > qMod/2 {
-			diff -= qMod
-		}
-		v1 := int64(diff)
-		v2i := int64(v2)
-		normSq += uint64(v1*v1 + v2i*v2i) //nolint:gosec // sum of squares >= 0
-	}
-	return normSq <= beta2
-}
-
 //go:noinline
 func clearBytes(b []byte) {
-	pqc.ClearBytes(b)
+	subtleext.ClearBytes(b)
 }
 
 //go:noinline
