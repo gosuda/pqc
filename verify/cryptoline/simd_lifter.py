@@ -14,10 +14,29 @@ and Pointwise leaves into native signed CryptoLine (.cl) statements with:
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import struct
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import elf_abi_check  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SIMD_CONTRACTS_PATH = ROOT / "spec" / "generated" / "simd_contracts.json"
+
+TIER_C_SIMD_SYMS = frozenset({
+    "mlkemNTTAsm",
+    "mlkemINTTAsm",
+    "mlkemBaseMulAccumAsm",
+    "mldsaNTTAsm",
+    "mldsaINTTAsm",
+    "mldsaPointwiseMontAccumAsm",
+})
 
 
 @dataclass(frozen=True)
@@ -25,41 +44,115 @@ class SimdKernelSpec:
     proc_name: str
     elem_type: str  # "sint16" or "sint32"
     params: tuple[str, ...]  # e.g. ("f",) or ("acc", "a", "b")
+    param_slots: dict[int, str]
     in_bounds: tuple[tuple[int, int], ...]
     out_bounds: tuple[int, int] | None  # None => relative tight bound emitted per coeff
     modulus: int
+    mont_r: int
+    root_of_unity: int
+    equation_family: str
+    zetas: tuple[int, ...]
+    abi_spec: dict[str, Any]
 
 
-SIMD_SPECS: dict[str, SimdKernelSpec] = {
-    "mlkemNTTAsm": SimdKernelSpec(
-        "mlkem_ntt", "sint16", ("f",), ((-3328, 3328),), (-1664, 1664), 3329
-    ),
-    "mlkemINTTAsm": SimdKernelSpec(
-        "mlkem_intt", "sint16", ("f",), ((-16383, 16383),), (-3328, 3328), 3329
-    ),
-    "mlkemBaseMulAccumAsm": SimdKernelSpec(
-        "mlkem_basemul_accum", "sint16", ("acc", "a", "b"),
-        ((-16383, 16383), (-4095, 4095), (-3328, 3328)), (-1664, 1664), 3329
-    ),
-    "mldsaNTTAsm": SimdKernelSpec(
-        "mldsa_ntt", "sint32", ("f",), ((-8380416, 8380416),), (-75423753, 75423753), 8380417
-    ),
-    "mldsaINTTAsm": SimdKernelSpec(
-        "mldsa_intt", "sint32", ("f",), ((-6283009, 6283009),), (-8380416, 8380416), 8380417
-    ),
-    "mldsaPointwiseMontAccumAsm": SimdKernelSpec(
-        "mldsa_pointwise_mont_accum", "sint32", ("dst", "a", "b"),
-        ((-2139095040, 2139095040), (-75423753, 75423753), (-75423753, 75423753)),
-        None, 8380417
-    ),
-}
+_CONTRACTS_CACHE: dict[tuple[str, int, int], dict[str, dict[str, Any]]] = {}
 
 
-def _bitrev(n: int, bits: int) -> int:
-    out = 0
-    for _ in range(bits):
-        out = (out << 1) | (n & 1)
-        n >>= 1
+def resolve_simd_contracts_path(path: str | Path | None = None) -> Path:
+    if path is not None:
+        return Path(path)
+    env_path = os.environ.get("PQC_SIMD_CONTRACTS_JSON")
+    if env_path:
+        return Path(env_path)
+    return DEFAULT_SIMD_CONTRACTS_PATH
+
+
+def load_simd_contracts(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load Lean-exported SIMD/assembly contract table from spec/generated/simd_contracts.json."""
+    resolved = resolve_simd_contracts_path(path).resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"missing Lean-exported SIMD contracts JSON: {resolved}")
+    st = resolved.stat()
+    cache_key = (str(resolved), st.st_mtime_ns, st.st_size)
+    cached = _CONTRACTS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    data = json.loads(resolved.read_text(encoding="utf-8"))
+    if data.get("schema_version") != 1:
+        raise ValueError(f"{resolved}: unsupported schema_version {data.get('schema_version')!r}")
+    procs = data.get("procs")
+    if not isinstance(procs, dict):
+        raise ValueError(f"{resolved}: missing 'procs' object")
+    _CONTRACTS_CACHE[cache_key] = procs
+    return procs
+
+
+def load_proc_contract(sym_short: str, contracts_path: str | Path | None = None) -> dict[str, Any]:
+    procs = load_simd_contracts(contracts_path)
+    proc_json = procs.get(sym_short)
+    if not isinstance(proc_json, dict):
+        raise ValueError(f"symbol {sym_short!r} not found in SIMD contracts JSON")
+    return proc_json
+
+
+def _parse_optional_int_bound(raw: Any) -> tuple[int, int] | None:
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        lo, hi = raw
+        if isinstance(lo, int) and not isinstance(lo, bool) and isinstance(hi, int) and not isinstance(hi, bool):
+            return (lo, hi)
+    return None
+
+
+def load_simd_spec(sym_short: str, contracts_path: str | Path | None = None) -> SimdKernelSpec:
+    """Build a SimdKernelSpec dynamically from Lean-exported simd_contracts.json."""
+    if sym_short not in TIER_C_SIMD_SYMS:
+        raise ValueError(f"symbol {sym_short!r} is not a registered Tier C SIMD kernel")
+    proc_json = load_proc_contract(sym_short, contracts_path)
+    params_raw = proc_json.get("params")
+    if not isinstance(params_raw, list) or not params_raw:
+        raise ValueError(f"{sym_short}: missing non-empty params list in SIMD contracts JSON")
+
+    param_names: list[str] = []
+    param_slots: dict[int, str] = {}
+    in_bounds: list[tuple[int, int]] = []
+    next_slot = 8
+    for p in params_raw:
+        name = str(p["name"])
+        slot = int(p.get("slot_offset", next_slot))
+        next_slot = slot + 8
+        ib = _parse_optional_int_bound(p.get("in_bound"))
+        if ib is None:
+            raise ValueError(f"{sym_short}: param {name!r} missing integer in_bound")
+        param_names.append(name)
+        param_slots[slot] = name
+        in_bounds.append(ib)
+
+    out_bounds = _parse_optional_int_bound(params_raw[0].get("out_bound"))
+    zetas_raw = proc_json.get("zetas", ())
+    return SimdKernelSpec(
+        proc_name=str(proc_json["proc_name"]),
+        elem_type=str(proc_json["elem_type"]),
+        params=tuple(param_names),
+        param_slots=param_slots,
+        in_bounds=tuple(in_bounds),
+        out_bounds=out_bounds,
+        modulus=int(proc_json["modulus"]),
+        mont_r=int(proc_json["mont_r"]),
+        root_of_unity=int(proc_json["root_of_unity"]),
+        equation_family=str(proc_json["equation_family"]),
+        zetas=tuple(int(z) for z in zetas_raw),
+        abi_spec=proc_json,
+    )
+
+
+def _to_abi_tuples(insns: list[Any]) -> list[tuple[int, str, str, str]]:
+    out: list[tuple[int, str, str, str]] = []
+    for insn in insns:
+        if isinstance(insn, tuple):
+            pc, raw_hex, op, operands = insn
+            out.append((int(pc), str(raw_hex), str(op), str(operands)))
+        else:
+            out.append((int(insn.addr, 16), str(insn.hex_bytes), str(insn.op), str(insn.ops)))
     return out
 
 
@@ -113,50 +206,116 @@ def _linear_comb_expr(terms: list[tuple[int, str]]) -> str:
     return " + ".join(parts) if parts else "0"
 
 
-def _build_algebraic_post(spec: SimdKernelSpec) -> list[str]:
-    """Build exact Layer 0 algebraic eqmod postconditions for all 6 Tier C SIMD leaves."""
+def _resolve_ntt_eval_roots(spec: SimdKernelSpec, n_roots: int) -> list[int]:
+    """Derive per-slot NTT evaluation roots exclusively from Lean-exported JSON zetas."""
     q = spec.modulus
+    root = spec.root_of_unity % q
+    mont_r = spec.mont_r % q
+    inv_r = pow(spec.mont_r, -1, q)
+    if len(spec.zetas) != n_roots:
+        raise ValueError(f"{spec.proc_name}: expected {n_roots} JSON zetas, got {len(spec.zetas)}")
+    z0 = spec.zetas[0] % q
+    z1 = spec.zetas[1] % q
+    # Case 1: JSON already carries direct evaluation roots root^(2*br(i)+1) mod q.
+    if z0 == root and pow(z0, n_roots, q) == q - 1:
+        return [z % q for z in spec.zetas]
+    # Case 2: JSON carries Montgomery-scaled evaluation roots.
+    z0_demont = (z0 * inv_r) % q
+    if z0_demont == root and pow(z0_demont, n_roots, q) == q - 1:
+        return [(z * inv_r) % q for z in spec.zetas]
+    # Case 3: JSON carries standard bit-reversed nttZeta table root^br(k) mod q.
+    if (z0 == 1 or spec.zetas[0] == 0) and (z1 * z1) % q == q - 1:
+        base = [1] + [z % q for z in spec.zetas[1:]]
+        return [(z * z * root) % q for z in base]
+    # Case 4: JSON carries Montgomery-scaled bit-reversed nttZeta table.
+    z1_demont = (z1 * inv_r) % q
+    if (z0 == mont_r or spec.zetas[0] == 0) and (z1_demont * z1_demont) % q == q - 1:
+        base = [1] + [(z * inv_r) % q for z in spec.zetas[1:]]
+        return [(z * z * root) % q for z in base]
+    raise ValueError(
+        f"{spec.proc_name}: unrecognized Lean zetas table domain (z0={spec.zetas[0]}, z1={spec.zetas[1]})"
+    )
+
+
+def _resolve_basemul_zetas(spec: SimdKernelSpec) -> list[int]:
+    """Derive the 64 ML-KEM BaseMul zetas exclusively from Lean-exported JSON zetas."""
+    q = spec.modulus
+    root = spec.root_of_unity % q
+    mont_r = spec.mont_r % q
+    inv_r = pow(spec.mont_r, -1, q)
+    if len(spec.zetas) == 64:
+        if spec.zetas[0] % q == root:
+            return [z % q for z in spec.zetas]
+        if (spec.zetas[0] * inv_r) % q == root:
+            return [(z * inv_r) % q for z in spec.zetas]
+    elif len(spec.zetas) == 128:
+        if (spec.zetas[0] % q in (0, 1)) and spec.zetas[64] % q == root:
+            return [z % q for z in spec.zetas[64:]]
+        if (spec.zetas[0] % q in (0, mont_r)) and (spec.zetas[64] * inv_r) % q == root:
+            return [(z * inv_r) % q for z in spec.zetas[64:]]
+    raise ValueError(
+        f"{spec.proc_name}: unsupported BaseMul zetas table (len={len(spec.zetas)})"
+    )
+
+
+def _pow_seq(base: int, length: int, modulus: int, start: int = 1) -> list[int]:
+    out: list[int] = []
+    cur = start % modulus
+    b = base % modulus
+    for _ in range(length):
+        out.append(cur)
+        cur = (cur * b) % modulus
+    return out
+
+
+def _build_algebraic_post(spec: SimdKernelSpec) -> list[str]:
+    """Build exact Layer 0 algebraic eqmod postconditions from Lean-exported JSON contracts."""
+    q = spec.modulus
+    r_mont = spec.mont_r
     eqs: list[str] = []
     if spec.proc_name == "mldsa_pointwise_mont_accum":
         for i in range(256):
-            eqs.append(f"eqmod ((out_{i} - dst_{i}) * 4294967296) (a_{i} * b_{i}) ({q})")
+            eqs.append(f"eqmod ((out_{i} - dst_{i}) * {r_mont}) (a_{i} * b_{i}) ({q})")
         return eqs
     if spec.proc_name == "mlkem_basemul_accum":
-        for k in range(64):
-            z = pow(17, _bitrev(64 + k, 7), q)
+        bm_zetas = _resolve_basemul_zetas(spec)
+        for k, z in enumerate(bm_zetas):
             j0, j1, j2, j3 = 4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 3
-            eqs.append(f"eqmod ((out_{j0} - acc_{j0}) * 65536) (a_{j0} * b_{j0} + a_{j1} * b_{j1} * {z}) ({q})")
-            eqs.append(f"eqmod ((out_{j1} - acc_{j1}) * 65536) (a_{j0} * b_{j1} + a_{j1} * b_{j0}) ({q})")
-            eqs.append(f"eqmod ((out_{j2} - acc_{j2}) * 65536) (a_{j2} * b_{j2} - a_{j3} * b_{j3} * {z}) ({q})")
-            eqs.append(f"eqmod ((out_{j3} - acc_{j3}) * 65536) (a_{j2} * b_{j3} + a_{j3} * b_{j2}) ({q})")
+            eqs.append(f"eqmod ((out_{j0} - acc_{j0}) * {r_mont}) (a_{j0} * b_{j0} + a_{j1} * b_{j1} * {z}) ({q})")
+            eqs.append(f"eqmod ((out_{j1} - acc_{j1}) * {r_mont}) (a_{j0} * b_{j1} + a_{j1} * b_{j0}) ({q})")
+            eqs.append(f"eqmod ((out_{j2} - acc_{j2}) * {r_mont}) (a_{j2} * b_{j2} - a_{j3} * b_{j3} * {z}) ({q})")
+            eqs.append(f"eqmod ((out_{j3} - acc_{j3}) * {r_mont}) (a_{j2} * b_{j3} + a_{j3} * b_{j2}) ({q})")
         return eqs
     if spec.proc_name == "mlkem_ntt":
-        for k in range(128):
-            e = pow(17, 2 * _bitrev(k, 7) + 1, q)
-            t0 = [(pow(e, j, q), f"f_{2 * j}") for j in range(128)]
-            t1 = [(pow(e, j, q), f"f_{2 * j + 1}") for j in range(128)]
+        eval_roots = _resolve_ntt_eval_roots(spec, 128)
+        for k, e in enumerate(eval_roots):
+            pows = _pow_seq(e, 128, q)
+            t0 = [(pows[j], f"f_{2 * j}") for j in range(128)]
+            t1 = [(pows[j], f"f_{2 * j + 1}") for j in range(128)]
             eqs.append(f"eqmod (out_{2 * k}) ({_linear_comb_expr(t0)}) ({q})")
             eqs.append(f"eqmod (out_{2 * k + 1}) ({_linear_comb_expr(t1)}) ({q})")
         return eqs
     if spec.proc_name == "mlkem_intt":
-        es = [pow(17, 2 * _bitrev(k, 7) + 1, q) for k in range(128)]
+        eval_roots = _resolve_ntt_eval_roots(spec, 128)
+        inv_pows = [_pow_seq(pow(e, -1, q), 128, q, start=r_mont) for e in eval_roots]
         for j in range(128):
-            t0 = [((65536 * pow(es[k], -j, q)) % q, f"f_{2 * k}") for k in range(128)]
-            t1 = [((65536 * pow(es[k], -j, q)) % q, f"f_{2 * k + 1}") for k in range(128)]
+            t0 = [(inv_pows[k][j], f"f_{2 * k}") for k in range(128)]
+            t1 = [(inv_pows[k][j], f"f_{2 * k + 1}") for k in range(128)]
             eqs.append(f"eqmod (out_{2 * j} * 128) ({_linear_comb_expr(t0)}) ({q})")
             eqs.append(f"eqmod (out_{2 * j + 1} * 128) ({_linear_comb_expr(t1)}) ({q})")
         return eqs
     if spec.proc_name == "mldsa_ntt":
-        for i in range(256):
-            e = pow(1753, 2 * _bitrev(i, 8) + 1, q)
-            terms = [(pow(e, j, q), f"f_{j}") for j in range(256)]
+        eval_roots = _resolve_ntt_eval_roots(spec, 256)
+        for i, e in enumerate(eval_roots):
+            pows = _pow_seq(e, 256, q)
+            terms = [(pows[j], f"f_{j}") for j in range(256)]
             eqs.append(f"eqmod (out_{i}) ({_linear_comb_expr(terms)}) ({q})")
         return eqs
     if spec.proc_name == "mldsa_intt":
-        r_mont = 1 << 32
-        es = [pow(1753, 2 * _bitrev(i, 8) + 1, q) for i in range(256)]
+        eval_roots = _resolve_ntt_eval_roots(spec, 256)
+        inv_pows = [_pow_seq(pow(e, -1, q), 256, q, start=r_mont) for e in eval_roots]
         for j in range(256):
-            terms = [((r_mont * pow(es[i], -j, q)) % q, f"f_{i}") for i in range(256)]
+            terms = [(inv_pows[i][j], f"f_{i}") for i in range(256)]
             eqs.append(f"eqmod (out_{j} * 256) ({_linear_comb_expr(terms)}) ({q})")
         return eqs
     raise ValueError(f"no algebraic postcondition registered for {spec.proc_name}")
@@ -373,7 +532,8 @@ class _SimdCLBuilder:
                 self.emit(f"assert true && {res32} = {diff32};")
                 self.emit(f"assume ({res} = {x} - {qhat} * {q_c}) && true;")
                 self.lin[res] = self.lin.get(x)
-                self.rng[res] = (-1664, 1664)
+                half_q = self.q // 2
+                self.rng[res] = (-half_q, half_q)
                 out.append(res)
                 continue
 
@@ -392,7 +552,7 @@ class _SimdCLBuilder:
                     self.lin[res] = self._lin_scale(px, (c_py * self.r_inv) % self.q)
                 elif c_px is not None:
                     self.lin[res] = self._lin_scale(py, (c_px * self.r_inv) % self.q)
-                self.rng[res] = (-3328, 3328)
+                self.rng[res] = (-(self.q - 1), self.q - 1)
                 out.append(res)
                 continue
 
@@ -429,10 +589,10 @@ class _SimdCLBuilder:
             self.emit(f"cast {res}@sint{bits} {lo};")
             cy = self._cval(y)
             cx = self._cval(x)
-            if bits == 16 and cy == 3329:
-                self.barrett_prod[res] = (x, 3329)
-            elif bits == 16 and cx == 3329:
-                self.barrett_prod[res] = (y, 3329)
+            if bits == 16 and cy == self.q:
+                self.barrett_prod[res] = (x, self.q)
+            elif bits == 16 and cx == self.q:
+                self.barrett_prod[res] = (y, self.q)
             out.append(res)
         return out
 
@@ -561,10 +721,10 @@ class _SimdCLBuilder:
         return "\n".join(lines) + "\n"
 
 
-def _extract_amd64_rip_vaddr(insn) -> int:
-    raw = bytes.fromhex(insn.hex_bytes)
+def _extract_amd64_rip_vaddr(pc: int, raw_hex: str) -> int:
+    raw = bytes.fromhex(raw_hex)
     disp = struct.unpack_from("<i", raw, len(raw) - 4)[0]
-    next_pc = int(insn.addr, 16) + len(raw)
+    next_pc = pc + len(raw)
     return next_pc + disp
 
 
@@ -642,11 +802,19 @@ def _reg_num_amd64(tok: str) -> tuple[str, int]:
     raise ValueError(f"expected XMM/YMM register, got {tok!r}")
 
 
-def lift_simd_amd64(elf: Elf64Image, symbol: str, insns: list) -> str:
+def lift_simd_amd64(
+    elf: Elf64Image,
+    symbol: str,
+    insns: list,
+    contracts_path: str | Path | None = None,
+) -> str:
     short = symbol.rsplit(".", 1)[-1]
     if short == "abi0":
         short = symbol.rsplit(".", 2)[-2]
-    spec = SIMD_SPECS[short]
+    spec = load_simd_spec(short, contracts_path=contracts_path)
+    abi_insns = _to_abi_tuples(insns)
+    elf_abi_check.verify_raw_elf_bytes(elf.read_bytes, abi_insns, "amd64", symbol)
+    elf_abi_check.verify_abi_bounds(abi_insns, "amd64", spec.abi_spec, symbol)
     b = _SimdCLBuilder(spec)
 
     ptr_regs: dict[str, tuple[str, object]] = {}
@@ -666,8 +834,7 @@ def lift_simd_amd64(elf: Elf64Image, symbol: str, insns: list) -> str:
             clean_ymms.discard(dst)
         saw_vzeroupper = False
 
-    for insn in insns:
-        op, ops = insn.op, insn.ops
+    for pc, raw_hex, op, ops in abi_insns:
         if "morestack" in ops.lower():
             raise ValueError(f"forbidden morestack in {symbol}")
         if op in ("RET", "NOP"):
@@ -679,20 +846,19 @@ def lift_simd_amd64(elf: Elf64Image, symbol: str, insns: list) -> str:
 
         if op == "MOVQ":
             disp, base = _parse_mem_amd64(parts[0])
-            if base != "SP":
+            if base != "SP" or disp not in spec.param_slots:
                 raise ValueError(f"unexpected MOVQ base {parts[0]} in {symbol}")
-            arg_idx = (disp - 8) // 8
-            ptr_regs[parts[1].upper()] = ("param", spec.params[arg_idx])
+            ptr_regs[parts[1].upper()] = ("param", spec.param_slots[disp])
             continue
 
         if op == "LEAQ":
-            vaddr = _extract_amd64_rip_vaddr(insn)
+            vaddr = _extract_amd64_rip_vaddr(pc, raw_hex)
             ptr_regs[parts[1].upper()] = ("rodata", vaddr)
             continue
 
         if op in ("VPBROADCASTW", "VPBROADCASTD"):
             bits = 16 if op == "VPBROADCASTW" else 32
-            vaddr = _extract_amd64_rip_vaddr(insn)
+            vaddr = _extract_amd64_rip_vaddr(pc, raw_hex)
             val = _sval(elf.read_bytes(vaddr, bits // 8))
             kind, dst = _reg_num_amd64(parts[1])
             n_lanes = (256 if kind == "Y" else 128) // bits
@@ -705,7 +871,7 @@ def lift_simd_amd64(elf: Elf64Image, symbol: str, insns: list) -> str:
                 kind, dst = _reg_num_amd64(parts[1])
                 if "(" not in parts[0]:
                     # RIP-relative RODATA shuffle mask (e.g. VMOVDQU shufSwap<>(SB), Y9)
-                    vaddr = _extract_amd64_rip_vaddr(insn)
+                    vaddr = _extract_amd64_rip_vaddr(pc, raw_hex)
                     nbytes = 32 if kind == "Y" else 16
                     raw = list(elf.read_bytes(vaddr, nbytes))
                     write_vec(dst, (8, [b.const_u(x, 8) for x in raw]))
@@ -885,11 +1051,19 @@ def _parse_arm64_vspec(tok: str) -> tuple[int, str, int]:
 _ARM_KIND_BITS = {"B": 8, "H": 16, "S": 32, "D": 64}
 
 
-def lift_simd_arm64(elf: Elf64Image, symbol: str, insns: list) -> str:
+def lift_simd_arm64(
+    elf: Elf64Image,
+    symbol: str,
+    insns: list,
+    contracts_path: str | Path | None = None,
+) -> str:
     short = symbol.rsplit(".", 1)[-1]
     if short == "abi0":
         short = symbol.rsplit(".", 2)[-2]
-    spec = SIMD_SPECS[short]
+    spec = load_simd_spec(short, contracts_path=contracts_path)
+    abi_insns = _to_abi_tuples(insns)
+    elf_abi_check.verify_raw_elf_bytes(elf.read_bytes, abi_insns, "arm64", symbol)
+    elf_abi_check.verify_abi_bounds(abi_insns, "arm64", spec.abi_spec, symbol)
     b = _SimdCLBuilder(spec)
 
     gp: dict[str, tuple[str, object, int]] = {}
@@ -905,8 +1079,7 @@ def lift_simd_arm64(elf: Elf64Image, symbol: str, insns: list) -> str:
         else:
             clean_vs.discard(dst)
 
-    for insn in insns:
-        op, ops = insn.op, insn.ops
+    for pc, _raw_hex, op, ops in abi_insns:
         if "morestack" in ops.lower():
             raise ValueError(f"forbidden morestack in {symbol}")
         if op in ("RET", "NOP"):
@@ -919,8 +1092,9 @@ def lift_simd_arm64(elf: Elf64Image, symbol: str, insns: list) -> str:
                 gp[dst] = ("const", "", int(src[1:], 0))
             elif "(RSP)" in src:
                 off = int(src.split("(")[0], 0)
-                arg_idx = (off - 8) // 8
-                gp[dst] = ("param", spec.params[arg_idx], 0)
+                if off not in spec.param_slots:
+                    raise ValueError(f"unexpected arm64 RSP slot offset {off} in {symbol}")
+                gp[dst] = ("param", spec.param_slots[off], 0)
             else:
                 gp[dst] = gp[src.upper()]
             continue
@@ -936,7 +1110,6 @@ def lift_simd_arm64(elf: Elf64Image, symbol: str, insns: list) -> str:
 
         if op == "ADRP":
             imm = int(parts[0].split("(")[0], 0)
-            pc = int(insn.addr, 16)
             base_page = (pc & ~0xFFF) + imm
             gp[parts[1].upper()] = ("rodata", "", base_page)
             continue

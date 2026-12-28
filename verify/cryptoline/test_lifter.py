@@ -18,6 +18,7 @@ lifted scalar procs + 6x2 lifted SIMD procs with:
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import elf_abi_check  # noqa: E402
 import go_to_zdsl as lifter  # noqa: E402
 import simd_lifter  # noqa: E402
 
@@ -815,28 +817,73 @@ def _test_negative_and_x86_edge_cases() -> None:
             raise
 
     # Test live dirty-register epilogue check: clearing Y0 early then overwriting Y0 must fail.
-    class _DummyElf:
+    class _MapElf:
+        def __init__(self, insns: list[lifter.Insn], arch: str) -> None:
+            self._bytes: dict[int, bytes] = {}
+            for ins in insns:
+                pc = int(ins.addr, 16)
+                raw = (
+                    int(ins.hex_bytes, 16).to_bytes(4, "little")
+                    if arch == "arm64"
+                    else bytes.fromhex(ins.hex_bytes)
+                )
+                self._bytes[pc] = raw
+
         def read_bytes(self, vaddr: int, n: int) -> bytes:
+            raw = self._bytes.get(vaddr)
+            if raw is not None and len(raw) >= n:
+                return raw[:n]
             return bytes(n)
 
     dirty_amd64 = [
         lifter.Insn("0", "488b442408", "MOVQ", "8(SP), AX"),
-        *[lifter.Insn(f"{i:x}", "c5fc57c0", "VPXOR", f"Y{i}, Y{i}, Y{i}") for i in range(16)],
-        lifter.Insn("40", "c5fe6f00", "VMOVDQU", "(AX), Y0"),  # dirties Y0 after zeroing!
-        lifter.Insn("44", "c5f877", "VZEROUPPER", ""),
-        lifter.Insn("48", "c3", "RET", ""),
+        *[lifter.Insn(f"{5 + 4 * i:x}", "c5f5efc0", "VPXOR", f"Y{i}, Y{i}, Y{i}") for i in range(16)],
+        lifter.Insn("45", "c5fe6f00", "VMOVDQU", "(AX), Y0"),  # dirties Y0 after zeroing!
+        lifter.Insn("49", "c5f877", "VZEROUPPER", ""),
+        lifter.Insn("4c", "c3", "RET", ""),
     ]
     try:
-        simd_lifter.lift_simd_amd64(_DummyElf(), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", dirty_amd64)
+        simd_lifter.lift_simd_amd64(
+            _MapElf(dirty_amd64, "amd64"), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", dirty_amd64
+        )
         raise AssertionError("simd_lifter failed to reject dirty Y0 after earlier VPXOR")
     except ValueError as exc:
         if "dirty_ymms" not in str(exc):
             raise
 
+    # Test tampered ELF byte raises ElfAbiError on SIMD lift.
+    class _TamperedElf(_MapElf):
+        def read_bytes(self, vaddr: int, n: int) -> bytes:
+            raw = super().read_bytes(vaddr, n)
+            if vaddr == 0 and raw:
+                return bytes([raw[0] ^ 0xFF]) + raw[1:]
+            return raw
+
+    try:
+        simd_lifter.lift_simd_amd64(
+            _TamperedElf(dirty_amd64, "amd64"), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", dirty_amd64
+        )
+        raise AssertionError("simd_lifter failed to reject tampered ELF byte")
+    except elf_abi_check.ElfAbiError:
+        pass
+
+    # Test 1-byte OOB load on SIMD ELF raises ElfAbiError.
+    oob_amd64 = list(dirty_amd64)
+    oob_amd64[-3] = lifter.Insn("45", "c5fe6f00", "VMOVDQU", "0x1e1(AX), Y0")  # 481 + 32 = 513 > 512
+    try:
+        simd_lifter.lift_simd_amd64(
+            _MapElf(oob_amd64, "amd64"), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", oob_amd64
+        )
+        raise AssertionError("simd_lifter failed to reject 1-byte OOB SIMD load")
+    except elf_abi_check.ElfAbiError:
+        pass
+
     # Test arm64 fail-closed rejection of unknown raw-word '?' instruction and dirty V0.
     unknown_arm64 = [lifter.Insn("0", "00000000", "?", ""), lifter.Insn("4", "d65f03c0", "RET", "")]
     try:
-        simd_lifter.lift_simd_arm64(_DummyElf(), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", unknown_arm64)
+        simd_lifter.lift_simd_arm64(
+            _MapElf(unknown_arm64, "arm64"), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", unknown_arm64
+        )
         raise AssertionError("simd_lifter failed to reject arm64 '?' raw-word instruction")
     except ValueError as exc:
         if "unsupported arm64 SIMD instruction ?" not in str(exc):
@@ -844,16 +891,33 @@ def _test_negative_and_x86_edge_cases() -> None:
 
     dirty_arm64 = [
         lifter.Insn("0", "f94007e0", "MOVD", "8(RSP), R0"),
-        *[lifter.Insn(f"{i:x}", "6e201c00", "VEOR", f"V{i}.B16, V{i}.B16, V{i}.B16") for i in range(32)],
-        lifter.Insn("90", "4c407400", "VLD1", "(R0), [V0.H8]"),  # dirties V0 after zeroing!
-        lifter.Insn("94", "d65f03c0", "RET", ""),
+        *[lifter.Insn(f"{4 + 4 * i:x}", "6e201c00", "VEOR", f"V{i}.B16, V{i}.B16, V{i}.B16") for i in range(32)],
+        lifter.Insn("84", "4c407400", "VLD1", "(R0), [V0.H8]"),  # dirties V0 after zeroing!
+        lifter.Insn("88", "d65f03c0", "RET", ""),
     ]
     try:
-        simd_lifter.lift_simd_arm64(_DummyElf(), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", dirty_arm64)
+        simd_lifter.lift_simd_arm64(
+            _MapElf(dirty_arm64, "arm64"), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", dirty_arm64
+        )
         raise AssertionError("simd_lifter failed to reject dirty V0 after earlier VEOR")
     except ValueError as exc:
         if "dirty_vs" not in str(exc):
             raise
+
+    # Test 1-byte OOB arm64 SIMD load raises ElfAbiError.
+    oob_arm64 = [
+        lifter.Insn("0", "f94007e0", "MOVD", "8(RSP), R0"),
+        lifter.Insn("4", "9107c403", "ADD", "$497, R0, R3"),  # 497 + 16 = 513 > 512
+        lifter.Insn("8", "4c407460", "VLD1", "(R3), [V0.H8]"),
+        lifter.Insn("c", "d65f03c0", "RET", ""),
+    ]
+    try:
+        simd_lifter.lift_simd_arm64(
+            _MapElf(oob_arm64, "arm64"), "gosuda.org/pqc/internal/kernels.mlkemNTTAsm", oob_arm64
+        )
+        raise AssertionError("simd_lifter failed to reject 1-byte OOB arm64 SIMD load")
+    except elf_abi_check.ElfAbiError:
+        pass
 
     # Test 32-bit CMOVNE unconditionally zeros upper 32 bits even when cond is false (ZF=1).
     cmov32_insns = [
@@ -1267,7 +1331,7 @@ def _verify_simd_leaves(arch: str, elf: Path, dump: str) -> None:
                 raise AssertionError(f"Tier C SIMD {sym} ({arch}) missing per-layer ecut directives")
         if name in ("mldsaNTTAsm", "mldsaINTTAsm", "mldsaPointwiseMontAccumAsm") and "\n  shr " in cl:
             raise AssertionError(f"Tier C SIMD {sym} ({arch}) emitted unbridged bitwise shr in ML-DSA Montgomery")
-        spec = simd_lifter.SIMD_SPECS[name]
+        spec = simd_lifter.load_simd_spec(name)
         in_map = {
             f"{p}_{i}": (spec.elem_type, vals[i])
             for p, vals in in_vecs.items()
@@ -1287,6 +1351,223 @@ def _verify_simd_leaves(arch: str, elf: Path, dump: str) -> None:
             zero_env[f"out_{i}"] = (spec.elem_type, 0)
         if _eval_ebexp(ebexp, zero_env):
             raise AssertionError(f"Tier C {sym} ({arch}) algebraic ebexp vacuously accepted all-zero output")
+
+        # Negative ELF raw-byte tamper mutation on every real Tier C SIMD leaf -> must raise ElfAbiError.
+        tampered_insns = list(insns)
+        first = tampered_insns[0]
+        bad_hex = ("00" if first.hex_bytes[:2].lower() != "00" else "ff") + first.hex_bytes[2:]
+        tampered_insns[0] = lifter.Insn(first.addr, bad_hex, first.op, first.ops)
+        try:
+            lifter.emit_zdsl(sym, arch, tampered_insns, elf_path=elf)
+            raise AssertionError(f"Tier C {sym} ({arch}) accepted tampered raw ELF instruction byte")
+        except elf_abi_check.ElfAbiError:
+            pass
+
+        # Negative 1-byte OOB mutation on real Tier C SIMD leaf -> must raise ElfAbiError.
+        oob_insns = list(insns)
+        oob_mutated = False
+        if arch == "amd64":
+            max_off_hex = "0x1e0" if spec.elem_type == "sint16" else "0x3e0"
+            bad_off_hex = "0x1e1" if spec.elem_type == "sint16" else "0x3e1"
+            for idx, ins in enumerate(oob_insns):
+                if ins.op == "VMOVDQU" and "Y" in ins.ops and f"{max_off_hex}(" in ins.ops:
+                    oob_insns[idx] = lifter.Insn(
+                        ins.addr, ins.hex_bytes, ins.op, ins.ops.replace(f"{max_off_hex}(", f"{bad_off_hex}(")
+                    )
+                    oob_mutated = True
+                    break
+        else:
+            best_idx = -1
+            best_imm = -1
+            best_dst = ""
+            for idx, ins in enumerate(oob_insns):
+                if ins.op == "ADD" and ", R0, " in ins.ops and ins.ops.startswith("$"):
+                    parts = [p.strip() for p in ins.ops.split(",")]
+                    imm = int(parts[0][1:], 0)
+                    if imm > best_imm:
+                        best_imm = imm
+                        best_idx = idx
+                        best_dst = parts[2]
+            if best_idx >= 0:
+                ins = oob_insns[best_idx]
+                oob_insns[best_idx] = lifter.Insn(
+                    ins.addr, ins.hex_bytes, ins.op, f"${best_imm + 1}, R0, {best_dst}"
+                )
+                oob_mutated = True
+        if not oob_mutated:
+            raise AssertionError(f"failed to construct 1-byte OOB mutation for {sym} ({arch})")
+        try:
+            elf_abi_check.verify_abi_bounds(
+                simd_lifter._to_abi_tuples(oob_insns), arch, spec.abi_spec, sym
+            )
+            raise AssertionError(f"Tier C {sym} ({arch}) accepted 1-byte OOB memory access")
+        except elf_abi_check.ElfAbiError:
+            pass
+
+        # Negative read-only parameter write mutation on multi-arg SIMD leaves -> must raise ElfAbiError.
+        if len(spec.params) >= 2:
+            ro_insns = list(insns)
+            ro_mutated = False
+            if arch == "amd64":
+                # Replace first store to DI (dst) with a store to SI (ro input a).
+                for idx, ins in enumerate(ro_insns):
+                    if ins.op == "VMOVDQU" and ins.ops.endswith("(DI)"):
+                        ro_insns[idx] = lifter.Insn(
+                            ins.addr, ins.hex_bytes, ins.op, ins.ops.replace("(DI)", "(SI)")
+                        )
+                        ro_mutated = True
+                        break
+            else:
+                # Replace first VST1/VST2 to R0-derived pointer with R1 (ro input a).
+                for idx, ins in enumerate(ro_insns):
+                    if ins.op in ("VST1", "VST2"):
+                        ro_insns[idx] = lifter.Insn(
+                            ins.addr, ins.hex_bytes, ins.op, re.sub(r"\(R\d+\)", "(R1)", ins.ops)
+                        )
+                        ro_mutated = True
+                        break
+            if not ro_mutated:
+                raise AssertionError(f"failed to construct RO-write mutation for {sym} ({arch})")
+            try:
+                elf_abi_check.verify_abi_bounds(
+                    simd_lifter._to_abi_tuples(ro_insns), arch, spec.abi_spec, sym
+                )
+                raise AssertionError(f"Tier C {sym} ({arch}) accepted write to read-only input buffer")
+            except elf_abi_check.ElfAbiError:
+                pass
+
+        # Negative tampered cut/bridge epilogue mutation on mlkemNTTAsm -> must fail CryptoLine check.
+        if name == "mlkemNTTAsm":
+            bad_cut_cl = cl.replace("assert true && ", "assert true && 1@uint16 = 0@uint16; (* tampered *) assert true && ", 1)
+            if bad_cut_cl == cl:
+                raise AssertionError(f"no bridge assert found in lifted {sym} ({arch})")
+            try:
+                _eval_cl_env(bad_cut_cl, in_map, check_spec=True)
+                raise AssertionError(f"tampered bridge assert in {sym} ({arch}) was accepted")
+            except AssertionError:
+                pass
+
+
+def _test_tampered_scalar_epilogues(arch: str, root_dump: str, cons_dump: str) -> None:
+    """Prove that tampering with SMT-to-Singular cut/bridge epilogues fails the CryptoLine oracle."""
+    cases = [
+        ("root", "BarrettReduce", "gosuda.org/pqc/internal/kernels.BarrettReduce", {"a": ("sint16", 3328)}, "3329", "3331"),
+        ("root", "MontgomeryReduce", "gosuda.org/pqc/internal/kernels.MontgomeryReduce", {"a": ("sint32", 3329 * 17)}, "3329", "3331"),
+        ("root", "MLDSADecompose95232Packed", "gosuda.org/pqc/internal/kernels.MLDSADecompose95232Packed", {"a": ("uint32", 190464)}, "190464", "190465"),
+        ("root", "X448CarryStep", "gosuda.org/pqc/internal/kernels.X448CarryStep", {"lo": ("uint64", 1 << 60), "hi": ("uint64", 3), "carryIn": ("uint64", 7)}, "shl post_hish@uint64 sumHi 8;", "shl post_hish@uint64 sumHi 7;"),
+        ("cons", "HQCGFMul", "gosuda.org/pqc/conservative/internal/kernels.HQCGFMul", {"a": ("uint8", 0x53), "b": ("uint8", 0xCA)}, "283@uint16", "285@uint16"),
+        ("cons", "SNTRUPNTTReduce2P", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTReduce2P", {"s": ("uint64", 1)}, "br_b = br_cy", "br_b = 0@bit"),
+        ("cons", "SNTRUPR3LinCombPos", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombPos", {
+            "gp": ("uint64", 1), "gmRaw": ("uint64", 0),
+            "fp": ("uint64", 0), "fmRaw": ("uint64", 0),
+            "fp0": ("uint64", 1), "fm0Raw": ("uint64", 0),
+            "gp0": ("uint64", 0), "gm0Raw": ("uint64", 0),
+        }, "post_ref_pos", "post_ref_neg"),
+    ]
+    for mod, spec_name, sym, in_map, old_tok, new_tok in cases:
+        dump = root_dump if mod == "root" else cons_dump
+        insns = lifter.parse_objdump_func(dump, sym)
+        cl = lifter.emit_zdsl(sym, arch, insns, spec_name=spec_name)
+        assert old_tok in cl, f"expected epilogue token {old_tok!r} in lifted {spec_name} ({arch})"
+        # Mutate only the bridge epilogue statement containing old_tok (leaving postcondition intact).
+        pre_blk, body_lines, post_blk = _parse_cl_proc(cl)
+        mut_body = list(body_lines)
+        changed = False
+        for i in range(len(mut_body) - 1, -1, -1):
+            if old_tok in mut_body[i]:
+                mut_body[i] = mut_body[i].replace(old_tok, new_tok, 1)
+                changed = True
+                break
+        assert changed, f"failed to mutate epilogue body for {spec_name} ({arch})"
+        header = cl.splitlines()[1]
+        tampered_cl = (
+            f"{header}\n{{\n  {pre_blk}\n}}\n"
+            + "\n".join(f"  {ln}" for ln in mut_body)
+            + f"\n{{\n  {post_blk}\n}}\n"
+        )
+        rejected = False
+        try:
+            _eval_cl_proc(tampered_cl, in_map, check_spec=True)
+        except AssertionError:
+            rejected = True
+        if not rejected:
+            raise AssertionError(
+                f"negative epilogue tamper test failed: mutated {spec_name} ({arch}) epilogue was accepted"
+            )
+
+
+def _test_static_single_source_guards() -> None:
+    """Static AST/regex guard enforcing Lean-exported single-source contract loading across all lifters."""
+    cl_dir = ROOT / "verify" / "cryptoline"
+    simd_src = (cl_dir / "simd_lifter.py").read_text(encoding="utf-8")
+    p2_src = (cl_dir / "phase2_lifter.py").read_text(encoding="utf-8")
+    zdsl_src = (cl_dir / "go_to_zdsl.py").read_text(encoding="utf-8")
+    p2s_src = (cl_dir / "phase2_scalar_specs.py").read_text(encoding="utf-8")
+
+    # 1. simd_lifter.py: loads simd_contracts.json, no hardcoded SIMD_SPECS/_bitrev/pow(17|1753), calls elf_abi_check.
+    simd_tree = ast.parse(simd_src)
+    simd_assigns = {
+        t.id for node in ast.walk(simd_tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+        for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(t, ast.Name)
+    }
+    simd_funcs = {node.name for node in ast.walk(simd_tree) if isinstance(node, ast.FunctionDef)}
+    simd_calls = {
+        node.func.attr for node in ast.walk(simd_tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    }
+    assert "SIMD_SPECS" not in simd_assigns, "simd_lifter.py must not define hardcoded SIMD_SPECS"
+    assert "_bitrev" not in simd_funcs, "simd_lifter.py must not recompute _bitrev in Python"
+    assert "simd_contracts.json" in simd_src, "simd_lifter.py must load spec/generated/simd_contracts.json"
+    assert not re.search(r"\bpow\(\s*(?:17|1753)\b", simd_src), "simd_lifter.py must not recompute pow(17|1753)"
+    assert {"verify_raw_elf_bytes", "verify_abi_bounds"} <= simd_calls, (
+        "simd_lifter.py must invoke elf_abi_check.verify_raw_elf_bytes and verify_abi_bounds"
+    )
+
+    # 2. phase2_lifter.py: loads simd_contracts.json via load_proc_contract, no hardcoded P448/bounds, calls elf_abi_check.
+    p2_tree = ast.parse(p2_src)
+    p2_assigns = {
+        t.id for node in ast.walk(p2_tree) if isinstance(node, (ast.Assign, ast.AnnAssign))
+        for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(t, ast.Name)
+    }
+    p2_calls = {
+        node.func.attr for node in ast.walk(p2_tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    }
+    assert "P448" not in p2_assigns and "MASK56" not in p2_assigns, (
+        "phase2_lifter.py must load P448 and limb bounds from simd_contracts.json"
+    )
+    assert not re.search(r"(?:1000000000|1020000000|4095)@sint", p2_src), (
+        "phase2_lifter.py must not hardcode sntrup bounds literals"
+    )
+    assert {"load_proc_contract", "verify_raw_elf_bytes", "verify_abi_bounds"} <= p2_calls, (
+        "phase2_lifter.py must call load_proc_contract, verify_raw_elf_bytes, and verify_abi_bounds"
+    )
+
+    # 3. go_to_zdsl.py & phase2_scalar_specs.py: parse scalar_mvp.cl & phase2_scalar.cl via parse_lean_cl_contracts.
+    zdsl_tree = ast.parse(zdsl_src)
+    zdsl_funcs = {node.name for node in ast.walk(zdsl_tree) if isinstance(node, ast.FunctionDef)}
+    assert "parse_lean_cl_contracts" in zdsl_funcs, "go_to_zdsl.py must define parse_lean_cl_contracts"
+    assert "scalar_mvp.cl" in zdsl_src and "phase2_scalar.cl" in zdsl_src, (
+        "go_to_zdsl.py must load scalar_mvp.cl and phase2_scalar.cl"
+    )
+    # Verify neither file instantiates KernelSig directly with hand-authored pre_rbexp/post_rbexp outside build_kernel_sig.
+    for fname, tree in (("go_to_zdsl.py", zdsl_tree), ("phase2_scalar_specs.py", ast.parse(p2s_src))):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "KernelSig":
+                # Only build_kernel_sig in go_to_zdsl.py may construct KernelSig.
+                assert fname == "go_to_zdsl.py", f"{fname} must construct specs via build_kernel_sig, not KernelSig"
+        if fname == "go_to_zdsl.py":
+            ksig_calls = [
+                n for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "KernelSig"
+            ]
+            assert len(ksig_calls) == 1, f"expected exactly 1 KernelSig constructor inside build_kernel_sig, found {len(ksig_calls)}"
+    assert len(lifter.KERNEL_SPECS) == 47, f"expected 47 Lean-backed scalar specs, got {len(lifter.KERNEL_SPECS)}"
+    assert lifter.KERNEL_SPECS["SNTRUPNTTMontMul_4P_P"].proc_name == "sntrup_ntt_mont_mul_4p_p"
+    assert lifter.KERNEL_SPECS["X448CarryStep"].proc_name == "x448_carry_step"
+    print("cryptoline static single-source AST guard PASS (simd_contracts.json + scalar_mvp.cl + phase2_scalar.cl)")
 
 
 def _verify_lifted_scalar(
@@ -1318,6 +1599,7 @@ def _verify_lifted_scalar(
 
 
 def main() -> int:
+    _test_static_single_source_guards()
     _test_negative_and_x86_edge_cases()
     oracles = _ref_oracles()
     root_p2 = _phase2_root_oracles()
@@ -1379,11 +1661,12 @@ def main() -> int:
                 )
 
             _test_phase2_scalar_mutations(arch, dump, cons_dump, root_p2, cons_p2)
+            _test_tampered_scalar_epilogues(arch, dump, cons_dump)
             _verify_simd_leaves(arch, elf, dump)
             total_scalars = len(oracles) + len(root_p2) + len(cons_p2)
             print(
                 f"cryptoline lifter PASS: {total_scalars} scalar kernels + 6 Tier C SIMD leaves verified "
-                f"(strict safety + lint + ebexp + rbexp + negative mutations) on linux/{arch}"
+                f"(strict safety + lint + ebexp + rbexp + ELF ABI + negative mutations) on linux/{arch}"
             )
     return 0
 

@@ -471,6 +471,7 @@ jobs:
           else
             make lean4-ci
           fi
+          python3 verify/cryptoline/check_simd_export_parity.py
           git diff --exit-code spec/generated/ verify/gobra/stubs/
           test -z "$(git status --porcelain -- spec/generated/ verify/gobra/stubs/)"
           mkdir -p receipts
@@ -683,7 +684,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoline-verified
-          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
+          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'spec/generated/simd_contracts.json', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
 
       - name: Run live Layer 3 CryptoLine verifier (cryptoline-ci)
         run: |

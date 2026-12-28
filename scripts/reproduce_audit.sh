@@ -140,7 +140,10 @@ check_lean4() {
 		"$REPO_ROOT/spec/generated/scalar_mvp.cl" \
 		"$REPO_ROOT/spec/generated/phase2_scalar.smt2" \
 		"$REPO_ROOT/spec/generated/phase2_scalar.cl" \
-		"$REPO_ROOT/spec/generated/phase3_scalar.smt2"; do
+		"$REPO_ROOT/spec/generated/phase3_scalar.smt2" \
+		"$REPO_ROOT/spec/generated/simd_contracts.json" \
+		"$REPO_ROOT/spec/generated/aegis_asm.smt2" \
+		"$REPO_ROOT/spec/generated/keccak_rc.smt2"; do
 		if [ ! -s "$req" ]; then
 			echo "reproduce_audit: missing or empty committed artifact: $req" >&2
 			return 1

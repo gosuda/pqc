@@ -1,31 +1,27 @@
 #!/usr/bin/env python3
-"""Layer 3 CryptoLine specifications for Phase 2 and Phase 3 SNTRUP scalar kernels
-lifted directly from linked linux/{amd64,arm64} ELF binaries by go_to_zdsl.py.
+"""Layer 3 CryptoLine ABI/bridge metadata for Phase 2 and Phase 3 SNTRUP scalar kernels.
 
-Every precondition, algebraic postcondition (ebexp), and range postcondition (rbexp)
-matches Layer 0 spec/generated/phase2_scalar.cl (and strengthens bitwise leaves with
-bit-exact functional equivalence checks so no silent bit-lane mutation can pass)."""
+Every mathematical contract (params, pre_rbexp, post_ebexp, post_rbexp) is loaded
+directly from Lean-exported spec/generated/phase2_scalar.cl via go_to_zdsl.parse_lean_cl_contracts.
+This module retains ONLY the minimal SMT-to-Singular bridge epilogues and ABI lift-mode
+metadata required to discharge linked Linux/{amd64,arm64} ELF instructions in CryptoLine."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 NTT_P = 0x3FFFFFEE00000001
 NTT_TWO_P = 0x7FFFFFDC00000002
 NTT_FOUR_P = 0xFFFFFFB800000004
 NTT_HALF_P = 0x1FFFFFF700000001
-NTT_HALF_P_MINUS_1 = NTT_HALF_P - 1
 
 
-def _fq_freeze_spec(kernel_sig: Any, proc: str, q: int, mult: int, half: int) -> Any:
-    return kernel_sig(
-        proc,
-        (("sint32", "a"),),
-        "sint16",
-        "and [(-33554432)@sint32 <=s a, a <=s 33554432@sint32]",
-        f"eqmod (r) (a) ({q})",
-        f"and [(-{half})@sint16 <=s r, r <=s {half}@sint16]",
-        (
+def _fq_freeze_bridge(build_sig: Any, contracts: dict[str, Any], proc: str, q: int, mult: int) -> Any:
+    return build_sig(
+        contracts[proc],
+        ret_type="sint16",
+        post_epilogue=(
             "vpc br_a64@sint64 a;",
             f"mul br_prod@sint64 br_a64 {mult}@sint64;",
             "add br_sum@sint64 br_prod 549755813888@sint64;",
@@ -39,15 +35,11 @@ def _fq_freeze_spec(kernel_sig: Any, proc: str, q: int, mult: int, half: int) ->
     )
 
 
-def _hqc_barrett_spec(kernel_sig: Any, proc: str, n: int, mult: int) -> Any:
-    return kernel_sig(
-        proc,
-        (("uint32", "x"),),
-        "uint16",
-        "x <u 16777216@uint32",
-        f"eqmod (r) (x) ({n})",
-        f"r <u {n}@uint16",
-        (
+def _hqc_barrett_bridge(build_sig: Any, contracts: dict[str, Any], proc: str, n: int, mult: int) -> Any:
+    return build_sig(
+        contracts[proc],
+        ret_type="uint16",
+        post_epilogue=(
             "vpc br_x64@uint64 x;",
             f"mul br_prod@uint64 br_x64 {mult}@uint64;",
             "spl br_qh@uint24 br_disc@uint40 br_prod 40;",
@@ -85,7 +77,7 @@ def _hqc_gf_mul_epilogue() -> tuple[str, ...]:
     cur = "ref_p8"
     for deg in range(14, 7, -1):
         poly_shifted = 0x011B << (deg - 8)
-        nxt = f"ref_r{deg}"
+        nxt = "post_r8" if deg == 8 else f"ref_r{deg}"
         stmts.extend([
             f"shrs ref_hb{deg}@uint16 ref_hd{deg}@uint{deg} {cur} {deg};",
             f"seteq ref_rc{deg}@bit ref_hb{deg} 1@uint16;",
@@ -94,47 +86,36 @@ def _hqc_gf_mul_epilogue() -> tuple[str, ...]:
         ])
         cur = nxt
     stmts.extend([
-        "spl ref_hi@uint8 ref_r@uint8 ref_r8 8;",
-        "assert true && and [ref_hi = 0@uint8, r = ref_r];",
+        "spl rHi@uint8 ref_r@uint8 post_r8 8;",
+        "assert true && and [rHi = 0@uint8, r = ref_r];",
         "assume r = ref_r && true;",
     ])
     return tuple(stmts)
 
 
-def _sntrup_fq_reduce64_spec(
-    kernel_sig: Any, proc: str, q: int, half: int, bound: int, v1_bound: int
+def _sntrup_fq_reduce64_bridge(
+    build_sig: Any, contracts: dict[str, Any], proc: str, v1_bound: int
 ) -> Any:
-    return kernel_sig(
-        proc,
-        (("sint64", "v"),),
-        "sint16",
-        f"and [(-{bound})@sint64 <=s v, v <=s {bound}@sint64]",
-        f"eqmod (r) (v) ({q})",
-        f"and [(-{half})@sint16 <=s r, r <=s {half}@sint16]",
-        (),
-        (),
-        None,
-        "s64_barrett",
-        v1_bound,
+    return build_sig(
+        contracts[proc],
+        ret_type="sint16",
+        lift_mode="s64_barrett",
+        barrett_v1_bound=v1_bound,
     )
 
 
-def _sntrup_ntt_mont_mul_spec(kernel_sig: Any, proc: str, a_bound: int, b_bound: int) -> Any:
-    return kernel_sig(
-        proc,
-        (("uint64", "a"), ("uint64", "b")),
-        "uint64",
-        f"and [a <u {a_bound}@uint64, b <u {b_bound}@uint64]",
-        f"eqmod (r * 18446744073709551616) (a * b) ({NTT_P})",
-        f"and [1@uint64 <=u r, r <u {NTT_TWO_P}@uint64]",
-        (),
-        (),
-        None,
-        "u64_montmul",
+def _sntrup_ntt_mont_mul_bridge(build_sig: Any, contracts: dict[str, Any], proc: str) -> Any:
+    return build_sig(
+        contracts[proc],
+        ret_type="uint64",
+        post_epilogue=("mov res@uint64 r;",),
+        lift_mode="u64_montmul",
     )
 
 
-def _sntrup_r3_lincomb_spec(kernel_sig: Any, proc: str, is_pos: bool) -> Any:
+def _sntrup_r3_lincomb_bridge(
+    build_sig: Any, contracts: dict[str, Any], proc: str, is_pos: bool
+) -> Any:
     pre_prologue = (
         "not pre_ngp@uint64 gp;",
         "and pre_gm@uint64 gmRaw pre_ngp;",
@@ -157,12 +138,12 @@ def _sntrup_r3_lincomb_spec(kernel_sig: Any, proc: str, is_pos: bool) -> Any:
     )
     if is_pos:
         ref_cmp = "post_ref_pos"
-        disj_stmt = "and post_disj@uint64 r post_ref_neg;"
+        disj_stmt = "and disj@uint64 r post_ref_neg;"
         pos_spl = "spl post_pos_hi@uint63 post_pos_b@uint1 r 1;"
         neg_spl = "spl post_neg_hi@uint63 post_neg_b@uint1 post_ref_neg 1;"
     else:
         ref_cmp = "post_ref_neg"
-        disj_stmt = "and post_disj@uint64 post_ref_pos r;"
+        disj_stmt = "and disj@uint64 post_ref_pos r;"
         pos_spl = "spl post_pos_hi@uint63 post_pos_b@uint1 post_ref_pos 1;"
         neg_spl = "spl post_neg_hi@uint63 post_neg_b@uint1 r 1;"
 
@@ -189,8 +170,8 @@ def _sntrup_r3_lincomb_spec(kernel_sig: Any, proc: str, is_pos: bool) -> Any:
         "and post_n0@uint64 post_s1 post_ns0;",
         "and post_n1@uint64 post_ap post_bp;",
         "or post_ref_neg@uint64 post_n0 post_n1;",
-        "and post_a_disj@uint64 post_ap post_am;",
-        "and post_b_disj@uint64 post_bp post_bm;",
+        "and aDisj@uint64 post_ap post_am;",
+        "and bDisj@uint64 post_bp post_bm;",
         disj_stmt,
         pos_spl,
         neg_spl,
@@ -218,68 +199,54 @@ def _sntrup_r3_lincomb_spec(kernel_sig: Any, proc: str, is_pos: bool) -> Any:
         "sub post_g0_val@sint8 post_gp0_i post_gm0_i;",
         "mul post_pgf0@sint8 post_g_val post_f0_val;",
         "mul post_pfg0@sint8 post_f_val post_g0_val;",
-        "sub post_want_gf3@sint8 post_pgf0 post_pfg0;",
-        "sub post_got_gf3@sint8 post_pos_i post_neg_i;",
-        "add post_want_p3@sint8 post_want_gf3 3@sint8;",
-        "sub post_want_m3@sint8 post_want_gf3 3@sint8;",
-        f"assert true && and [r = {ref_cmp}, or [post_got_gf3 = post_want_gf3, post_got_gf3 = post_want_p3, post_got_gf3 = post_want_m3]];",
-        "assume eqmod (post_got_gf3) (post_want_gf3) (3) && true;",
+        "sub wantGF3@sint8 post_pgf0 post_pfg0;",
+        "sub gotGF3@sint8 post_pos_i post_neg_i;",
+        "add post_want_p3@sint8 wantGF3 3@sint8;",
+        "sub post_want_m3@sint8 wantGF3 3@sint8;",
+        f"assert true && and [r = {ref_cmp}, or [gotGF3 = wantGF3, gotGF3 = post_want_p3, gotGF3 = post_want_m3]];",
+        "assume eqmod (gotGF3) (wantGF3) (3) && true;",
     )
-    return kernel_sig(
-        proc,
-        (
-            ("uint64", "gp"),
-            ("uint64", "gmRaw"),
-            ("uint64", "fp"),
-            ("uint64", "fmRaw"),
-            ("uint64", "fp0"),
-            ("uint64", "fm0Raw"),
-            ("uint64", "gp0"),
-            ("uint64", "gm0Raw"),
-        ),
-        "uint64",
-        "true",
-        "eqmod (post_got_gf3) (post_want_gf3) (3)",
-        (
-            f"and [r = {ref_cmp}, post_a_disj = 0@uint64, post_b_disj = 0@uint64, "
-            "post_disj = 0@uint64, (-1)@sint8 <=s post_got_gf3, post_got_gf3 <=s 1@sint8]"
-        ),
-        epilogue,
-        pre_prologue,
-        abi_args,
+    return build_sig(
+        contracts[proc],
+        ret_type="uint64",
+        post_epilogue=epilogue,
+        pre_prologue=pre_prologue,
+        abi_arg_vars=abi_args,
     )
 
 
-def build_phase2_specs(kernel_sig: Any) -> dict[str, Any]:
+def _check_ntt_p_matches_lean(contracts: dict[str, Any]) -> None:
+    canon = contracts["sntrup_ntt_canon"]
+    m = re.search(r"eqmod\s*\([^)]+\)\s*\([^)]+\)\s*\((\d+)\)", canon.post_ebexp)
+    if not m or int(m.group(1)) != NTT_P:
+        raise ValueError(f"NTT_P mismatch against Lean phase2_scalar.cl sntrup_ntt_canon: {canon.post_ebexp!r}")
+
+
+def build_phase2_specs(build_sig: Any, contracts: dict[str, Any]) -> dict[str, Any]:
+    """Bind all 25 Lean-exported phase2_scalar.cl contracts to Go ABI and bridge metadata."""
+    _check_ntt_p_matches_lean(contracts)
     return {
-        "X448CarryStep": kernel_sig(
-            "x448_carry_step",
-            (("uint64", "lo"), ("uint64", "hi"), ("uint64", "carryIn")),
-            "uint64",
-            "and [hi <u 36028797018963968@uint64, carryIn <u 4611686018427387904@uint64]",
-            "post_lo56_64 + r * 72057594037927936 = lo + hi * 18446744073709551616 + carryIn",
-            "and [post_lo56_64 <u 72057594037927936@uint64, post_sumhi <=u 36028797018963968@uint64]",
-            (
+        "X448CarryStep": build_sig(
+            contracts["x448_carry_step"],
+            ret_type="uint64",
+            post_epilogue=(
+                "mov carryOut@uint64 r;",
                 "adds post_cbit@bit post_sumlo@uint64 lo carryIn;",
                 "vpc post_cbit64@uint64 post_cbit;",
-                "add post_sumhi@uint64 hi post_cbit64;",
+                "add sumHi@uint64 hi post_cbit64;",
                 "spl post_losh8@uint8 post_lo56@uint56 post_sumlo 56;",
                 "vpc post_losh@uint64 post_losh8;",
-                "vpc post_lo56_64@uint64 post_lo56;",
-                "shl post_hish@uint64 post_sumhi 8;",
+                "vpc lo56_64@uint64 post_lo56;",
+                "shl post_hish@uint64 sumHi 8;",
                 "add post_exp@uint64 post_losh post_hish;",
-                "assert true && r = post_exp;",
-                "assume r = post_exp && true;",
+                "assert true && carryOut = post_exp;",
+                "assume carryOut = post_exp && true;",
             ),
         ),
-        "F3Freeze": kernel_sig(
-            "f3_freeze",
-            (("sint16", "a"),),
-            "sint16",
-            "true",
-            "eqmod (r) (a) (3)",
-            "and [(-1)@sint16 <=s r, r <=s 1@sint16]",
-            (
+        "F3Freeze": build_sig(
+            contracts["f3_freeze"],
+            ret_type="sint16",
+            post_epilogue=(
                 "vpc br_a32@sint32 a;",
                 "mul br_prod@sint32 br_a32 43691@sint32;",
                 "add br_sum@sint32 br_prod 65536@sint32;",
@@ -291,190 +258,144 @@ def build_phase2_specs(kernel_sig: Any) -> dict[str, Any]:
                 "assume (r + br_qh * 3 = a) && true;",
             ),
         ),
-        "FqFreeze4591": _fq_freeze_spec(kernel_sig, "fq_freeze_4591", 4591, 239492840, 2295),
-        "FqFreeze7177": _fq_freeze_spec(kernel_sig, "fq_freeze_7177", 7177, 153199335, 3588),
-        "FqFreeze7879": _fq_freeze_spec(kernel_sig, "fq_freeze_7879", 7879, 139549642, 3939),
-        "DivStepInner": kernel_sig(
-            "divstep_inner",
-            (("sint32", "delta"), ("sint16", "g0")),
-            "uint32",
-            "and [(-4096)@sint32 <=s delta, delta <=s 4096@sint32, (-4096)@sint16 <=s g0, g0 <=s 4096@sint16]",
-            "post_dnew = 1 + delta * (1 - 2 * post_swapi)",
-            (
-                "and [post_swap <=u 1@uint32, post_mid = 0@uint15, "
-                "(-4095)@sint32 <=s post_dnew, post_dnew <=s 4097@sint32, "
-                "or [and [0@sint32 <s delta, or [g0 <s 0@sint16, 0@sint16 <s g0], post_swap = 1@uint32], "
-                "and [delta <=s 0@sint32, post_swap = 0@uint32], "
-                "and [g0 = 0@sint16, post_swap = 0@uint32]]]"
-            ),
-            (
+        "FqFreeze4591": _fq_freeze_bridge(build_sig, contracts, "fq_freeze_4591", 4591, 239492840),
+        "FqFreeze7177": _fq_freeze_bridge(build_sig, contracts, "fq_freeze_7177", 7177, 153199335),
+        "FqFreeze7879": _fq_freeze_bridge(build_sig, contracts, "fq_freeze_7879", 7879, 139549642),
+        "DivStepInner": build_sig(
+            contracts["divstep_inner"],
+            ret_type="uint32",
+            post_epilogue=(
                 "spl post_swap1@uint1 post_lo31@uint31 r 31;",
                 "spl post_mid@uint15 post_d16@uint16 post_lo31 16;",
-                "vpc post_swap@uint32 post_swap1;",
-                "vpc post_swapi@sint32 post_swap1;",
+                "vpc swap@uint32 post_swap1;",
+                "vpc swapI@sint32 post_swap1;",
                 "cast post_d16s@sint16 post_d16;",
-                "vpc post_dnew@sint32 post_d16s;",
-                "mul br_2s@sint32 2@sint32 post_swapi;",
+                "vpc dNew@sint32 post_d16s;",
+                "mul br_2s@sint32 2@sint32 swapI;",
                 "sub br_sign@sint32 1@sint32 br_2s;",
                 "mul br_ds@sint32 delta br_sign;",
                 "add br_dexp@sint32 1@sint32 br_ds;",
-                "assert true && post_dnew = br_dexp;",
-                "assume (post_dnew = 1 + delta * (1 - 2 * post_swapi)) && true;",
+                (
+                    "assert true && and [dNew = br_dexp, post_mid = 0@uint15, "
+                    "or [and [0@sint32 <s delta, or [g0 <s 0@sint16, 0@sint16 <s g0], swap = 1@uint32], "
+                    "and [delta <=s 0@sint32, swap = 0@uint32], "
+                    "and [g0 = 0@sint16, swap = 0@uint32]]];"
+                ),
+                "assume (dNew = 1 + delta * (1 - 2 * swapI)) && true;",
             ),
         ),
-        "HQCGFMul": kernel_sig(
-            "hqc_gf_mul",
-            (("uint8", "a"), ("uint8", "b")),
-            "uint8",
-            "true",
-            "r = ref_r",
-            "and [ref_hi = 0@uint8, r = ref_r]",
-            _hqc_gf_mul_epilogue(),
+        "HQCGFMul": build_sig(
+            contracts["hqc_gf_mul"],
+            ret_type="uint8",
+            post_epilogue=_hqc_gf_mul_epilogue(),
+            bridge_post_ebexp="r = ref_r",
+            post_var_renames={"r8": "post_r8"},
         ),
-        "HQCBarrettReduce17669": _hqc_barrett_spec(kernel_sig, "hqc_barrett_17669", 17669, 62228288),
-        "HQCBarrettReduce35851": _hqc_barrett_spec(kernel_sig, "hqc_barrett_35851", 35851, 30668924),
-        "HQCBarrettReduce57637": _hqc_barrett_spec(kernel_sig, "hqc_barrett_57637", 57637, 19076489),
-        "HQCRMHadamardStep": kernel_sig(
-            "hqc_rm_hadamard_step",
-            (("sint16", "a"), ("sint16", "b")),
-            "uint32",
-            "and [(-16383)@sint16 <=s a, a <=s 16383@sint16, (-16383)@sint16 <=s b, b <=s 16383@sint16]",
-            "and [post_s = a + b, post_d = a - b]",
-            "and [(-32766)@sint16 <=s post_s, post_s <=s 32766@sint16, (-32766)@sint16 <=s post_d, post_d <=s 32766@sint16]",
-            (
+        "HQCBarrettReduce17669": _hqc_barrett_bridge(build_sig, contracts, "hqc_barrett_17669", 17669, 62228288),
+        "HQCBarrettReduce35851": _hqc_barrett_bridge(build_sig, contracts, "hqc_barrett_35851", 35851, 30668924),
+        "HQCBarrettReduce57637": _hqc_barrett_bridge(build_sig, contracts, "hqc_barrett_57637", 57637, 19076489),
+        "HQCRMHadamardStep": build_sig(
+            contracts["hqc_rm_hadamard_step"],
+            ret_type="uint32",
+            post_epilogue=(
                 "spl post_su@uint16 post_du@uint16 r 16;",
-                "cast post_s@sint16 post_su;",
-                "cast post_d@sint16 post_du;",
+                "cast s@sint16 post_su;",
+                "cast d@sint16 post_du;",
                 "add br_s@sint16 a b;",
                 "sub br_d@sint16 a b;",
-                "assert true && and [post_s = br_s, post_d = br_d];",
-                "assume and [post_s = a + b, post_d = a - b] && true;",
+                "assert true && and [s = br_s, d = br_d];",
+                "assume and [s = a + b, d = a - b] && true;",
             ),
         ),
-        "HQCCTDupCheckStep": kernel_sig(
-            "hqc_ct_dup_check_step",
-            (("uint32", "cand"), ("uint32", "existing"), ("uint32", "found")),
-            "uint32",
-            "and [cand <u 65536@uint32, existing <u 65536@uint32, found <=u 1@uint32]",
-            "r = br_expected",
-            (
-                "and [r <=u 1@uint32, or ["
-                "and [found = 1@uint32, r = 1@uint32], "
-                "and [cand = existing, r = 1@uint32], "
-                "and [found = 0@uint32, 1@uint32 <=u post_diff, r = 0@uint32]]]"
-            ),
-            (
-                "xor post_diff@uint32 cand existing;",
+        "HQCCTDupCheckStep": build_sig(
+            contracts["hqc_ct_dup_check_step"],
+            ret_type="uint32",
+            post_epilogue=(
+                "mov res@uint32 r;",
+                "xor diff@uint32 cand existing;",
                 "seteq br_eq@bit cand existing;",
                 "cmov br_expected@uint32 br_eq 1@uint32 found;",
-                "assert true && r = br_expected;",
-                "assume r = br_expected && true;",
+                "assert true && res = br_expected;",
+                "assume res = br_expected && true;",
             ),
+            bridge_post_ebexp="res = br_expected",
         ),
-        "FrodoMAC4x8Lane": kernel_sig(
-            "frodo_mac_4x8_lane",
-            (
-                ("uint16", "acc"),
-                ("uint16", "a0"),
-                ("uint16", "b0"),
-                ("uint16", "a1"),
-                ("uint16", "b1"),
-                ("uint16", "a2"),
-                ("uint16", "b2"),
-                ("uint16", "a3"),
-                ("uint16", "b3"),
-            ),
-            "uint16",
-            "true",
-            "eqmod (r) (acc + a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3) (65536)",
-            "true",
+        "FrodoMAC4x8Lane": build_sig(
+            contracts["frodo_mac_4x8_lane"],
+            ret_type="uint16",
+            post_epilogue=("mov s3@uint16 r;",),
         ),
-        "SNTRUPFqReduce64_4591": _sntrup_fq_reduce64_spec(
-            kernel_sig, "sntrup_fq_reduce64_4591", 4591, 2295, 38000000000, 2319
+        "SNTRUPFqReduce64_4591": _sntrup_fq_reduce64_bridge(
+            build_sig, contracts, "sntrup_fq_reduce64_4591", 2319
         ),
-        "SNTRUPFqReduce64_7177": _sntrup_fq_reduce64_spec(
-            kernel_sig, "sntrup_fq_reduce64_7177", 7177, 3588, 55000000000, 3613
+        "SNTRUPFqReduce64_7177": _sntrup_fq_reduce64_bridge(
+            build_sig, contracts, "sntrup_fq_reduce64_7177", 3613
         ),
-        "SNTRUPFqReduce64_7879": _sntrup_fq_reduce64_spec(
-            kernel_sig, "sntrup_fq_reduce64_7879", 7879, 3939, 60000000000, 4024
+        "SNTRUPFqReduce64_7879": _sntrup_fq_reduce64_bridge(
+            build_sig, contracts, "sntrup_fq_reduce64_7879", 4024
         ),
-        "SNTRUPNTTMontMul": _sntrup_ntt_mont_mul_spec(
-            kernel_sig, "sntrup_ntt_mont_mul", NTT_TWO_P, NTT_TWO_P
+        "SNTRUPNTTMontMul": _sntrup_ntt_mont_mul_bridge(
+            build_sig, contracts, "sntrup_ntt_mont_mul"
         ),
-        "SNTRUPNTTMontMul_4P_P": _sntrup_ntt_mont_mul_spec(
-            kernel_sig, "sntrup_ntt_mont_mul_4p_p", NTT_FOUR_P, NTT_P
+        "SNTRUPNTTMontMul_4P_P": _sntrup_ntt_mont_mul_bridge(
+            build_sig, contracts, "sntrup_ntt_mont_mul_4p_p"
         ),
-        "SNTRUPNTTReduce2P": kernel_sig(
-            "sntrup_ntt_reduce2p",
-            (("uint64", "s"),),
-            "uint64",
-            f"s <u {NTT_FOUR_P}@uint64",
-            f"eqmod (r) (s) ({NTT_P})",
-            f"r <u {NTT_TWO_P}@uint64",
-            (
+        "SNTRUPNTTReduce2P": build_sig(
+            contracts["sntrup_ntt_reduce2p"],
+            ret_type="uint64",
+            post_epilogue=(
+                "mov res@uint64 r;",
                 f"subb br_b@bit br_d@uint64 s {NTT_TWO_P}@uint64;",
                 f"cmov br_adj@uint64 br_b {NTT_TWO_P}@uint64 0@uint64;",
                 "adds br_cy@bit br_res@uint64 br_d br_adj;",
-                f"assert true && and [r = br_res, br_b = br_cy, or [br_adj = 0@uint64, br_adj = {NTT_TWO_P}@uint64]];",
-                "assume and [r = br_res, br_b = br_cy] && true;",
+                f"assert true && and [res = br_res, br_b = br_cy, or [br_adj = 0@uint64, br_adj = {NTT_TWO_P}@uint64]];",
+                "assume and [res = br_res, br_b = br_cy] && true;",
                 f"assume eqmod (br_adj) (0) ({NTT_P}) && true;",
             ),
         ),
-        "SNTRUPNTTSub2P": kernel_sig(
-            "sntrup_ntt_sub2p",
-            (("uint64", "u"), ("uint64", "v")),
-            "uint64",
-            f"and [u <u {NTT_TWO_P}@uint64, v <u {NTT_TWO_P}@uint64]",
-            f"eqmod (r) (u - v) ({NTT_P})",
-            f"r <u {NTT_TWO_P}@uint64",
-            (
+        "SNTRUPNTTSub2P": build_sig(
+            contracts["sntrup_ntt_sub2p"],
+            ret_type="uint64",
+            post_epilogue=(
+                "mov res@uint64 r;",
                 "subb br_b@bit br_d@uint64 u v;",
                 f"cmov br_adj@uint64 br_b {NTT_TWO_P}@uint64 0@uint64;",
                 "adds br_cy@bit br_res@uint64 br_d br_adj;",
-                f"assert true && and [r = br_res, br_b = br_cy, or [br_adj = 0@uint64, br_adj = {NTT_TWO_P}@uint64]];",
-                "assume and [r = br_res, br_b = br_cy] && true;",
+                f"assert true && and [res = br_res, br_b = br_cy, or [br_adj = 0@uint64, br_adj = {NTT_TWO_P}@uint64]];",
+                "assume and [res = br_res, br_b = br_cy] && true;",
                 f"assume eqmod (br_adj) (0) ({NTT_P}) && true;",
             ),
         ),
-        "SNTRUPNTTCanon": kernel_sig(
-            "sntrup_ntt_canon",
-            (("uint64", "v"),),
-            "uint64",
-            f"v <u {NTT_TWO_P}@uint64",
-            f"eqmod (r) (v) ({NTT_P})",
-            f"r <u {NTT_P}@uint64",
-            (
+        "SNTRUPNTTCanon": build_sig(
+            contracts["sntrup_ntt_canon"],
+            ret_type="uint64",
+            post_epilogue=(
+                "mov res@uint64 r;",
                 f"subb br_b@bit br_d@uint64 v {NTT_P}@uint64;",
                 f"cmov br_adj@uint64 br_b {NTT_P}@uint64 0@uint64;",
                 "adds br_cy@bit br_res@uint64 br_d br_adj;",
-                f"assert true && and [r = br_res, br_b = br_cy, or [br_adj = 0@uint64, br_adj = {NTT_P}@uint64]];",
-                "assume and [r = br_res, br_b = br_cy] && true;",
+                f"assert true && and [res = br_res, br_b = br_cy, or [br_adj = 0@uint64, br_adj = {NTT_P}@uint64]];",
+                "assume and [res = br_res, br_b = br_cy] && true;",
                 f"assume eqmod (br_adj) (0) ({NTT_P}) && true;",
             ),
         ),
-        "SNTRUPNTTFromI16": kernel_sig(
-            "sntrup_ntt_from_i16",
-            (("sint16", "v"),),
-            "uint64",
-            "true",
-            f"eqmod (r) (v) ({NTT_P})",
-            f"r <u {NTT_P}@uint64",
-            (
+        "SNTRUPNTTFromI16": build_sig(
+            contracts["sntrup_ntt_from_i16"],
+            ret_type="uint64",
+            post_epilogue=(
+                "mov res@uint64 r;",
                 "vpc br_v64@sint64 v;",
                 f"add br_vplusp@sint64 br_v64 {NTT_P}@sint64;",
-                "vpc br_rs@sint64 r;",
+                "vpc br_rs@sint64 res;",
                 "assert true && or [and [0@sint64 <=s br_v64, br_rs = br_v64], and [br_v64 <s 0@sint64, br_rs = br_vplusp]];",
                 f"assume eqmod (br_rs) (br_v64) ({NTT_P}) && true;",
             ),
         ),
-        "SNTRUPNTTToI64": kernel_sig(
-            "sntrup_ntt_to_i64",
-            (("uint64", "x"),),
-            "sint64",
-            f"x <u {NTT_TWO_P}@uint64",
-            f"eqmod (r) (x) ({NTT_P})",
-            f"and [(-{NTT_HALF_P_MINUS_1})@sint64 <=s r, r <=s {NTT_HALF_P_MINUS_1}@sint64]",
-            (
+        "SNTRUPNTTToI64": build_sig(
+            contracts["sntrup_ntt_to_i64"],
+            ret_type="sint64",
+            post_epilogue=(
+                "mov res@sint64 r;",
                 f"subb br_b0@bit br_d@uint64 x {NTT_P}@uint64;",
                 f"cmov br_adj0@uint64 br_b0 {NTT_P}@uint64 0@uint64;",
                 "adds br_cy0@bit br_xc@uint64 br_d br_adj0;",
@@ -486,11 +407,15 @@ def build_phase2_specs(kernel_sig: Any) -> dict[str, Any]:
                 "vpc br_xcs@sint64 br_xc;",
                 "vpc br_adj1s@sint64 br_adj1;",
                 "sub br_exp@sint64 br_xcs br_adj1s;",
-                f"assert true && and [r = br_exp, or [br_adj1s = 0@sint64, br_adj1s = {NTT_P}@sint64]];",
-                "assume r = br_exp && true;",
+                f"assert true && and [res = br_exp, or [br_adj1s = 0@sint64, br_adj1s = {NTT_P}@sint64]];",
+                "assume res = br_exp && true;",
                 f"assume eqmod (br_adj1s) (0) ({NTT_P}) && true;",
             ),
         ),
-        "SNTRUPR3LinCombPos": _sntrup_r3_lincomb_spec(kernel_sig, "sntrup_r3_lincomb_pos", True),
-        "SNTRUPR3LinCombNeg": _sntrup_r3_lincomb_spec(kernel_sig, "sntrup_r3_lincomb_neg", False),
+        "SNTRUPR3LinCombPos": _sntrup_r3_lincomb_bridge(
+            build_sig, contracts, "sntrup_r3_lincomb_pos", True
+        ),
+        "SNTRUPR3LinCombNeg": _sntrup_r3_lincomb_bridge(
+            build_sig, contracts, "sntrup_r3_lincomb_neg", False
+        ),
     }

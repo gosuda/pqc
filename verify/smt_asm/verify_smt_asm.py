@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Direct QF_BV / QF_UF+BV SMT equivalence verifier for non-algebraic assembly files:
+"""Direct QF_BV / QF_UFBV SMT equivalence verifier for non-algebraic assembly files:
   - internal/aegis256/aes_amd64_gen.s   (aesRoundAsm, aegisUpdateAsm)
   - internal/aegis256/aes_arm64_gen.s   (aesRoundAsm, aegisUpdateAsm)
   - internal/keccak/perm4x_amd64_gen.s  (keccakF1600RoundX4AVX2)
   - internal/keccak/perm4x_arm64_gen.s  (keccakF1600x1SHA3_24, keccakF1600x1SHA3_12, keccakF1600x2SHA3_24)
 
 Compiles real linked linux/{amd64,arm64} ELFs, disassembles machine code with
-`go tool objdump`, decodes ARMv8.2-SHA3 machine words directly from ELF opcodes,
-reads `.rodata` round constants directly from ELF PT_LOAD segments, lifts every
-instruction to SMT-LIB2, verifies vector register wiping before RET, proves
-equivalence against the AEGIS-256 spec and Lean-exported `spec_keccak_f1600_round_ok`
-on both Bitwuzla and Z3, and executes negative mutation checks to ensure non-vacuity.
+`go tool objdump`, cross-checks raw ELF .text bytes and ABI memory bounds via
+`verify/cryptoline/elf_abi_check.py`, decodes ARMv8.2-SHA3 machine words
+directly from ELF opcodes, verifies `.rodata` round constants against
+Lean-exported `spec/generated/keccak_rc.smt2`, lifts every instruction to
+SMT-LIB2, verifies vector register wiping before RET, proves equivalence
+against Lean-exported `spec/generated/aegis_asm.smt2` and
+`spec/generated/scalar_mvp.smt2` (`spec_keccak_f1600_round_ok`) on both
+Bitwuzla and Z3, and executes offline + SMT negative mutation checks to ensure
+non-vacuity.
 """
 
 from __future__ import annotations
@@ -24,18 +28,18 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[2]
-SCALAR_SMT2 = ROOT / "spec" / "generated" / "scalar_mvp.smt2"
+CRYPTOLINE_DIR = ROOT / "verify" / "cryptoline"
+if str(CRYPTOLINE_DIR) not in sys.path:
+    sys.path.insert(0, str(CRYPTOLINE_DIR))
 
-FIPS202_RC = (
-    0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
-    0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
-    0x000000000000008A, 0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
-    0x000000008000808B, 0x800000000000008B, 0x8000000000008089, 0x8000000000008003,
-    0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
-    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
-)
+from elf_abi_check import ElfAbiError, verify_abi_bounds, verify_raw_elf_bytes  # noqa: E402
+
+SCALAR_SMT2 = ROOT / "spec" / "generated" / "scalar_mvp.smt2"
+AEGIS_SMT2 = ROOT / "spec" / "generated" / "aegis_asm.smt2"
+KECCAK_RC_SMT2 = ROOT / "spec" / "generated" / "keccak_rc.smt2"
 
 FORBIDDEN_OPS = frozenset({
     "DIV", "IDIV", "DIVQ", "IDIVQ", "SDIV", "UDIV",
@@ -46,6 +50,12 @@ FORBIDDEN_OPS = frozenset({
 
 OBJDUMP_LINE_RE = re.compile(
     r"^\s+\S+:\d+\s+0x([0-9a-f]+)\s+([0-9a-f]+)\s+([A-Z0-9.?]+)\s*(.*)$"
+)
+ABI_LINE_PREFIX_RE = re.compile(r"^\s*;\s*abi(?:\s|$)")
+ABI_COMMENT_RE = re.compile(r"^\s*;\s*abi\s+([A-Za-z_][A-Za-z0-9_]*)\s+(.+?)\s*$")
+IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+KECCAK_RC_DEF_RE = re.compile(
+    r"\(\s*define-fun\s+spec_keccak_rc_(\d+)\s+\(\s*\)\s+\(\s*_\s+BitVec\s+64\s*\)\s+#x([0-9a-fA-F]{16})\s*\)"
 )
 
 ZERO128 = "#x00000000000000000000000000000000"
@@ -70,12 +80,17 @@ class ELFReader:
             if p_type == 1 and p_filesz > 0:  # PT_LOAD
                 self.segments.append((p_vaddr, p_vaddr + p_filesz, p_offset, p_filesz))
 
-    def read_u64_le(self, va: int) -> int:
+    def read_bytes(self, va: int, n: int) -> bytes:
+        if n < 0:
+            raise RuntimeError(f"negative ELF read length {n} at 0x{va:x}")
         for vstart, vend, foff, _ in self.segments:
-            if vstart <= va and va + 8 <= vend:
+            if vstart <= va and va + n <= vend:
                 off = foff + (va - vstart)
-                return struct.unpack_from("<Q", self.data, off)[0]
-        raise RuntimeError(f"ELF virtual address 0x{va:x} not mapped in PT_LOAD")
+                return self.data[off : off + n]
+        raise RuntimeError(f"ELF virtual address range [0x{va:x}, 0x{va + n:x}) not mapped in PT_LOAD")
+
+    def read_u64_le(self, va: int) -> int:
+        return struct.unpack_from("<Q", self.read_bytes(va, 8), 0)[0]
 
 
 def compile_and_disassemble(
@@ -199,13 +214,15 @@ def reg_idx(tok: str, prefixes: tuple[str, ...]) -> int:
 
 def check_smt_parens(smt: str) -> None:
     depth = 0
-    for ch in smt:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth < 0:
-                raise RuntimeError("unbalanced ')' in generated SMT-LIB2")
+    for line in smt.splitlines():
+        code = line.split(";", 1)[0]
+        for ch in code:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    raise RuntimeError("unbalanced ')' in generated SMT-LIB2")
     if depth != 0:
         raise RuntimeError(f"unbalanced '(' in generated SMT-LIB2 (depth={depth})")
 
@@ -234,6 +251,155 @@ def run_solvers(
             )
 
 
+def _strip_smt_comments(text: str) -> str:
+    kept: list[str] = []
+    for line in text.splitlines():
+        code = line.split(";", 1)[0].rstrip()
+        if code.strip():
+            kept.append(code)
+    return "\n".join(kept)
+
+
+def _parse_abi_comments(text: str, source: Path) -> dict[str, dict[str, Any]]:
+    """Parse `; abi <fn> <name>:<slot>:<kind>:<bytes>:<access> ...` into elf_abi_check specs."""
+    specs: dict[str, dict[str, Any]] = {}
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not ABI_LINE_PREFIX_RE.match(line):
+            continue
+        m = ABI_COMMENT_RE.match(line)
+        if not m:
+            raise RuntimeError(f"{source}:{lineno}: malformed '; abi' metadata comment: {line!r}")
+        fn = m.group(1)
+        if fn in specs:
+            raise RuntimeError(f"{source}:{lineno}: duplicate '; abi' entry for {fn}")
+        args: list[dict[str, Any]] = []
+        seen_names: set[str] = set()
+        seen_slots: set[int] = set()
+        for tok in m.group(2).split():
+            parts = tok.split(":")
+            if len(parts) != 5:
+                raise RuntimeError(
+                    f"{source}:{lineno}: malformed ABI token {tok!r} for {fn} "
+                    f"(expected name:slot:kind:bytes:access)"
+                )
+            name, slot_str, kind, bytes_str, access = parts
+            if not IDENT_RE.match(name):
+                raise RuntimeError(f"{source}:{lineno}: invalid ABI arg name {name!r} for {fn}")
+            try:
+                slot_offset = int(slot_str, 10)
+                abi_bytes = int(bytes_str, 10)
+            except ValueError as exc:
+                raise RuntimeError(f"{source}:{lineno}: non-integer ABI field in {tok!r}") from exc
+            if slot_offset < 8 or slot_offset % 8 != 0:
+                raise RuntimeError(f"{source}:{lineno}: invalid ABI slot offset {slot_offset} in {tok!r}")
+            if kind not in ("ptr", "scalar"):
+                raise RuntimeError(f"{source}:{lineno}: invalid ABI kind {kind!r} in {tok!r}")
+            if abi_bytes <= 0:
+                raise RuntimeError(f"{source}:{lineno}: invalid ABI byte size {abi_bytes} in {tok!r}")
+            if access not in ("ro", "rw"):
+                raise RuntimeError(f"{source}:{lineno}: invalid ABI access {access!r} in {tok!r}")
+            if name in seen_names:
+                raise RuntimeError(f"{source}:{lineno}: duplicate ABI arg name {name!r} for {fn}")
+            if slot_offset in seen_slots:
+                raise RuntimeError(f"{source}:{lineno}: duplicate ABI slot offset {slot_offset} for {fn}")
+            seen_names.add(name)
+            seen_slots.add(slot_offset)
+            args.append({
+                "name": name,
+                "slot_offset": slot_offset,
+                "kind": kind,
+                "abi_bytes": abi_bytes,
+                "access": access,
+            })
+        if not args:
+            raise RuntimeError(f"{source}:{lineno}: empty ABI argument list for {fn}")
+        specs[fn] = {"stack_frame_bytes": 0, "args": args}
+    return specs
+
+
+def _abi_slot_map(abi_spec: dict[str, Any], kind: str) -> dict[int, str]:
+    return {
+        int(entry["slot_offset"]): str(entry["name"])
+        for entry in abi_spec["args"]
+        if entry["kind"] == kind
+    }
+
+
+def load_lean_aegis_spec(path: Path = AEGIS_SMT2) -> tuple[str, dict[str, dict[str, Any]]]:
+    """Load Lean-exported QF_UFBV AEGIS spec body and ABI metadata from aegis_asm.smt2."""
+    if not path.is_file():
+        raise RuntimeError(f"missing Lean-exported AEGIS SMT spec: {path}")
+    txt = path.read_text(encoding="utf-8")
+    abi_specs = _parse_abi_comments(txt, path)
+    required_fns = ("aesRoundAsm", "aegisUpdateAsm")
+    missing_abi = [fn for fn in required_fns if fn not in abi_specs]
+    if missing_abi:
+        raise RuntimeError(f"{path}: missing '; abi' metadata for {missing_abi}")
+
+    aes_ptrs = set(_abi_slot_map(abi_specs["aesRoundAsm"], "ptr").values())
+    if aes_ptrs != {"out", "st", "rk"}:
+        raise RuntimeError(f"{path}: aesRoundAsm ABI ptrs mismatch: got {sorted(aes_ptrs)}")
+    upd_ptrs = set(_abi_slot_map(abi_specs["aegisUpdateAsm"], "ptr").values())
+    if upd_ptrs != {"s", "m"}:
+        raise RuntimeError(f"{path}: aegisUpdateAsm ABI ptrs mismatch: got {sorted(upd_ptrs)}")
+
+    smt_body = _strip_smt_comments(txt)
+    check_smt_parens(smt_body)
+    for forbidden in ("(set-logic", "(assert", "(check-sat"):
+        if forbidden in smt_body:
+            raise RuntimeError(f"{path}: exported spec body must not contain {forbidden}")
+
+    required_patterns = (
+        ("AESCore", r"\(\s*declare-fun\s+AESCore\s+\(\s*\(\s*_\s+BitVec\s+128\s*\)\s*\)\s+\(\s*_\s+BitVec\s+128\s*\)\s*\)"),
+        ("spec_aes_round", r"\(\s*define-fun\s+spec_aes_round\b"),
+        ("spec_aegis_update_ok", r"\(\s*define-fun\s+spec_aegis_update_ok\b"),
+    )
+    for label, pat in required_patterns:
+        if not re.search(pat, smt_body):
+            raise RuntimeError(f"{path}: missing Lean-exported declaration {label}")
+    return smt_body, abi_specs
+
+
+def load_lean_keccak_rc(path: Path = KECCAK_RC_SMT2) -> tuple[tuple[int, ...], dict[str, dict[str, Any]]]:
+    """Load all 24 Lean-exported Keccak round constants and ABI metadata from keccak_rc.smt2."""
+    if not path.is_file():
+        raise RuntimeError(f"missing Lean-exported Keccak RC SMT spec: {path}")
+    txt = path.read_text(encoding="utf-8")
+    check_smt_parens(txt)
+    abi_specs = _parse_abi_comments(txt, path)
+    required_fns = (
+        "keccakF1600RoundX4AVX2",
+        "keccakF1600x1SHA3_24",
+        "keccakF1600x1SHA3_12",
+        "keccakF1600x2SHA3_24",
+    )
+    missing_abi = [fn for fn in required_fns if fn not in abi_specs]
+    if missing_abi:
+        raise RuntimeError(f"{path}: missing '; abi' metadata for {missing_abi}")
+
+    avx_ptrs = set(_abi_slot_map(abi_specs["keccakF1600RoundX4AVX2"], "ptr").values())
+    avx_scalars = set(_abi_slot_map(abi_specs["keccakF1600RoundX4AVX2"], "scalar").values())
+    if avx_ptrs != {"state", "tmp"} or avx_scalars != {"rc"}:
+        raise RuntimeError(
+            f"{path}: keccakF1600RoundX4AVX2 ABI args mismatch: ptrs={sorted(avx_ptrs)} scalars={sorted(avx_scalars)}"
+        )
+
+    code = _strip_smt_comments(txt)
+    matches = list(KECCAK_RC_DEF_RE.finditer(code))
+    raw_refs = re.findall(r"\bspec_keccak_rc_\w*", code)
+    if len(matches) != len(raw_refs):
+        raise RuntimeError(
+            f"{path}: malformed spec_keccak_rc_* definition ({len(matches)} valid vs {len(raw_refs)} occurrences)"
+        )
+    entries = [(int(m.group(1), 10), int(m.group(2), 16)) for m in matches]
+    indices = [idx for idx, _ in entries]
+    if len(entries) != 24 or indices != list(range(24)):
+        raise RuntimeError(
+            f"{path}: expected 24 sequential spec_keccak_rc_0..23 constants, got indices {indices}"
+        )
+    return tuple(val for _, val in entries), abi_specs
+
+
 def load_lean_keccak_spec() -> str:
     txt = SCALAR_SMT2.read_text(encoding="utf-8")
     start = txt.index("(define-fun spec_rotl64")
@@ -241,25 +407,96 @@ def load_lean_keccak_spec() -> str:
     spec = txt[start : end + len("(= o24 (spec_keccak_chi b24 b20 b21)))))))")]
     if "(define-fun spec_rotl64" not in spec or "(define-fun spec_keccak_f1600_round_ok" not in spec:
         raise RuntimeError("loaded Lean Keccak spec missing spec_rotl64 or spec_keccak_f1600_round_ok")
+    check_smt_parens(spec)
     return spec
 
 
 # ---------------------------------------------------------------------------
-# Part 1: AES-NI / ARMv8-AES QF_UF+BV Verifier (aesRoundAsm, aegisUpdateAsm)
+# Offline Negative Mutation Helpers (always executed, even without solvers)
 # ---------------------------------------------------------------------------
 
-def lift_aes_amd64(insns: list[tuple[int, str, str, str]], fn: str) -> tuple[dict[tuple[str, int], str], dict[int, str]]:
-    """Symbolically lift amd64 aesRoundAsm / aegisUpdateAsm into QF_UF+BV expressions."""
+def _assert_raises(exc_type: type[BaseException], label: str, fn: Callable[[], Any]) -> None:
+    try:
+        fn()
+    except exc_type:
+        return
+    raise RuntimeError(f"NEGATIVE mutation check FAILED to raise {exc_type.__name__}: {label}")
+
+
+def _make_tampered_elf_reader(elf: ELFReader, target_pc: int) -> Callable[[int, int], bytes]:
+    def _read(va: int, n: int) -> bytes:
+        raw = elf.read_bytes(va, n)
+        if va <= target_pc < va + len(raw):
+            buf = bytearray(raw)
+            buf[target_pc - va] ^= 0x01
+            return bytes(buf)
+        return raw
+
+    return _read
+
+
+def _mutate_amd64_mem_offset(
+    insns: list[tuple[int, str, str, str]],
+    op_name: str,
+    base_reg: str,
+    delta: int,
+    pick_max: bool = False,
+) -> list[tuple[int, str, str, str]]:
+    candidates: list[tuple[int, int, int, list[str]]] = []
+    for idx, (_pc, _hx, op, operands) in enumerate(insns):
+        if op != op_name:
+            continue
+        ops = split_ops(operands)
+        for op_i, tok in enumerate(ops):
+            m = parse_mem(tok)
+            if m is not None and m[1] == base_reg:
+                candidates.append((m[0], idx, op_i, ops))
+    if not candidates:
+        raise RuntimeError(f"failed to locate {op_name} memory operand on {base_reg} for OOB mutation")
+    chosen = max(candidates, key=lambda x: x[0]) if pick_max else candidates[0]
+    off, insn_idx, op_i, ops = chosen
+    mutated_ops = list(ops)
+    mutated_ops[op_i] = f"0x{off + delta:x}({base_reg})"
+    pc, hx, op, _operands = insns[insn_idx]
+    out = list(insns)
+    out[insn_idx] = (pc, hx, op, ", ".join(mutated_ops))
+    return out
+
+
+def _mutate_arm64_add_offset(
+    insns: list[tuple[int, str, str, str]],
+    target_op: str,
+    base_reg: str,
+    delta: int,
+) -> list[tuple[int, str, str, str]]:
+    for idx, (pc, _hx, op, operands) in enumerate(insns):
+        if op != target_op:
+            continue
+        ops = split_ops(operands)
+        if any((m := parse_mem(tok)) is not None and m[1] == base_reg for tok in ops):
+            out = list(insns)
+            out.insert(idx, (pc, "91000421", "ADD", f"${delta}, {base_reg}, {base_reg}"))
+            return out
+    raise RuntimeError(f"failed to locate arm64 {target_op} on {base_reg} for OOB mutation")
+
+
+# ---------------------------------------------------------------------------
+# Part 1: AES-NI / ARMv8-AES QF_UFBV Verifier (aesRoundAsm, aegisUpdateAsm)
+# ---------------------------------------------------------------------------
+
+def lift_aes_amd64(
+    insns: list[tuple[int, str, str, str]], fn: str, abi_spec: dict[str, Any]
+) -> tuple[dict[tuple[str, int], str], dict[int, str]]:
+    """Symbolically lift amd64 aesRoundAsm / aegisUpdateAsm into QF_UFBV expressions."""
     ptrs: dict[str, tuple[str, int]] = {}
     xregs: dict[int, str] = {}
     mem: dict[tuple[str, int], str] = {}
+    arg_map = _abi_slot_map(abi_spec, "ptr")
 
     if fn == "aesRoundAsm":
-        arg_map = {8: "out", 16: "st", 24: "rk"}
         mem[("st", 0)] = "st0"
         mem[("rk", 0)] = "rk0"
     elif fn == "aegisUpdateAsm":
-        arg_map = {8: "s", 16: "m"}
         for i in range(6):
             mem[("s", i * 16)] = f"s{i}"
         mem[("m", 0)] = "m0"
@@ -306,22 +543,21 @@ def lift_aes_amd64(insns: list[tuple[int, str, str, str]], fn: str) -> tuple[dic
 
 
 def lift_aes_arm64(
-    insns: list[tuple[int, str, str, str]], fn: str
+    insns: list[tuple[int, str, str, str]], fn: str, abi_spec: dict[str, Any]
 ) -> tuple[dict[tuple[str, int], str], dict[int, str], list[str]]:
-    """Symbolically lift arm64 aesRoundAsm / aegisUpdateAsm into QF_UF+BV expressions.
+    """Symbolically lift arm64 aesRoundAsm / aegisUpdateAsm into QF_UFBV expressions.
     Also returns every AESE key expression so SMT proves every AESE uses a zero key."""
     ptrs: dict[str, tuple[str, int]] = {}
     vregs: dict[int, str] = {}
     aese_pending: dict[int, str] = {}
     aese_keys: list[str] = []
     mem: dict[tuple[str, int], str] = {}
+    arg_map = _abi_slot_map(abi_spec, "ptr")
 
     if fn == "aesRoundAsm":
-        arg_map = {8: "out", 16: "st", 24: "rk"}
         mem[("st", 0)] = "st0"
         mem[("rk", 0)] = "rk0"
     elif fn == "aegisUpdateAsm":
-        arg_map = {8: "s", 16: "m"}
         for i in range(6):
             mem[("s", i * 16)] = f"s{i}"
         mem[("m", 0)] = "m0"
@@ -418,6 +654,7 @@ def lift_aes_arm64(
 
 
 def build_aes_smt(
+    aegis_spec: str,
     fn: str,
     arch: str,
     mem_out: dict[tuple[str, int], str],
@@ -426,28 +663,22 @@ def build_aes_smt(
 ) -> str:
     lines = [
         "(set-logic QF_UFBV)",
-        "(declare-fun AESCore ((_ BitVec 128)) (_ BitVec 128))",
-        "(define-fun AESRound ((st (_ BitVec 128)) (rk (_ BitVec 128))) (_ BitVec 128) (bvxor (AESCore st) rk))",
+        aegis_spec,
     ]
     if fn == "aesRoundAsm":
         lines.extend([
             "(declare-const st0 (_ BitVec 128))",
             "(declare-const rk0 (_ BitVec 128))",
         ])
-        obligations = [f"(= {mem_out[('out', 0)]} (AESRound st0 rk0))"]
-    else:
+        obligations = [f"(= {mem_out[('out', 0)]} (spec_aes_round st0 rk0))"]
+    elif fn == "aegisUpdateAsm":
         for i in range(6):
             lines.append(f"(declare-const s{i} (_ BitVec 128))")
         lines.append("(declare-const m0 (_ BitVec 128))")
-        expected = [
-            "(AESRound s5 (bvxor s0 m0))",
-            "(AESRound s0 s1)",
-            "(AESRound s1 s2)",
-            "(AESRound s2 s3)",
-            "(AESRound s3 s4)",
-            "(AESRound s4 s5)",
-        ]
-        obligations = [f"(= {mem_out[('s', i * 16)]} {expected[i]})" for i in range(6)]
+        outs = " ".join(mem_out[("s", i * 16)] for i in range(6))
+        obligations = [f"(spec_aegis_update_ok s0 s1 s2 s3 s4 s5 m0 {outs})"]
+    else:
+        raise RuntimeError(f"unknown AES function {fn}")
 
     # Explicitly prove every ARM64 AESE key operand is 0.
     for kexpr in aese_keys:
@@ -465,33 +696,64 @@ def build_aes_smt(
     return "\n".join(lines) + "\n"
 
 
-def verify_aes_suite(tmpdir: Path, solvers: list[tuple[str, list[str]]]) -> int:
+def verify_aes_suite(
+    tmpdir: Path,
+    aegis_spec: str,
+    abi_specs: dict[str, dict[str, Any]],
+    solvers: list[tuple[str, list[str]]],
+) -> tuple[int, int]:
     queries = 0
+    offline_mutations = 0
     for arch in ("amd64", "arm64"):
-        _elf, dump = compile_and_disassemble(
+        elf, dump = compile_and_disassemble(
             "./internal/aegis256", arch, "aesRoundAsm|aegisUpdateAsm", tmpdir
         )
         for fn in ("aesRoundAsm", "aegisUpdateAsm"):
             sym = f"gosuda.org/pqc/internal/aegis256.{fn}"
             insns = extract_insns(dump, sym, arch)
+            verify_raw_elf_bytes(elf.read_bytes, insns, arch, sym)
+            verify_abi_bounds(insns, arch, abi_specs[fn], sym)
+
+            if fn == "aesRoundAsm":
+                # Offline negative mutation 1: 1-byte OOB access on aesRoundAsm raises ElfAbiError.
+                if arch == "amd64":
+                    oob_insns = _mutate_amd64_mem_offset(insns, "MOVDQU", "SI", 1)
+                else:
+                    oob_insns = _mutate_arm64_add_offset(insns, "VLD1", "R1", 1)
+                _assert_raises(
+                    ElfAbiError,
+                    f"1-byte OOB on aesRoundAsm ({arch})",
+                    lambda ins=oob_insns, a=arch, sp=abi_specs[fn], s=sym: verify_abi_bounds(ins, a, sp, s),
+                )
+                offline_mutations += 1
+
+                # Offline negative mutation 2: tampered raw ELF byte raises ElfAbiError.
+                tampered_reader = _make_tampered_elf_reader(elf, insns[0][0])
+                _assert_raises(
+                    ElfAbiError,
+                    f"tampered ELF byte on aesRoundAsm ({arch})",
+                    lambda rd=tampered_reader, ins=insns, a=arch, s=sym: verify_raw_elf_bytes(rd, ins, a, s),
+                )
+                offline_mutations += 1
+
             if arch == "amd64":
-                mem_out, regs = lift_aes_amd64(insns, fn)
+                mem_out, regs = lift_aes_amd64(insns, fn, abi_specs[fn])
                 aese_keys: list[str] = []
             else:
-                mem_out, regs, aese_keys = lift_aes_arm64(insns, fn)
-            smt = build_aes_smt(fn, arch, mem_out, regs, aese_keys)
+                mem_out, regs, aese_keys = lift_aes_arm64(insns, fn, abi_specs[fn])
+            smt = build_aes_smt(aegis_spec, fn, arch, mem_out, regs, aese_keys)
             run_solvers(smt, f"aegis256.{fn} ({arch})", solvers, expect="unsat")
             queries += 1
 
-            # Negative mutation check on every AES symbol -> must be SAT.
+            # Negative SMT mutation check on every AES symbol -> must be SAT.
             bad_out = dict(mem_out)
             if fn == "aesRoundAsm":
                 bad_out[("out", 0)] = f"(bvxor {bad_out[('out', 0)]} #x00000000000000000000000000000001)"
             else:
                 bad_out[("s", 0)], bad_out[("s", 16)] = bad_out[("s", 16)], bad_out[("s", 0)]
-            bad_smt = build_aes_smt(fn, arch, bad_out, regs, aese_keys)
+            bad_smt = build_aes_smt(aegis_spec, fn, arch, bad_out, regs, aese_keys)
             run_solvers(bad_smt, f"NEGATIVE aegis256.{fn} ({arch})", solvers, expect="sat")
-    return queries
+    return queries, offline_mutations
 
 
 # ---------------------------------------------------------------------------
@@ -534,12 +796,44 @@ def _slice_reachable_lets(
 
 
 def verify_keccak_amd64(
-    tmpdir: Path, lean_spec: str, solvers: list[tuple[str, list[str]]]
-) -> int:
-    _elf, dump = compile_and_disassemble(
+    tmpdir: Path,
+    lean_spec: str,
+    abi_spec: dict[str, Any],
+    solvers: list[tuple[str, list[str]]],
+) -> tuple[int, int]:
+    elf, dump = compile_and_disassemble(
         "./internal/keccak", "amd64", "keccakF1600RoundX4AVX2", tmpdir
     )
-    insns = extract_insns(dump, "gosuda.org/pqc/internal/keccak.keccakF1600RoundX4AVX2", "amd64")
+    sym = "gosuda.org/pqc/internal/keccak.keccakF1600RoundX4AVX2"
+    insns = extract_insns(dump, sym, "amd64")
+    verify_raw_elf_bytes(elf.read_bytes, insns, "amd64", sym)
+    verify_abi_bounds(insns, "amd64", abi_spec, sym)
+
+    offline_mutations = 0
+    # Offline negative mutation: 1-byte OOB access on keccakF1600RoundX4AVX2 raises ElfAbiError.
+    oob_insns = _mutate_amd64_mem_offset(insns, "VMOVDQU", "DI", 1, pick_max=True)
+    _assert_raises(
+        ElfAbiError,
+        "1-byte OOB on keccakF1600RoundX4AVX2 (amd64)",
+        lambda: verify_abi_bounds(oob_insns, "amd64", abi_spec, sym),
+    )
+    offline_mutations += 1
+
+    # Offline negative mutation: tampered raw ELF byte raises ElfAbiError.
+    tampered_reader = _make_tampered_elf_reader(elf, insns[0][0])
+    _assert_raises(
+        ElfAbiError,
+        "tampered ELF byte on keccakF1600RoundX4AVX2 (amd64)",
+        lambda: verify_raw_elf_bytes(tampered_reader, insns, "amd64", sym),
+    )
+    offline_mutations += 1
+
+    ptr_slots = _abi_slot_map(abi_spec, "ptr")
+    scalar_slots = _abi_slot_map(abi_spec, "scalar")
+    rc_slots = [off for off, name in scalar_slots.items() if name == "rc"]
+    if len(rc_slots) != 1:
+        raise RuntimeError(f"keccakF1600RoundX4AVX2 ABI missing unique rc scalar slot: {scalar_slots}")
+    rc_slot = rc_slots[0]
 
     # Symbolically execute the 256-bit AVX2 permutation across all 4 64-bit lanes simultaneously.
     lets: list[tuple[str, str]] = []
@@ -575,15 +869,13 @@ def verify_keccak_amd64(
             saw_vzeroupper = False
         if op == "MOVQ":
             mref = parse_mem(ops[0])
-            if mref == (8, "SP"):
-                ptrs[ops[1]] = "state"
-            elif mref == (16, "SP"):
-                ptrs[ops[1]] = "tmp"
+            if mref and mref[1] == "SP" and mref[0] in ptr_slots:
+                ptrs[ops[1]] = ptr_slots[mref[0]]
             else:
                 raise RuntimeError(f"unexpected MOVQ in keccakF1600RoundX4AVX2: {operands}")
         elif op == "VPBROADCASTQ":
             mref = parse_mem(ops[0])
-            if mref != (24, "SP"):
+            if mref != (rc_slot, "SP"):
                 raise RuntimeError(f"unexpected VPBROADCASTQ: {operands}")
             yregs[reg_idx(ops[1], ("Y",))] = ("rc", "rc", "rc", "rc")
         elif op == "VMOVDQU":
@@ -667,7 +959,7 @@ def verify_keccak_amd64(
                 lean_spec, bad_lets, lane_in, "rc", bad_out, extra_decls=all_in_vars
             )
             run_solvers(bad_smt, "NEGATIVE keccakF1600RoundX4AVX2 cross-lane (amd64)", solvers, expect="sat")
-    return queries
+    return queries, offline_mutations
 
 
 def build_keccak_round_smt(
@@ -712,6 +1004,28 @@ def _resolve_arm64_adrp_add(insns: list[tuple[int, str, str, str]]) -> tuple[int
                 va = ((pc0 & ~0xFFF) + page_off) + add_imm
                 return idx + 2, va
     raise RuntimeError("ADRP+ADD R1 round-constant table load not found")
+
+
+def _check_arm64_keccak_rodata_rcs(
+    elf: ELFReader,
+    rc_va: int,
+    expected_rounds: int,
+    rc_start_idx: int,
+    keccak_rc: tuple[int, ...],
+    fn: str,
+) -> list[int]:
+    """Verify linked ELF .rodata round constants against Lean-exported keccak_rc slice."""
+    if len(keccak_rc) != 24:
+        raise RuntimeError(f"{fn}: expected 24 Lean Keccak round constants, got {len(keccak_rc)}")
+    if rc_start_idx < 0 or rc_start_idx + expected_rounds > len(keccak_rc):
+        raise RuntimeError(
+            f"{fn}: round constant slice [{rc_start_idx}, {rc_start_idx + expected_rounds}) out of range"
+        )
+    elf_rcs = [elf.read_u64_le(rc_va + r * 8) for r in range(expected_rounds)]
+    want_rcs = list(keccak_rc[rc_start_idx : rc_start_idx + expected_rounds])
+    if elf_rcs != want_rcs:
+        raise RuntimeError(f"{fn}: ELF .rodata keccakRC mismatch at 0x{rc_va:x}")
+    return elf_rcs
 
 
 def _require_b16_operands(fn: str, op: str, ops: list[str]) -> None:
@@ -801,19 +1115,37 @@ def verify_keccak_arm64_symbol(
     rc_start_idx: int,
     lanes: int,
     lean_spec: str,
+    keccak_rc: tuple[int, ...],
+    abi_spec: dict[str, Any],
     solvers: list[tuple[str, list[str]]],
-) -> int:
+) -> tuple[int, int]:
     sym = f"gosuda.org/pqc/internal/keccak.{fn}"
     insns = extract_insns(dump, sym, "arm64")
+    verify_raw_elf_bytes(elf.read_bytes, insns, "arm64", sym)
+    verify_abi_bounds(insns, "arm64", abi_spec, sym)
+
     if insns[0][2] != "MOVD" or insns[0][3] != "8(RSP), R0":
         raise RuntimeError(f"{fn}: expected MOVD 8(RSP), R0 prologue, got {insns[0]}")
 
     after_rc_load, rc_va = _resolve_arm64_adrp_add(insns)
-    # Verify exact .rodata round constants in the linked ELF binary against FIPS 202.
-    elf_rcs = [elf.read_u64_le(rc_va + r * 8) for r in range(expected_rounds)]
-    want_rcs = list(FIPS202_RC[rc_start_idx : rc_start_idx + expected_rounds])
-    if elf_rcs != want_rcs:
-        raise RuntimeError(f"{fn}: ELF .rodata keccakRC mismatch at 0x{rc_va:x}")
+    # Verify exact .rodata round constants in the linked ELF binary against Lean-exported keccak_rc.
+    elf_rcs = _check_arm64_keccak_rodata_rcs(
+        elf, rc_va, expected_rounds, rc_start_idx, keccak_rc, fn
+    )
+
+    offline_mutations = 0
+    if fn in ("keccakF1600x1SHA3_24", "keccakF1600x1SHA3_12"):
+        # Offline negative mutation: tampered Lean RC constant must raise RuntimeError.
+        bad_rcs = list(keccak_rc)
+        bad_rcs[rc_start_idx] ^= 1
+        _assert_raises(
+            RuntimeError,
+            f"tampered RC constant on {fn}",
+            lambda br=tuple(bad_rcs): _check_arm64_keccak_rodata_rcs(
+                elf, rc_va, expected_rounds, rc_start_idx, br, f"NEGATIVE_RC {fn}"
+            ),
+        )
+        offline_mutations += 1
 
     body_start, body_end = _verify_arm64_keccak_load_store_wipe(insns, after_rc_load, lanes)
     body = insns[body_start:body_end]
@@ -901,34 +1233,51 @@ def verify_keccak_arm64_symbol(
         queries += 1
 
         if r_idx == 0:
-            wrong_rc = FIPS202_RC[0] if rc_start_idx != 0 else FIPS202_RC[1]
+            wrong_rc = keccak_rc[0] if rc_start_idx != 0 else keccak_rc[1]
             bad_smt = build_keccak_round_smt(
                 lean_spec, lets, [f"a{k}" for k in range(25)], _bv64(wrong_rc), [vregs[k] for k in range(25)]
             )
             run_solvers(bad_smt, f"NEGATIVE {fn} wrong RC (arm64)", solvers, expect="sat")
 
-    return queries
+    return queries, offline_mutations
 
 
-def verify_keccak_suite(tmpdir: Path, solvers: list[tuple[str, list[str]]]) -> int:
+def verify_keccak_suite(
+    tmpdir: Path,
+    keccak_rc: tuple[int, ...],
+    abi_specs: dict[str, dict[str, Any]],
+    solvers: list[tuple[str, list[str]]],
+) -> tuple[int, int]:
     lean_spec = load_lean_keccak_spec()
-    queries = verify_keccak_amd64(tmpdir, lean_spec, solvers)
+    queries, offline_mutations = verify_keccak_amd64(
+        tmpdir, lean_spec, abi_specs["keccakF1600RoundX4AVX2"], solvers
+    )
     elf_arm64, dump_arm64 = compile_and_disassemble(
         "./internal/keccak",
         "arm64",
         "keccakF1600x1SHA3_24|keccakF1600x1SHA3_12|keccakF1600x2SHA3_24",
         tmpdir,
     )
-    queries += verify_keccak_arm64_symbol(
-        elf_arm64, dump_arm64, "keccakF1600x1SHA3_24", 24, 0, 1, lean_spec, solvers
-    )
-    queries += verify_keccak_arm64_symbol(
-        elf_arm64, dump_arm64, "keccakF1600x1SHA3_12", 12, 12, 1, lean_spec, solvers
-    )
-    queries += verify_keccak_arm64_symbol(
-        elf_arm64, dump_arm64, "keccakF1600x2SHA3_24", 24, 0, 2, lean_spec, solvers
-    )
-    return queries
+    for fn, rounds, rc_start, lanes in (
+        ("keccakF1600x1SHA3_24", 24, 0, 1),
+        ("keccakF1600x1SHA3_12", 12, 12, 1),
+        ("keccakF1600x2SHA3_24", 24, 0, 2),
+    ):
+        q, m = verify_keccak_arm64_symbol(
+            elf_arm64,
+            dump_arm64,
+            fn,
+            rounds,
+            rc_start,
+            lanes,
+            lean_spec,
+            keccak_rc,
+            abi_specs[fn],
+            solvers,
+        )
+        queries += q
+        offline_mutations += m
+    return queries, offline_mutations
 
 
 def detect_solvers(require_solvers: bool) -> list[tuple[str, list[str]]]:
@@ -946,27 +1295,51 @@ def detect_solvers(require_solvers: bool) -> list[tuple[str, list[str]]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Direct QF_BV / QF_UFBV SMT verifier for AES & Keccak assembly.")
-    parser.add_argument("--require-solvers", action="store_true", help="Fail if bitwuzla or z3 is not in PATH.")
+    parser = argparse.ArgumentParser(
+        description="Direct QF_BV / QF_UFBV SMT verifier for AES & Keccak assembly."
+    )
+    parser.add_argument(
+        "--require-solvers",
+        action="store_true",
+        help="Fail if bitwuzla or z3 is not in PATH.",
+    )
+    parser.add_argument(
+        "--aegis-smt2",
+        type=Path,
+        default=AEGIS_SMT2,
+        help="Path to Lean-exported aegis_asm.smt2 spec.",
+    )
+    parser.add_argument(
+        "--keccak-rc-smt2",
+        type=Path,
+        default=KECCAK_RC_SMT2,
+        help="Path to Lean-exported keccak_rc.smt2 spec.",
+    )
     args = parser.parse_args()
 
     solvers = detect_solvers(args.require_solvers)
+    aegis_spec, aegis_abi = load_lean_aegis_spec(args.aegis_smt2)
+    keccak_rc, keccak_abi = load_lean_keccak_rc(args.keccak_rc_smt2)
+
     with tempfile.TemporaryDirectory(prefix="pqc-smt-asm-") as td:
         tmpdir = Path(td)
-        aes_q = verify_aes_suite(tmpdir, solvers)
-        keccak_q = verify_keccak_suite(tmpdir, solvers)
+        aes_q, aes_mut = verify_aes_suite(tmpdir, aegis_spec, aegis_abi, solvers)
+        keccak_q, keccak_mut = verify_keccak_suite(tmpdir, keccak_rc, keccak_abi, solvers)
 
+    total_mut = aes_mut + keccak_mut
     if solvers:
         solver_desc = "+".join(name for name, _ in solvers)
         print(
             f"smt_asm PASS: verified 4 .s files / 8 ELF symbols "
-            f"({aes_q} AES QF_UFBV + {keccak_q} Keccak QF_BV queries + 8 negative mutations) via {solver_desc}"
+            f"({aes_q} AES QF_UFBV + {keccak_q} Keccak QF_BV queries + "
+            f"{total_mut} offline ELF/ABI/RC + 8 SMT negative mutations) via {solver_desc}"
         )
     else:
         print(
-            f"smt_asm STRUCTURAL_ONLY: lifted 4 .s files / 8 ELF symbols "
+            f"smt_asm STRUCTURAL_ONLY: verified raw ELF bytes, ABI bounds, .rodata RCs, and "
+            f"{total_mut} offline negative mutations across 4 .s files / 8 ELF symbols "
             f"({aes_q} AES + {keccak_q} Keccak SMT-LIB2 obligations generated; "
-            f"solvers not in PATH; SMT queries and negative mutations skipped)"
+            f"solvers not in PATH; SMT queries skipped)"
         )
 
 

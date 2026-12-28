@@ -75,6 +75,139 @@ def decode_amd64_prefixes(hex_bytes: str) -> tuple[bool, bool, bytes]:
 
 
 @dataclass(frozen=True)
+class LeanClContract:
+    proc_name: str
+    params: tuple[tuple[str, str], ...]
+    pre_ebexp: str
+    pre_rbexp: str
+    post_ebexp: str
+    post_rbexp: str
+
+
+def _split_cl_top_level(s: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    depth_p = 0
+    depth_b = 0
+    start = 0
+    i = 0
+    n = len(s)
+    k = len(sep)
+    while i < n:
+        ch = s[i]
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            depth_p -= 1
+        elif ch == "[":
+            depth_b += 1
+        elif ch == "]":
+            depth_b -= 1
+        elif depth_p == 0 and depth_b == 0 and s[i : i + k] == sep:
+            parts.append(s[start:i].strip())
+            i += k
+            start = i
+            continue
+        i += 1
+    parts.append(s[start:].strip())
+    return parts
+
+
+def _normalize_cl_expr(expr: str) -> str:
+    s = " ".join(expr.split())
+    s = s.replace("[ ", "[").replace(" ]", "]").replace(" ,", ",")
+    return s
+
+
+def parse_lean_cl_contracts(path: str | Path) -> dict[str, LeanClContract]:
+    """Parse Lean-exported CryptoLine (.cl) procedures into exact contract tuples."""
+    src = Path(path).read_text(encoding="utf-8")
+    contracts: dict[str, LeanClContract] = {}
+    lines = src.splitlines()
+    i = 0
+    n = len(lines)
+    header_re = re.compile(r"^proc\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)\s*=$")
+
+    while i < n:
+        s = lines[i].strip()
+        i += 1
+        if not s or s.startswith("(*"):
+            continue
+        m = header_re.match(s)
+        if not m:
+            continue
+        proc_name = m.group(1)
+        params_raw = m.group(2).strip()
+        params: list[tuple[str, str]] = []
+        if params_raw:
+            for item in params_raw.split(","):
+                toks = item.strip().split()
+                if len(toks) != 2:
+                    raise ValueError(f"{path}: malformed parameter {item!r} in proc {proc_name}")
+                params.append((toks[0], toks[1]))
+
+        blocks: list[str] = []
+        state = "seek_pre"
+        cur: list[str] = []
+        while i < n:
+            ln = lines[i].strip()
+            if state == "body" and header_re.match(ln):
+                raise ValueError(f"{path}: proc {proc_name} missing postcondition block")
+            i += 1
+            if not ln or ln.startswith("(*"):
+                continue
+            if state == "seek_pre":
+                if ln != "{":
+                    raise ValueError(f"{path}: expected '{{' starting pre block in {proc_name}, got {ln!r}")
+                state = "pre"
+                cur = []
+            elif state == "pre":
+                if ln == "}":
+                    blocks.append(_normalize_cl_expr(" ".join(cur)))
+                    state = "body"
+                else:
+                    cur.append(ln)
+            elif state == "body":
+                if ln == "{":
+                    state = "post"
+                    cur = []
+            elif state == "post":
+                if ln == "}":
+                    blocks.append(_normalize_cl_expr(" ".join(cur)))
+                    break
+                cur.append(ln)
+
+        if len(blocks) != 2:
+            raise ValueError(f"{path}: incomplete pre/post blocks in proc {proc_name}")
+        pre_parts = _split_cl_top_level(blocks[0], "&&")
+        post_parts = _split_cl_top_level(blocks[1], "&&")
+        if len(pre_parts) != 2 or len(post_parts) != 2:
+            raise ValueError(f"{path}: expected 'ebexp && rbexp' in proc {proc_name}")
+        if proc_name in contracts:
+            raise ValueError(f"{path}: duplicate proc {proc_name}")
+        contracts[proc_name] = LeanClContract(
+            proc_name=proc_name,
+            params=tuple(params),
+            pre_ebexp=pre_parts[0],
+            pre_rbexp=pre_parts[1],
+            post_ebexp=post_parts[0],
+            post_rbexp=post_parts[1],
+        )
+
+    if not contracts:
+        raise ValueError(f"{path}: no CryptoLine procedures found")
+    return contracts
+
+
+def _alpha_rename_cl_expr(expr: str, renames: dict[str, str] | None) -> str:
+    if not renames:
+        return expr
+    out = expr
+    for old, new in renames.items():
+        out = re.sub(rf"\b{re.escape(old)}\b", new, out)
+    return out
+
+
+@dataclass(frozen=True)
 class KernelSig:
     proc_name: str
     params: tuple[tuple[str, str], ...]  # (cl_type, name)
@@ -89,16 +222,52 @@ class KernelSig:
     barrett_v1_bound: int = 0
 
 
-def _compress_spec(name: str, proc: str, d: int, ret_ty: str) -> KernelSig:
+def build_kernel_sig(
+    contract: LeanClContract,
+    *,
+    ret_type: str,
+    post_epilogue: tuple[str, ...] = (),
+    pre_prologue: tuple[str, ...] = (),
+    abi_arg_vars: tuple[tuple[str, str], ...] | None = None,
+    lift_mode: str = "u64",
+    barrett_v1_bound: int = 0,
+    bridge_post_ebexp: str | None = None,
+    post_var_renames: dict[str, str] | None = None,
+) -> KernelSig:
+    """Bind a Lean-exported .cl contract to minimal ABI and SMT-to-Singular bridge metadata."""
+    if contract.pre_ebexp != "true":
+        raise ValueError(f"{contract.proc_name}: unexpected non-true pre_ebexp {contract.pre_ebexp!r}")
+    post_eb = _alpha_rename_cl_expr(contract.post_ebexp, post_var_renames)
+    post_rb = _alpha_rename_cl_expr(contract.post_rbexp, post_var_renames)
+    if bridge_post_ebexp is not None:
+        if post_eb != "true":
+            raise ValueError(
+                f"{contract.proc_name}: bridge_post_ebexp may only strengthen bitwise procs with Lean ebexp=true"
+            )
+        post_eb = bridge_post_ebexp
+    return KernelSig(
+        proc_name=contract.proc_name,
+        params=contract.params,
+        ret_type=ret_type,
+        pre_rbexp=contract.pre_rbexp,
+        post_ebexp=post_eb,
+        post_rbexp=post_rb,
+        post_epilogue=post_epilogue,
+        pre_prologue=pre_prologue,
+        abi_arg_vars=abi_arg_vars,
+        lift_mode=lift_mode,
+        barrett_v1_bound=barrett_v1_bound,
+    )
+
+
+def _compress_bridge(contracts: dict[str, LeanClContract], proc: str, d: int, ret_ty: str) -> KernelSig:
     two_d = 1 << d
     two_d1 = 1 << (d + 1)
     wrap_lo = 6658 * two_d
-    return KernelSig(
-        proc, (("uint16", "x"),), ret_ty,
-        "x <u 3329@uint16",
-        f"eqmod (post_r * 6658 + post_rem) (post_x * {two_d1} + 3329) ({wrap_lo})",
-        f"and [r <u {two_d}@{ret_ty}, post_rem <u 6658@uint64]",
-        (
+    return build_kernel_sig(
+        contracts[proc],
+        ret_type=ret_ty,
+        post_epilogue=(
             "vpc post_x@uint64 x;",
             f"mul post_xs@uint64 post_x {two_d1}@uint64;",
             "add post_num@uint64 post_xs 3329@uint64;",
@@ -113,18 +282,16 @@ def _compress_spec(name: str, proc: str, d: int, ret_ty: str) -> KernelSig:
     )
 
 
-def _decompress_spec(proc: str, d: int, in_ty: str) -> KernelSig:
+def _decompress_bridge(contracts: dict[str, LeanClContract], proc: str, d: int) -> KernelSig:
     two_d = 1 << d
     half = 1 << (d - 1)
-    return KernelSig(
-        proc, ((in_ty, "y"),), "uint16",
-        f"y <u {two_d}@{in_ty}",
-        f"(post_r * {two_d} + post_rem = post_y * 3329 + {half})",
-        f"and [r <u 3329@uint16, post_rem <u {two_d}@uint32]",
-        (
-            "vpc post_y@uint32 y;",
+    return build_kernel_sig(
+        contracts[proc],
+        ret_type="uint16",
+        post_epilogue=(
+            "vpc y32@uint32 y;",
             "vpc post_r@uint32 r;",
-            "mul post_p@uint32 post_y 3329@uint32;",
+            "mul post_p@uint32 y32 3329@uint32;",
             f"add post_num@uint32 post_p {half}@uint32;",
             f"mul post_lo@uint32 post_r {two_d}@uint32;",
             "assert true && post_lo <=u post_num;",
@@ -133,19 +300,16 @@ def _decompress_spec(proc: str, d: int, in_ty: str) -> KernelSig:
     )
 
 
-def _usehint_spec(proc: str, gamma2: int, m: int) -> KernelSig:
+def _usehint_bridge(contracts: dict[str, LeanClContract], proc: str, gamma2: int) -> KernelSig:
     two_g2 = 2 * gamma2
-    bound = two_g2 + 1
-    return KernelSig(
-        proc, (("uint8", "h"), ("uint32", "a")), "uint32",
-        "and [h <u 2@uint8, a <u 8380417@uint32]",
-        f"eqmod (post_r64 * {two_g2} + post_diff) (post_a64) (8380417)",
-        f"and [r <u {m}@uint32, (-{bound})@sint64 <=s post_diff, post_diff <=s {bound}@sint64]",
-        (
+    return build_kernel_sig(
+        contracts[proc],
+        ret_type="uint32",
+        post_epilogue=(
             "vpc post_r64@sint64 r;",
-            "vpc post_a64@sint64 a;",
+            "vpc r64@sint64 a;",
             f"mul post_prod@sint64 post_r64 {two_g2}@sint64;",
-            "sub post_raw@sint64 post_a64 post_prod;",
+            "sub post_raw@sint64 r64 post_prod;",
             "sub post_hi_t@sint64 4190208@sint64 post_raw;",
             "sars post_hi_m@sint64 post_d_hi@uint63 post_hi_t 63;",
             "and post_hi_adj@sint64 post_hi_m 8380417@sint64;",
@@ -162,218 +326,220 @@ def _usehint_spec(proc: str, gamma2: int, m: int) -> KernelSig:
     )
 
 
-KERNEL_SPECS: dict[str, KernelSig] = {
-    "MontgomeryReduce": KernelSig(
-        "montgomery_reduce", (("sint32", "a"),), "sint16",
-        "and [(-109084672)@sint32 <=s a, a <s 109084672@sint32]",
-        "eqmod (r * 65536) (a) (3329)",
-        "and [(-3329)@sint16 <s r, r <s 3329@sint16]",
-        (
-            "spl br_ahi@sint16 br_a16@uint16 a 16;",
-            "cast br_a16s@sint16 br_a16;",
-            "mulj br_tf@sint32 br_a16s (-3327)@sint16;",
-            "spl br_thi@sint16 br_tlo@uint16 br_tf 16;",
-            "cast br_t@sint16 br_tlo;",
-            "vpc br_t32@sint32 br_t;",
-            "vpc br_r32@sint32 r;",
-            "mul br_tq@sint32 br_t32 3329@sint32;",
-            "sub br_lhs@sint32 a br_tq;",
-            "mul br_rhs@sint32 br_r32 65536@sint32;",
-            "assert true && br_lhs = br_rhs;",
-            "assume (a - br_t32 * 3329 = r * 65536) && true;",
+ROOT = Path(__file__).resolve().parents[2]
+SCALAR_MVP_CL_PATH = ROOT / "spec" / "generated" / "scalar_mvp.cl"
+PHASE2_SCALAR_CL_PATH = ROOT / "spec" / "generated" / "phase2_scalar.cl"
+
+
+def _load_all_kernel_specs() -> dict[str, KernelSig]:
+    mvp_contracts = parse_lean_cl_contracts(SCALAR_MVP_CL_PATH)
+    phase2_contracts = parse_lean_cl_contracts(PHASE2_SCALAR_CL_PATH)
+
+    specs: dict[str, KernelSig] = {
+        "MontgomeryReduce": build_kernel_sig(
+            mvp_contracts["montgomery_reduce"],
+            ret_type="sint16",
+            post_epilogue=(
+                "spl br_ahi@sint16 br_a16@uint16 a 16;",
+                "cast br_a16s@sint16 br_a16;",
+                "mulj br_tf@sint32 br_a16s (-3327)@sint16;",
+                "spl br_thi@sint16 br_tlo@uint16 br_tf 16;",
+                "cast br_t@sint16 br_tlo;",
+                "vpc br_t32@sint32 br_t;",
+                "vpc br_r32@sint32 r;",
+                "mul br_tq@sint32 br_t32 3329@sint32;",
+                "sub br_lhs@sint32 a br_tq;",
+                "mul br_rhs@sint32 br_r32 65536@sint32;",
+                "assert true && br_lhs = br_rhs;",
+                "assume (a - br_t32 * 3329 = r * 65536) && true;",
+            ),
         ),
-    ),
-    "BarrettReduce": KernelSig(
-        "barrett_reduce", (("sint16", "a"),), "sint16",
-        "true",
-        "eqmod (r) (a) (3329)",
-        "and [(-1664)@sint16 <=s r, r <=s 1664@sint16]",
-        (
-            "vpc br_a32@sint32 a;",
-            "mul br_va@sint32 20159@sint32 br_a32;",
-            "add br_sum@sint32 br_va 33554432@sint32;",
-            "sars br_qh@sint32 br_lo@uint26 br_sum 26;",
-            "mul br_tq@sint32 br_qh 3329@sint32;",
-            "vpc br_r32@sint32 r;",
-            "add br_chk@sint32 br_r32 br_tq;",
-            "assert true && br_chk = br_a32;",
-            "assume (r + br_qh * 3329 = a) && true;",
+        "BarrettReduce": build_kernel_sig(
+            mvp_contracts["barrett_reduce"],
+            ret_type="sint16",
+            post_epilogue=(
+                "vpc br_a32@sint32 a;",
+                "mul br_va@sint32 20159@sint32 br_a32;",
+                "add br_sum@sint32 br_va 33554432@sint32;",
+                "sars br_qh@sint32 br_lo@uint26 br_sum 26;",
+                "mul br_tq@sint32 br_qh 3329@sint32;",
+                "vpc br_r32@sint32 r;",
+                "add br_chk@sint32 br_r32 br_tq;",
+                "assert true && br_chk = br_a32;",
+                "assume (r + br_qh * 3329 = a) && true;",
+            ),
         ),
-    ),
-    "MLKEMCanonicalize": KernelSig(
-        "mlkem_canonicalize", (("sint16", "a"),), "uint16",
-        "true",
-        "eqmod (r) (a) (3329)",
-        "r <u 3329@uint16",
-        (
-            "vpc br_a32@sint32 a;",
-            "mul br_va@sint32 20159@sint32 br_a32;",
-            "add br_sum@sint32 br_va 33554432@sint32;",
-            "sars br_qh@sint32 br_lo@uint26 br_sum 26;",
-            "mul br_tq@sint32 br_qh 3329@sint32;",
-            "sub br_diff@sint32 br_a32 br_tq;",
-            "sars br_m@sint32 br_mlo@uint31 br_diff 31;",
-            "add br_k@sint32 br_qh br_m;",
-            "mul br_kq@sint32 br_k 3329@sint32;",
-            "vpc br_r32@sint32 r;",
-            "add br_chk@sint32 br_r32 br_kq;",
-            "assert true && br_chk = br_a32;",
-            "assume (r + br_k * 3329 = a) && true;",
+        "MLKEMCanonicalize": build_kernel_sig(
+            mvp_contracts["mlkem_canonicalize"],
+            ret_type="uint16",
+            post_epilogue=(
+                "vpc br_a32@sint32 a;",
+                "mul br_va@sint32 20159@sint32 br_a32;",
+                "add br_sum@sint32 br_va 33554432@sint32;",
+                "sars br_qh@sint32 br_lo@uint26 br_sum 26;",
+                "mul br_tq@sint32 br_qh 3329@sint32;",
+                "sub br_diff@sint32 br_a32 br_tq;",
+                "sars br_m@sint32 br_mlo@uint31 br_diff 31;",
+                "add br_k@sint32 br_qh br_m;",
+                "mul br_kq@sint32 br_k 3329@sint32;",
+                "vpc br_r32@sint32 r;",
+                "add br_chk@sint32 br_r32 br_kq;",
+                "assert true && br_chk = br_a32;",
+                "assume (r + br_k * 3329 = a) && true;",
+            ),
         ),
-    ),
-    "MLKEMPack12Pair": KernelSig(
-        "mlkem_pack12_pair", (("uint16", "t0"), ("uint16", "t1")), "uint32",
-        "and [t0 <u 3329@uint16, t1 <u 3329@uint16]",
-        "(r = post_a0 + post_a1 * 4096)",
-        "and [r <u 16777216@uint32, post_r_lo32 = post_a0, post_r_hi32 = post_a1]",
-        (
-            "vpc post_a0@uint32 t0;",
-            "vpc post_a1@uint32 t1;",
-            "mul post_hi@uint32 post_a1 4096@uint32;",
-            "add post_sum@uint32 post_a0 post_hi;",
-            "assert true && r = post_sum;",
-            "assume (r = post_a0 + post_a1 * 4096) && true;",
-            "spl post_r_hi@uint20 post_r_lo@uint12 r 12;",
-            "vpc post_r_lo32@uint32 post_r_lo;",
-            "vpc post_r_hi32@uint32 post_r_hi;",
+        "MLKEMPack12Pair": build_kernel_sig(
+            mvp_contracts["mlkem_pack12_pair"],
+            ret_type="uint32",
+            post_epilogue=(
+                "vpc a0@uint32 t0;",
+                "vpc a1@uint32 t1;",
+                "mul post_hi@uint32 a1 4096@uint32;",
+                "add post_sum@uint32 a0 post_hi;",
+                "assert true && r = post_sum;",
+                "assume (r = a0 + a1 * 4096) && true;",
+                "spl post_r_hi@uint20 post_r_lo@uint12 r 12;",
+                "vpc r_lo32@uint32 post_r_lo;",
+                "vpc r_hi32@uint32 post_r_hi;",
+            ),
         ),
-    ),
-    "Compress1": _compress_spec("Compress1", "compress1", 1, "uint8"),
-    "Decompress1": KernelSig(
-        "decompress1", (("uint8", "y"),), "uint16",
-        "y <u 2@uint8",
-        "(r = y * 1665)",
-        "r <u 3329@uint16",
-        (
-            "vpc post_y16@uint16 y;",
-            "mul post_exp@uint16 post_y16 1665@uint16;",
-            "assert true && r = post_exp;",
-            "assume (r = y * 1665) && true;",
+        "Compress1": _compress_bridge(mvp_contracts, "compress1", 1, "uint8"),
+        "Decompress1": build_kernel_sig(
+            mvp_contracts["decompress1"],
+            ret_type="uint16",
+            post_epilogue=(
+                "vpc post_y16@uint16 y;",
+                "mul post_exp@uint16 post_y16 1665@uint16;",
+                "assert true && r = post_exp;",
+                "assume (r = y * 1665) && true;",
+            ),
         ),
-    ),
-    "Compress4": _compress_spec("Compress4", "compress4", 4, "uint8"),
-    "Decompress4": _decompress_spec("decompress4", 4, "uint8"),
-    "Compress5": _compress_spec("Compress5", "compress5", 5, "uint8"),
-    "Decompress5": _decompress_spec("decompress5", 5, "uint8"),
-    "Compress10": _compress_spec("Compress10", "compress10", 10, "uint16"),
-    "Decompress10": _decompress_spec("decompress10", 10, "uint16"),
-    "Compress11": _compress_spec("Compress11", "compress11", 11, "uint16"),
-    "Decompress11": _decompress_spec("decompress11", 11, "uint16"),
-    "MLDSAMontgomeryReduce": KernelSig(
-        "mldsa_montgomery_reduce", (("sint64", "a"),), "sint32",
-        "and [(-17996808470921216)@sint64 <=s a, a <s 17996808470921216@sint64]",
-        "eqmod (r * 4294967296) (a) (8380417)",
-        "and [(-8380417)@sint32 <s r, r <s 8380417@sint32]",
-        (
-            "spl br_ahi@sint32 br_a32@uint32 a 32;",
-            "cast br_a32s@sint32 br_a32;",
-            "mulj br_tf@sint64 br_a32s 58728449@sint32;",
-            "spl br_thi@sint32 br_tlo@uint32 br_tf 32;",
-            "cast br_t@sint32 br_tlo;",
-            "vpc br_t64@sint64 br_t;",
-            "vpc br_r64@sint64 r;",
-            "mul br_tq@sint64 br_t64 8380417@sint64;",
-            "sub br_lhs@sint64 a br_tq;",
-            "mul br_rhs@sint64 br_r64 4294967296@sint64;",
-            "assert true && br_lhs = br_rhs;",
-            "assume (a - br_t64 * 8380417 = r * 4294967296) && true;",
+        "Compress4": _compress_bridge(mvp_contracts, "compress4", 4, "uint8"),
+        "Decompress4": _decompress_bridge(mvp_contracts, "decompress4", 4),
+        "Compress5": _compress_bridge(mvp_contracts, "compress5", 5, "uint8"),
+        "Decompress5": _decompress_bridge(mvp_contracts, "decompress5", 5),
+        "Compress10": _compress_bridge(mvp_contracts, "compress10", 10, "uint16"),
+        "Decompress10": _decompress_bridge(mvp_contracts, "decompress10", 10),
+        "Compress11": _compress_bridge(mvp_contracts, "compress11", 11, "uint16"),
+        "Decompress11": _decompress_bridge(mvp_contracts, "decompress11", 11),
+        "MLDSAMontgomeryReduce": build_kernel_sig(
+            mvp_contracts["mldsa_montgomery_reduce"],
+            ret_type="sint32",
+            post_epilogue=(
+                "spl br_ahi@sint32 br_a32@uint32 a 32;",
+                "cast br_a32s@sint32 br_a32;",
+                "mulj br_tf@sint64 br_a32s 58728449@sint32;",
+                "spl br_thi@sint32 br_tlo@uint32 br_tf 32;",
+                "cast br_t@sint32 br_tlo;",
+                "vpc br_t64@sint64 br_t;",
+                "vpc br_r64@sint64 r;",
+                "mul br_tq@sint64 br_t64 8380417@sint64;",
+                "sub br_lhs@sint64 a br_tq;",
+                "mul br_rhs@sint64 br_r64 4294967296@sint64;",
+                "assert true && br_lhs = br_rhs;",
+                "assume (a - br_t64 * 8380417 = r * 4294967296) && true;",
+            ),
         ),
-    ),
-    "MLDSAReduce32": KernelSig(
-        "mldsa_reduce32", (("sint32", "a"),), "sint32",
-        "a <=s 2143289343@sint32",
-        "eqmod (r) (a) (8380417)",
-        "and [(-6283009)@sint32 <=s r, r <=s 6283008@sint32]",
-        (
-            "add br_sum@sint32 a 4194304@sint32;",
-            "sars br_t@sint32 br_lo@uint23 br_sum 23;",
-            "vpc br_a64@sint64 a;",
-            "vpc br_t64@sint64 br_t;",
-            "vpc br_r64@sint64 r;",
-            "mul br_tq@sint64 br_t64 8380417@sint64;",
-            "add br_chk@sint64 br_r64 br_tq;",
-            "assert true && br_chk = br_a64;",
-            "assume (r + br_t64 * 8380417 = a) && true;",
+        "MLDSAReduce32": build_kernel_sig(
+            mvp_contracts["mldsa_reduce32"],
+            ret_type="sint32",
+            post_epilogue=(
+                "add br_sum@sint32 a 4194304@sint32;",
+                "sars br_t@sint32 br_lo@uint23 br_sum 23;",
+                "vpc br_a64@sint64 a;",
+                "vpc br_t64@sint64 br_t;",
+                "vpc br_r64@sint64 r;",
+                "mul br_tq@sint64 br_t64 8380417@sint64;",
+                "add br_chk@sint64 br_r64 br_tq;",
+                "assert true && br_chk = br_a64;",
+                "assume (r + br_t64 * 8380417 = a) && true;",
+            ),
         ),
-    ),
-    "MLDSAFreeze": KernelSig(
-        "mldsa_freeze", (("sint32", "a"),), "uint32",
-        "a <=s 2143289343@sint32",
-        "eqmod (r) (a) (8380417)",
-        "r <u 8380417@uint32",
-        (
-            "add br_sum@sint32 a 4194304@sint32;",
-            "sars br_t@sint32 br_lo@uint23 br_sum 23;",
-            "vpc br_a64@sint64 a;",
-            "vpc br_t64@sint64 br_t;",
-            "mul br_tq@sint64 br_t64 8380417@sint64;",
-            "sub br_diff@sint64 br_a64 br_tq;",
-            "sars br_m@sint64 br_mlo@uint63 br_diff 63;",
-            "add br_k@sint64 br_t64 br_m;",
-            "mul br_kq@sint64 br_k 8380417@sint64;",
-            "vpc br_r64@sint64 r;",
-            "add br_chk@sint64 br_r64 br_kq;",
-            "assert true && br_chk = br_a64;",
-            "assume (r + br_k * 8380417 = a) && true;",
+        "MLDSAFreeze": build_kernel_sig(
+            mvp_contracts["mldsa_freeze"],
+            ret_type="uint32",
+            post_epilogue=(
+                "add br_sum@sint32 a 4194304@sint32;",
+                "sars br_t@sint32 br_lo@uint23 br_sum 23;",
+                "vpc br_a64@sint64 a;",
+                "vpc br_t64@sint64 br_t;",
+                "mul br_tq@sint64 br_t64 8380417@sint64;",
+                "sub br_diff@sint64 br_a64 br_tq;",
+                "sars br_m@sint64 br_mlo@uint63 br_diff 63;",
+                "add br_k@sint64 br_t64 br_m;",
+                "mul br_kq@sint64 br_k 8380417@sint64;",
+                "vpc br_r64@sint64 r;",
+                "add br_chk@sint64 br_r64 br_kq;",
+                "assert true && br_chk = br_a64;",
+                "assume (r + br_k * 8380417 = a) && true;",
+            ),
         ),
-    ),
-    "MLDSAPower2RoundPacked": KernelSig(
-        "mldsa_power2round_packed", (("uint32", "a"),), "uint64",
-        "a <u 8380417@uint32",
-        "(post_a1 * 8192 + post_a0 = a)",
-        "and [post_a1 <u 1024@uint32, (-4095)@sint32 <=s post_a0, post_a0 <=s 4096@sint32]",
-        (
-            "spl post_a1@uint32 post_a0_u@uint32 r 32;",
-            "cast post_a0@sint32 post_a0_u;",
-            "vpc br_a64@sint64 a;",
-            "vpc br_a1@sint64 post_a1;",
-            "vpc br_a0@sint64 post_a0;",
-            "mul br_hi@sint64 br_a1 8192@sint64;",
-            "add br_rec@sint64 br_hi br_a0;",
-            "assert true && br_rec = br_a64;",
-            "assume (post_a1 * 8192 + post_a0 = a) && true;",
+        "MLDSAPower2RoundPacked": build_kernel_sig(
+            mvp_contracts["mldsa_power2round_packed"],
+            ret_type="uint64",
+            post_epilogue=(
+                "spl post_a1@uint32 post_a0_u@uint32 r 32;",
+                "cast post_a0@sint32 post_a0_u;",
+                "vpc br_a64@sint64 a;",
+                "vpc post_a1_64@sint64 post_a1;",
+                "vpc post_a0_64@sint64 post_a0;",
+                "mul br_hi@sint64 post_a1_64 8192@sint64;",
+                "add br_rec@sint64 br_hi post_a0_64;",
+                "assert true && br_rec = br_a64;",
+                "assume (post_a1_64 * 8192 + post_a0_64 = a) && true;",
+            ),
         ),
-    ),
-    "MLDSADecompose95232Packed": KernelSig(
-        "mldsa_decompose95232_packed", (("uint32", "a"),), "uint64",
-        "a <u 8380417@uint32",
-        "eqmod (post_r1 * 190464 + post_r0) (a) (8380417)",
-        "and [post_r1 <u 44@uint32, (-95232)@sint32 <=s post_r0, post_r0 <=s 95232@sint32]",
-        (
-            "spl post_r1@uint32 post_r0_u@uint32 r 32;",
-            "cast post_r0@sint32 post_r0_u;",
-            "vpc br_a64@sint64 a;",
-            "vpc br_r1@sint64 post_r1;",
-            "vpc br_r0@sint64 post_r0;",
-            "mul br_hi@sint64 br_r1 190464@sint64;",
-            "add br_rec@sint64 br_hi br_r0;",
-            "sub br_diff@sint64 br_rec br_a64;",
-            "assert true && or [br_diff = 0@sint64, br_diff = 8380417@sint64, br_diff = (-8380417)@sint64];",
-            "assume eqmod (post_r1 * 190464 + post_r0) (a) (8380417) && true;",
+        "MLDSADecompose95232Packed": build_kernel_sig(
+            mvp_contracts["mldsa_decompose95232_packed"],
+            ret_type="uint64",
+            post_epilogue=(
+                "spl post_r1@uint32 post_r0_u@uint32 r 32;",
+                "cast post_r0@sint32 post_r0_u;",
+                "vpc br_a64@sint64 a;",
+                "vpc post_r1_64@sint64 post_r1;",
+                "vpc post_r0_64@sint64 post_r0;",
+                "mul br_hi@sint64 post_r1_64 190464@sint64;",
+                "add br_rec@sint64 br_hi post_r0_64;",
+                "sub br_diff@sint64 br_rec br_a64;",
+                "assert true && or [br_diff = 0@sint64, br_diff = 8380417@sint64, br_diff = (-8380417)@sint64];",
+                "assume eqmod (post_r1_64 * 190464 + post_r0_64) (a) (8380417) && true;",
+            ),
         ),
-    ),
-    "MLDSADecompose261888Packed": KernelSig(
-        "mldsa_decompose261888_packed", (("uint32", "a"),), "uint64",
-        "a <u 8380417@uint32",
-        "eqmod (post_r1 * 523776 + post_r0) (a) (8380417)",
-        "and [post_r1 <u 16@uint32, (-261888)@sint32 <=s post_r0, post_r0 <=s 261888@sint32]",
-        (
-            "spl post_r1@uint32 post_r0_u@uint32 r 32;",
-            "cast post_r0@sint32 post_r0_u;",
-            "vpc br_a64@sint64 a;",
-            "vpc br_r1@sint64 post_r1;",
-            "vpc br_r0@sint64 post_r0;",
-            "mul br_hi@sint64 br_r1 523776@sint64;",
-            "add br_rec@sint64 br_hi br_r0;",
-            "sub br_diff@sint64 br_rec br_a64;",
-            "assert true && or [br_diff = 0@sint64, br_diff = 8380417@sint64, br_diff = (-8380417)@sint64];",
-            "assume eqmod (post_r1 * 523776 + post_r0) (a) (8380417) && true;",
+        "MLDSADecompose261888Packed": build_kernel_sig(
+            mvp_contracts["mldsa_decompose261888_packed"],
+            ret_type="uint64",
+            post_epilogue=(
+                "spl post_r1@uint32 post_r0_u@uint32 r 32;",
+                "cast post_r0@sint32 post_r0_u;",
+                "vpc br_a64@sint64 a;",
+                "vpc post_r1_64@sint64 post_r1;",
+                "vpc post_r0_64@sint64 post_r0;",
+                "mul br_hi@sint64 post_r1_64 523776@sint64;",
+                "add br_rec@sint64 br_hi post_r0_64;",
+                "sub br_diff@sint64 br_rec br_a64;",
+                "assert true && or [br_diff = 0@sint64, br_diff = 8380417@sint64, br_diff = (-8380417)@sint64];",
+                "assume eqmod (post_r1_64 * 523776 + post_r0_64) (a) (8380417) && true;",
+            ),
         ),
-    ),
-    "MLDSAUseHint95232": _usehint_spec("mldsa_usehint95232", 95232, 44),
-    "MLDSAUseHint261888": _usehint_spec("mldsa_usehint261888", 261888, 16),
-}
-KERNEL_SPECS.update(phase2_scalar_specs.build_phase2_specs(KernelSig))
+        "MLDSAUseHint95232": _usehint_bridge(mvp_contracts, "mldsa_usehint95232", 95232),
+        "MLDSAUseHint261888": _usehint_bridge(mvp_contracts, "mldsa_usehint261888", 261888),
+    }
+
+    phase2_specs = phase2_scalar_specs.build_phase2_specs(build_kernel_sig, phase2_contracts)
+    specs.update(phase2_specs)
+
+    all_lean_procs = set(mvp_contracts) | set(phase2_contracts)
+    mapped_procs = [s.proc_name for s in specs.values()]
+    if len(mapped_procs) != len(set(mapped_procs)):
+        raise ValueError("duplicate Lean proc_name mapping in KERNEL_SPECS")
+    if set(mapped_procs) != all_lean_procs:
+        missing = sorted(all_lean_procs - set(mapped_procs))
+        extra = sorted(set(mapped_procs) - all_lean_procs)
+        raise ValueError(f"1:1 Lean .cl contract mismatch: missing={missing}, extra={extra}")
+    return specs
+
+
+KERNEL_SPECS: dict[str, KernelSig] = _load_all_kernel_specs()
 
 
 @dataclass(frozen=True)
@@ -1539,7 +1705,7 @@ def emit_zdsl(
     if not insns:
         raise ValueError(f"empty instruction list for {symbol}")
     short = spec_name if spec_name is not None else _short_name(symbol)
-    if short in simd_lifter.SIMD_SPECS:
+    if short in simd_lifter.TIER_C_SIMD_SYMS:
         if elf_path is None:
             raise ValueError(f"Tier C SIMD kernel {symbol} requires --elf <path> for RODATA extraction")
         elf = simd_lifter.Elf64Image(elf_path)

@@ -90,7 +90,8 @@ lean4:
 		$(MAKE) lean4-ci; \
 	else \
 		if ! find spec/lean4/Spec -type f -name "*.lean" -print0 | xargs -0 awk '\''{ line = $$0; sub(/--.*/, "", line); if (line ~ /(^|[^A-Za-z0-9_])sorry([^A-Za-z0-9_]|$$)/) { print FILENAME ":" FNR ":" $$0 > "/dev/stderr"; bad = 1 } } END { exit bad }'\''; then echo "lean4: found sorry in spec/lean4/Spec" >&2; exit 1; fi; \
-		test -s spec/generated/scalar_mvp.smt2 && test -s spec/generated/scalar_mvp.cl && test -s spec/generated/phase2_scalar.smt2 && test -s spec/generated/phase2_scalar.cl && test -s spec/generated/phase3_scalar.smt2; \
+		test -s spec/generated/scalar_mvp.smt2 && test -s spec/generated/scalar_mvp.cl && test -s spec/generated/phase2_scalar.smt2 && test -s spec/generated/phase2_scalar.cl && test -s spec/generated/phase3_scalar.smt2 && test -s spec/generated/simd_contracts.json && test -s spec/generated/aegis_asm.smt2 && test -s spec/generated/keccak_rc.smt2; \
+		python3 verify/cryptoline/check_simd_export_parity.py; \
 		echo "lean4: lake not in PATH; verified 0 sorry/axiom/unsafe/native_decide/implemented_by/extern and non-empty committed spec/generated artifacts"; \
 	fi'
 

@@ -14,13 +14,14 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import elf_abi_check  # noqa: E402
+import simd_lifter  # noqa: E402
 import test_lifter as cl_exec  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-P448 = (1 << 448) - (1 << 224) - 1
-MASK56 = (1 << 56) - 1
 
 FORBIDDEN_BRANCH_OR_DIV = frozenset({
     "DIV", "IDIV", "DIVQ", "IDIVQ", "SDIV", "UDIV",
@@ -34,8 +35,30 @@ OBJDUMP_LINE_RE = re.compile(
 )
 
 
-def extract_symbol_insns(dump_text: str, sym: str) -> list[tuple[str, str]]:
-    insns: list[tuple[str, str]] = []
+def _fmt_signed_lit(val: int, ty: str) -> str:
+    return f"({val})@{ty}" if val < 0 else f"{val}@{ty}"
+
+
+def _uint64_exclusive_upper(bound: list[int] | tuple[int, int]) -> int:
+    lo, hi = int(bound[0]), int(bound[1])
+    if lo != 0 or hi <= 0:
+        raise ValueError(f"expected unsigned [0, hi] bound, got {bound!r}")
+    if (hi & (hi + 1)) == 0:
+        return hi + 1
+    if (hi & (hi - 1)) == 0:
+        return hi
+    return hi + 1
+
+
+def _param_by_name(proc_json: dict[str, Any], name: str) -> dict[str, Any]:
+    for p in proc_json.get("params", ()):
+        if p.get("name") == name:
+            return p
+    raise ValueError(f"param {name!r} not found in contract for {proc_json.get('proc_name')!r}")
+
+
+def extract_symbol_insns(dump_text: str, sym: str) -> list[tuple[int, str, str, str]]:
+    insns: list[tuple[int, str, str, str]] = []
     in_sym = False
     for line in dump_text.splitlines():
         if line.startswith("TEXT "):
@@ -49,22 +72,24 @@ def extract_symbol_insns(dump_text: str, sym: str) -> list[tuple[str, str]]:
         m = OBJDUMP_LINE_RE.match(line)
         if not m:
             continue
+        pc = int(m.group(1), 16)
         raw_hex, op, operands = m.group(2).lower(), m.group(3), m.group(4).strip()
         if op == "?":
             raise RuntimeError(f"unrecognized instruction '?' in {sym}: {line}")
         if op in FORBIDDEN_BRANCH_OR_DIV:
             raise RuntimeError(f"forbidden branch/call/div {op} in straight-line leaf {sym}: {line}")
-        insns.append((op, operands))
         # Go's x86asm disassembler consumes trailing RET (0xc3) into VZEROUPPER (c5f877).
         if op == "VZEROUPPER" and raw_hex == "c5f877c3":
-            insns.append(("RET", ""))
+            insns.append((pc, "c5f877", "VZEROUPPER", ""))
+            insns.append((pc + 3, "c3", "RET", ""))
             break
+        insns.append((pc, raw_hex, op, operands))
         if op == "RET":
             break
     if not insns:
         raise RuntimeError(f"symbol {sym} not found in objdump output")
-    if insns[-1][0] != "RET":
-        raise RuntimeError(f"symbol {sym} does not end with RET (got {insns[-1][0]})")
+    if insns[-1][2] != "RET":
+        raise RuntimeError(f"symbol {sym} does not end with RET (got {insns[-1][2]})")
     return insns
 
 
@@ -104,8 +129,32 @@ def _vreg_idx(tok: str) -> int:
     raise RuntimeError(f"expected vector register, got {tok!r}")
 
 
-def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
+def lift_sntrup_poly_mul_acc16(
+    insns: list[tuple[int, str, str, str]],
+    arch: str,
+    elf: simd_lifter.Elf64Image | None = None,
+    contracts_path: str | Path | None = None,
+) -> str:
     """Instruction-by-instruction ELF lifter for sntrupPolyMulAcc16Asm (amd64 AVX2 / arm64 NEON)."""
+    sym = "gosuda.org/pqc/conservative/internal/kernels.sntrupPolyMulAcc16Asm"
+    proc_json = simd_lifter.load_proc_contract("sntrupPolyMulAcc16Asm", contracts_path=contracts_path)
+    if elf is not None:
+        elf_abi_check.verify_raw_elf_bytes(elf.read_bytes, insns, arch, sym)
+    elf_abi_check.verify_abi_bounds(insns, arch, proc_json, sym)
+
+    dst_p = _param_by_name(proc_json, "dst")
+    a_p = _param_by_name(proc_json, "a")
+    b_p = _param_by_name(proc_json, "b")
+    dst_slot = int(dst_p["slot_offset"])
+    a_slot = int(a_p["slot_offset"])
+    b_slot = int(b_p["slot_offset"])
+    n_lanes = int(dst_p["abi_bytes"]) // 4
+    d_lo, d_hi = int(dst_p["in_bound"][0]), int(dst_p["in_bound"][1])
+    out_lo, out_hi = int(dst_p["out_bound"][0]), int(dst_p["out_bound"][1])
+    a_lo, a_hi = int(a_p["in_bound"][0]), int(a_p["in_bound"][1])
+    b_lo, b_hi = int(b_p["in_bound"][0]), int(b_p["in_bound"][1])
+    proc_name = str(proc_json["proc_name"])
+
     stmts: list[str] = [f"(* Instruction-by-instruction lift from linux/{arch} ELF sntrupPolyMulAcc16Asm ({len(insns)} insns) *)"]
     uid = 0
 
@@ -114,8 +163,8 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
         uid += 1
         return f"{prefix}_{uid}"
 
-    mem_dst = [f"d{i}" for i in range(16)]
-    mem_a = [f"a{i}" for i in range(16)]
+    mem_dst = [f"d{i}" for i in range(n_lanes)]
+    mem_a = [f"a{i}" for i in range(n_lanes)]
     ptrs: dict[str, tuple[str, int]] = {}
     sregs: dict[str, str] = {}
     vregs: dict[int, list[str]] = {}
@@ -125,21 +174,21 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
     if arch == "amd64":
         ptrs["DI"] = ("dst", 0)
         ptrs["SI"] = ("a", 0)
-        for op, ops_s in insns:
+        for _pc, _raw_hex, op, ops_s in insns:
             ops = _split_ops(ops_s)
             if op == "MOVQ":
                 m = _parse_mem_ref(ops[0])
                 if not m or m[1] != "SP":
                     raise RuntimeError(f"unexpected amd64 MOVQ in sntrup leaf: {ops_s}")
-                if m[0] == 8:
+                if m[0] == dst_slot:
                     ptrs[ops[1]] = ("dst", 0)
-                elif m[0] == 16:
+                elif m[0] == a_slot:
                     ptrs[ops[1]] = ("a", 0)
                 else:
                     raise RuntimeError(f"unexpected amd64 SP arg offset {m[0]} in sntrup leaf")
             elif op in ("MOVWLSX", "MOVSX"):
                 m = _parse_mem_ref(ops[0])
-                if not m or m[1] != "SP" or m[0] != 24:
+                if not m or m[1] != "SP" or m[0] != b_slot:
                     raise RuntimeError(f"unexpected amd64 b arg load: {ops_s}")
                 v = fresh("b32")
                 stmts.append(f"vpc {v}@sint32 b;")
@@ -163,7 +212,7 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
                     dst = _vreg_idx(ops[1])
                     if base_kind == "a":
                         idx0 = byte_off // 2
-                        vregs[dst] = mem_a[idx0 : idx0 + 16]
+                        vregs[dst] = mem_a[idx0 : idx0 + n_lanes]
                     elif base_kind == "dst":
                         idx0 = byte_off // 4
                         vregs[dst] = mem_dst[idx0 : idx0 + 8]
@@ -178,7 +227,7 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
                     src = _vreg_idx(ops[0])
                     idx0 = (base_off + m_dst[0]) // 4
                     lanes = vregs[src]
-                    if len(lanes) != 8 or idx0 < 0 or idx0 + 8 > 16:
+                    if len(lanes) != 8 or idx0 < 0 or idx0 + 8 > n_lanes:
                         raise RuntimeError(f"bad VMOVDQU store lanes={len(lanes)} idx0={idx0}")
                     mem_dst[idx0 : idx0 + 8] = lanes
                 else:
@@ -257,7 +306,7 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
         ptrs["R0"] = ("dst", 0)
         ptrs["R1"] = ("a", 0)
         sregs["R2"] = "b"
-        for op, ops_s in insns:
+        for _pc, _raw_hex, op, ops_s in insns:
             ops = _split_ops(ops_s)
             if op == "MOVD":
                 if ops[0] == "ZR":
@@ -266,15 +315,15 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
                 m = _parse_mem_ref(ops[0])
                 if not m or m[1] != "RSP":
                     raise RuntimeError(f"unexpected arm64 MOVD in sntrup leaf: {ops_s}")
-                if m[0] == 8:
+                if m[0] == dst_slot:
                     ptrs[ops[1]] = ("dst", 0)
-                elif m[0] == 16:
+                elif m[0] == a_slot:
                     ptrs[ops[1]] = ("a", 0)
                 else:
                     raise RuntimeError(f"unexpected arm64 RSP arg offset {m[0]}")
             elif op == "MOVH":
                 m = _parse_mem_ref(ops[0])
-                if not m or m[1] != "RSP" or m[0] != 24:
+                if not m or m[1] != "RSP" or m[0] != b_slot:
                     raise RuntimeError(f"unexpected arm64 MOVH b load: {ops_s}")
                 sregs[ops[1]] = "b"
             elif op == "ADD" and len(ops) == 3:
@@ -332,7 +381,7 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
                     raise RuntimeError(f"VST1 to non-dst {base_kind}")
                 idx0 = (base_off + m[0]) // 4
                 lanes = vregs[src]
-                if len(lanes) != 4 or idx0 < 0 or idx0 + 4 > 16:
+                if len(lanes) != 4 or idx0 < 0 or idx0 + 4 > n_lanes:
                     raise RuntimeError(f"bad VST1 store lanes={len(lanes)} idx0={idx0}")
                 mem_dst[idx0 : idx0 + 4] = lanes
             elif op == "VEOR":
@@ -349,35 +398,39 @@ def lift_sntrup_poly_mul_acc16(insns: list[tuple[str, str]], arch: str) -> str:
         if dirty_vregs:
             raise RuntimeError(f"arm64 sntrupPolyMulAcc16Asm dirty vector regs at RET: {sorted(dirty_vregs)}")
 
-    for i in range(16):
+    for i in range(n_lanes):
         stmts.append(f"mov out_{i}@sint32 {mem_dst[i]};")
 
     params = ", ".join(
-        [f"sint32 d{i}" for i in range(16)]
-        + [f"sint16 a{i}" for i in range(16)]
+        [f"sint32 d{i}" for i in range(n_lanes)]
+        + [f"sint16 a{i}" for i in range(n_lanes)]
         + ["sint16 b"]
     )
+    d_lo_s, d_hi_s = _fmt_signed_lit(d_lo, "sint32"), _fmt_signed_lit(d_hi, "sint32")
+    a_lo_s, a_hi_s = _fmt_signed_lit(a_lo, "sint16"), _fmt_signed_lit(a_hi, "sint16")
+    b_lo_s, b_hi_s = _fmt_signed_lit(b_lo, "sint16"), _fmt_signed_lit(b_hi, "sint16")
+    out_lo_s, out_hi_s = _fmt_signed_lit(out_lo, "sint32"), _fmt_signed_lit(out_hi, "sint32")
     pre_bounds = ", ".join(
-        [f"(-1000000000)@sint32 <=s d{i}, d{i} <=s 1000000000@sint32" for i in range(16)]
-        + [f"(-4095)@sint16 <=s a{i}, a{i} <=s 4095@sint16" for i in range(16)]
-        + ["(-4095)@sint16 <=s b, b <=s 4095@sint16"]
+        [f"{d_lo_s} <=s d{i}, d{i} <=s {d_hi_s}" for i in range(n_lanes)]
+        + [f"{a_lo_s} <=s a{i}, a{i} <=s {a_hi_s}" for i in range(n_lanes)]
+        + [f"{b_lo_s} <=s b, b <=s {b_hi_s}"]
     )
-    post_eq = ", ".join(f"out_{i} = d{i} + a{i} * b" for i in range(16))
+    post_eq = ", ".join(f"out_{i} = d{i} + a{i} * b" for i in range(n_lanes))
     post_rng = ", ".join(
-        f"(-1020000000)@sint32 <=s out_{i}, out_{i} <=s 1020000000@sint32" for i in range(16)
+        f"{out_lo_s} <=s out_{i}, out_{i} <=s {out_hi_s}" for i in range(n_lanes)
     )
     return (
-        f"proc sntrup_poly_mul_acc16_{arch} ({params}) =\n"
+        f"proc {proc_name}_{arch} ({params}) =\n"
         f"{{\n  true && and [{pre_bounds}]\n}}\n"
         + "\n".join("  " + ln for ln in stmts)
         + f"\n{{\n  and [{post_eq}] && and [{post_rng}]\n}}\n"
     )
 
 
-def _amd64_addq_feeds_adcq(insns: list[tuple[str, str]], start_idx: int) -> bool:
+def _amd64_addq_feeds_adcq(insns: list[tuple[int, str, str, str]], start_idx: int) -> bool:
     """Return True if an ADCQ consumes CF before another flag-clobbering instruction."""
     flag_setters = {"ADDQ", "SUBQ", "XORQ", "ANDQ", "ORQ", "MULQ", "SHRQ", "SHLQ", "RET"}
-    for op, _ in insns[start_idx + 1 :]:
+    for _pc, _raw_hex, op, _ in insns[start_idx + 1 :]:
         if op == "ADCQ":
             return True
         if op in flag_setters:
@@ -386,26 +439,38 @@ def _amd64_addq_feeds_adcq(insns: list[tuple[str, str]], start_idx: int) -> bool
 
 
 class _X448LifterState:
-    def __init__(self, arch: str, is_sqr: bool, insn_count: int) -> None:
+    def __init__(
+        self,
+        arch: str,
+        is_sqr: bool,
+        insn_count: int,
+        n_limbs: int,
+        limb_bits: int,
+        slot_map: dict[int, str],
+    ) -> None:
         self.arch = arch
         self.is_sqr = is_sqr
+        self.n_limbs = n_limbs
+        self.limb_bits = limb_bits
+        self.limb_mask = (1 << limb_bits) - 1
+        self.slot_map = slot_map
         leaf = "x448FeSqrAsm" if is_sqr else "x448FeMulAsm"
         self.stmts: list[str] = [
             f"(* Instruction-by-instruction lift from linux/{arch} ELF {leaf} ({insn_count} insns) *)"
         ]
         self.uid = 0
         self.mem: dict[tuple[str, int], str] = {}
-        for i in range(8):
+        for i in range(n_limbs):
             self.mem[("a", i * 8)] = f"a{i}"
             if not is_sqr:
                 self.mem[("b", i * 8)] = f"b{i}"
         self.dirty_stack: set[int] = set()
-        self.spl56_cache: dict[str, tuple[str, str]] = {}  # var -> (hi8_u64, lo56_u64)
+        self.spl56_cache: dict[str, tuple[str, str]] = {}  # var -> (hi_u64, lo_u64)
         self.hi8_vars: set[str] = set()
         self.shl8_vars: set[str] = set()
         self.mul_cache: dict[tuple[str, str], tuple[str, str]] = {}  # (a, b) -> (hi, lo)
         self.mull_count = 0
-        self.want_mulls = 36 if is_sqr else 64
+        self.want_mulls = (n_limbs * (n_limbs + 1)) // 2 if is_sqr else n_limbs * n_limbs
         self.hi_base = 8 if arch == "amd64" else 16
         self.rcut1_emitted = False
         self.rcut2_emitted = False
@@ -482,10 +547,11 @@ class _X448LifterState:
         return hi, lo
 
 
-def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None:
+def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[int, str, str, str]]) -> None:
     ptrs: dict[str, str] = {"SP": "sp", "BP": "bp"}
     regs: dict[str, str] = {}
     cf: str | None = None
+    sp_delta = 0
 
     def read_op(tok: str) -> tuple[str, str]:
         if tok.startswith("$"):
@@ -494,24 +560,32 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
         m = _parse_mem_ref(tok)
         if m is not None:
             off, base = m
-            if base == "SP" and off >= 0x100:
-                if off == 0x100:
-                    return ("ptr", "dst")
-                if off == 0x108:
-                    return ("ptr", "a")
-                if off == 0x110 and not st.is_sqr:
-                    return ("ptr", "b")
-                raise RuntimeError(f"unexpected amd64 arg slot {off:#x}")
+            if base == "SP" and off >= sp_delta:
+                slot = off - sp_delta
+                if slot in st.slot_map:
+                    return ("ptr", st.slot_map[slot])
+                raise RuntimeError(f"unexpected amd64 arg slot {off:#x} (delta={sp_delta})")
             return ("val", st.read_mem(ptrs[base], off))
         if tok in ptrs:
             return ("ptr", ptrs[tok])
         return ("val", regs[tok])
 
-    for idx, (op, ops_s) in enumerate(insns):
+    mask_lit = f"{st.limb_mask}@uint64"
+    for idx, (_pc, _raw_hex, op, ops_s) in enumerate(insns):
         ops = _split_ops(ops_s)
-        if op in ("PUSHQ", "POPQ", "RET", "NOP"):
+        if op in ("RET", "NOP"):
             continue
-        if op in ("SUBQ", "ADDQ") and len(ops) == 2 and ops[1] == "SP":
+        if op == "PUSHQ" and ops == ["BP"]:
+            sp_delta += 8
+            continue
+        if op == "POPQ" and ops == ["BP"]:
+            sp_delta -= 8
+            continue
+        if op == "SUBQ" and len(ops) == 2 and ops[1] == "SP" and ops[0].startswith("$"):
+            sp_delta += int(ops[0][1:], 0)
+            continue
+        if op == "ADDQ" and len(ops) == 2 and ops[1] == "SP" and ops[0].startswith("$"):
+            sp_delta -= int(ops[0][1:], 0)
             continue
         if op == "MOVQ":
             src, dst = ops[0], ops[1]
@@ -529,9 +603,9 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             else:
                 regs[dst] = val
                 ptrs.pop(dst, None)
-                if not st.rcut2_emitted and st.rcut1_emitted and val == f"{MASK56}@uint64":
+                if not st.rcut2_emitted and st.rcut1_emitted and val == mask_lit:
                     st.rcut2_emitted = True
-                    st.emit_rcut_slots(8, 54, "folded 8-limb accumulators")
+                    st.emit_rcut_slots(st.n_limbs, 54, "folded 8-limb accumulators")
         elif op == "XORQ":
             if ops[0] == ops[1]:
                 regs[ops[1]] = "0@uint64"
@@ -584,7 +658,7 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
         elif op == "ANDQ":
             _, mask_v = read_op(ops[0])
             dv = regs[ops[1]]
-            if mask_v == f"{MASK56}@uint64":
+            if mask_v == mask_lit:
                 _, lo56 = st.split56(dv)
                 regs[ops[1]] = lo56
             else:
@@ -595,7 +669,7 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
         elif op == "SHRQ":
             sh = int(ops[0].lstrip("$"), 0)
             dv = regs[ops[1]]
-            if sh == 56:
+            if sh == st.limb_bits:
                 hi8, _ = st.split56(dv)
                 regs[ops[1]] = hi8
             else:
@@ -609,7 +683,7 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             dv = regs[ops[1]]
             res = st.fresh("sl")
             st.emit(f"shl {res}@uint64 {dv} {sh};")
-            if sh == 8:
+            if sh == 64 - st.limb_bits:
                 st.shl8_vars.add(res)
             regs[ops[1]] = res
             cf = None
@@ -622,17 +696,20 @@ def _lift_x448_amd64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             raise RuntimeError(f"unsupported amd64 op in x448 leaf: {op} {ops_s}")
 
 
-def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None:
+def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[int, str, str, str]]) -> None:
     ptrs: dict[str, str] = {"RSP": "sp"}
     regs: dict[str, str] = {"ZR": "0@uint64"}
     cf: str | None = None
+    sp_delta = 0
+    pending_r20 = 0
+    mask_lit = f"{st.limb_mask}@uint64"
 
     def read_reg_or_imm(tok: str) -> str:
         if tok.startswith("$"):
             return f"{int(tok[1:], 0)}@uint64"
         return regs[tok]
 
-    for idx, (op, ops_s) in enumerate(insns):
+    for idx, (_pc, _raw_hex, op, ops_s) in enumerate(insns):
         ops = _split_ops(ops_s)
         if op in ("RET", "NOP"):
             continue
@@ -640,29 +717,38 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             if "R29" not in ops_s or "R30" not in ops_s or ("RSP" not in ops_s and "R20" not in ops_s):
                 raise RuntimeError(f"unexpected non-frame {op} in x448 arm64 leaf at insn {idx}: {ops_s}")
             continue
-        if op == "SUB" and (ops[-1] in ("RSP", "R29") or (len(ops) >= 2 and ops[1] == "RSP" and ops[-1] == "R20")):
+        if op == "SUB" and len(ops) == 3 and ops[1] == "RSP" and ops[2] == "R20" and ops[0].startswith("$"):
+            pending_r20 = int(ops[0][1:], 0)
             continue
-        if op == "ADD" and ops[-1] in ("RSP", "R29"):
+        if op == "SUB" and len(ops) == 3 and ops[1] == "RSP" and ops[2] == "RSP" and ops[0].startswith("$"):
+            sp_delta += int(ops[0][1:], 0)
+            continue
+        if op == "SUB" and ops[-1] == "R29":
+            continue
+        if op == "ADD" and len(ops) == 3 and ops[1] == "RSP" and ops[2] == "RSP" and ops[0].startswith("$"):
+            sp_delta -= int(ops[0][1:], 0)
+            continue
+        if op == "ADD" and ops[-1] == "R29":
             continue
         if op == "MOVD":
             src, dst = ops[0], ops[1]
+            if src == "R20" and dst == "RSP":
+                sp_delta += pending_r20
+                pending_r20 = 0
+                continue
             if dst == "RSP" or src == "RSP":
                 continue
             m_src = _parse_mem_ref(src)
             m_dst = _parse_mem_ref(dst)
             if m_src is not None:
                 off, base = m_src
-                if base == "RSP" and off >= 280:
-                    if off == 280:
-                        ptrs[dst] = "dst"
-                    elif off == 288:
-                        ptrs[dst] = "a"
-                    elif off == 296 and not st.is_sqr:
-                        ptrs[dst] = "b"
-                    else:
-                        raise RuntimeError(f"unexpected arm64 arg slot {off}")
-                    regs.pop(dst, None)
-                    continue
+                if base == "RSP" and off >= sp_delta:
+                    slot = off - sp_delta
+                    if slot in st.slot_map:
+                        ptrs[dst] = st.slot_map[slot]
+                        regs.pop(dst, None)
+                        continue
+                    raise RuntimeError(f"unexpected arm64 arg slot {off} (delta={sp_delta})")
                 val = st.read_mem(ptrs[base], off)
                 regs[dst] = val
                 ptrs.pop(dst, None)
@@ -671,9 +757,9 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             else:
                 regs[dst] = read_reg_or_imm(src)
                 ptrs.pop(dst, None)
-                if not st.rcut2_emitted and st.rcut1_emitted and regs[dst] == f"{MASK56}@uint64":
+                if not st.rcut2_emitted and st.rcut1_emitted and regs[dst] == mask_lit:
                     st.rcut2_emitted = True
-                    st.emit_rcut_slots(8, 54, "folded 8-limb accumulators")
+                    st.emit_rcut_slots(st.n_limbs, 54, "folded 8-limb accumulators")
         elif op == "MUL":
             _, lo = st.emit_mull_pair(regs[ops[0]], regs[ops[1]])
             regs[ops[2]] = lo
@@ -699,7 +785,7 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
         elif op == "AND":
             sv = read_reg_or_imm(ops[0])
             rn = regs[ops[1]]
-            if sv == f"{MASK56}@uint64":
+            if sv == mask_lit:
                 _, lo56 = st.split56(rn)
                 regs[ops[2]] = lo56
             else:
@@ -709,7 +795,7 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
         elif op == "LSR":
             sh = int(ops[0].lstrip("$"), 0)
             rn = regs[ops[1]]
-            if sh == 56:
+            if sh == st.limb_bits:
                 hi8, _ = st.split56(rn)
                 regs[ops[2]] = hi8
             else:
@@ -722,7 +808,7 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             rn = regs[ops[1]]
             res = st.fresh("sl")
             st.emit(f"shl {res}@uint64 {rn} {sh};")
-            if sh == 8:
+            if sh == 64 - st.limb_bits:
                 st.shl8_vars.add(res)
             regs[ops[2]] = res
         elif op == "ORR":
@@ -732,9 +818,32 @@ def _lift_x448_arm64(st: _X448LifterState, insns: list[tuple[str, str]]) -> None
             raise RuntimeError(f"unsupported arm64 op in x448 leaf: {op} {ops_s}")
 
 
-def lift_x448_field_leaf(insns: list[tuple[str, str]], arch: str, is_sqr: bool) -> str:
+def lift_x448_field_leaf(
+    insns: list[tuple[int, str, str, str]],
+    arch: str,
+    is_sqr: bool,
+    elf: simd_lifter.Elf64Image | None = None,
+    contracts_path: str | Path | None = None,
+) -> str:
     """Instruction-by-instruction ELF lifter for x448FeMulAsm (64-mul) and x448FeSqrAsm (36-mul)."""
-    st = _X448LifterState(arch, is_sqr, len(insns))
+    sym_short = "x448FeSqrAsm" if is_sqr else "x448FeMulAsm"
+    sym = f"gosuda.org/pqc/internal/kernels.{sym_short}"
+    proc_json = simd_lifter.load_proc_contract(sym_short, contracts_path=contracts_path)
+    if elf is not None:
+        elf_abi_check.verify_raw_elf_bytes(elf.read_bytes, insns, arch, sym)
+    elf_abi_check.verify_abi_bounds(insns, arch, proc_json, sym)
+
+    modulus = int(proc_json["modulus"])
+    proc_name = str(proc_json["proc_name"])
+    dst_p = _param_by_name(proc_json, "dst")
+    a_p = _param_by_name(proc_json, "a")
+    n_limbs = int(a_p["abi_bytes"]) // 8
+    in_limit = _uint64_exclusive_upper(a_p["in_bound"])
+    out_limit = _uint64_exclusive_upper(dst_p["out_bound"])
+    limb_bits = (in_limit - 1).bit_length()
+    slot_map = {int(p["slot_offset"]): str(p["name"]) for p in proc_json["params"]}
+
+    st = _X448LifterState(arch, is_sqr, len(insns), n_limbs, limb_bits, slot_map)
     if arch == "amd64":
         _lift_x448_amd64(st, insns)
     else:
@@ -742,37 +851,43 @@ def lift_x448_field_leaf(insns: list[tuple[str, str]], arch: str, is_sqr: bool) 
 
     if st.dirty_stack:
         raise RuntimeError(f"{arch} x448 leaf has unzeroed stack slots at RET: {sorted(st.dirty_stack)}")
-    want_mulls = 36 if is_sqr else 64
-    if st.mull_count != want_mulls:
+    if st.mull_count != st.want_mulls:
         raise RuntimeError(
-            f"{arch} x448 {'sqr' if is_sqr else 'mul'} lifted {st.mull_count} mull ops, want {want_mulls}"
+            f"{arch} x448 {'sqr' if is_sqr else 'mul'} lifted {st.mull_count} mull ops, want {st.want_mulls}"
         )
-    for i in range(8):
+    for i in range(n_limbs):
         st.emit(f"mov out{i}@uint64 {st.read_mem('dst', i * 8)};")
 
-    name = f"x448_fe_{'sqr' if is_sqr else 'mul'}_{arch}"
+    name = f"{proc_name}_{arch}"
     if is_sqr:
-        params = ", ".join(f"uint64 a{i}" for i in range(8))
-        pre_rng = ", ".join(f"a{i} <u {1 << 56}@uint64" for i in range(8))
+        params = ", ".join(f"uint64 a{i}" for i in range(n_limbs))
+        pre_rng = ", ".join(f"a{i} <u {in_limit}@uint64" for i in range(n_limbs))
     else:
-        params = ", ".join([f"uint64 a{i}" for i in range(8)] + [f"uint64 b{i}" for i in range(8)])
+        b_p = _param_by_name(proc_json, "b")
+        b_limit = _uint64_exclusive_upper(b_p["in_bound"])
+        params = ", ".join(
+            [f"uint64 a{i}" for i in range(n_limbs)] + [f"uint64 b{i}" for i in range(n_limbs)]
+        )
         pre_rng = ", ".join(
-            [f"a{i} <u {1 << 56}@uint64" for i in range(8)]
-            + [f"b{i} <u {1 << 56}@uint64" for i in range(8)]
+            [f"a{i} <u {in_limit}@uint64" for i in range(n_limbs)]
+            + [f"b{i} <u {b_limit}@uint64" for i in range(n_limbs)]
         )
 
     def poly_expr(prefix: str) -> str:
-        return " + ".join(f"{prefix}{i} * {1 << (56 * i)}" if i > 0 else f"{prefix}0" for i in range(8))
+        return " + ".join(
+            f"{prefix}{i} * {1 << (limb_bits * i)}" if i > 0 else f"{prefix}0"
+            for i in range(n_limbs)
+        )
 
     lhs = poly_expr("out")
     a_poly = poly_expr("a")
     b_poly = a_poly if is_sqr else poly_expr("b")
-    post_rng = ", ".join(f"out{i} <u {1 << 56}@uint64" for i in range(8))
+    post_rng = ", ".join(f"out{i} <u {out_limit}@uint64" for i in range(n_limbs))
     return (
         f"proc {name} ({params}) =\n"
         f"{{\n  true && and [{pre_rng}]\n}}\n"
         + "\n".join("  " + ln for ln in st.stmts)
-        + f"\n{{\n  eqmod ({lhs}) (({a_poly}) * ({b_poly})) ({P448}) && and [{post_rng}]\n}}\n"
+        + f"\n{{\n  eqmod ({lhs}) (({a_poly}) * ({b_poly})) ({modulus}) && and [{post_rng}]\n}}\n"
     )
 
 
@@ -918,20 +1033,24 @@ def _verify_emitted_cl(fname: str, cl_src: str) -> None:
         args["b"] = ("sint16", -1937)
         cl_exec._eval_cl_env(proc, args)
     elif fname.startswith("x448FeMulAsm_"):
+        proc_json = simd_lifter.load_proc_contract("x448FeMulAsm")
+        limb_mask = _uint64_exclusive_upper(_param_by_name(proc_json, "a")["in_bound"]) - 1
         for a_in, b_in in (
-            ([MASK56] * 8, [MASK56] * 8),
-            ([1, 0, 0, 0, 0, 0, 0, 0], [MASK56, 0, 1, 2, 3, 4, 5, 6]),
-            ([(i * 0x123456789ABCDE + 17) & MASK56 for i in range(8)],
-             [(i * 0xFEDCBA98765432 + 99) & MASK56 for i in range(8)]),
+            ([limb_mask] * 8, [limb_mask] * 8),
+            ([1, 0, 0, 0, 0, 0, 0, 0], [limb_mask, 0, 1, 2, 3, 4, 5, 6]),
+            ([(i * 0x123456789ABCDE + 17) & limb_mask for i in range(8)],
+             [(i * 0xFEDCBA98765432 + 99) & limb_mask for i in range(8)]),
         ):
             args = {f"a{i}": ("uint64", a_in[i]) for i in range(8)}
             args.update({f"b{i}": ("uint64", b_in[i]) for i in range(8)})
             cl_exec._eval_cl_env(proc, args)
     elif fname.startswith("x448FeSqrAsm_"):
+        proc_json = simd_lifter.load_proc_contract("x448FeSqrAsm")
+        limb_mask = _uint64_exclusive_upper(_param_by_name(proc_json, "a")["in_bound"]) - 1
         for a_in in (
-            [MASK56] * 8,
+            [limb_mask] * 8,
             ([1, 2, 3, 4, 5, 6, 7, 8]),
-            [(i * 0x123456789ABCDE + 17) & MASK56 for i in range(8)],
+            [(i * 0x123456789ABCDE + 17) & limb_mask for i in range(8)],
         ):
             args = {f"a{i}": ("uint64", a_in[i]) for i in range(8)}
             cl_exec._eval_cl_env(proc, args)
@@ -939,15 +1058,70 @@ def _verify_emitted_cl(fname: str, cl_src: str) -> None:
 
 def _run_negative_mutation_tests(
     arch: str,
-    snt_insns: list[tuple[str, str]],
-    mul_insns: list[tuple[str, str]],
-    sqr_insns: list[tuple[str, str]],
+    snt_insns: list[tuple[int, str, str, str]],
+    mul_insns: list[tuple[int, str, str, str]],
+    sqr_insns: list[tuple[int, str, str, str]],
+    cons_elf: simd_lifter.Elf64Image,
+    root_elf: simd_lifter.Elf64Image,
 ) -> None:
-    """Prove that mutating or dropping a single instruction in ANY Phase 2 leaf causes verification to FAIL."""
+    """Prove that mutating or dropping a single instruction, tampering ELF bytes, or reading OOB FAILS."""
+    # 0a. Raw ELF byte tamper must raise ElfAbiError on every Phase 2 assembly leaf.
+    for label, orig, elf_img, lift_fn in (
+        ("sntrupPolyMulAcc16Asm", snt_insns, cons_elf, lambda ins, e: lift_sntrup_poly_mul_acc16(ins, arch, elf=e)),
+        ("x448FeMulAsm", mul_insns, root_elf, lambda ins, e: lift_x448_field_leaf(ins, arch, is_sqr=False, elf=e)),
+        ("x448FeSqrAsm", sqr_insns, root_elf, lambda ins, e: lift_x448_field_leaf(ins, arch, is_sqr=True, elf=e)),
+    ):
+        pc0, hex0, op0, ops0 = orig[0]
+        tampered_hex = ("00" if hex0[:2] != "00" else "ff") + hex0[2:]
+        bad_raw = [(pc0, tampered_hex, op0, ops0), *orig[1:]]
+        try:
+            lift_fn(bad_raw, elf_img)
+            raise RuntimeError(f"negative test failed: tampered ELF byte in {arch} {label} was accepted")
+        except elf_abi_check.ElfAbiError:
+            pass
+
+    # 0b. 1-byte OOB memory access must raise ElfAbiError on every Phase 2 assembly leaf.
+    oob_snt = list(snt_insns)
+    if arch == "amd64":
+        for i, (pc, rh, op, ops_s) in enumerate(oob_snt):
+            if op == "VMOVDQU" and "0(SI)" in ops_s:
+                oob_snt[i] = (pc, rh, op, ops_s.replace("0(SI)", "1(SI)"))
+                break
+    else:
+        for i, (pc, rh, op, ops_s) in enumerate(oob_snt):
+            if op == "ADD" and "$16, R1, R3" in ops_s:
+                oob_snt[i] = (pc, rh, op, "$17, R1, R3")
+                break
+    try:
+        lift_sntrup_poly_mul_acc16(oob_snt, arch)
+        raise RuntimeError(f"negative test failed: 1-byte OOB load in {arch} sntrupPolyMulAcc16Asm was accepted")
+    except elf_abi_check.ElfAbiError:
+        pass
+
+    for label, orig, is_sqr in (("x448FeMulAsm", mul_insns, False), ("x448FeSqrAsm", sqr_insns, True)):
+        oob_x = list(orig)
+        mutated = False
+        for i, (pc, rh, op, ops_s) in enumerate(oob_x):
+            if arch == "amd64" and op == "MOVQ" and "0x38(SI)" in ops_s:
+                oob_x[i] = (pc, rh, op, ops_s.replace("0x38(SI)", "0x39(SI)"))
+                mutated = True
+                break
+            if arch == "arm64" and op == "MOVD" and "56(R1)" in ops_s:
+                oob_x[i] = (pc, rh, op, ops_s.replace("56(R1)", "57(R1)"))
+                mutated = True
+                break
+        if not mutated:
+            raise RuntimeError(f"negative test setup failed: no 56-byte limb load found in {arch} {label}")
+        try:
+            lift_x448_field_leaf(oob_x, arch, is_sqr=is_sqr)
+            raise RuntimeError(f"negative test failed: 1-byte OOB load in {arch} {label} was accepted")
+        except elf_abi_check.ElfAbiError:
+            pass
+
     # 1. Drop an arithmetic instruction from sntrupPolyMulAcc16Asm -> postcondition must fail.
     bad_snt = list(snt_insns)
     target_op = "VPADDD" if arch == "amd64" else "VADD"
-    for i, (op, _) in enumerate(bad_snt):
+    for i, (_pc, _rh, op, _) in enumerate(bad_snt):
         if op == target_op:
             bad_snt.pop(i)
             break
@@ -964,7 +1138,7 @@ def _run_negative_mutation_tests(
     bad_snt_wipe = list(snt_insns)
     clear_op = "VPXOR" if arch == "amd64" else "VEOR"
     for i in range(len(bad_snt_wipe) - 1, -1, -1):
-        if bad_snt_wipe[i][0] == clear_op:
+        if bad_snt_wipe[i][2] == clear_op:
             bad_snt_wipe.pop(i)
             break
     failed = False
@@ -982,7 +1156,7 @@ def _run_negative_mutation_tests(
         wipe_op = "MOVQ" if arch == "amd64" else "MOVD"
         dropped_wipe = False
         for i in range(len(bad_wipe) - 1, -1, -1):
-            op_i, ops_i = bad_wipe[i]
+            _pc, _rh, op_i, ops_i = bad_wipe[i]
             if op_i == wipe_op and (ops_i.startswith("AX,") or ops_i.startswith("ZR,")) and ("(SP)" in ops_i or "(RSP)" in ops_i):
                 bad_wipe.pop(i)
                 dropped_wipe = True
@@ -1004,7 +1178,7 @@ def _run_negative_mutation_tests(
         # Pick an ADD+ADC pair near the middle (after multiplication accumulation).
         mid = len(bad_fold) // 2
         for i in range(mid, len(bad_fold) - 1):
-            if bad_fold[i][0] == add_op and bad_fold[i + 1][0] == adc_op:
+            if bad_fold[i][2] == add_op and bad_fold[i + 1][2] == adc_op:
                 del bad_fold[i : i + 2]
                 break
         failed = False
@@ -1062,20 +1236,22 @@ def verify_all_phase2_cryptoline(out_dir: Path | None = None) -> tuple[int, list
                 env=env,
                 text=True,
             )
+            cons_elf_img = simd_lifter.Elf64Image(elf)
+            root_elf_img = simd_lifter.Elf64Image(root_elf)
             snt_insns = extract_symbol_insns(dump, "gosuda.org/pqc/conservative/internal/kernels.sntrupPolyMulAcc16Asm")
             mul_insns = extract_symbol_insns(root_dump, "gosuda.org/pqc/internal/kernels.x448FeMulAsm")
             sqr_insns = extract_symbol_insns(root_dump, "gosuda.org/pqc/internal/kernels.x448FeSqrAsm")
 
             for fname, cl_src in (
-                (f"sntrupPolyMulAcc16Asm_{arch}.cl", lift_sntrup_poly_mul_acc16(snt_insns, arch)),
-                (f"x448FeMulAsm_{arch}.cl", lift_x448_field_leaf(mul_insns, arch, is_sqr=False)),
-                (f"x448FeSqrAsm_{arch}.cl", lift_x448_field_leaf(sqr_insns, arch, is_sqr=True)),
+                (f"sntrupPolyMulAcc16Asm_{arch}.cl", lift_sntrup_poly_mul_acc16(snt_insns, arch, elf=cons_elf_img)),
+                (f"x448FeMulAsm_{arch}.cl", lift_x448_field_leaf(mul_insns, arch, is_sqr=False, elf=root_elf_img)),
+                (f"x448FeSqrAsm_{arch}.cl", lift_x448_field_leaf(sqr_insns, arch, is_sqr=True, elf=root_elf_img)),
             ):
                 _verify_emitted_cl(fname, cl_src)
                 p = target_dir / fname
                 p.write_text(cl_src, encoding="utf-8")
                 emitted.append(p)
-            _run_negative_mutation_tests(arch, snt_insns, mul_insns, sqr_insns)
+            _run_negative_mutation_tests(arch, snt_insns, mul_insns, sqr_insns, cons_elf_img, root_elf_img)
     return n_scalar, emitted
 
 
