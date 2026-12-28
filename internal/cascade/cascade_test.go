@@ -2,6 +2,7 @@ package cascade_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"testing"
 
@@ -9,40 +10,39 @@ import (
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/wire"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
-func mlkem1024Stage() pqc.StageKEM {
-	return cascade.MLKEM1024Stage()
-}
-
 type twoStageCase struct {
-	id  pqc.SuiteID
-	psk bool
+	id        pqc.SuiteID
+	mode      pqc.Mode
+	psk       bool
+	chunkSize uint32
 }
 
 func TestCascadeTwoStageAllCurvesAndPSK(t *testing.T) {
 	suites := []twoStageCase{
-		{pqc.SuiteSealBoxX448MLKEM1024AEGIS256, false},
-		{pqc.SuiteSealBoxP384MLKEM1024AES256GCM, false},
-		{pqc.SuiteSealBoxP521MLKEM1024AEGIS256, false},
-		{pqc.SuiteSealBoxX448MLKEM1024XChaCha, false},
-		{pqc.SuiteAuthBoxPSKX448MLKEM1024AEGIS256, true},
-		{pqc.SuiteAuthBoxPSKP384MLKEM1024AES256GCM, true},
+		{pqc.SuiteSealBoxX448MLKEM1024AEGIS256, pqc.ModeSingle, false, 0},
+		{pqc.SuiteSealBoxP521MLKEM1024XAES256GCM, pqc.ModeSingle, false, 0},
+		{pqc.SuiteSealBoxX448MLKEM1024AEGIS256, pqc.ModeSinglePSK, true, 0},
+		{pqc.SuiteSealBoxP521MLKEM1024XAES256GCM, pqc.ModeSinglePSK, true, 0},
+		{pqc.SuiteSealBoxX448MLKEM1024AEGIS256, pqc.ModeStreamPSK, true, 65536},
+		{pqc.SuiteSealBoxP521MLKEM1024XAES256GCM, pqc.ModeStreamPSK, true, 65536},
 	}
-	stage1 := mlkem1024Stage()
+	stage1 := mlkem.MLKEM1024()
 	for _, tc := range suites {
 		verifyTwoStageSuite(t, tc, stage1)
 	}
 }
 
-func verifyTwoStageSuite(t *testing.T, tc twoStageCase, stage1 pqc.StageKEM) {
+func verifyTwoStageSuite(t *testing.T, tc twoStageCase, stage1 pqc.KEM) {
 	t.Helper()
 	spec, ok := pqc.LookupSuiteSpec(tc.id)
 	if !ok {
 		t.Fatalf("missing spec %#04x", uint16(tc.id))
 	}
 	prof := cascade.Profile{
-		Spec: spec, Classical: spec.ClassicalKEM, AEAD: spec.AEAD, Stages: []pqc.StageKEM{stage1},
+		Spec: spec, Classical: spec.ClassicalKEM, AEAD: spec.AEAD, Stages: []pqc.KEM{stage1},
 	}
 	sk, err := cascade.GeneratePrivateKey(prof)
 	if err != nil {
@@ -51,7 +51,7 @@ func verifyTwoStageSuite(t *testing.T, tc twoStageCase, stage1 pqc.StageKEM) {
 	defer sk.Destroy()
 
 	verifyDeterministicExpansion(t, prof, sk)
-	verifyHeaderAndDEMRoundTrip(t, spec, sk, tc.psk)
+	verifyHeaderAndDEMRoundTrip(t, spec, sk, tc)
 }
 
 func verifyDeterministicExpansion(t *testing.T, prof cascade.Profile, sk *cascade.PrivateKey) {
@@ -70,17 +70,25 @@ func verifyDeterministicExpansion(t *testing.T, prof cascade.Profile, sk *cascad
 	}
 }
 
-func verifyHeaderAndDEMRoundTrip(t *testing.T, spec pqc.SuiteSpec, sk *cascade.PrivateKey, usePSK bool) {
-	t.Helper()
-	hdr := wire.EncodeFixedHeader(wire.FixedHeader{
-		Version: pqc.WireVersion, Kind: spec.SingleKind, SuiteID: spec.ID, Flags: spec.RequiredFlags,
+func buildHeaderParams(spec pqc.SuiteSpec, tc twoStageCase) cascade.HeaderParams {
+	hdr := wire.EncodeStartHeader(wire.StartHeader{
+		Version: pqc.WireVersion, Mode: tc.mode, SuiteID: spec.ID,
 	})
-	hp := cascade.HeaderParams{Header9: hdr[:], UserAAD: []byte("test-aad")}
-	if usePSK {
+	hp := cascade.HeaderParams{Header2: hdr[:], UserAAD: []byte("test-aad")}
+	if tc.psk {
 		hp.PSK = bytes.Repeat([]byte{0x5A}, 32)
-		hp.PSKID = []byte("psk-id-1")
 	}
+	if tc.chunkSize != 0 {
+		var cs [4]byte
+		binary.BigEndian.PutUint32(cs[:], tc.chunkSize)
+		hp.ChunkSize = cs[:]
+	}
+	return hp
+}
 
+func verifyHeaderAndDEMRoundTrip(t *testing.T, spec pqc.SuiteSpec, sk *cascade.PrivateKey, tc twoStageCase) {
+	t.Helper()
+	hp := buildHeaderParams(spec, tc)
 	sr, err := cascade.SealHeader(sk.PublicKey(), hp)
 	if err != nil {
 		t.Fatalf("%s SealHeader: %v", spec.Name, err)
@@ -95,6 +103,13 @@ func verifyHeaderAndDEMRoundTrip(t *testing.T, spec pqc.SuiteSpec, sk *cascade.P
 
 	if sr.DEMKey != or.DEMKey || !bytes.Equal(sr.DEMNonce, or.DEMNonce) || sr.TranscriptHash != or.TranscriptHash {
 		t.Fatalf("%s DEM key/nonce/transcript mismatch", spec.Name)
+	}
+	if tc.chunkSize != 0 {
+		k1, n1 := sr.State.DeriveStreamRoot()
+		k2, n2 := or.State.DeriveStreamRoot()
+		if k1 != k2 || n1 != n2 {
+			t.Fatalf("%s stream root mismatch", spec.Name)
+		}
 	}
 	verifyTamperAndDEM(t, cascadeRoundTripData{spec: spec, sk: sk, hp: hp, sr: sr, or: or})
 }
@@ -121,6 +136,13 @@ func verifyTamperAndDEM(t *testing.T, d cascadeRoundTripData) {
 			t.Fatalf("%s wrong PSK got %v, want ErrOpenFailed", d.spec.Name, err)
 		}
 	}
+	if len(d.hp.ChunkSize) > 0 {
+		wrongCS := d.hp
+		wrongCS.ChunkSize = []byte{0x00, 0x00, 0x10, 0x00}
+		if _, err := cascade.OpenHeader(d.sk, d.sr.Enc, wrongCS); !errors.Is(err, pqc.ErrOpenFailed) {
+			t.Fatalf("%s wrong ChunkSize got %v, want ErrOpenFailed", d.spec.Name, err)
+		}
+	}
 	pt := []byte("serial cascaded hybrid payload")
 	ct, err := boxaead.SealSingle(boxaead.Op{
 		AEADID: d.spec.AEAD, Key: &d.sr.DEMKey, Nonce: d.sr.DEMNonce, AAD: d.sr.TranscriptHash[:],
@@ -137,12 +159,12 @@ func verifyTamperAndDEM(t *testing.T, d cascadeRoundTripData) {
 }
 
 func TestCascadeThreeStageRoundTrip(t *testing.T) {
-	// Test 3-stage X448 -> ML-KEM-1024 -> ML-KEM-1024 with a synthetic Spec matching exact sizes.
-	st := mlkem1024Stage()
+	// Test 3-stage X448 -> ML-KEM-1024 -> ML-KEM-1024 with a synthetic v2 Spec matching exact sizes.
+	st := mlkem.MLKEM1024()
 	spec := pqc.SuiteSpec{
-		ID:            0xE999,
+		ID:            0x00E9,
 		Name:          "Test-3Stage",
-		SingleKind:    pqc.KindSealBox,
+		Family:        pqc.FamilySealBox,
 		ClassicalKEM:  pqc.ClassicalKEMX448,
 		StageCount:    3,
 		KDFAlgID:      pqc.KDFIDSHAKE256,
@@ -156,7 +178,7 @@ func TestCascadeThreeStageRoundTrip(t *testing.T) {
 		Spec:      spec,
 		Classical: pqc.ClassicalKEMX448,
 		AEAD:      pqc.AEADAEGIS256CMT,
-		Stages:    []pqc.StageKEM{st, st},
+		Stages:    []pqc.KEM{st, st},
 	}
 	sk, err := cascade.GeneratePrivateKey(prof)
 	if err != nil {
@@ -165,7 +187,7 @@ func TestCascadeThreeStageRoundTrip(t *testing.T) {
 	defer sk.Destroy()
 
 	hp := cascade.HeaderParams{
-		Header9: []byte("GPQC\x01\x03\xE9\x99\x00"),
+		Header2: []byte{0x20, 0xE9},
 		UserAAD: []byte("three-stage-aad"),
 	}
 	sr, err := cascade.SealHeader(sk.PublicKey(), hp)

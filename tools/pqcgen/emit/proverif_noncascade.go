@@ -251,24 +251,15 @@ process
   (
     HonestCMT4 | (!CheckCMT4) |
     CheckCTXSep(ROLE_AEGIS_CMT, __DOM_AEGIS_CMT__, ROLE_CTX_XCHACHA, __DOM_CTX_XCHACHA__) |
-    CheckCTXSep(ROLE_AEGIS_CMT, __DOM_AEGIS_CMT__, ROLE_CTX_AESGCM, __DOM_CTX_AESGCM__) |
+    CheckCTXSep(ROLE_AEGIS_CMT, __DOM_AEGIS_CMT__, ROLE_CTX_XAES, __DOM_CTX_XAES__) |
     CheckCTXSep(ROLE_AEGIS_CMT, __DOM_AEGIS_CMT__, ROLE_CTX_GCMSIV, __DOM_CTX_GCMSIV__) |
     CheckCTXSep(ROLE_AEGIS_CMT, __DOM_AEGIS_CMT__, ROLE_STREAM_CTX, __DOM_STREAM_CTX__) |
-    CheckCTXSep(ROLE_CTX_XCHACHA, __DOM_CTX_XCHACHA__, ROLE_CTX_AESGCM, __DOM_CTX_AESGCM__) |
+    CheckCTXSep(ROLE_CTX_XCHACHA, __DOM_CTX_XCHACHA__, ROLE_CTX_XAES, __DOM_CTX_XAES__) |
     CheckCTXSep(ROLE_CTX_XCHACHA, __DOM_CTX_XCHACHA__, ROLE_CTX_GCMSIV, __DOM_CTX_GCMSIV__) |
     CheckCTXSep(ROLE_CTX_XCHACHA, __DOM_CTX_XCHACHA__, ROLE_STREAM_CTX, __DOM_STREAM_CTX__) |
-    CheckCTXSep(ROLE_CTX_AESGCM, __DOM_CTX_AESGCM__, ROLE_CTX_GCMSIV, __DOM_CTX_GCMSIV__) |
-    CheckCTXSep(ROLE_CTX_AESGCM, __DOM_CTX_AESGCM__, ROLE_STREAM_CTX, __DOM_STREAM_CTX__) |
+    CheckCTXSep(ROLE_CTX_XAES, __DOM_CTX_XAES__, ROLE_CTX_GCMSIV, __DOM_CTX_GCMSIV__) |
+    CheckCTXSep(ROLE_CTX_XAES, __DOM_CTX_XAES__, ROLE_STREAM_CTX, __DOM_STREAM_CTX__) |
     CheckCTXSep(ROLE_CTX_GCMSIV, __DOM_CTX_GCMSIV__, ROLE_STREAM_CTX, __DOM_STREAM_CTX__) |
-    CheckKDFSep(ROLE_SB_XCHACHA, __DOM_SB_XCHACHA__, ROLE_SB_AESGCM, __DOM_SB_AESGCM__) |
-    CheckKDFSep(ROLE_SB_XCHACHA, __DOM_SB_XCHACHA__, ROLE_SB_GCMSIV, __DOM_SB_GCMSIV__) |
-    CheckKDFSep(ROLE_SB_XCHACHA, __DOM_SB_XCHACHA__, ROLE_STREAM_INIT, __DOM_STREAM_INIT__) |
-    CheckKDFSep(ROLE_SB_XCHACHA, __DOM_SB_XCHACHA__, ROLE_STREAM_REKEY, __DOM_STREAM_REKEY__) |
-    CheckKDFSep(ROLE_SB_AESGCM, __DOM_SB_AESGCM__, ROLE_SB_GCMSIV, __DOM_SB_GCMSIV__) |
-    CheckKDFSep(ROLE_SB_AESGCM, __DOM_SB_AESGCM__, ROLE_STREAM_INIT, __DOM_STREAM_INIT__) |
-    CheckKDFSep(ROLE_SB_AESGCM, __DOM_SB_AESGCM__, ROLE_STREAM_REKEY, __DOM_STREAM_REKEY__) |
-    CheckKDFSep(ROLE_SB_GCMSIV, __DOM_SB_GCMSIV__, ROLE_STREAM_INIT, __DOM_STREAM_INIT__) |
-    CheckKDFSep(ROLE_SB_GCMSIV, __DOM_SB_GCMSIV__, ROLE_STREAM_REKEY, __DOM_STREAM_REKEY__) |
     CheckKDFSep(ROLE_STREAM_INIT, __DOM_STREAM_INIT__, ROLE_STREAM_REKEY, __DOM_STREAM_REKEY__)
   )
 `
@@ -281,7 +272,7 @@ free aad_seal : bitstring.
 free aad_auth : bitstring.
 
 (* Domain constants encoded from spec/protocol/aead_commit.yml and spec/protocol/cascade_ies.yml;
-   TAG_KIND_SEALBOX (0x03) and TAG_KIND_AUTHBOX (0x05) model GPQC Header9 Kind separation,
+   TAG_KIND_SEALBOX and TAG_KIND_AUTHBOX model StartHeader family separation,
    while authbox_ctx and authbox_sig bind the inside-bound signature per docs/wire-spec.md. *)
 __CONST_DECL__
 
@@ -482,11 +473,8 @@ func emitAEADCMT4Binding(doms ProtocolDomainSet) func(string) (ProVerifArtifact,
 		}
 		bindings := []keyBind{
 			{"ROLE_AEGIS_CMT", "aegis256_cmt_ad", "__DOM_AEGIS_CMT__"},
-			{"ROLE_SB_XCHACHA", "sb_xchacha", "__DOM_SB_XCHACHA__"},
-			{"ROLE_SB_AESGCM", "sb_aesgcm", "__DOM_SB_AESGCM__"},
-			{"ROLE_SB_GCMSIV", "sb_gcmsiv", "__DOM_SB_GCMSIV__"},
 			{"ROLE_CTX_XCHACHA", "ctx_xchacha", "__DOM_CTX_XCHACHA__"},
-			{"ROLE_CTX_AESGCM", "ctx_aesgcm", "__DOM_CTX_AESGCM__"},
+			{"ROLE_CTX_XAES", "ctx_xaes", "__DOM_CTX_XAES__"},
 			{"ROLE_CTX_GCMSIV", "ctx_gcmsiv", "__DOM_CTX_GCMSIV__"},
 			{"ROLE_STREAM_INIT", "stream_init", "__DOM_STREAM_INIT__"},
 			{"ROLE_STREAM_CTX", "stream_ctx", "__DOM_STREAM_CTX__"},

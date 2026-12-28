@@ -16,11 +16,14 @@ import (
 //     (internal/kemtest, sign/stateful/statefultest, sign/exp/internal/sigtest).
 //  3. Baseline packages (sealbox, authbox, cascade, secretbox, kem/hybrid/xwing, registry)
 //     never transitively depend on conservative KEMs or stateful hash signature packages,
-//     and kem/hybrid/xwing never depends on sign/mldsa or sign/slhdsa.
+//     kem/hybrid/xwing never depends on sign/mldsa or sign/slhdsa, and secretbox, sealbox,
+//     authbox, and kem/hybrid/xwing never depend on gosuda.org/pqc/cascade.
 //  4. Root direct requires and runtime dependency modules remain restricted to
 //     gosuda.org/pqc, golang.org/x/sys, and golang.org/x/crypto (chacha20poly1305 only).
-//  5. Standalone binaries for xwing, sealbox, authbox, cascade, and registry link zero heavy
-//     conservative, stateful, or experimental symbols (and xwing links zero mldsa/slhdsa symbols).
+//  5. Standalone binaries for secretbox, xwing, sealbox, authbox, cascade, and registry link zero heavy
+//     conservative, stateful, or experimental symbols (xwing links zero mldsa/slhdsa/cascade symbols,
+//     sealbox and authbox link zero gosuda.org/pqc/cascade symbols, and secretbox links zero
+//     mldsa/slhdsa/mlkem/cascade symbols).
 func CheckModuleIsolation(ctx context.Context, repoRoot string) error {
 	if err := checkPackageIsolationRules(ctx, repoRoot); err != nil {
 		return err
@@ -100,6 +103,17 @@ func checkBaselinePackageDeps(ctx context.Context, repoRoot string) error {
 			forbiddenPrefixes: []string{
 				"gosuda.org/pqc/sign/mldsa",
 				"gosuda.org/pqc/sign/slhdsa",
+			},
+		},
+		{
+			pkgPrefixes: []string{
+				"gosuda.org/pqc/secretbox",
+				"gosuda.org/pqc/sealbox",
+				"gosuda.org/pqc/authbox",
+				"gosuda.org/pqc/kem/hybrid/xwing",
+			},
+			forbiddenPrefixes: []string{
+				"gosuda.org/pqc/cascade",
 			},
 		},
 	}
@@ -291,6 +305,23 @@ type binaryProbeSpec struct {
 }
 
 const (
+	secretboxProbeMainGo = `package main
+import (
+	"fmt"
+	"gosuda.org/pqc/secretbox"
+)
+func main() {
+	s := secretbox.Default()
+	k, err := s.GenerateKey()
+	if err != nil { panic(err) }
+	defer k.Destroy()
+	ct, err := k.Seal([]byte("probe"), nil)
+	if err != nil { panic(err) }
+	pt, err := k.Open(ct, nil)
+	if err != nil { panic(err) }
+	fmt.Println(len(ct), len(pt))
+}
+`
 	xwingProbeMainGo = `package main
 import (
 	"fmt"
@@ -311,14 +342,14 @@ import (
 	"gosuda.org/pqc/sealbox"
 )
 func main() {
-	s := sealbox.SuiteX448MLKEM1024AEGIS256()
+	s := sealbox.Default()
 	if opt, err := sealbox.SuiteByID(pqc.SuiteID(len(os.Args))); err == nil {
 		s = opt
 	}
-	sk, err := sealbox.GenerateKey(s)
+	sk, err := s.GenerateKey()
 	if err != nil { panic(err) }
 	defer sk.Destroy()
-	ct, err := sealbox.Seal(sk.PublicKey(), []byte("probe"), nil)
+	ct, err := sk.PublicKey().Seal([]byte("probe"), nil)
 	if err != nil { panic(err) }
 	fmt.Println(len(ct))
 }
@@ -331,17 +362,17 @@ import (
 	"gosuda.org/pqc/authbox"
 )
 func main() {
-	s := authbox.SuiteMLDSA87Ed448X448MLKEM1024()
+	s := authbox.Default()
 	if opt, err := authbox.SuiteByID(pqc.SuiteID(len(os.Args))); err == nil {
 		s = opt
 	}
-	sender, err := authbox.GenerateSigningKey(s)
+	sender, err := s.GenerateSigningKey()
 	if err != nil { panic(err) }
 	defer sender.Destroy()
-	recip, err := authbox.GenerateRecipientKey(s)
+	recip, err := s.GenerateRecipientKey()
 	if err != nil { panic(err) }
 	defer recip.Destroy()
-	ct, err := authbox.Seal(sender, recip.PublicKey(), []byte("probe"), nil)
+	ct, err := sender.SealTo(recip.PublicKey(), []byte("probe"), nil)
 	if err != nil { panic(err) }
 	fmt.Println(len(ct))
 }
@@ -372,7 +403,7 @@ import (
 	"gosuda.org/pqc/registry"
 )
 func main() {
-	reg := registry.NewTier1()
+	reg := registry.NewDefault()
 	e, ok := reg.Lookup(pqc.SuiteID(len(os.Args)))
 	fmt.Println(len(reg.List()), ok, e.Name)
 }
@@ -384,10 +415,12 @@ func binaryIsolationProbes() []binaryProbeSpec {
 		"/sntrup.", "/hqc.", "/frodo.", "/mceliece.",
 		"/lms.", "/xmss.", "/sign/exp/",
 	}
+	noPublicCascade := append([]string{"gosuda.org/pqc/cascade.", "gosuda.org/pqc/cascade/"}, baseForbidden...)
 	return []binaryProbeSpec{
-		{name: "xwing", forbidden: append([]string{"/mldsa.", "/slhdsa."}, baseForbidden...), mainGo: xwingProbeMainGo},
-		{name: "sealbox", forbidden: baseForbidden, mainGo: sealboxProbeMainGo},
-		{name: "authbox", forbidden: baseForbidden, mainGo: authboxProbeMainGo},
+		{name: "secretbox", forbidden: append([]string{"/mldsa.", "/slhdsa.", "/mlkem.", "/cascade."}, baseForbidden...), mainGo: secretboxProbeMainGo},
+		{name: "xwing", forbidden: append([]string{"/mldsa.", "/slhdsa.", "/cascade."}, baseForbidden...), mainGo: xwingProbeMainGo},
+		{name: "sealbox", forbidden: noPublicCascade, mainGo: sealboxProbeMainGo},
+		{name: "authbox", forbidden: noPublicCascade, mainGo: authboxProbeMainGo},
 		{name: "cascade", forbidden: baseForbidden, mainGo: cascadeProbeMainGo},
 		{name: "registry", forbidden: baseForbidden, mainGo: registryProbeMainGo},
 	}

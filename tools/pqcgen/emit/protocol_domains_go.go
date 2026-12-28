@@ -145,6 +145,34 @@ func AEGIS256DomainsGo(specDomains map[string]string) ([]byte, error) {
 	})
 }
 
+// XAES256GCMDomainsGo emits aead/xaes256gcm/domains_gen.go verbatim from spec/protocol/aead_commit.yml.
+func XAES256GCMDomainsGo(specDomains map[string]string) ([]byte, error) {
+	return emitDomainConstFile(domainConstFileSpec{
+		pkg:          "xaes256gcm",
+		sourceHeader: "spec/protocol/aead_commit.yml",
+		docComment:   "Domain separation constant generated verbatim from spec/protocol/aead_commit.yml.",
+		entries: []domainConstEntry{
+			{goName: "ctxDomain", yamlKey: "ctx_xaes"},
+		},
+		domains:  specDomains,
+		specName: "aead_commit",
+	})
+}
+
+// AESGCMSIVDomainsGo emits aead/aesgcmsiv/domains_gen.go verbatim from spec/protocol/aead_commit.yml.
+func AESGCMSIVDomainsGo(specDomains map[string]string) ([]byte, error) {
+	return emitDomainConstFile(domainConstFileSpec{
+		pkg:          "aesgcmsiv",
+		sourceHeader: "spec/protocol/aead_commit.yml",
+		docComment:   "Domain separation constant generated verbatim from spec/protocol/aead_commit.yml.",
+		entries: []domainConstEntry{
+			{goName: "ctxDomain", yamlKey: "ctx_gcmsiv"},
+		},
+		domains:  specDomains,
+		specName: "aead_commit",
+	})
+}
+
 // BoxAEADDomainsGo emits internal/boxaead/domains_gen.go verbatim from spec/protocol/aead_commit.yml.
 func BoxAEADDomainsGo(specDomains map[string]string) ([]byte, error) {
 	return emitDomainConstFile(domainConstFileSpec{
@@ -152,11 +180,8 @@ func BoxAEADDomainsGo(specDomains map[string]string) ([]byte, error) {
 		sourceHeader: "spec/protocol/aead_commit.yml",
 		docComment:   "Domain separation constants generated verbatim from spec/protocol/aead_commit.yml.",
 		entries: []domainConstEntry{
-			{goName: "domSBXChaCha", yamlKey: "sb_xchacha"},
-			{goName: "domSBAESGCM", yamlKey: "sb_aesgcm"},
-			{goName: "domSBGCMSIV", yamlKey: "sb_gcmsiv"},
 			{goName: "domCTXChaCha", yamlKey: "ctx_xchacha"},
-			{goName: "domCTXAESGCM", yamlKey: "ctx_aesgcm"},
+			{goName: "domCTXXAES", yamlKey: "ctx_xaes"},
 			{goName: "domCTXGCMSIV", yamlKey: "ctx_gcmsiv"},
 			{goName: "domStreamInit", yamlKey: "stream_init"},
 			{goName: "domStreamCTX", yamlKey: "stream_ctx"},

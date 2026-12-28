@@ -132,13 +132,17 @@ func (s loadedProtocolSet) validateComplete(specDir string) error {
 		domains map[string]string
 		allowed []string
 	}{
+		{"cascade_ies.yml", s.iesSpec.Domains, []string{
+			"pkhash", "h0", "ck0", "ck0_psk", "hi", "step",
+			"psk_final", "stream", "keygen", "authbox_sig", "authbox_ctx",
+		}},
 		{"hpke.yml", s.hpkeSpec.Domains, []string{"version", "suite_std", "suite_private"}},
 		{"hybrid_kem.yml", s.hybridKEMSpec.Domains, []string{"xwing_label", "mlkem_ecdh_p256", "mlkem_ecdh_p384"}},
 		{"hybrid_sign.yml", s.hybridSignSpec.Domains, []string{"prefix", "mldsa65_ed25519", "mldsa87_ed448", "skgen"}},
 		{"aead_commit.yml", s.aeadCommitSpec.Domains, []string{
-			"aegis256_cmt_ad", "sb_xchacha", "sb_aesgcm", "sb_gcmsiv",
-			"ctx_xchacha", "ctx_aesgcm", "ctx_gcmsiv",
-			"stream_init", "stream_ctx", "stream_rekey",
+			"aegis256_cmt_ad",
+			"ctx_xaes", "ctx_gcmsiv", "ctx_xchacha",
+			"stream_init", "stream_rekey", "stream_ctx",
 		}},
 		{"authbox_stream.yml", s.authBoxStreamSpec.Domains, []string{
 			"init", "delegate", "delegate_sig", "chunk_msg", "chunk_sig", "chain",
@@ -229,6 +233,8 @@ func emitAllProtocolGoFiles(loaded loadedProtocolSet) ([]generatedFile, error) {
 		{filepath.Join("sign", "hybrid", "mldsaed25519", "domains_gen.go"), func() ([]byte, error) { return emit.MLDSAEd25519DomainsGo(loaded.hybridSignSpec.Domains) }},
 		{filepath.Join("sign", "hybrid", "mldsaed448", "domains_gen.go"), func() ([]byte, error) { return emit.MLDSAEd448DomainsGo(loaded.hybridSignSpec.Domains) }},
 		{filepath.Join("aead", "aegis256", "domains_gen.go"), func() ([]byte, error) { return emit.AEGIS256DomainsGo(loaded.aeadCommitSpec.Domains) }},
+		{filepath.Join("aead", "xaes256gcm", "domains_gen.go"), func() ([]byte, error) { return emit.XAES256GCMDomainsGo(loaded.aeadCommitSpec.Domains) }},
+		{filepath.Join("aead", "aesgcmsiv", "domains_gen.go"), func() ([]byte, error) { return emit.AESGCMSIVDomainsGo(loaded.aeadCommitSpec.Domains) }},
 		{filepath.Join("internal", "boxaead", "domains_gen.go"), func() ([]byte, error) { return emit.BoxAEADDomainsGo(loaded.aeadCommitSpec.Domains) }},
 		{filepath.Join("authbox", "domains_gen.go"), func() ([]byte, error) { return emit.AuthBoxDomainsGo(loaded.authBoxStreamSpec.Domains) }},
 	}

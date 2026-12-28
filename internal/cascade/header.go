@@ -17,9 +17,9 @@ import (
 
 func initCascadeState(suiteID uint16, pkHash [32]byte, epk0 []byte, params HeaderParams) State {
 	if len(params.PSK) > 0 {
-		return InitPSK(suiteID, params.Header9, pkHash, epk0, params.UserAAD, params.PSK, params.PSKID)
+		return InitPSK(suiteID, params.Header2, pkHash, epk0, params.UserAAD, params.ChunkSize, params.PSK)
 	}
-	return Init(suiteID, params.Header9, pkHash, epk0, params.UserAAD, params.ChunkSize, params.SenderVK)
+	return Init(suiteID, params.Header2, pkHash, epk0, params.UserAAD, params.ChunkSize, params.SenderVK)
 }
 
 type sealStage0Ctx struct {
@@ -142,7 +142,7 @@ func finalizeCascadeHeader(ctx cascadeFinalizeCtx) bool {
 	if len(ctx.params.PSK) > 0 {
 		subtleext.Clear32(ctx.finalKey)
 		subtleext.ClearBytes(*ctx.finalNonce)
-		*ctx.finalKey, *ctx.finalNonce = ctx.st.MixPSKFinal(ctx.params.PSK, ctx.params.PSKID, ctx.nonceLen)
+		*ctx.finalKey, *ctx.finalNonce = ctx.st.MixPSKFinal(ctx.params.PSK, ctx.nonceLen)
 	}
 	trFin := stepCascadeFinalize(*ctx.sm, len(ctx.params.PSK) > 0)
 	*ctx.sm = trFin.Next
@@ -222,7 +222,7 @@ type openStageCtx struct {
 }
 
 func openTwoStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
-	if len(inner0) != ctx.sk.Profile.Stages[0].CiphertextSize {
+	if len(inner0) != ctx.sk.Profile.Stages[0].CiphertextSize() {
 		tr := stepCascadeStage1(*ctx.sm, false, false)
 		*ctx.sm = tr.Next
 		if tr.ZeroizeSecrets {
@@ -230,7 +230,7 @@ func openTwoStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
 		}
 		return [32]byte{}, nil, pqc.ErrOpenFailed
 	}
-	ss1, err := ctx.sk.Profile.Stages[0].Decapsulate(ctx.sk.stageSKs[0], inner0)
+	ss1, err := ctx.sk.stageSKs[0].Decapsulate(inner0)
 	tr := stepCascadeStage1(*ctx.sm, err == nil, true)
 	*ctx.sm = tr.Next
 	if tr.ErrCode != errCascadeOK {
@@ -247,8 +247,8 @@ func openTwoStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
 
 func openThreeStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
 	prof := ctx.sk.Profile
-	ct1Len := prof.Stages[0].CiphertextSize
-	ct2Len := prof.Stages[1].CiphertextSize
+	ct1Len := prof.Stages[0].CiphertextSize()
+	ct2Len := prof.Stages[1].CiphertextSize()
 	if len(inner0) != ct1Len+ct2Len+prof.Spec.TagSize {
 		tr := stepCascadeStage1(*ctx.sm, false, false)
 		*ctx.sm = tr.Next
@@ -260,7 +260,7 @@ func openThreeStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
 	ct1 := inner0[:ct1Len]
 	env1 := inner0[ct1Len:]
 
-	ss1, err := prof.Stages[0].Decapsulate(ctx.sk.stageSKs[0], ct1)
+	ss1, err := ctx.sk.stageSKs[0].Decapsulate(ct1)
 	if err != nil {
 		tr := stepCascadeStage1(*ctx.sm, false, false)
 		*ctx.sm = tr.Next
@@ -294,7 +294,7 @@ func openThreeStage(ctx openStageCtx, inner0 []byte) ([32]byte, []byte, error) {
 }
 
 func openThreeStage2(ctx openStageCtx, ct2 []byte) ([32]byte, []byte, error) {
-	ss2, err := ctx.sk.Profile.Stages[1].Decapsulate(ctx.sk.stageSKs[1], ct2)
+	ss2, err := ctx.sk.stageSKs[1].Decapsulate(ct2)
 	tr2 := stepCascadeStage2(*ctx.sm, err == nil, true)
 	*ctx.sm = tr2.Next
 	if tr2.ErrCode != errCascadeOK {
@@ -407,8 +407,6 @@ func stage0Encap(pub *PublicKey) (epk0, ss0 []byte, err error) {
 		copy(outSS, ss[:])
 		subtleext.Clear56(&ss)
 		return eph.PublicKey().Bytes(), outSS, nil
-	case pqc.ClassicalKEMP384:
-		return ecdhStage0Encap(ecdh.P384(), pub.ecdhPK)
 	case pqc.ClassicalKEMP521:
 		return ecdhStage0Encap(ecdh.P521(), pub.ecdhPK)
 	default:
@@ -448,12 +446,6 @@ func stage0Decap(sk *PrivateKey, epk0 []byte) ([]byte, error) {
 		copy(outSS, ss[:])
 		subtleext.Clear56(&ss)
 		return outSS, nil
-	case pqc.ClassicalKEMP384:
-		peer, err := ecdh.P384().NewPublicKey(epk0)
-		if err != nil {
-			return nil, pqc.ErrOpenFailed
-		}
-		return sk.ecdhSK.ECDH(peer)
 	case pqc.ClassicalKEMP521:
 		peer, err := ecdh.P521().NewPublicKey(epk0)
 		if err != nil {
@@ -475,8 +467,6 @@ type ecdhDeriveSpec struct {
 
 func lookupECDHSpec(c pqc.ClassicalKEMID) (ecdhDeriveSpec, error) {
 	switch c {
-	case pqc.ClassicalKEMP384:
-		return ecdhDeriveSpec{curve: ecdh.P384(), hFunc: sha512.New384, kemID: 0x0011, nsk: 48, bitmask: 0xFF}, nil
 	case pqc.ClassicalKEMP521:
 		return ecdhDeriveSpec{curve: ecdh.P521(), hFunc: sha512.New, kemID: 0x0012, nsk: 66, bitmask: 0x01}, nil
 	default:
@@ -484,7 +474,7 @@ func lookupECDHSpec(c pqc.ClassicalKEMID) (ecdhDeriveSpec, error) {
 	}
 }
 
-// deriveECDHKeyPair implements RFC 9180 Section 7.1.3 DeriveKeyPair for P-384 and P-521.
+// deriveECDHKeyPair implements RFC 9180 Section 7.1.3 DeriveKeyPair for P-521.
 func deriveECDHKeyPair(c pqc.ClassicalKEMID, ikm []byte) (*ecdh.PrivateKey, error) {
 	ds, err := lookupECDHSpec(c)
 	if err != nil {

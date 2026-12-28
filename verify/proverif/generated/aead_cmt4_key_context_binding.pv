@@ -64,7 +64,7 @@ nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x
 
 (* Domain constants encoded from spec/protocol/aead_commit.yml;
    ROLE_* are fixed logical mode tags so any domain collision falsifies CrossSuiteCTXCollision or CrossSuiteKDFCollision. *)
-const ROLE_AEGIS_CMT, ROLE_SB_XCHACHA, ROLE_SB_AESGCM, ROLE_SB_GCMSIV, ROLE_CTX_XCHACHA, ROLE_CTX_AESGCM, ROLE_CTX_GCMSIV, ROLE_STREAM_INIT, ROLE_STREAM_CTX, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1, DOM_gosuda_2epqc_2estream_2einit_2ev1, DOM_gosuda_2epqc_2estream_2ectx_2ev1, DOM_gosuda_2epqc_2estream_2erekey_2ev1 : bitstring.
+const ROLE_AEGIS_CMT, ROLE_CTX_XCHACHA, ROLE_CTX_XAES, ROLE_CTX_GCMSIV, ROLE_STREAM_INIT, ROLE_STREAM_CTX, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, DOM_gosuda_2epqc_2ectx_2exchacha20_2ev2, DOM_gosuda_2epqc_2ectx_2exaes256gcm_2ev2, DOM_gosuda_2epqc_2ectx_2eaesgcmsiv_2ev2, DOM_gosuda_2epqc_2estream_2einit_2ev2, DOM_gosuda_2epqc_2estream_2ectx_2ev2, DOM_gosuda_2epqc_2estream_2erekey_2ev2 : bitstring.
 free aad_honest : bitstring.
 free msg_honest : bitstring.
 
@@ -127,24 +127,15 @@ let CheckKDFSep(r1 : bitstring, d1 : bitstring, r2 : bitstring, d2 : bitstring) 
 process
   (
     HonestCMT4 | (!CheckCMT4) |
-    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1) |
-    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1) |
-    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1) |
-    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
-    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1) |
-    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1) |
-    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ectx_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
-    CheckCTXSep(ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1) |
-    CheckCTXSep(ROLE_CTX_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ectx_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
-    CheckCTXSep(ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ectx_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev1) |
-    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1) |
-    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1) |
-    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1) |
-    CheckKDFSep(ROLE_SB_XCHACHA, DOM_gosuda_2epqc_2esb_2exchacha_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1) |
-    CheckKDFSep(ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1) |
-    CheckKDFSep(ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1) |
-    CheckKDFSep(ROLE_SB_AESGCM, DOM_gosuda_2epqc_2esb_2eaesgcm_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1) |
-    CheckKDFSep(ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1, ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1) |
-    CheckKDFSep(ROLE_SB_GCMSIV, DOM_gosuda_2epqc_2esb_2egcmsiv_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1) |
-    CheckKDFSep(ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev1, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev1)
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2ectx_2exchacha20_2ev2) |
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_XAES, DOM_gosuda_2epqc_2ectx_2exaes256gcm_2ev2) |
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2ectx_2eaesgcmsiv_2ev2) |
+    CheckCTXSep(ROLE_AEGIS_CMT, DOM_gosuda_2epqc_2eaegis256cmt_2ead_2ev1, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev2) |
+    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2ectx_2exchacha20_2ev2, ROLE_CTX_XAES, DOM_gosuda_2epqc_2ectx_2exaes256gcm_2ev2) |
+    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2ectx_2exchacha20_2ev2, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2ectx_2eaesgcmsiv_2ev2) |
+    CheckCTXSep(ROLE_CTX_XCHACHA, DOM_gosuda_2epqc_2ectx_2exchacha20_2ev2, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev2) |
+    CheckCTXSep(ROLE_CTX_XAES, DOM_gosuda_2epqc_2ectx_2exaes256gcm_2ev2, ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2ectx_2eaesgcmsiv_2ev2) |
+    CheckCTXSep(ROLE_CTX_XAES, DOM_gosuda_2epqc_2ectx_2exaes256gcm_2ev2, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev2) |
+    CheckCTXSep(ROLE_CTX_GCMSIV, DOM_gosuda_2epqc_2ectx_2eaesgcmsiv_2ev2, ROLE_STREAM_CTX, DOM_gosuda_2epqc_2estream_2ectx_2ev2) |
+    CheckKDFSep(ROLE_STREAM_INIT, DOM_gosuda_2epqc_2estream_2einit_2ev2, ROLE_STREAM_REKEY, DOM_gosuda_2epqc_2estream_2erekey_2ev2)
   )

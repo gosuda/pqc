@@ -29,7 +29,6 @@ const (
 	CTXTagSize = ctxaead.WireTagSize
 
 	gcmNonceSize = 12
-	ctxDomain    = "gosuda.pqc.ctx.xaes256gcm.v2"
 )
 
 var _ pqc.AEAD = (*xaesCipher)(nil)

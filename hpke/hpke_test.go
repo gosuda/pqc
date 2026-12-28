@@ -628,3 +628,161 @@ func verifyHPKEBYOBRejections(t *testing.T, sender *Sender, rec *Recipient, buf 
 		t.Fatalf("disjoint prefixed AppendOpen = (%q, %v)", prefixed, err)
 	}
 }
+
+func TestSecurityIntrospection(t *testing.T) {
+	verifyKEMSecurity(t)
+	verifySessionSecurityCases(t)
+	verifyPrivateKEMSecurity(t)
+}
+
+func verifyKEMSecurity(t *testing.T) {
+	t.Helper()
+	var zeroKEM KEM
+	if zeroKEM.Security() != (pqc.Security{}) {
+		t.Fatalf("zero KEM Security = %+v, want zero", zeroKEM.Security())
+	}
+	cases := []struct {
+		kem  KEM
+		cat  pqc.Category
+		fips pqc.FIPSMode
+		bits int
+	}{
+		{MLKEM512(), pqc.Category1, pqc.FIPSNone, 128},
+		{MLKEM768(), pqc.Category3, pqc.FIPSOnly, 192},
+		{MLKEM1024(), pqc.Category5, pqc.FIPSOnly, 256},
+		{XWing(), pqc.Category3, pqc.FIPSHybrid, 128},
+		{MLKEM768P256(), pqc.Category3, pqc.FIPSDelegated, 128},
+		{MLKEM1024P384(), pqc.Category5, pqc.FIPSDelegated, 192},
+	}
+	for _, tc := range cases {
+		sec := tc.kem.Security()
+		if sec.Category != tc.cat || sec.FIPS != tc.fips || sec.ClassicalBits != tc.bits || sec.IND != pqc.INDCCA2 {
+			t.Fatalf("%s Security = %+v", tc.kem.Name(), sec)
+		}
+	}
+}
+
+type sessionSecurityCase struct {
+	name          string
+	kem           KEM
+	kdf           KDF
+	aead          AEAD
+	cat           pqc.Category
+	classicalBits int
+	ind           pqc.INDLevel
+	symBits       int
+	fips          pqc.FIPSMode
+	intCTXT       bool
+}
+
+func verifySessionSecurityCases(t *testing.T) {
+	t.Helper()
+	var zeroSender Sender
+	var zeroRec Recipient
+	if zeroSender.Security() != (pqc.Security{}) || zeroRec.Security() != (pqc.Security{}) {
+		t.Fatalf("zero Sender/Recipient Security must be zero")
+	}
+	cases := []sessionSecurityCase{
+		{"MLKEM1024_HKDF384_AES256", MLKEM1024(), HKDFSHA384(), AES256GCM(), pqc.Category5, 256, pqc.INDCCA3, 256, pqc.FIPSDelegated, true},
+		{"MLKEM1024_HKDF256_AES128", MLKEM1024(), HKDFSHA256(), AES128GCM(), pqc.Category1, 128, pqc.INDCCA3, 128, pqc.FIPSDelegated, true},
+		{"MLKEM1024_SHAKE128_AES256", MLKEM1024(), SHAKE128(), AES256GCM(), pqc.Category1, 128, pqc.INDCCA3, 256, pqc.FIPSDelegated, true},
+		{"MLKEM1024_TurboSHAKE128_AES256", MLKEM1024(), TurboSHAKE128(), AES256GCM(), pqc.Category1, 128, pqc.INDCCA3, 256, pqc.FIPSNone, true},
+		{"MLKEM1024_HKDF384_ChaCha", MLKEM1024(), HKDFSHA384(), ChaCha20Poly1305(), pqc.Category5, 256, pqc.INDCCA3, 256, pqc.FIPSNone, true},
+		{"MLKEM1024_TurboSHAKE_AES256", MLKEM1024(), TurboSHAKE256(), AES256GCM(), pqc.Category5, 256, pqc.INDCCA3, 256, pqc.FIPSNone, true},
+		{"MLKEM1024P384_HKDF384_ExportOnly", MLKEM1024P384(), HKDFSHA384(), ExportOnly(), pqc.Category5, 192, pqc.INDCCA2, 0, pqc.FIPSDelegated, false},
+		{"XWing_HKDF256_AES256", XWing(), HKDFSHA256(), AES256GCM(), pqc.Category3, 128, pqc.INDCCA3, 256, pqc.FIPSHybrid, true},
+		{"MLKEM512_HKDF256_AES128", MLKEM512(), HKDFSHA256(), AES128GCM(), pqc.Category1, 128, pqc.INDCCA3, 128, pqc.FIPSNone, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkSessionSecurityCase(t, tc)
+		})
+	}
+}
+
+func assertSessionSecurityMatch(t *testing.T, tc sessionSecurityCase, sec pqc.Security) {
+	t.Helper()
+	if sec.Category != tc.cat || sec.ClassicalBits != tc.classicalBits || sec.IND != tc.ind || sec.Reject != pqc.RejectExplicit || sec.FIPS != tc.fips {
+		t.Fatalf("%s tier/FIPS Security = %+v", tc.name, sec)
+	}
+	assertSessionSecurityAttrs(t, tc, sec)
+}
+
+func assertSessionSecurityAttrs(t *testing.T, tc sessionSecurityCase, sec pqc.Security) {
+	t.Helper()
+	if sec.SymmetricBits != tc.symBits || sec.CommitBits != 0 || sec.Assumptions&pqc.AssumptionSymmetric == 0 {
+		t.Fatalf("%s symmetric/commit Security = %+v", tc.name, sec)
+	}
+	if sec.Has(pqc.AttrINTCTXT) != tc.intCTXT || sec.Has(pqc.AttrCMT4) {
+		t.Fatalf("%s attrs Security = %+v", tc.name, sec)
+	}
+}
+
+func checkSessionSecurityCase(t *testing.T, tc sessionSecurityCase) {
+	t.Helper()
+	sk, err := tc.kem.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+	enc, sender, err := NewSender(sk.PublicKey(), tc.kdf, tc.aead, []byte("sec-info"))
+	if err != nil {
+		t.Fatalf("NewSender: %v", err)
+	}
+	defer sender.Destroy()
+	rec, err := NewRecipient(enc, sk, tc.kdf, tc.aead, []byte("sec-info"))
+	if err != nil {
+		t.Fatalf("NewRecipient: %v", err)
+	}
+	defer rec.Destroy()
+	if sender.Security() != rec.Security() {
+		t.Fatalf("Sender/Recipient Security mismatch: %+v vs %+v", sender.Security(), rec.Security())
+	}
+	assertSessionSecurityMatch(t, tc, sender.Security())
+}
+
+func newCustomSecPrivateKEM(t *testing.T, customSec pqc.Security) KEM {
+	t.Helper()
+	privKEM, err := NewPrivateKEM(KEMDesc{
+		ID: 0xFF9A, Name: "CustomSecKEM", Security: customSec,
+		PublicKeySize: xwing.PublicKeySize, PrivateKeySize: xwing.SeedSize,
+		EncSize: xwing.CiphertextSize, SharedSecretSize: xwing.SharedKeySize,
+		GenerateKey:   func() (crypto.Decapsulator, error) { return xwing.GenerateKey() },
+		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return xwing.NewPublicKey(b) },
+		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return xwing.NewPrivateKey(b) },
+	})
+	if err != nil {
+		t.Fatalf("NewPrivateKEM: %v", err)
+	}
+	if privKEM.Security() != customSec {
+		t.Fatalf("privKEM.Security() = %+v, want %+v", privKEM.Security(), customSec)
+	}
+	return privKEM
+}
+
+func verifyPrivateKEMSecurity(t *testing.T) {
+	t.Helper()
+	customSec := xwing.Security()
+	customSec.Status = pqc.StatusProvisional
+	privKEM := newCustomSecPrivateKEM(t, customSec)
+	sk, err := privKEM.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+	psk := PSK{Key: bytes.Repeat([]byte{0x42}, 32), ID: []byte("sec-psk")}
+	enc, sender, err := NewSenderPSK(sk.PublicKey(), SHAKE256(), AES256GCM(), psk, []byte("info"))
+	if err != nil {
+		t.Fatalf("NewSenderPSK: %v", err)
+	}
+	defer sender.Destroy()
+	rec, err := NewRecipientPSK(enc, sk, SHAKE256(), AES256GCM(), psk, []byte("info"))
+	if err != nil {
+		t.Fatalf("NewRecipientPSK: %v", err)
+	}
+	defer rec.Destroy()
+	if sender.Security() != rec.Security() || sender.Security().Status != pqc.StatusProvisional ||
+		sender.Security().FIPS != pqc.FIPSHybrid || !sender.Security().Has(pqc.AttrINTCTXT) {
+		t.Fatalf("custom PSK Security = %+v", sender.Security())
+	}
+}

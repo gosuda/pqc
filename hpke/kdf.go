@@ -81,6 +81,15 @@ func (k KDF) Size() int {
 	return nh
 }
 
+func (k KDF) fipsMode() pqc.FIPSMode {
+	switch k.id {
+	case pqc.KDFIDHKDFSHA256, pqc.KDFIDHKDFSHA384, pqc.KDFIDHKDFSHA512, pqc.KDFIDSHAKE128, pqc.KDFIDSHAKE256:
+		return pqc.FIPSDelegated
+	default:
+		return pqc.FIPSNone
+	}
+}
+
 func (k KDF) hashFunc() func() hash.Hash {
 	switch k.id {
 	case pqc.KDFIDHKDFSHA256:

@@ -383,9 +383,9 @@
         "validateCons2StageLayoutCore",
         "validateCons3StageLayoutCore",
         "validateConsStagesSliceCore",
-        "validateConsHeaderFlagsCore"
+        "validateConsHeaderCore"
       ],
-      "min_funcs": 19,
+      "min_funcs": 20,
       "min_loops": 1,
       "timeout_sec": 480,
       "serial": false,
@@ -416,7 +416,7 @@
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/suites.validateConsHeaderFlagsCore",
+          "symbol": "gosuda.org/pqc/suites.validateConsHeaderCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         }

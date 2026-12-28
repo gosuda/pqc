@@ -57,8 +57,6 @@ func SecurityCTX() pqc.Security {
 // (16-byte SIV tag followed by 32-byte SHA-512/256 commitment tag).
 const CTXTagSize = ctxaead.WireTagSize
 
-const ctxDomain = "gosuda.pqc.ctx.aesgcmsiv.v2"
-
 func newAeadCipher(key []byte) (*aeadCipher, error) {
 	if len(key) != KeySize {
 		return nil, pqc.ErrInvalidKey

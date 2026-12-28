@@ -1,29 +1,34 @@
-// Package sealbox provides anonymous-sender, recipient-authenticated post-quantum
-// public-key encryption (single-shot and STREAM) built on RFC 9370-inspired serial
-// cascaded hybrid KEM envelopes and single-pass CMT-4 AEAD DEM.
+// Package sealbox provides anonymous-sender and pre-shared-key (PSK) authenticated
+// post-quantum public-key encryption (single-shot and OAE2 STREAM) built on
+// RFC 9370-inspired serial cascaded hybrid KEM envelopes and single-pass CMT-4 AEAD DEM.
 package sealbox
 
 import (
 	"crypto"
+	"crypto/rand"
+	"crypto/subtle"
+	"math"
 	"sync"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
-// DefaultChunkSize is the default sealstream plaintext chunk size (64 KiB).
-const DefaultChunkSize = 64 * 1024
+const (
+	// DefaultChunkSize is the default OAE2 STREAM plaintext chunk size (64 KiB).
+	DefaultChunkSize = 64 * 1024
+	// MinPSKSize is the minimum accepted pre-shared key length in bytes (256 bits).
+	MinPSKSize = 32
+)
 
 // Suite represents a validated serial cascaded sealbox cryptographic suite.
 type Suite struct {
 	prof cascade.Profile
-}
-
-func mlkem1024Stage() pqc.StageKEM {
-	return cascade.MLKEM1024Stage()
 }
 
 func builtInSuite(id pqc.SuiteID) Suite {
@@ -33,34 +38,24 @@ func builtInSuite(id pqc.SuiteID) Suite {
 			Spec:      spec,
 			Classical: spec.ClassicalKEM,
 			AEAD:      spec.AEAD,
-			Stages:    []pqc.StageKEM{mlkem1024Stage()},
+			Stages:    []pqc.KEM{mlkem.MLKEM1024()},
 		},
 	}
 }
 
-// SuiteX448MLKEM1024AEGIS256 returns the default root suite 0x0111 (X448 -> ML-KEM-1024 -> AEGIS-256-CMT).
-func SuiteX448MLKEM1024AEGIS256() Suite { return builtInSuite(pqc.SuiteSealBoxX448MLKEM1024AEGIS256) }
+// Default returns the default sealbox suite 0x41 (X448 -> ML-KEM-1024 -> AEGIS-256-CMT).
+func Default() Suite { return builtInSuite(pqc.SuiteSealBoxX448MLKEM1024AEGIS256) }
 
-// SuiteP384MLKEM1024AES256GCM returns the NIST/FIPS suite 0x0112 (P-384 -> ML-KEM-1024 -> AES-256-GCM-CTX).
-func SuiteP384MLKEM1024AES256GCM() Suite { return builtInSuite(pqc.SuiteSealBoxP384MLKEM1024AES256GCM) }
+// FIPS returns the FIPS-delegated sealbox suite 0x42 (P-521 -> ML-KEM-1024 -> XAES-256-GCM-CTX).
+func FIPS() Suite { return builtInSuite(pqc.SuiteSealBoxP521MLKEM1024XAES256GCM) }
 
-// SuiteP521MLKEM1024AEGIS256 returns suite 0x0113 (P-521 -> ML-KEM-1024 -> AEGIS-256-CMT).
-func SuiteP521MLKEM1024AEGIS256() Suite { return builtInSuite(pqc.SuiteSealBoxP521MLKEM1024AEGIS256) }
-
-// SuiteX448MLKEM1024XChaCha returns suite 0x0114 (X448 -> ML-KEM-1024 -> XChaCha20-Poly1305-CTX).
-func SuiteX448MLKEM1024XChaCha() Suite { return builtInSuite(pqc.SuiteSealBoxX448MLKEM1024XChaCha) }
-
-// SuiteByID looks up a built-in Tier 1 serial cascaded sealbox suite by SuiteID.
+// SuiteByID looks up a baseline serial cascaded sealbox suite (0x41 or 0x42) by SuiteID.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
 	switch id {
 	case pqc.SuiteSealBoxX448MLKEM1024AEGIS256:
-		return SuiteX448MLKEM1024AEGIS256(), nil
-	case pqc.SuiteSealBoxP384MLKEM1024AES256GCM:
-		return SuiteP384MLKEM1024AES256GCM(), nil
-	case pqc.SuiteSealBoxP521MLKEM1024AEGIS256:
-		return SuiteP521MLKEM1024AEGIS256(), nil
-	case pqc.SuiteSealBoxX448MLKEM1024XChaCha:
-		return SuiteX448MLKEM1024XChaCha(), nil
+		return Default(), nil
+	case pqc.SuiteSealBoxP521MLKEM1024XAES256GCM:
+		return FIPS(), nil
 	default:
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
@@ -68,19 +63,16 @@ func SuiteByID(id pqc.SuiteID) (Suite, error) {
 
 // NewCascadedSuite constructs a validated 2-stage or 3-stage serial cascaded sealbox Suite
 // against the immutable root SuiteSpec table without any global registration.
-func NewCascadedSuite(spec pqc.SuiteSpec, classical pqc.ClassicalKEMID, aead pqc.AEADID, stages ...pqc.StageKEM) (Suite, error) {
-	regSpec, ok := pqc.LookupSuiteSpec(spec.ID)
-	if !ok || regSpec.SingleKind != pqc.KindSealBox {
+func NewCascadedSuite(id pqc.SuiteID, stages ...pqc.KEM) (Suite, error) {
+	spec, ok := pqc.LookupSuiteSpec(id)
+	if !ok || spec.Family != pqc.FamilySealBox {
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
-	if regSpec != spec {
-		return Suite{}, pqc.ErrSuiteMismatch
-	}
 	prof := cascade.Profile{
-		Spec:      regSpec,
-		Classical: classical,
-		AEAD:      aead,
-		Stages:    append([]pqc.StageKEM(nil), stages...),
+		Spec:      spec,
+		Classical: spec.ClassicalKEM,
+		AEAD:      spec.AEAD,
+		Stages:    append([]pqc.KEM(nil), stages...),
 	}
 	if err := cascade.ValidateProfile(prof); err != nil {
 		return Suite{}, err
@@ -106,12 +98,168 @@ func (s Suite) Name() string {
 // Spec returns the immutable SuiteSpec metadata for s.
 func (s Suite) Spec() pqc.SuiteSpec { return s.prof.Spec }
 
-// SealOverhead returns the exact byte overhead added by Seal, or 0 for invalid suites.
+// Security returns the security metadata for s, or a zero value for invalid suites.
+func (s Suite) Security() pqc.Security {
+	if !s.valid() {
+		return pqc.Security{}
+	}
+	return s.prof.Spec.Security
+}
+
+// SealOverhead returns the exact byte overhead added by Seal/SealWithPSK, or 0 for invalid suites.
 func (s Suite) SealOverhead() int {
 	if !s.valid() {
 		return 0
 	}
-	return wire.FixedHeaderSize + s.prof.Spec.EncOrSaltSize + s.prof.Spec.TagSize
+	return wire.StartHeaderSize + s.prof.Spec.EncOrSaltSize + s.prof.Spec.TagSize
+}
+
+// GenerateKey generates a fresh sealbox recipient keypair for suite s.
+func (s Suite) GenerateKey() (*PrivateKey, error) {
+	if !s.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	raw, err := cascade.GeneratePrivateKey(s.prof)
+	if err != nil {
+		return nil, err
+	}
+	return &PrivateKey{
+		suite: s,
+		raw:   raw,
+		pub:   &PublicKey{suite: s, raw: raw.PublicKey()},
+	}, nil
+}
+
+// UnmarshalPublicKey parses a v2 KeyHeader-encoded sealbox public key for suite s.
+func (s Suite) UnmarshalPublicKey(encoded []byte) (*PublicKey, error) {
+	if !s.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSealPK, s.prof.Spec.ID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := cascade.ParsePublicKey(s.prof, rawBytes)
+	if err != nil {
+		return nil, err
+	}
+	return &PublicKey{suite: s, raw: raw}, nil
+}
+
+// UnmarshalPrivateKey parses a 34-byte v2 KeyHeader-encoded master-seed sealbox private key for suite s.
+func (s Suite) UnmarshalPrivateKey(encoded []byte) (*PrivateKey, error) {
+	if !s.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSealSK, s.prof.Spec.ID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := cascade.ExpandPrivateKey(s.prof, rawBytes)
+	if err != nil {
+		return nil, err
+	}
+	return &PrivateKey{
+		suite: s,
+		raw:   raw,
+		pub:   &PublicKey{suite: s, raw: raw.PublicKey()},
+	}, nil
+}
+
+// GenerateKey generates a fresh sealbox recipient keypair for the Default() suite (0x41).
+func GenerateKey() (*PrivateKey, error) {
+	return Default().GenerateKey()
+}
+
+// PSK holds a suite-agnostic pre-shared key (>= 32 bytes) for sealbox PSK modes
+// with concurrent-safe Destroy.
+type PSK struct {
+	mu sync.RWMutex
+	// +checklocks:mu
+	destroyed bool
+	// +checklocks:mu
+	raw []byte
+}
+
+// GeneratePSK generates a fresh random 32-byte suite-agnostic PSK.
+func GeneratePSK() (*PSK, error) {
+	raw := make([]byte, MinPSKSize)
+	_, _ = rand.Read(raw)
+	return &PSK{raw: raw}, nil
+}
+
+// NewPSK copies raw into a new suite-agnostic PSK, rejecting inputs shorter than 32 bytes.
+func NewPSK(raw []byte) (*PSK, error) {
+	if len(raw) < MinPSKSize {
+		return nil, pqc.ErrInvalidKey
+	}
+	cp := make([]byte, len(raw))
+	copy(cp, raw)
+	return &PSK{raw: cp}, nil
+}
+
+// Bytes returns a fresh copy of the raw PSK bytes, returning ErrInvalidKey if p is nil or invalid,
+// or ErrKeyDestroyed if p has been destroyed.
+func (p *PSK) Bytes() ([]byte, error) {
+	return p.snapshot()
+}
+
+func (p *PSK) snapshot() ([]byte, error) {
+	if p == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if len(p.raw) < MinPSKSize {
+		return nil, pqc.ErrInvalidKey
+	}
+	out := make([]byte, len(p.raw))
+	copy(out, p.raw)
+	return out, nil
+}
+
+// Equal reports whether other is a non-destroyed PSK with identical secret bytes.
+func (p *PSK) Equal(other *PSK) bool {
+	if p == nil || other == nil {
+		return false
+	}
+	if p == other {
+		p.mu.RLock()
+		alive := !p.destroyed && len(p.raw) >= MinPSKSize
+		p.mu.RUnlock()
+		return alive
+	}
+	a, err := p.snapshot()
+	if err != nil {
+		return false
+	}
+	defer subtleext.ClearBytes(a)
+	b, err := other.snapshot()
+	if err != nil {
+		return false
+	}
+	defer subtleext.ClearBytes(b)
+	return subtle.ConstantTimeCompare(a, b) == 1
+}
+
+// Destroy wipes raw PSK bytes from p. Repeated calls are idempotent.
+func (p *PSK) Destroy() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.destroyed {
+		return
+	}
+	if cap(p.raw) > 0 {
+		subtleext.ClearBytes(p.raw[:cap(p.raw)])
+	}
+	p.raw = nil
+	p.destroyed = true
 }
 
 // PublicKey is an immutable recipient public key bound to a sealbox Suite.
@@ -136,12 +284,20 @@ func (pk *PublicKey) SuiteID() pqc.SuiteID {
 	return pk.suite.prof.Spec.ID
 }
 
-// MarshalBinary encodes pk in GPQK tagged binary format (KeyKindSealPK = 0x01).
+// Security returns the security metadata for pk's suite, or a zero value if pk is nil or invalid.
+func (pk *PublicKey) Security() pqc.Security {
+	if pk == nil {
+		return pqc.Security{}
+	}
+	return pk.suite.Security()
+}
+
+// MarshalBinary encodes pk in v2 KeyHeader-tagged binary format (KeyKindSealPK = 0x2).
 func (pk *PublicKey) MarshalBinary() ([]byte, error) {
 	return pk.AppendBinary(nil)
 }
 
-// AppendBinary appends the GPQK tagged binary encoding of pk to dst.
+// AppendBinary appends the v2 KeyHeader-tagged binary encoding of pk to dst.
 func (pk *PublicKey) AppendBinary(dst []byte) ([]byte, error) {
 	if pk == nil || !pk.suite.valid() || pk.raw == nil {
 		return nil, pqc.ErrInvalidKey
@@ -164,23 +320,126 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return pk.suite.prof.Spec.ID == other.suite.prof.Spec.ID && pk.raw.Equal(other.raw)
 }
 
-// UnmarshalPublicKey parses a GPQK-encoded sealbox public key for suite s.
-func (s Suite) UnmarshalPublicKey(encoded []byte) (*PublicKey, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+func checkAppendAlias(dst []byte, needed int, in, aad []byte) error {
+	if len(dst) > math.MaxInt-needed {
+		return pqc.ErrMessageTooLarge
 	}
-	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSealPK, s.prof.Spec.ID)
-	if err != nil {
-		return nil, err
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
+		if slicealias.AnyOverlap(outRegion, in) || slicealias.AnyOverlap(outRegion, aad) {
+			return pqc.ErrInvalidInput
+		}
 	}
-	raw, err := cascade.ParsePublicKey(s.prof, rawBytes)
-	if err != nil {
-		return nil, err
-	}
-	return &PublicKey{suite: s, raw: raw}, nil
+	return nil
 }
 
-// PrivateKey is a recipient private key bound to a sealbox Suite with concurrent-safe Destroy().
+func growAppendBuf(dst []byte, needed int) []byte {
+	origLen := len(dst)
+	if cap(dst)-origLen >= needed {
+		return dst
+	}
+	grown := make([]byte, origLen, origLen+needed)
+	copy(grown, dst)
+	return grown
+}
+
+func wipeFailedAppend(dst []byte, origLen, ptLen int) {
+	if cap(dst)-origLen >= ptLen {
+		subtleext.ClearBytes(dst[origLen : origLen+ptLen])
+	}
+}
+
+type sealOpArgs struct {
+	mode      pqc.Mode
+	pskRaw    []byte
+	plaintext []byte
+	aad       []byte
+}
+
+func (pk *PublicKey) appendSeal(dst []byte, args sealOpArgs) ([]byte, error) {
+	if pk == nil || !pk.suite.valid() || pk.raw == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	spec := pk.suite.prof.Spec
+	overhead := wire.StartHeaderSize + spec.EncOrSaltSize + spec.TagSize
+	if len(args.plaintext) > math.MaxInt-overhead {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	needed := overhead + len(args.plaintext)
+	if err := boxaead.CheckAEADLimits(spec.AEAD, uint64(len(args.plaintext)), 32); err != nil {
+		return nil, err
+	}
+	if err := checkAppendAlias(dst, needed, args.plaintext, args.aad); err != nil {
+		return nil, err
+	}
+
+	sh := wire.EncodeStartHeader(wire.StartHeader{
+		Version: pqc.WireVersion,
+		Mode:    args.mode,
+		SuiteID: spec.ID,
+	})
+	sr, err := cascade.SealHeader(pk.raw, cascade.HeaderParams{
+		Header2: sh[:],
+		UserAAD: args.aad,
+		PSK:     args.pskRaw,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer sr.Destroy()
+
+	origLen := len(dst)
+	dst = growAppendBuf(dst, needed)
+	dst = append(dst, sh[:]...)
+	dst = append(dst, sr.Enc...)
+	sealed, err := boxaead.SealSingle(boxaead.Op{
+		AEADID: spec.AEAD,
+		Key:    &sr.DEMKey,
+		Nonce:  sr.DEMNonce,
+		AAD:    sr.TranscriptHash[:],
+	}, dst, args.plaintext)
+	if err != nil {
+		subtleext.ClearBytes(dst[origLen:])
+		return nil, err
+	}
+	return sealed, nil
+}
+
+// Seal encrypts plaintext anonymously to pk using ModeSingle (0x0).
+func (pk *PublicKey) Seal(plaintext, aad []byte) ([]byte, error) {
+	return pk.AppendSeal(nil, plaintext, aad)
+}
+
+// AppendSeal encrypts plaintext anonymously to pk using ModeSingle (0x0) and appends the packet to dst.
+func (pk *PublicKey) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
+	return pk.appendSeal(dst, sealOpArgs{
+		mode:      pqc.ModeSingle,
+		plaintext: plaintext,
+		aad:       aad,
+	})
+}
+
+// SealWithPSK encrypts plaintext to pk with early and final PSK authentication using ModeSinglePSK (0x2).
+func (pk *PublicKey) SealWithPSK(psk *PSK, plaintext, aad []byte) ([]byte, error) {
+	return pk.AppendSealWithPSK(nil, psk, plaintext, aad)
+}
+
+// AppendSealWithPSK encrypts plaintext to pk with PSK authentication using ModeSinglePSK (0x2)
+// and appends the packet to dst.
+func (pk *PublicKey) AppendSealWithPSK(dst []byte, psk *PSK, plaintext, aad []byte) ([]byte, error) {
+	pskRaw, err := psk.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	defer subtleext.ClearBytes(pskRaw)
+	return pk.appendSeal(dst, sealOpArgs{
+		mode:      pqc.ModeSinglePSK,
+		pskRaw:    pskRaw,
+		plaintext: plaintext,
+		aad:       aad,
+	})
+}
+
+// PrivateKey is a recipient private key bound to a sealbox Suite with concurrent-safe Destroy.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -189,42 +448,6 @@ type PrivateKey struct {
 	// +checklocks:mu
 	raw *cascade.PrivateKey
 	pub *PublicKey
-}
-
-// GenerateKey generates a fresh sealbox recipient keypair for suite s.
-func GenerateKey(s Suite) (*PrivateKey, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
-	}
-	raw, err := cascade.GeneratePrivateKey(s.prof)
-	if err != nil {
-		return nil, err
-	}
-	return &PrivateKey{
-		suite: s,
-		raw:   raw,
-		pub:   &PublicKey{suite: s, raw: raw.PublicKey()},
-	}, nil
-}
-
-// UnmarshalPrivateKey parses a 40-byte GPQK-encoded master-seed sealbox private key for suite s.
-func (s Suite) UnmarshalPrivateKey(encoded []byte) (*PrivateKey, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
-	}
-	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSealSK, s.prof.Spec.ID)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := cascade.ExpandPrivateKey(s.prof, rawBytes)
-	if err != nil {
-		return nil, err
-	}
-	return &PrivateKey{
-		suite: s,
-		raw:   raw,
-		pub:   &PublicKey{suite: s, raw: raw.PublicKey()},
-	}, nil
 }
 
 // Suite returns the Suite bound to sk.
@@ -243,6 +466,14 @@ func (sk *PrivateKey) SuiteID() pqc.SuiteID {
 	return sk.suite.prof.Spec.ID
 }
 
+// Security returns the security metadata for sk's suite, or a zero value if sk is nil or invalid.
+func (sk *PrivateKey) Security() pqc.Security {
+	if sk == nil {
+		return pqc.Security{}
+	}
+	return sk.suite.Security()
+}
+
 // PublicKey returns the immutable recipient PublicKey corresponding to sk.
 func (sk *PrivateKey) PublicKey() *PublicKey {
 	if sk == nil {
@@ -251,12 +482,12 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// MarshalBinary encodes sk in 40-byte GPQK master-seed format (KeyKindSealSK = 0x02).
+// MarshalBinary encodes sk in 34-byte v2 KeyHeader master-seed format (KeyKindSealSK = 0x3).
 func (sk *PrivateKey) MarshalBinary() ([]byte, error) {
 	return sk.AppendBinary(nil)
 }
 
-// AppendBinary appends the 40-byte GPQK master-seed encoding of sk to dst.
+// AppendBinary appends the 34-byte v2 KeyHeader master-seed encoding of sk to dst.
 func (sk *PrivateKey) AppendBinary(dst []byte) ([]byte, error) {
 	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey
@@ -348,54 +579,32 @@ func (sk *PrivateKey) checkAlive() error {
 	return nil
 }
 
-// Seal encrypts plaintext to recipient pk using the serial cascaded header envelope and single-pass CMT-4 DEM.
-func Seal(pk *PublicKey, plaintext, aad []byte) ([]byte, error) {
-	if pk == nil || !pk.suite.valid() || pk.raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	spec := pk.suite.prof.Spec
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
-		Version: pqc.WireVersion,
-		Kind:    pqc.KindSealBox,
-		SuiteID: spec.ID,
-		Flags:   spec.RequiredFlags,
-	})
-	sr, err := cascade.SealHeader(pk.raw, cascade.HeaderParams{
-		Header9: fh[:],
-		UserAAD: aad,
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer sr.Destroy()
-
-	out := make([]byte, wire.FixedHeaderSize+len(sr.Enc), wire.FixedHeaderSize+len(sr.Enc)+len(plaintext)+spec.TagSize)
-	copy(out[:wire.FixedHeaderSize], fh[:])
-	copy(out[wire.FixedHeaderSize:], sr.Enc)
-	return boxaead.SealSingle(boxaead.Op{
-		AEADID: spec.AEAD,
-		Key:    &sr.DEMKey,
-		Nonce:  sr.DEMNonce,
-		AAD:    sr.TranscriptHash[:],
-	}, out, plaintext)
+type openOpArgs struct {
+	mode       pqc.Mode
+	pskRaw     []byte
+	ciphertext []byte
+	aad        []byte
 }
 
-// Open decrypts and authenticates a single-shot sealbox ciphertext using recipient private key sk.
-func Open(sk *PrivateKey, ciphertext, aad []byte) ([]byte, error) {
+func (sk *PrivateKey) appendOpen(dst []byte, args openOpArgs) ([]byte, error) {
 	if err := sk.checkAlive(); err != nil {
 		return nil, err
 	}
 	spec := sk.suite.prof.Spec
-	if _, _, err := wire.ValidateSingleHeader(ciphertext, spec.ID); err != nil {
+	if _, _, err := wire.DecodeStartHeaderFor(args.ciphertext, args.mode, spec.ID); err != nil {
 		return nil, err
 	}
-	headerLen := wire.FixedHeaderSize + spec.EncOrSaltSize
-	if len(ciphertext) < headerLen+spec.TagSize {
+	headerLen := wire.StartHeaderSize + spec.EncOrSaltSize
+	if len(args.ciphertext) < headerLen+spec.TagSize {
 		return nil, pqc.ErrOpenFailed
 	}
-	header := ciphertext[:headerLen]
-	enc := header[wire.FixedHeaderSize:]
-	body := ciphertext[headerLen:]
+	ptLen := len(args.ciphertext) - headerLen - spec.TagSize
+	if err := checkAppendAlias(dst, ptLen, args.ciphertext, args.aad); err != nil {
+		return nil, err
+	}
+	header := args.ciphertext[:headerLen]
+	enc := header[wire.StartHeaderSize:]
+	body := args.ciphertext[headerLen:]
 
 	sk.mu.RLock()
 	if sk.destroyed {
@@ -407,8 +616,9 @@ func Open(sk *PrivateKey, ciphertext, aad []byte) ([]byte, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	or, err := cascade.OpenHeader(sk.raw, enc, cascade.HeaderParams{
-		Header9: header[:wire.FixedHeaderSize],
-		UserAAD: aad,
+		Header2: header[:wire.StartHeaderSize],
+		UserAAD: args.aad,
+		PSK:     args.pskRaw,
 	})
 	sk.mu.RUnlock()
 	if err != nil {
@@ -416,10 +626,52 @@ func Open(sk *PrivateKey, ciphertext, aad []byte) ([]byte, error) {
 	}
 	defer or.Destroy()
 
-	return boxaead.OpenSingle(boxaead.Op{
+	origLen := len(dst)
+	out, err := boxaead.OpenSingle(boxaead.Op{
 		AEADID: spec.AEAD,
 		Key:    &or.DEMKey,
 		Nonce:  or.DEMNonce,
 		AAD:    or.TranscriptHash[:],
-	}, nil, body)
+	}, dst, body)
+	if err != nil {
+		wipeFailedAppend(dst, origLen, ptLen)
+		return nil, err
+	}
+	return out, nil
+}
+
+// Open decrypts and authenticates an anonymous single-shot sealbox ciphertext (ModeSingle = 0x0).
+func (sk *PrivateKey) Open(ciphertext, aad []byte) ([]byte, error) {
+	return sk.AppendOpen(nil, ciphertext, aad)
+}
+
+// AppendOpen decrypts an anonymous single-shot sealbox ciphertext (ModeSingle = 0x0) and appends plaintext to dst.
+func (sk *PrivateKey) AppendOpen(dst, ciphertext, aad []byte) ([]byte, error) {
+	return sk.appendOpen(dst, openOpArgs{
+		mode:       pqc.ModeSingle,
+		ciphertext: ciphertext,
+		aad:        aad,
+	})
+}
+
+// OpenWithPSK decrypts and authenticates a PSK-mode single-shot sealbox ciphertext (ModeSinglePSK = 0x2).
+// Wrong PSKs fail early before PQ decapsulation and return uniform ErrOpenFailed.
+func (sk *PrivateKey) OpenWithPSK(psk *PSK, ciphertext, aad []byte) ([]byte, error) {
+	return sk.AppendOpenWithPSK(nil, psk, ciphertext, aad)
+}
+
+// AppendOpenWithPSK decrypts a PSK-mode single-shot sealbox ciphertext (ModeSinglePSK = 0x2)
+// and appends plaintext to dst.
+func (sk *PrivateKey) AppendOpenWithPSK(dst []byte, psk *PSK, ciphertext, aad []byte) ([]byte, error) {
+	pskRaw, err := psk.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	defer subtleext.ClearBytes(pskRaw)
+	return sk.appendOpen(dst, openOpArgs{
+		mode:       pqc.ModeSinglePSK,
+		pskRaw:     pskRaw,
+		ciphertext: ciphertext,
+		aad:        aad,
+	})
 }

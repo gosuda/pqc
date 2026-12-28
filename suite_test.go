@@ -1,8 +1,8 @@
 package pqc_test
 
 import (
-	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 
 	"gosuda.org/pqc"
@@ -10,8 +10,8 @@ import (
 
 func TestSuiteTableInvariants(t *testing.T) {
 	specs := pqc.AllSuiteSpecs()
-	if len(specs) != 21 {
-		t.Fatalf("AllSuiteSpecs count = %d, want 21", len(specs))
+	if len(specs) != 23 {
+		t.Fatalf("AllSuiteSpecs count = %d, want 23", len(specs))
 	}
 	seen := make(map[pqc.SuiteID]bool, len(specs))
 	for _, s := range specs {
@@ -25,35 +25,27 @@ func TestSuiteTableInvariants(t *testing.T) {
 
 func verifySuiteSpecInvariants(t *testing.T, s pqc.SuiteSpec) {
 	t.Helper()
+	if s.ID < 0x01 || s.ID > 0xEF {
+		t.Fatalf("SuiteID %#04x outside wire v2 range 0x01..0xEF", uint16(s.ID))
+	}
 	got, ok := pqc.LookupSuiteSpec(s.ID)
 	if !ok || got != s {
 		t.Fatalf("LookupSuiteSpec(%#04x) mismatch", uint16(s.ID))
 	}
-	verifySuiteFlagsAndSizes(t, s)
+	verifySuiteSizes(t, s)
+	verifySuiteModes(t, s)
+	verifySuiteSecurity(t, s)
 }
 
-func verifySuiteFlagsAndSizes(t *testing.T, s pqc.SuiteSpec) {
+func verifySuiteSizes(t *testing.T, s pqc.SuiteSpec) {
 	t.Helper()
-	isProvisionalID := s.ID >= 0x8000 && s.ID <= 0x8FFF
-	hasProvisionalFlag := s.RequiredFlags&pqc.FlagProvisionalSpec != 0
-	if isProvisionalID != hasProvisionalFlag {
-		t.Fatalf("SuiteID %#04x provisional flag mismatch", uint16(s.ID))
-	}
-	if s.TagSize != 32 && s.TagSize != 48 {
+	if s.TagSize != 16 && s.TagSize != 32 && s.TagSize != 48 {
 		t.Fatalf("SuiteID %#04x unexpected tag size %d", uint16(s.ID), s.TagSize)
 	}
-	verifySuiteKindAndSymKey(t, s)
-}
-
-func verifySuiteKindAndSymKey(t *testing.T, s pqc.SuiteSpec) {
-	t.Helper()
-	if !s.SupportsKind(s.SingleKind) || s.SupportsKind(0) {
-		t.Fatalf("SuiteID %#04x kind support invariant failed", uint16(s.ID))
-	}
-	if (s.SingleKind == pqc.KindSecretBox || s.SingleKind == pqc.KindAuthBoxPSK) && s.SymKeySize != 32 {
+	if (s.Family == pqc.FamilySecretBox || s.Family == pqc.FamilyCascade) && s.SymKeySize != 32 {
 		t.Fatalf("SuiteID %#04x expected SymKeySize 32, got %d", uint16(s.ID), s.SymKeySize)
 	}
-	if s.SingleKind != pqc.KindSecretBox {
+	if s.Family != pqc.FamilySecretBox {
 		verifyCascadedSuiteMeta(t, s)
 	}
 }
@@ -66,66 +58,227 @@ func verifyCascadedSuiteMeta(t *testing.T, s pqc.SuiteSpec) {
 	if s.ClassicalKEM.PublicKeySize() == 0 || s.ClassicalKEM.SeedSize() == 0 {
 		t.Fatalf("SuiteID %#04x invalid ClassicalKEM %v", uint16(s.ID), s.ClassicalKEM)
 	}
+	if s.KEMSKSize != 32 || s.KEMPKSize <= s.ClassicalKEM.PublicKeySize() {
+		t.Fatalf("SuiteID %#04x invalid KEM sizes pk=%d sk=%d", uint16(s.ID), s.KEMPKSize, s.KEMSKSize)
+	}
+	if s.Family == pqc.FamilyAuthBox {
+		verifyAuthBoxSigMeta(t, s)
+	}
 }
 
-func verifyInspectKey(t *testing.T) {
+func verifyAuthBoxSigMeta(t *testing.T, s pqc.SuiteSpec) {
 	t.Helper()
-	var keyHdr [8]byte
-	copy(keyHdr[:4], "GPQK")
-	keyHdr[4] = pqc.WireVersion
-	keyHdr[5] = uint8(pqc.KeyKindSealPK)
-	binary.BigEndian.PutUint16(keyHdr[6:8], uint16(pqc.SuiteSealBoxX448MLKEM1024AEGIS256))
-
-	ki, err := pqc.InspectKey(keyHdr[:])
-	if err != nil {
-		t.Fatalf("InspectKey valid failed: %v", err)
-	}
-	if ki.SuiteID != pqc.SuiteSealBoxX448MLKEM1024AEGIS256 || ki.KeyKind != pqc.KeyKindSealPK {
-		t.Fatalf("InspectKey unexpected info: %+v", ki)
-	}
-	keyHdr[5] = uint8(pqc.KeyKindSymKey)
-	if _, err := pqc.InspectKey(keyHdr[:]); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("InspectKey mismatched kind = %v, want ErrInvalidKey", err)
-	}
-	binary.BigEndian.PutUint16(keyHdr[6:8], 0x9999)
-	if _, err := pqc.InspectKey(keyHdr[:]); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("InspectKey unknown suite = %v, want ErrUnsupportedSuite", err)
+	if s.SigAlgID == pqc.SigIDNone || s.SigPKSize == 0 || s.SigSKSize != 32 || s.SigSize == 0 {
+		t.Fatalf("SuiteID %#04x invalid authbox signature sizes", uint16(s.ID))
 	}
 }
 
-func TestInspectPacketAndKey(t *testing.T) {
-	var pkt [9]byte
-	copy(pkt[:4], "GPQC")
-	pkt[4] = pqc.WireVersion
-	pkt[5] = uint8(pqc.KindSealBox)
-	binary.BigEndian.PutUint16(pkt[6:8], uint16(pqc.SuiteSealBoxX448MLKEM1024AEGIS256))
-	pkt[8] = uint8(pqc.FlagNone)
-
-	pi, err := pqc.InspectPacket(pkt[:])
-	if err != nil {
-		t.Fatalf("InspectPacket valid failed: %v", err)
+func verifySuiteModes(t *testing.T, s pqc.SuiteSpec) {
+	t.Helper()
+	for raw := range 16 {
+		m := pqc.Mode(raw)
+		got := s.SupportsMode(m)
+		want := expectedModeSupport(s, m)
+		if got != want {
+			t.Fatalf("SuiteID %#04x SupportsMode(%#x) = %v, want %v", uint16(s.ID), raw, got, want)
+		}
 	}
-	if pi.SuiteID != pqc.SuiteSealBoxX448MLKEM1024AEGIS256 || pi.Kind != pqc.KindSealBox || pi.Spec.TagSize != 32 {
-		t.Fatalf("InspectPacket unexpected info: %+v", pi)
-	}
-	if _, err := pqc.InspectPacket(pkt[:4]); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("InspectPacket short = %v, want ErrOpenFailed", err)
-	}
-	verifyInspectKey(t)
 }
 
-func TestClassicalKEMIDZeroValue(t *testing.T) {
+func expectedModeSupport(s pqc.SuiteSpec, m pqc.Mode) bool {
+	switch s.Family {
+	case pqc.FamilySecretBox:
+		if s.ID == pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
+			return m == pqc.ModeSingle
+		}
+		return slices.Contains([]pqc.Mode{pqc.ModeSingle, pqc.ModeStream}, m)
+	case pqc.FamilySealBox:
+		return slices.Contains([]pqc.Mode{pqc.ModeSingle, pqc.ModeStream, pqc.ModeSinglePSK, pqc.ModeStreamPSK}, m)
+	case pqc.FamilyAuthBox:
+		return slices.Contains([]pqc.Mode{pqc.ModeSingle, pqc.ModeStream, pqc.ModeStreamDelegate}, m)
+	case pqc.FamilyCascade:
+		return slices.Contains([]pqc.Mode{pqc.ModeXX, pqc.ModeIK}, m)
+	default:
+		return false
+	}
+}
+
+func verifySuiteSecurity(t *testing.T, s pqc.SuiteSpec) {
+	t.Helper()
+	sec := s.Security
+	if !sec.ConstantTime || sec.IND != pqc.INDCCA3 || sec.Reject != pqc.RejectExplicit || sec.SymmetricBits != 256 {
+		t.Fatalf("SuiteID %#04x unexpected core Security fields: %+v", uint16(s.ID), sec)
+	}
+	verifySecurityImplications(t, s.ID, sec)
+	verifySuiteStatusAndFamilyAttrs(t, s)
+}
+
+func verifySecurityImplications(t *testing.T, id pqc.SuiteID, sec pqc.Security) {
+	t.Helper()
+	if sec.Has(pqc.AttrSUFCMA) && !sec.Has(pqc.AttrEUFCMA) {
+		t.Fatalf("SuiteID %#04x violates AttrSUFCMA => AttrEUFCMA", uint16(id))
+	}
+	if sec.Has(pqc.AttrMalBindKCT) && !sec.Has(pqc.AttrHonBindKCT) {
+		t.Fatalf("SuiteID %#04x violates AttrMalBindKCT => AttrHonBindKCT", uint16(id))
+	}
+	if sec.Has(pqc.AttrCMT4) != (sec.CommitBits == 128) {
+		t.Fatalf("SuiteID %#04x CommitBits=%d inconsistent with AttrCMT4", uint16(id), sec.CommitBits)
+	}
+}
+
+func isProvisionalSuite(s pqc.SuiteSpec) bool {
+	if s.Family == pqc.FamilyCascade {
+		return true
+	}
+	return slices.Contains([]pqc.SuiteID{
+		pqc.SuiteSealBoxX448MLKEM1024HQC5,
+		pqc.SuiteSealBoxX448SNTRUP1277HQC5,
+		pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5,
+		pqc.SuiteAuthBoxMLDSA87Ed448X448SNTRUP1277HQC5,
+	}, s.ID)
+}
+
+func verifySuiteStatusAndFamilyAttrs(t *testing.T, s pqc.SuiteSpec) {
+	t.Helper()
+	sec := s.Security
+	wantStatus := pqc.StatusFinal
+	if isProvisionalSuite(s) {
+		wantStatus = pqc.StatusProvisional
+	}
+	if sec.Status != wantStatus {
+		t.Fatalf("SuiteID %#04x status = %v, want %v", uint16(s.ID), sec.Status, wantStatus)
+	}
+	if s.ID == pqc.SuiteSecretBoxAES256GCMSIVDetCTX && !sec.Has(pqc.AttrMRAE|pqc.AttrDAE|pqc.AttrCMT4|pqc.AttrINTCTXT) {
+		t.Fatalf("SuiteID 0x05 missing MRAE/DAE/CMT4/INTCTXT attrs: %+v", sec)
+	}
+	if s.Family == pqc.FamilyAuthBox && !sec.Has(pqc.AttrINTCTXT|pqc.AttrCMT4|pqc.AttrEUFCMA|pqc.AttrSUFCMA|pqc.AttrBUFF|pqc.AttrKCIResistant) {
+		t.Fatalf("SuiteID %#04x missing authbox attrs: %+v", uint16(s.ID), sec)
+	}
+}
+
+func TestInspectPacketValidAndErrors(t *testing.T) {
+	validCases := []struct {
+		hdr    [2]byte
+		family pqc.Family
+		mode   pqc.Mode
+		suite  pqc.SuiteID
+	}{
+		{[2]byte{(pqc.WireVersion << 4) | uint8(pqc.ModeSingle), 0x01}, pqc.FamilySecretBox, pqc.ModeSingle, pqc.SuiteSecretBoxAEGIS256CMT},
+		{[2]byte{(pqc.WireVersion << 4) | uint8(pqc.ModeStream), 0x02}, pqc.FamilySecretBox, pqc.ModeStream, pqc.SuiteSecretBoxXAES256GCMCTX},
+		{[2]byte{(pqc.WireVersion << 4) | uint8(pqc.ModeXX), 0x21}, pqc.FamilyCascade, pqc.ModeXX, pqc.SuiteCascadeDecaf448MLKEM1024AEGIS256},
+		{[2]byte{(pqc.WireVersion << 4) | uint8(pqc.ModeStreamPSK), 0x41}, pqc.FamilySealBox, pqc.ModeStreamPSK, pqc.SuiteSealBoxX448MLKEM1024AEGIS256},
+		{[2]byte{(pqc.WireVersion << 4) | uint8(pqc.ModeStreamDelegate), 0x82}, pqc.FamilyAuthBox, pqc.ModeStreamDelegate, pqc.SuiteAuthBoxMLDSA87P521MLKEM1024},
+	}
+	for _, tc := range validCases {
+		pi, err := pqc.InspectPacket(tc.hdr[:])
+		if err != nil {
+			t.Fatalf("InspectPacket(%x) failed: %v", tc.hdr, err)
+		}
+		if pi.Version != pqc.WireVersion || pi.Family != tc.family || pi.Mode != tc.mode || pi.SuiteID != tc.suite || pi.Spec.ID != tc.suite {
+			t.Fatalf("InspectPacket(%x) = %+v", tc.hdr, pi)
+		}
+	}
+	verifyInspectPacketRejections(t)
+}
+
+func verifyInspectPacketRejections(t *testing.T) {
+	t.Helper()
+	badCases := []struct {
+		name string
+		raw  []byte
+		want error
+	}{
+		{"empty", nil, pqc.ErrOpenFailed},
+		{"short-1B", []byte{0x20}, pqc.ErrOpenFailed},
+		{"wrong-ver-v1", []byte{0x10, 0x01}, pqc.ErrUnsupportedSuite},
+		{"wrong-ver-v3", []byte{0x30, 0x41}, pqc.ErrUnsupportedSuite},
+		{"suite-zero", []byte{0x20, 0x00}, pqc.ErrUnsupportedSuite},
+		{"suite-reserved-F0", []byte{0x20, 0xF0}, pqc.ErrUnsupportedSuite},
+		{"suite-reserved-FF", []byte{0x20, 0xFF}, pqc.ErrUnsupportedSuite},
+		{"suite-unknown", []byte{0x20, 0x77}, pqc.ErrUnsupportedSuite},
+		{"det-stream-rejected", []byte{(pqc.WireVersion << 4) | uint8(pqc.ModeStream), 0x05}, pqc.ErrOpenFailed},
+		{"secretbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x02, 0x01}, pqc.ErrOpenFailed},
+		{"sealbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x04, 0x41}, pqc.ErrOpenFailed},
+		{"authbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x03, 0x81}, pqc.ErrOpenFailed},
+		{"cascade-bad-mode", []byte{(pqc.WireVersion << 4) | 0x02, 0x21}, pqc.ErrOpenFailed},
+	}
+	for _, tc := range badCases {
+		if _, err := pqc.InspectPacket(tc.raw); !errors.Is(err, tc.want) {
+			t.Fatalf("InspectPacket(%s) = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestInspectKeyValidAndErrors(t *testing.T) {
+	validCases := []struct {
+		kind   pqc.KeyKind
+		suite  pqc.SuiteID
+		family pqc.Family
+	}{
+		{pqc.KeyKindSymKey, pqc.SuiteSecretBoxAEGIS256CMT, pqc.FamilySecretBox},
+		{pqc.KeyKindSealPK, pqc.SuiteSealBoxX448MLKEM1024AEGIS256, pqc.FamilySealBox},
+		{pqc.KeyKindSealSK, pqc.SuiteSealBoxP521MLKEM1024XAES256GCM, pqc.FamilySealBox},
+		{pqc.KeyKindAuthVK, pqc.SuiteAuthBoxMLDSA87P521MLKEM1024, pqc.FamilyAuthBox},
+		{pqc.KeyKindAuthSK, pqc.SuiteAuthBoxMLDSA87P521MLKEM1024, pqc.FamilyAuthBox},
+		{pqc.KeyKindAuthRecipPK, pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024, pqc.FamilyAuthBox},
+		{pqc.KeyKindAuthRecipSK, pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024, pqc.FamilyAuthBox},
+		{pqc.KeyKindCascadeStaticPK, pqc.SuiteCascadeDecaf448MLKEM1024AEGIS256, pqc.FamilyCascade},
+		{pqc.KeyKindCascadeStaticSK, pqc.SuiteCascadeP521MLKEM1024AES256GCM, pqc.FamilyCascade},
+	}
+	for _, tc := range validCases {
+		hdr := [2]byte{(pqc.WireVersion << 4) | uint8(tc.kind), uint8(tc.suite)}
+		ki, err := pqc.InspectKey(hdr[:])
+		if err != nil {
+			t.Fatalf("InspectKey(%x) failed: %v", hdr, err)
+		}
+		if ki.Version != pqc.WireVersion || ki.Family != tc.family || ki.KeyKind != tc.kind || ki.SuiteID != tc.suite {
+			t.Fatalf("InspectKey(%x) = %+v", hdr, ki)
+		}
+	}
+	verifyInspectKeyRejections(t)
+}
+
+func verifyInspectKeyRejections(t *testing.T) {
+	t.Helper()
+	badCases := []struct {
+		name string
+		raw  []byte
+		want error
+	}{
+		{"empty", nil, pqc.ErrInvalidKey},
+		{"short-1B", []byte{0x21}, pqc.ErrInvalidKey},
+		{"wrong-version", []byte{0x11, 0x01}, pqc.ErrInvalidKey},
+		{"kind-zero", []byte{0x20, 0x01}, pqc.ErrInvalidKey},
+		{"kind-ten", []byte{0x2A, 0x01}, pqc.ErrInvalidKey},
+		{"suite-zero", []byte{0x21, 0x00}, pqc.ErrUnsupportedSuite},
+		{"suite-reserved", []byte{0x21, 0xF0}, pqc.ErrUnsupportedSuite},
+		{"suite-unknown", []byte{0x21, 0x77}, pqc.ErrUnsupportedSuite},
+		{"kind-family-mismatch", []byte{(pqc.WireVersion << 4) | uint8(pqc.KeyKindSymKey), 0x41}, pqc.ErrInvalidKey},
+		{"cascade-kind-on-seal", []byte{(pqc.WireVersion << 4) | uint8(pqc.KeyKindCascadeStaticPK), 0x41}, pqc.ErrInvalidKey},
+	}
+	for _, tc := range badCases {
+		if _, err := pqc.InspectKey(tc.raw); !errors.Is(err, tc.want) {
+			t.Fatalf("InspectKey(%s) = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestClassicalKEMIDMetadata(t *testing.T) {
 	var zero pqc.ClassicalKEMID
 	if zero.String() != "classical-kem-invalid" || zero.PublicKeySize() != 0 || zero.SeedSize() != 0 {
 		t.Fatalf("zero ClassicalKEMID unexpected: %q %d %d", zero.String(), zero.PublicKeySize(), zero.SeedSize())
+	}
+	if pqc.ClassicalKEMDecaf448.String() != "decaf448" || pqc.ClassicalKEMDecaf448.PublicKeySize() != 56 || pqc.ClassicalKEMDecaf448.SeedSize() != 112 {
+		t.Fatalf("ClassicalKEMDecaf448 unexpected: %q %d %d",
+			pqc.ClassicalKEMDecaf448.String(), pqc.ClassicalKEMDecaf448.PublicKeySize(), pqc.ClassicalKEMDecaf448.SeedSize())
 	}
 }
 
 func TestKeyKindsAndSentinelErrors(t *testing.T) {
 	kinds := []pqc.KeyKind{
-		pqc.KeyKindSealPK, pqc.KeyKindSealSK, pqc.KeyKindAuthVK, pqc.KeyKindAuthSK,
-		pqc.KeyKindSymKey, pqc.KeyKindAuthRecipPK, pqc.KeyKindAuthRecipSK,
-		pqc.KeyKindAuthPSK, pqc.KeyKindAuthPSKRecipPK, pqc.KeyKindAuthPSKRecipSK,
+		pqc.KeyKindSymKey, pqc.KeyKindSealPK, pqc.KeyKindSealSK,
+		pqc.KeyKindAuthVK, pqc.KeyKindAuthSK, pqc.KeyKindAuthRecipPK,
+		pqc.KeyKindAuthRecipSK, pqc.KeyKindCascadeStaticPK, pqc.KeyKindCascadeStaticSK,
 	}
 	for i, k := range kinds {
 		if int(k) != i+1 {
@@ -147,4 +300,45 @@ func TestKeyKindsAndSentinelErrors(t *testing.T) {
 		}
 		seen[e] = true
 	}
+}
+
+func FuzzInspectPacket(f *testing.F) {
+	f.Add([]byte(nil))
+	f.Add([]byte{0x20})
+	f.Add([]byte{0x20, 0x01})
+	f.Add([]byte{0x21, 0x05})
+	f.Add([]byte{0x23, 0x41})
+	f.Add([]byte{0x22, 0x82})
+	f.Add([]byte{0x20, 0xF0})
+	f.Add([]byte{0x10, 0x01})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		pi, err := pqc.InspectPacket(data)
+		if err != nil {
+			return
+		}
+		if len(data) < 2 || pi.Version != pqc.WireVersion || pi.SuiteID < 0x01 || pi.SuiteID > 0xEF || !pi.Spec.SupportsMode(pi.Mode) {
+			t.Fatalf("InspectPacket returned invalid PacketInfo %+v for %x", pi, data)
+		}
+	})
+}
+
+func FuzzInspectKey(f *testing.F) {
+	f.Add([]byte(nil))
+	f.Add([]byte{0x21})
+	f.Add([]byte{0x21, 0x01})
+	f.Add([]byte{0x22, 0x41})
+	f.Add([]byte{0x28, 0x21})
+	f.Add([]byte{0x29, 0x11})
+	f.Add([]byte{0x2A, 0x01})
+	f.Add([]byte{0x21, 0xF0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		ki, err := pqc.InspectKey(data)
+		if err != nil {
+			return
+		}
+		if len(data) < 2 || ki.Version != pqc.WireVersion || ki.SuiteID < 0x01 || ki.SuiteID > 0xEF ||
+			ki.KeyKind < pqc.KeyKindSymKey || ki.KeyKind > pqc.KeyKindCascadeStaticSK {
+			t.Fatalf("InspectKey returned invalid KeyInfo %+v for %x", ki, data)
+		}
+	})
 }

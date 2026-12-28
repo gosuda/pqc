@@ -1,71 +1,93 @@
 package wire
 
-import "gosuda.org/pqc"
+import (
+	"slices"
 
-// FixedHeader is the 9-byte prefix bound into cascade transcripts and AEAD AAD.
-type FixedHeader struct {
+	"gosuda.org/pqc"
+)
+
+// StartHeader is the fixed 2-byte v2 prefix bound into cascade transcripts and AEAD AAD.
+type StartHeader struct {
 	Version uint8
-	Kind    pqc.Kind
+	Mode    pqc.Mode
 	SuiteID pqc.SuiteID
-	Flags   pqc.Flags
 }
 
-// EncodeFixedHeader writes h into a 9-byte array.
-func EncodeFixedHeader(h FixedHeader) [FixedHeaderSize]byte {
-	return encodeFixedHeaderBytes(h.Version, uint8(h.Kind), uint16(h.SuiteID), uint8(h.Flags))
+// EncodeStartHeader packs h into a 2-byte v2 StartHeader array.
+func EncodeStartHeader(h StartHeader) [StartHeaderSize]byte {
+	return encodeStartHeaderBytes(h.Version, uint8(h.Mode), uint16(h.SuiteID))
 }
 
-// DecodeFixedHeader parses and validates the 9-byte GPQC fixed header prefix of b.
-func DecodeFixedHeader(b []byte) (FixedHeader, pqc.SuiteSpec, error) {
+// DecodeStartHeader parses and validates the 2-byte v2 StartHeader prefix of b.
+func DecodeStartHeader(b []byte) (StartHeader, pqc.SuiteSpec, error) {
 	info, err := pqc.InspectPacket(b)
 	if err != nil {
-		return FixedHeader{}, pqc.SuiteSpec{}, err
+		return StartHeader{}, pqc.SuiteSpec{}, err
 	}
-	return FixedHeader{
+	return StartHeader{
 		Version: info.Version,
-		Kind:    info.Kind,
+		Mode:    info.Mode,
 		SuiteID: info.SuiteID,
-		Flags:   info.Flags,
 	}, info.Spec, nil
 }
 
-// DecodeFixedHeaderFor parses a GPQC fixed header and verifies it matches expectedKind and expectedSuite.
-func DecodeFixedHeaderFor(b []byte, expectedKind pqc.Kind, expectedSuite pqc.SuiteID) (FixedHeader, pqc.SuiteSpec, error) {
-	h, spec, err := DecodeFixedHeader(b)
+// DecodeStartHeaderFor parses a 2-byte v2 StartHeader and verifies it matches expectedMode and expectedSuite.
+func DecodeStartHeaderFor(b []byte, expectedMode pqc.Mode, expectedSuite pqc.SuiteID) (StartHeader, pqc.SuiteSpec, error) {
+	h, spec, err := DecodeStartHeader(b)
 	if err != nil {
-		return FixedHeader{}, pqc.SuiteSpec{}, err
+		return StartHeader{}, pqc.SuiteSpec{}, err
 	}
-	if code := validateFixedHeaderMatch(uint8(h.Kind), uint8(expectedKind), uint16(h.SuiteID), uint16(expectedSuite)); code != wireErrOK {
-		return FixedHeader{}, pqc.SuiteSpec{}, wireErrorFromCode(code)
+	if code := validateStartHeaderMatch(uint8(h.Mode), uint8(expectedMode), uint16(h.SuiteID), uint16(expectedSuite)); code != wireErrOK {
+		return StartHeader{}, pqc.SuiteSpec{}, wireErrorFromCode(code)
 	}
 	return h, spec, nil
 }
 
-// ValidateSingleHeader parses a single-shot GPQC header and enforces expectedSuite and SingleKind.
-func ValidateSingleHeader(b []byte, expectedSuite pqc.SuiteID) (FixedHeader, pqc.SuiteSpec, error) {
-	spec, ok := pqc.LookupSuiteSpec(expectedSuite)
-	if !ok {
-		return FixedHeader{}, pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
+// DecodeStartHeaderForModes parses a 2-byte v2 StartHeader and verifies expectedSuite
+// plus membership of h.Mode in allowedModes.
+func DecodeStartHeaderForModes(b []byte, expectedSuite pqc.SuiteID, allowedModes ...pqc.Mode) (StartHeader, pqc.SuiteSpec, error) {
+	h, spec, err := DecodeStartHeader(b)
+	if err != nil {
+		return StartHeader{}, pqc.SuiteSpec{}, err
 	}
-	return DecodeFixedHeaderFor(b, spec.SingleKind, expectedSuite)
+	if h.SuiteID != expectedSuite {
+		return StartHeader{}, pqc.SuiteSpec{}, pqc.ErrSuiteMismatch
+	}
+	if !slices.Contains(allowedModes, h.Mode) {
+		return StartHeader{}, pqc.SuiteSpec{}, pqc.ErrOpenFailed
+	}
+	return h, spec, nil
 }
 
-// KeyHeader is the 8-byte prefix of a serialized GPQK box key.
+// ValidateSingleHeader parses a single-shot v2 StartHeader and enforces ModeSingle and expectedSuite.
+func ValidateSingleHeader(b []byte, expectedSuite pqc.SuiteID) (StartHeader, pqc.SuiteSpec, error) {
+	if _, ok := pqc.LookupSuiteSpec(expectedSuite); !ok {
+		return StartHeader{}, pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
+	}
+	return DecodeStartHeaderFor(b, pqc.ModeSingle, expectedSuite)
+}
+
+// KeyHeader is the fixed 2-byte v2 prefix of a serialized key.
 type KeyHeader struct {
 	Version uint8
 	KeyKind pqc.KeyKind
 	SuiteID pqc.SuiteID
 }
 
-// EncodeKeyHeader writes kh into an 8-byte array.
+// EncodeKeyHeader packs kh into a 2-byte v2 KeyHeader array.
 func EncodeKeyHeader(kh KeyHeader) [KeyHeaderSize]byte {
 	return encodeKeyHeaderBytes(kh.Version, uint8(kh.KeyKind), uint16(kh.SuiteID))
 }
 
-// DecodeKeyHeader validates a GPQK key header and returns a subslice of b containing the raw key bytes.
+// DecodeKeyHeader validates a 2-byte v2 KeyHeader and returns a subslice of b containing the raw key bytes.
 func DecodeKeyHeader(b []byte, expectedKind pqc.KeyKind, expectedSuite pqc.SuiteID) ([]byte, error) {
 	off, code := validateKeyHeaderCore(b, pqc.WireVersion, uint8(expectedKind), uint16(expectedSuite))
 	if code != wireErrOK {
+		if code == wireErrSuiteMismatch && len(b) >= KeyHeaderSize {
+			if _, ok := pqc.LookupSuiteSpec(pqc.SuiteID(b[1])); !ok {
+				return nil, pqc.ErrUnsupportedSuite
+			}
+		}
 		return nil, wireErrorFromCode(code)
 	}
 	return b[off:], nil
@@ -88,28 +110,42 @@ func AppendLP64(dst, data []byte) []byte {
 	return append(dst, data...)
 }
 
-// StreamHeaderResult holds parsed fields of a validated STREAM header.
+// StreamHeaderResult holds parsed fields of a validated OAE2 STREAM header.
 // EncOrSalt aliases the input slice passed to ValidateStreamHeader.
 type StreamHeaderResult struct {
-	Header    FixedHeader
+	Header    StartHeader
 	Spec      pqc.SuiteSpec
 	EncOrSalt []byte
 	ChunkSize uint32
 	TotalLen  int
 }
 
-// ValidateStreamHeader validates a StreamHeader [FixedHeader(9B) | EncOrSalt | ChunkSize(4B BE)].
+// ValidateStreamHeader validates a v2 StreamHeader [StartHeader(2B) | EncOrSalt | ChunkSize(4B BE)].
 // The returned EncOrSalt slice aliases b; callers must copy it if b is mutated later.
 func ValidateStreamHeader(b []byte) (StreamHeaderResult, error) {
-	h, spec, err := DecodeFixedHeader(b)
+	h, spec, err := DecodeStartHeader(b)
 	if err != nil {
 		return StreamHeaderResult{}, err
 	}
+	return validateDecodedStreamHeader(b, h, spec)
+}
+
+// ValidateStreamHeaderFor validates a v2 StreamHeader and enforces expectedMode and expectedSuite.
+func ValidateStreamHeaderFor(b []byte, expectedMode pqc.Mode, expectedSuite pqc.SuiteID) (StreamHeaderResult, error) {
+	h, spec, err := DecodeStartHeaderFor(b, expectedMode, expectedSuite)
+	if err != nil {
+		return StreamHeaderResult{}, err
+	}
+	return validateDecodedStreamHeader(b, h, spec)
+}
+
+func validateDecodedStreamHeader(b []byte, h StartHeader, spec pqc.SuiteSpec) (StreamHeaderResult, error) {
 	encStart, encEnd, totalLen, chunkSize, code := validateStreamHeaderBounds(b, streamHeaderParams{
-		hdrKind:        uint8(h.Kind),
-		specStreamKind: uint8(spec.StreamKind),
-		isAuthStream:   h.Kind == pqc.KindAuthStream,
-		encOrSaltSize:  spec.EncOrSaltSize,
+		family:        uint8(spec.Family),
+		hdrMode:       uint8(h.Mode),
+		modeSupported: spec.SupportsMode(h.Mode),
+		isAuthStream:  spec.Family == pqc.FamilyAuthBox,
+		encOrSaltSize: spec.EncOrSaltSize,
 	})
 	if code != wireErrOK {
 		return StreamHeaderResult{}, wireErrorFromCode(code)

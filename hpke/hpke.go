@@ -49,6 +49,7 @@ type keyScheduleArgs struct {
 	mode         uint8
 	sharedSecret []byte
 	kemID        uint16
+	kemSec       pqc.Security
 	kdf          KDF
 	aead         AEAD
 	suiteID      []byte
@@ -61,6 +62,7 @@ type hpkeCtx struct {
 	// +checklocks:mu
 	destroyed bool
 	kemID     uint16
+	sec       pqc.Security
 	// +checklocks:mu
 	kdf KDF
 	// +checklocks:mu
@@ -152,6 +154,11 @@ func newContext(args keyScheduleArgs) (*hpkeCtx, error) {
 	}
 	if err := validatePSKArgs(args.mode, args.psk); err != nil {
 		return nil, err
+	}
+	if args.kemSec == (pqc.Security{}) {
+		if k, err := NewKEM(args.kemID); err == nil {
+			args.kemSec = k.Security()
+		}
 	}
 	args.suiteID = buildSuiteID(args.kemID, args.kdf.id, args.aead.id)
 	var ctx *hpkeCtx
@@ -276,6 +283,7 @@ func finishContext(a keyScheduleArgs, key, baseNonce, expSecret []byte) (*hpkeCt
 	copy(expCopy, expSecret)
 	ctx := &hpkeCtx{
 		kemID:          a.kemID,
+		sec:            combineHPKESecurity(a.kemSec, a.kdf, a.aead),
 		kdf:            a.kdf,
 		aead:           a.aead,
 		suiteID:        a.suiteID,
@@ -300,14 +308,15 @@ func NewSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) (enc []byte, send
 		if err != nil {
 			return nil, nil, err
 		}
-		return enc, &Sender{ctx: &hpkeCtx{kemID: pk.kem.desc.ID, kdf: kdf, aead: aead, stdSender: stdS}}, nil
+		sec := combineHPKESecurity(pk.kem.Security(), kdf, aead)
+		return enc, &Sender{ctx: &hpkeCtx{kemID: pk.kem.desc.ID, sec: sec, kdf: kdf, aead: aead, stdSender: stdS}}, nil
 	}
 	ss, enc, err := pk.encapsulate()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.desc.ID, kdf: kdf, aead: aead, info: info})
+	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.desc.ID, kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -328,14 +337,15 @@ func NewRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (
 		if err != nil {
 			return nil, err
 		}
-		return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.desc.ID, kdf: kdf, aead: aead, stdRecipient: stdR}}, nil
+		sec := combineHPKESecurity(sk.kem.Security(), kdf, aead)
+		return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.desc.ID, sec: sec, kdf: kdf, aead: aead, stdRecipient: stdR}}, nil
 	}
 	ss, err := sk.decapsulate(enc)
 	if err != nil {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: sk.kem.desc.ID, kdf: kdf, aead: aead, info: info})
+	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: sk.kem.desc.ID, kemSec: sk.kem.Security(), kdf: kdf, aead: aead, info: info})
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +370,7 @@ func NewSenderPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info []byte) (enc 
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: pk.kem.desc.ID, kdf: kdf, aead: aead, info: info, psk: psk})
+	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: pk.kem.desc.ID, kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info, psk: psk})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -385,7 +395,7 @@ func NewRecipientPSK(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, in
 		return nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: sk.kem.desc.ID, kdf: kdf, aead: aead, info: info, psk: psk})
+	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: sk.kem.desc.ID, kemSec: sk.kem.Security(), kdf: kdf, aead: aead, info: info, psk: psk})
 	if err != nil {
 		return nil, err
 	}

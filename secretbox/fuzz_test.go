@@ -18,7 +18,7 @@ func newDeterministicSecretboxKeys(f *testing.F, suite secretbox.Suite) (*secret
 	for i := range raw {
 		raw[i] = byte(i + 29)
 	}
-	key, err := secretbox.NewKey(suite, raw[:])
+	key, err := suite.NewKey(raw[:])
 	if err != nil {
 		f.Fatalf("NewKey: %v", err)
 	}
@@ -33,9 +33,9 @@ func newDeterministicSecretboxKeys(f *testing.F, suite secretbox.Suite) (*secret
 func makeValidSecretStream(f *testing.F, key *secretbox.Key, aad []byte) []byte {
 	f.Helper()
 	var buf bytes.Buffer
-	sw, err := secretbox.NewStreamWriter(&buf, key, aad, &secretbox.StreamOptions{ChunkSize: 1024})
+	sw, err := key.NewWriter(&buf, aad, secretbox.WithChunkSize(1024))
 	if err != nil {
-		f.Fatalf("NewStreamWriter: %v", err)
+		f.Fatalf("NewWriter: %v", err)
 	}
 	if _, err := sw.Write([]byte("secretstream-fuzz-payload")); err != nil {
 		sw.Destroy()
@@ -51,20 +51,18 @@ func seedSecretboxCorpus(f *testing.F, key *secretbox.Key, detKey *secretbox.Det
 	f.Helper()
 	f.Add([]byte(nil))
 	f.Add([]byte{})
-	// Truncated header.
-	f.Add([]byte("GPQC\x01\x01"))
-	// Invalid magic and suite.
-	f.Add([]byte("XXXX\x01\x01\xff\xff\x00"))
+	// Truncated v2 StartHeader.
+	f.Add([]byte{0x20})
+	// Invalid version and suite.
+	f.Add([]byte{0x10, 0xff, 0x00, 0x01})
 	// Oversized stream chunkSize header.
-	oversized := make([]byte, 9+32+4)
-	copy(oversized[:4], "GPQC")
-	oversized[4] = pqc.WireVersion
-	oversized[5] = uint8(pqc.KindSecretStream)
-	binary.BigEndian.PutUint16(oversized[6:8], uint16(key.SuiteID()))
+	oversized := make([]byte, 2+key.Suite().Spec().EncOrSaltSize+4)
+	oversized[0] = (pqc.WireVersion << 4) | byte(pqc.ModeStream)
+	oversized[1] = byte(key.SuiteID())
 	binary.BigEndian.PutUint32(oversized[len(oversized)-4:], 0xffffffff)
 	f.Add(oversized)
 
-	ct, err := secretbox.Seal(key, []byte("secretbox-seed"), aad)
+	ct, err := key.Seal([]byte("secretbox-seed"), aad)
 	if err != nil {
 		f.Fatalf("Seal: %v", err)
 	}
@@ -78,7 +76,7 @@ func seedSecretboxCorpus(f *testing.F, key *secretbox.Key, detKey *secretbox.Det
 }
 
 func FuzzSecretboxOpenAndStream(f *testing.F) {
-	suite := secretbox.SuiteAEGIS256CMT()
+	suite := secretbox.Default()
 	key, detKey := newDeterministicSecretboxKeys(f, suite)
 	defer key.Destroy()
 	defer detKey.Destroy()
@@ -89,15 +87,15 @@ func FuzzSecretboxOpenAndStream(f *testing.F) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = secretbox.Open(key, data, aad)
+		_, _ = key.Open(data, aad)
 		_, _ = detKey.Open(data, aad)
 		if k, err := suite.UnmarshalKey(data); err == nil {
 			k.Destroy()
 		}
-		if dk, err := secretbox.ParseDeterministicKey(data); err == nil {
+		if dk, err := secretbox.UnmarshalDeterministicKey(data); err == nil {
 			dk.Destroy()
 		}
-		if sr, err := secretbox.NewStreamReader(bytes.NewReader(data), key, aad); err == nil {
+		if sr, err := key.NewReader(bytes.NewReader(data), aad); err == nil {
 			_, _ = io.ReadAll(sr)
 			_ = sr.Close()
 		}

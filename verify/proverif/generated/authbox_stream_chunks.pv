@@ -68,7 +68,7 @@ free m2 : bitstring [private].
 free aad : bitstring.
 
 (* Domain constants encoded from spec/protocol/aead_commit.yml and spec/protocol/authbox_stream.yml *)
-const DOM_gosuda_2epqc_2estream_2einit_2ev1, DOM_gosuda_2epqc_2eauthstream_2ev1_2einit, DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate, DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate_2esig, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, SEQ0, SEQ1, SEQ2, FT_DELEGATE, FT_DATA, FT_FINAL : bitstring.
+const DOM_gosuda_2epqc_2estream_2einit_2ev2, DOM_gosuda_2epqc_2eauthstream_2ev1_2einit, DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate, DOM_gosuda_2epqc_2eauthstream_2ev1_2edelegate_2esig, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, DOM_gosuda_2epqc_2eauthstream_2ev1_2echain, SEQ0, SEQ1, SEQ2, FT_DELEGATE, FT_DATA, FT_FINAL : bitstring.
 
 event SenderChunk(sig_pk, bitstring, bitstring).
 event SenderFinal(sig_pk, bitstring, bitstring, bitstring).
@@ -89,7 +89,7 @@ let Sender(s_sk : sig_sk, pk1 : kem_pk) =
   new r1 : kem_rand;
   let ct1 = kem_ct(pk1, r1) in
   let ss1 = kem_ss(pk1, r1) in
-  let k_st = derive_k(h2(DOM_gosuda_2epqc_2estream_2einit_2ev1, ss1)) in
+  let k_st = derive_k(h2(DOM_gosuda_2epqc_2estream_2einit_2ev2, ss1)) in
   let ch0 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2einit, kpk2bs(pk1), (spk(s_sk), aad)) in
 
   (* Ephemeral delegation frame (FrameDelegate = 0x03) *)
@@ -122,7 +122,7 @@ let Recipient(s_vk : sig_pk, sk1 : kem_sk) =
   in(c, (ct1 : bitstring, c_del : bitstring, c0 : bitstring, c1 : bitstring, c2 : bitstring));
   let pk1 = kem_pk_of(sk1) in
   let ss1 = kem_dec(ct1, sk1) in
-  let k_st = derive_k(h2(DOM_gosuda_2epqc_2estream_2einit_2ev1, ss1)) in
+  let k_st = derive_k(h2(DOM_gosuda_2epqc_2estream_2einit_2ev2, ss1)) in
   let ch0 = h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2einit, kpk2bs(pk1), (s_vk, aad)) in
 
   (* AEAD-first verification for FrameDelegate *)

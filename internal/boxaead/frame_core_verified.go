@@ -1,16 +1,15 @@
 package boxaead
 
-// Layer 1 Gobra-subset pure core for all 5 BoxAEAD suites: per-suite nonce/tag/limit
+// Layer 1 Gobra-subset pure core for all 4 v2 BoxAEAD suites: per-suite nonce/tag/limit
 // layout, CTX tag split bounds, STREAM frame header encode/decode, STREAM nonce and
-// AAD header construction, and overflow-free epoch/sequence/final-flag state machine.
+// AAD header construction, and overflow-free epoch/sequence/byte-ceiling/final-flag state machine.
 // Free of imports, locks, syscalls, clear(), range loops, and heap allocations.
 
 const (
 	coreAEADAEGIS256CMT        uint16 = 0x0001
 	coreAEADXChaCha20CTX       uint16 = 0x0002
-	coreAEADAES256GCMCTX       uint16 = 0x0003
-	coreAEADAES256GCMSIVCTX    uint16 = 0x0004
 	coreAEADAES256GCMSIVDetCTX uint16 = 0x0005
+	coreAEADXAES256GCMCTX      uint16 = 0x0006
 
 	coreSymKeySize         = 32
 	coreOrigTagSize        = 16
@@ -27,41 +26,44 @@ const (
 	coreFrameRekey    uint8 = 0x02
 	coreFrameDelegate uint8 = 0x03
 
-	coreMaxAEGISPlaintext  uint64 = 2305843009213693951
-	coreMaxChaChaPlaintext uint64 = 274877906880
-	coreMaxAESGCMPlaintext uint64 = 68719476704
-	coreMaxAESGCMAAD       uint64 = 2305843009213693951
-	coreMaxRFC8452Bytes    uint64 = 68719476736
-	coreNoAADLimit         uint64 = 18446744073709551615
-	coreAESGCMAutoRekey    uint64 = 1073741824
-	coreMaxUint64          uint64 = 18446744073709551615
+	coreMaxAEGISPlaintext    uint64 = 2305843009213693951
+	coreMaxChaChaPlaintext   uint64 = 274877906880
+	coreMaxAESGCMPlaintext   uint64 = 68719476704
+	coreMaxAESGCMAAD         uint64 = 2305843009213693951
+	coreMaxRFC8452Bytes      uint64 = 68719476736
+	coreNoAADLimit           uint64 = 18446744073709551615
+	coreAESGCMAutoRekey      uint64 = 8388608
+	coreAESGCMAutoRekeyBytes uint64 = 17179869184
+	coreMaxUint64            uint64 = 18446744073709551615
 )
 
 // boxAEADSuiteSpec captures verified wire sizes, nonce derivation geometry, and byte ceilings
-// for one of the 5 registered BoxAEAD suites.
+// for one of the 4 registered v2 BoxAEAD suites.
 type boxAEADSuiteSpec struct {
 	AEADID         uint16
 	NonceSize      int
 	TagSize        int
 	NoncePrefixLen int
 	AutoRekeyAt    uint64
+	AutoRekeyBytes uint64
 	MaxPlaintext   uint64
 	MaxAAD         uint64
 	StreamAllowed  bool
-	SecretBoxKDF   bool
 	UsesCTX        bool
 }
 
 // streamCoreState captures the verified STREAM framing state machine across epochs,
-// frame sequences, rekey transitions, and terminal final-frame closure.
+// frame sequences, per-epoch byte budgets, rekey transitions, and terminal final-frame closure.
 type streamCoreState struct {
 	AEADID          uint16
 	NoncePrefixLen  int
 	TagSize         int
 	AutoRekeyAt     uint64
+	AutoRekeyBytes  uint64
 	MaxFramePayload uint32
 	Epoch           uint64
 	Seq             uint64
+	EpochBytes      uint64
 	LastWasRekey    bool
 	FinalSeen       bool
 	Closed          bool
@@ -96,9 +98,8 @@ decreases
 func validBoxAEADIDCore(aeadID uint16) bool {
 	return aeadID == coreAEADAEGIS256CMT ||
 		aeadID == coreAEADXChaCha20CTX ||
-		aeadID == coreAEADAES256GCMCTX ||
-		aeadID == coreAEADAES256GCMSIVCTX ||
-		aeadID == coreAEADAES256GCMSIVDetCTX
+		aeadID == coreAEADAES256GCMSIVDetCTX ||
+		aeadID == coreAEADXAES256GCMCTX
 }
 
 /*@
@@ -119,7 +120,8 @@ decreases
 @*/
 
 func needsAutoRekeyCore(st streamCoreState) bool {
-	return st.AutoRekeyAt != 0 && st.Seq >= st.AutoRekeyAt
+	return (st.AutoRekeyAt != 0 && st.Seq >= st.AutoRekeyAt) ||
+		(st.AutoRekeyBytes != 0 && st.EpochBytes >= st.AutoRekeyBytes)
 }
 
 /*@
@@ -128,7 +130,7 @@ decreases
 @*/
 
 func validStreamCoreState(st streamCoreState) bool {
-	return (st.NoncePrefixLen == 3 || st.NoncePrefixLen == 15 || st.NoncePrefixLen == 23) &&
+	return (st.NoncePrefixLen == 15 || st.NoncePrefixLen == 23) &&
 		((st.TagSize == 32 && st.MaxFramePayload <= coreMaxStreamPayload32) ||
 			(st.TagSize == 48 && st.MaxFramePayload <= coreMaxStreamPayload48)) &&
 		(!st.FinalSeen || st.Closed)
@@ -144,37 +146,38 @@ func streamActiveCore(st streamCoreState) bool {
 }
 
 /*@
+pure
+decreases
+@*/
+
+func streamCountersCanAdvanceCore(st streamCoreState, frameType uint8) bool {
+	return !(frameType == coreFrameRekey && (st.LastWasRekey || st.Epoch >= coreMaxUint64)) &&
+		!((frameType == coreFrameData || frameType == coreFrameDelegate) && st.Seq >= coreMaxUint64)
+}
+
+/*@
 requires true
-ensures  ok == (aeadID == coreAEADAES256GCMCTX || aeadID == coreAEADAES256GCMSIVCTX || aeadID == coreAEADAES256GCMSIVDetCTX)
-ensures  ok ==> (spec.AEADID == aeadID && spec.NonceSize == 12 && spec.TagSize == coreOrigTagSize + coreCTXTagSize && spec.UsesCTX)
-ensures  (ok && spec.StreamAllowed) ==> (spec.NoncePrefixLen == 3 && spec.NoncePrefixLen + 9 == spec.NonceSize)
-ensures  (ok && spec.SecretBoxKDF) ==> (coreSymKeySize + spec.NonceSize <= 64)
-ensures  !ok ==> (spec.NonceSize == 0 && spec.TagSize == 0 && !spec.StreamAllowed && !spec.SecretBoxKDF && !spec.UsesCTX)
+ensures  ok == (aeadID == coreAEADXAES256GCMCTX || aeadID == coreAEADAES256GCMSIVDetCTX)
+ensures  ok ==> (spec.AEADID == aeadID && (spec.NonceSize == 12 || spec.NonceSize == 24) && spec.TagSize == coreOrigTagSize + coreCTXTagSize && spec.UsesCTX)
+ensures  (ok && spec.StreamAllowed) ==> (spec.NoncePrefixLen == 15 && spec.NoncePrefixLen + 9 == spec.NonceSize && spec.AutoRekeyAt == coreAESGCMAutoRekey && spec.AutoRekeyBytes == coreAESGCMAutoRekeyBytes)
+ensures  !ok ==> (spec.NonceSize == 0 && spec.TagSize == 0 && !spec.StreamAllowed && !spec.UsesCTX && spec.AutoRekeyAt == 0 && spec.AutoRekeyBytes == 0)
 @*/
 
 func lookupAESCTXSuiteCore(aeadID uint16) (spec boxAEADSuiteSpec, ok bool) {
-	if aeadID == coreAEADAES256GCMCTX {
+	if aeadID == coreAEADXAES256GCMCTX {
 		return boxAEADSuiteSpec{
-			AEADID: aeadID, NonceSize: 12, TagSize: coreOrigTagSize + coreCTXTagSize,
-			NoncePrefixLen: 3, AutoRekeyAt: coreAESGCMAutoRekey,
+			AEADID: aeadID, NonceSize: 24, TagSize: coreOrigTagSize + coreCTXTagSize,
+			NoncePrefixLen: 15, AutoRekeyAt: coreAESGCMAutoRekey, AutoRekeyBytes: coreAESGCMAutoRekeyBytes,
 			MaxPlaintext: coreMaxAESGCMPlaintext, MaxAAD: coreMaxAESGCMAAD,
-			StreamAllowed: true, SecretBoxKDF: true, UsesCTX: true,
-		}, true
-	}
-	if aeadID == coreAEADAES256GCMSIVCTX {
-		return boxAEADSuiteSpec{
-			AEADID: aeadID, NonceSize: 12, TagSize: coreOrigTagSize + coreCTXTagSize,
-			NoncePrefixLen: 3, AutoRekeyAt: coreAESGCMAutoRekey,
-			MaxPlaintext: coreMaxRFC8452Bytes, MaxAAD: coreMaxRFC8452Bytes,
-			StreamAllowed: true, SecretBoxKDF: true, UsesCTX: true,
+			StreamAllowed: true, UsesCTX: true,
 		}, true
 	}
 	if aeadID == coreAEADAES256GCMSIVDetCTX {
 		return boxAEADSuiteSpec{
 			AEADID: aeadID, NonceSize: 12, TagSize: coreOrigTagSize + coreCTXTagSize,
-			NoncePrefixLen: 0, AutoRekeyAt: 0,
+			NoncePrefixLen: 0, AutoRekeyAt: 0, AutoRekeyBytes: 0,
 			MaxPlaintext: coreMaxRFC8452Bytes, MaxAAD: coreMaxRFC8452Bytes,
-			StreamAllowed: false, SecretBoxKDF: false, UsesCTX: true,
+			StreamAllowed: false, UsesCTX: true,
 		}, true
 	}
 	return boxAEADSuiteSpec{}, false
@@ -187,26 +190,25 @@ ensures  ok ==> spec.AEADID == aeadID
 ensures  ok ==> (spec.NonceSize == 12 || spec.NonceSize == 24 || spec.NonceSize == 32)
 ensures  ok ==> (spec.TagSize == 32 || spec.TagSize == 48)
 ensures  (ok && spec.UsesCTX) ==> spec.TagSize == coreOrigTagSize + coreCTXTagSize
-ensures  (ok && spec.StreamAllowed) ==> (spec.NoncePrefixLen + 9 == spec.NonceSize && (spec.NoncePrefixLen == 3 || spec.NoncePrefixLen == 15 || spec.NoncePrefixLen == 23))
-ensures  (ok && spec.SecretBoxKDF) ==> (coreSymKeySize + spec.NonceSize <= 64 && (spec.NonceSize == 12 || spec.NonceSize == 24))
-ensures  !ok ==> (spec.NonceSize == 0 && spec.TagSize == 0 && !spec.StreamAllowed && !spec.SecretBoxKDF && !spec.UsesCTX)
+ensures  (ok && spec.StreamAllowed) ==> (spec.NoncePrefixLen + 9 == spec.NonceSize && (spec.NoncePrefixLen == 15 || spec.NoncePrefixLen == 23))
+ensures  !ok ==> (spec.NonceSize == 0 && spec.TagSize == 0 && !spec.StreamAllowed && !spec.UsesCTX)
 @*/
 
 func lookupBoxAEADSuiteCore(aeadID uint16) (spec boxAEADSuiteSpec, ok bool) {
 	if aeadID == coreAEADAEGIS256CMT {
 		return boxAEADSuiteSpec{
 			AEADID: aeadID, NonceSize: 32, TagSize: 32,
-			NoncePrefixLen: 23, AutoRekeyAt: 0,
+			NoncePrefixLen: 23, AutoRekeyAt: 0, AutoRekeyBytes: 0,
 			MaxPlaintext: coreMaxAEGISPlaintext, MaxAAD: coreNoAADLimit,
-			StreamAllowed: true, SecretBoxKDF: false, UsesCTX: false,
+			StreamAllowed: true, UsesCTX: false,
 		}, true
 	}
 	if aeadID == coreAEADXChaCha20CTX {
 		return boxAEADSuiteSpec{
 			AEADID: aeadID, NonceSize: 24, TagSize: coreOrigTagSize + coreCTXTagSize,
-			NoncePrefixLen: 15, AutoRekeyAt: 0,
+			NoncePrefixLen: 15, AutoRekeyAt: 0, AutoRekeyBytes: 0,
 			MaxPlaintext: coreMaxChaChaPlaintext, MaxAAD: coreNoAADLimit,
-			StreamAllowed: true, SecretBoxKDF: true, UsesCTX: true,
+			StreamAllowed: true, UsesCTX: true,
 		}, true
 	}
 	return lookupAESCTXSuiteCore(aeadID)
@@ -270,24 +272,10 @@ func splitCTXDeriveLayoutCore(aeadID uint16, ctLen int) (ctAndOrigEnd int, origT
 }
 
 /*@
-requires true
-ensures  ok ==> (subkeyLen == coreSymKeySize && (nonceLen == 12 || nonceLen == 24) && totalLen == subkeyLen + nonceLen && totalLen <= 64)
-ensures  !ok ==> (subkeyLen == 0 && nonceLen == 0 && totalLen == 0)
-@*/
-
-func secretBoxKDFOutLenCore(aeadID uint16) (subkeyLen int, nonceLen int, totalLen int, ok bool) {
-	spec, valid := lookupBoxAEADSuiteCore(aeadID)
-	if !valid || !spec.SecretBoxKDF {
-		return 0, 0, 0, false
-	}
-	return coreSymKeySize, spec.NonceSize, coreSymKeySize + spec.NonceSize, true
-}
-
-/*@
 requires 0 <= maxFramePayload
 ensures  !supported ==> !ok
 ensures  ok ==> (supported && validStreamCoreState(st))
-ensures  ok ==> (st.AEADID == aeadID && st.Epoch == 0 && st.Seq == 0 && !st.LastWasRekey && !st.FinalSeen && !st.Closed)
+ensures  ok ==> (st.AEADID == aeadID && st.Epoch == 0 && st.Seq == 0 && st.EpochBytes == 0 && !st.LastWasRekey && !st.FinalSeen && !st.Closed)
 ensures  ok ==> (st.MaxFramePayload == maxFramePayload && int(st.MaxFramePayload) + coreFrameHeaderSize + st.TagSize <= coreMaxInt32)
 @*/
 
@@ -308,9 +296,11 @@ func initStreamCoreState(aeadID uint16, maxFramePayload uint32) (st streamCoreSt
 		NoncePrefixLen:  spec.NoncePrefixLen,
 		TagSize:         spec.TagSize,
 		AutoRekeyAt:     spec.AutoRekeyAt,
+		AutoRekeyBytes:  spec.AutoRekeyBytes,
 		MaxFramePayload: maxFramePayload,
 		Epoch:           0,
 		Seq:             0,
+		EpochBytes:      0,
 		LastWasRekey:    false,
 		FinalSeen:       false,
 		Closed:          false,
@@ -346,17 +336,16 @@ func frameLenAllowedCore(frameType uint8, payloadLen int, allowDelegate bool) (o
 }
 
 /*@
-requires 0 <= st.MaxFramePayload
+requires 0 <= st.MaxFramePayload && 0 <= st.Epoch && 0 <= st.Seq
 ensures  ok ==> (streamActiveCore(st) && validStreamFrameTypeCore(frameType) && 0 <= payloadLen && payloadLen <= int(st.MaxFramePayload))
 ensures  ok ==> (int(ptLen) == payloadLen && wireTotal == coreFrameHeaderSize + payloadLen + st.TagSize && wireTotal <= coreMaxInt32)
+ensures  (frameType == coreFrameRekey && (st.LastWasRekey || st.Epoch >= coreMaxUint64)) ==> !ok
+ensures  ((frameType == coreFrameData || frameType == coreFrameDelegate) && st.Seq >= coreMaxUint64) ==> !ok
 ensures  !ok ==> (ptLen == 0 && wireTotal == 0)
 @*/
 
 func validateWriteFrameCore(st streamCoreState, frameType uint8, payloadLen int) (ptLen uint32, wireTotal int, ok bool) {
-	if !streamActiveCore(st) {
-		return uint32(0), 0, false
-	}
-	if frameType == coreFrameRekey && st.LastWasRekey {
+	if !streamActiveCore(st) || !streamCountersCanAdvanceCore(st, frameType) {
 		return uint32(0), 0, false
 	}
 	if payloadLen < 0 || payloadLen > int(st.MaxFramePayload) {
@@ -409,10 +398,11 @@ func decodeStreamFrameHeaderCore(hdr *[coreFrameHeaderSize]byte) (res streamFram
 }
 
 /*@
-requires 0 <= st.MaxFramePayload && 0 <= hdr.PlaintextLen
+requires 0 <= st.MaxFramePayload && 0 <= hdr.PlaintextLen && 0 <= st.Epoch && 0 <= st.Seq
 ensures  ok ==> (streamActiveCore(st) && validStreamFrameTypeCore(hdr.FrameType))
 ensures  ok ==> (hdr.PlaintextLen <= st.MaxFramePayload && ctLen == int(hdr.PlaintextLen) + st.TagSize && st.TagSize <= ctLen && ctLen <= coreMaxInt32 - coreFrameHeaderSize)
-ensures  (hdr.FrameType == coreFrameRekey && st.LastWasRekey) ==> !ok
+ensures  (hdr.FrameType == coreFrameRekey && (st.LastWasRekey || st.Epoch >= coreMaxUint64)) ==> !ok
+ensures  ((hdr.FrameType == coreFrameData || hdr.FrameType == coreFrameDelegate) && st.Seq >= coreMaxUint64) ==> !ok
 ensures  (hdr.FrameType != coreFrameRekey && needsAutoRekeyCore(st)) ==> !ok
 ensures  !ok ==> ctLen == 0
 @*/
@@ -424,7 +414,7 @@ func validateReadFrameHeaderCore(st streamCoreState, hdr streamFrameHeader, allo
 	if !frameLenAllowedCore(hdr.FrameType, int(hdr.PlaintextLen), allowDelegate) {
 		return 0, false
 	}
-	if hdr.FrameType == coreFrameRekey && st.LastWasRekey {
+	if !streamCountersCanAdvanceCore(st, hdr.FrameType) {
 		return 0, false
 	}
 	if hdr.FrameType != coreFrameRekey && needsAutoRekeyCore(st) {
@@ -436,8 +426,8 @@ func validateReadFrameHeaderCore(st streamCoreState, hdr streamFrameHeader, allo
 /*@
 requires acc(dst) && acc(prefix, 1/8)
 ensures  acc(dst) && acc(prefix, 1/8)
-ensures  ok == ((params.PrefixLen == 3 || params.PrefixLen == 15 || params.PrefixLen == 23) && validStreamFrameTypeCore(params.FrameType))
-ensures  ok ==> (nonceLen == params.PrefixLen + 9 && (nonceLen == 12 || nonceLen == 24 || nonceLen == 32))
+ensures  ok == ((params.PrefixLen == 15 || params.PrefixLen == 23) && validStreamFrameTypeCore(params.FrameType))
+ensures  ok ==> (nonceLen == params.PrefixLen + 9 && (nonceLen == 24 || nonceLen == 32))
 ensures  ok ==> dst[params.PrefixLen+8] == byte(params.FrameType)
 ensures  ok ==> forall k int :: 0 <= k && k < params.PrefixLen ==> dst[k] == prefix[k]
 ensures  ok ==> forall k int :: nonceLen <= k && k < 32 ==> dst[k] == 0
@@ -446,7 +436,7 @@ ensures  !ok ==> nonceLen == 0
 
 func buildStreamNonceCore(dst *[32]byte, prefix *[coreMaxNoncePrefix]byte, params streamNonceParams) (nonceLen int, ok bool) {
 	pLen := params.PrefixLen
-	if (pLen != 3 && pLen != 15 && pLen != 23) || !validStreamFrameTypeCore(params.FrameType) {
+	if (pLen != 15 && pLen != 23) || !validStreamFrameTypeCore(params.FrameType) {
 		return 0, false
 	}
 	//@ invariant 0 <= i && i <= 32 && acc(dst) && acc(prefix, 1/8)
@@ -514,14 +504,34 @@ func buildStreamFrameAADHeaderCore(dst *[coreFrameAADHeaderLen]byte, params stre
 }
 
 /*@
-requires 0 <= st.Epoch && 0 <= st.Seq && 0 <= st.MaxFramePayload
-ensures  !ok ==> (next.Closed && destroyState && !rotateKey)
-ensures  (ok && frameType == coreFrameRekey) ==> (rotateKey && !destroyState && next.Epoch == st.Epoch + 1 && next.Seq == 0 && next.LastWasRekey && !next.FinalSeen && !next.Closed)
-ensures  (ok && frameType == coreFrameFinal) ==> (!rotateKey && destroyState && next.FinalSeen && next.Closed && !next.LastWasRekey)
-ensures  (ok && (frameType == coreFrameData || frameType == coreFrameDelegate)) ==> (!rotateKey && !destroyState && next.Epoch == st.Epoch && next.Seq == st.Seq + 1 && !next.LastWasRekey && !next.FinalSeen && !next.Closed)
+requires 0 <= epochBytes && 0 <= autoRekeyBytes && 0 <= ptLen
+ensures  autoRekeyBytes == 0 ==> nextBytes == epochBytes
+ensures  (autoRekeyBytes != 0 && epochBytes <= coreMaxUint64 - uint64(ptLen)) ==> nextBytes == epochBytes + uint64(ptLen)
+ensures  (autoRekeyBytes != 0 && epochBytes > coreMaxUint64 - uint64(ptLen)) ==> nextBytes == coreMaxUint64
 @*/
 
-func stepStreamAfterFrameCore(st streamCoreState, frameType uint8) (next streamCoreState, rotateKey bool, destroyState bool, ok bool) {
+func advanceEpochBytesCore(epochBytes uint64, autoRekeyBytes uint64, ptLen uint32) (nextBytes uint64) {
+	if autoRekeyBytes == 0 {
+		return epochBytes
+	}
+	if epochBytes > coreMaxUint64-uint64(ptLen) {
+		return coreMaxUint64
+	}
+	return epochBytes + uint64(ptLen)
+}
+
+/*@
+requires 0 <= st.Epoch && 0 <= st.Seq && 0 <= st.MaxFramePayload && 0 <= st.EpochBytes && 0 <= st.AutoRekeyBytes && 0 <= ptLen
+ensures  !ok ==> (next.Closed && destroyState && !rotateKey)
+ensures  (ok && frameType == coreFrameRekey) ==> (rotateKey && !destroyState && next.Epoch == st.Epoch + 1 && next.Seq == 0 && next.EpochBytes == 0 && next.LastWasRekey && !next.FinalSeen && !next.Closed)
+ensures  (ok && frameType == coreFrameFinal) ==> (!rotateKey && destroyState && next.FinalSeen && next.Closed && !next.LastWasRekey)
+ensures  (ok && (frameType == coreFrameData || frameType == coreFrameDelegate)) ==> (!rotateKey && !destroyState && next.Epoch == st.Epoch && next.Seq == st.Seq + 1 && !next.LastWasRekey && !next.FinalSeen && !next.Closed)
+ensures  (ok && (frameType == coreFrameData || frameType == coreFrameDelegate) && st.AutoRekeyBytes == 0) ==> next.EpochBytes == st.EpochBytes
+ensures  (ok && (frameType == coreFrameData || frameType == coreFrameDelegate) && st.AutoRekeyBytes != 0 && st.EpochBytes <= coreMaxUint64 - uint64(ptLen)) ==> next.EpochBytes == st.EpochBytes + uint64(ptLen)
+ensures  (ok && (frameType == coreFrameData || frameType == coreFrameDelegate) && st.AutoRekeyBytes != 0 && st.EpochBytes > coreMaxUint64 - uint64(ptLen)) ==> next.EpochBytes == coreMaxUint64
+@*/
+
+func stepStreamAfterFrameCore(st streamCoreState, frameType uint8, ptLen uint32) (next streamCoreState, rotateKey bool, destroyState bool, ok bool) {
 	if !streamActiveCore(st) || !validStreamFrameTypeCore(frameType) {
 		closed := st
 		closed.Closed = true
@@ -536,6 +546,7 @@ func stepStreamAfterFrameCore(st streamCoreState, frameType uint8) (next streamC
 		next = st
 		next.Epoch = st.Epoch + 1
 		next.Seq = 0
+		next.EpochBytes = 0
 		next.LastWasRekey = true
 		return next, true, false, true
 	}
@@ -554,5 +565,6 @@ func stepStreamAfterFrameCore(st streamCoreState, frameType uint8) (next streamC
 	next = st
 	next.LastWasRekey = false
 	next.Seq = st.Seq + 1
+	next.EpochBytes = advanceEpochBytesCore(st.EpochBytes, st.AutoRekeyBytes, ptLen)
 	return next, false, false, true
 }

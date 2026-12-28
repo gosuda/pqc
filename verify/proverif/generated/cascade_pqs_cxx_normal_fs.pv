@@ -17,7 +17,7 @@ type key.
 fun dpk2bs(dh_pk) : bitstring [typeConverter].
 fun kpk2bs(kem_pk) : bitstring [typeConverter].
 
-(* Diffie-Hellman (X448 / P-384 / P-521) *)
+(* Diffie-Hellman (X448 / P-521) *)
 fun pk_dh(dh_sk) : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.
 equation forall a : dh_sk, b : dh_sk; dh(a, pk_dh(b)) = dh(b, pk_dh(a)).

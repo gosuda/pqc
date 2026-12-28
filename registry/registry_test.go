@@ -11,8 +11,8 @@ import (
 	"gosuda.org/pqc/secretbox"
 )
 
-func ExampleNewTier1() {
-	reg := registry.NewTier1()
+func ExampleNewDefault() {
+	reg := registry.NewDefault()
 	s, ok := reg.LookupSealBox(pqc.SuiteSealBoxX448MLKEM1024AEGIS256)
 	fmt.Println(ok, s.Name())
 	// Output:
@@ -20,23 +20,23 @@ func ExampleNewTier1() {
 }
 
 func TestRegistryLookupDuplicateAndIsolation(t *testing.T) {
-	reg := registry.NewTier1()
-	verifyTier1Lookups(t, reg)
+	reg := registry.NewDefault()
+	verifyDefaultLookups(t, reg)
 
-	if err := reg.Add(registry.FromSealBox(sealbox.SuiteX448MLKEM1024AEGIS256())); !errors.Is(err, pqc.ErrInvalidInput) {
+	if err := reg.Add(registry.FromSealBox(sealbox.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("duplicate Add err = %v, want ErrInvalidInput", err)
 	}
 	if len(registry.New().List()) != 0 {
 		t.Fatalf("empty registry should have 0 entries")
 	}
 	if _, ok := reg.Lookup(pqc.SuiteSealBoxX448MLKEM1024HQC5); ok {
-		t.Fatalf("Tier 2 suite unexpectedly present in Tier 1 registry")
+		t.Fatalf("non-baseline suite unexpectedly present in default registry")
 	}
 }
 
 func TestZeroValueAndNilSafety(t *testing.T) {
 	var nilReg *registry.Registry
-	if err := nilReg.Add(registry.FromSealBox(sealbox.SuiteX448MLKEM1024AEGIS256())); !errors.Is(err, pqc.ErrInvalidInput) {
+	if err := nilReg.Add(registry.FromSealBox(sealbox.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("nil Registry.Add = %v, want ErrInvalidInput", err)
 	}
 	if _, ok := nilReg.Lookup(pqc.SuiteSealBoxX448MLKEM1024AEGIS256); ok {
@@ -44,47 +44,72 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	}
 
 	var zeroReg registry.Registry
-	if err := zeroReg.Add(registry.FromSealBox(sealbox.SuiteX448MLKEM1024AEGIS256())); err != nil {
+	if err := zeroReg.Add(registry.FromSealBox(sealbox.Default())); err != nil {
 		t.Fatalf("zero-value Registry.Add failed: %v", err)
 	}
 	if _, ok := zeroReg.LookupSealBox(pqc.SuiteSealBoxX448MLKEM1024AEGIS256); !ok {
 		t.Fatalf("entry missing after zero-value Registry.Add")
 	}
 
+	verifyTamperedEntryRejections(t)
+}
+
+func verifyTamperedEntryRejections(t *testing.T) {
+	t.Helper()
 	reg := registry.New()
-	tampered := registry.FromSealBox(sealbox.SuiteX448MLKEM1024AEGIS256())
-	tampered.SuiteID = pqc.SuiteSealBoxP384MLKEM1024AES256GCM
-	if err := reg.Add(tampered); !errors.Is(err, pqc.ErrSuiteMismatch) {
-		t.Fatalf("SuiteID downgrade Add err = %v, want ErrSuiteMismatch", err)
+	tampered := registry.FromSealBox(sealbox.Default())
+	tampered.SuiteID = pqc.SuiteSealBoxP521MLKEM1024XAES256GCM
+	badFamily := registry.FromSealBox(sealbox.Default())
+	badFamily.Family = pqc.FamilyAuthBox
+	multiSuite := registry.FromSealBox(sealbox.Default())
+	multiSuite.SecretBox = secretbox.Default()
+
+	cases := []struct {
+		name  string
+		entry registry.Entry
+		want  error
+	}{
+		{"downgrade", tampered, pqc.ErrSuiteMismatch},
+		{"family-mismatch", badFamily, pqc.ErrSuiteMismatch},
+		{"phantom", registry.Entry{SuiteID: 0x9999, Name: "phantom"}, pqc.ErrUnsupportedSuite},
+		{"unbound", registry.Entry{SuiteID: pqc.SuiteSealBoxX448MLKEM1024AEGIS256, Name: "unbound", Family: pqc.FamilySealBox}, pqc.ErrSuiteMismatch},
+		{"multi-suite", multiSuite, pqc.ErrSuiteMismatch},
 	}
-	if err := reg.Add(registry.Entry{SuiteID: 0x9999, Name: "phantom"}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("phantom SuiteID Add err = %v, want ErrUnsupportedSuite", err)
-	}
-	if err := reg.Add(registry.Entry{SuiteID: pqc.SuiteSealBoxX448MLKEM1024AEGIS256, Name: "unbound"}); !errors.Is(err, pqc.ErrSuiteMismatch) {
-		t.Fatalf("unbound SuiteID Add err = %v, want ErrSuiteMismatch", err)
-	}
-	multiSuite := registry.FromSealBox(sealbox.SuiteX448MLKEM1024AEGIS256())
-	multiSuite.SecretBox = secretbox.SuiteAEGIS256CMT()
-	if err := reg.Add(multiSuite); !errors.Is(err, pqc.ErrSuiteMismatch) {
-		t.Fatalf("multi-suite Entry err = %v, want ErrSuiteMismatch", err)
+	for _, tc := range cases {
+		if err := reg.Add(tc.entry); !errors.Is(err, tc.want) {
+			t.Fatalf("%s Add err = %v, want %v", tc.name, err, tc.want)
+		}
 	}
 }
 
-func verifyTier1Lookups(t *testing.T, reg *registry.Registry) {
+func verifyDefaultLookups(t *testing.T, reg *registry.Registry) {
 	t.Helper()
-	if _, ok := reg.LookupSecretBox(pqc.SuiteSecretBoxAEGIS256CMT); !ok {
-		t.Fatalf("missing SecretBox AEGIS256 suite")
+	for _, id := range []pqc.SuiteID{
+		pqc.SuiteSecretBoxAEGIS256CMT,
+		pqc.SuiteSecretBoxXAES256GCMCTX,
+		pqc.SuiteSecretBoxXChaCha20CTX,
+	} {
+		if _, ok := reg.LookupSecretBox(id); !ok {
+			t.Fatalf("missing SecretBox suite %#04x", uint16(id))
+		}
 	}
-	if _, ok := reg.LookupSealBox(pqc.SuiteSealBoxP384MLKEM1024AES256GCM); !ok {
-		t.Fatalf("missing SealBox P384MLKEM1024 suite")
+	for _, id := range []pqc.SuiteID{
+		pqc.SuiteSealBoxX448MLKEM1024AEGIS256,
+		pqc.SuiteSealBoxP521MLKEM1024XAES256GCM,
+	} {
+		if _, ok := reg.LookupSealBox(id); !ok {
+			t.Fatalf("missing SealBox suite %#04x", uint16(id))
+		}
 	}
-	if _, ok := reg.LookupAuthBox(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024); !ok {
-		t.Fatalf("missing AuthBox MLDSA87Ed448X448MLKEM1024 suite")
+	for _, id := range []pqc.SuiteID{
+		pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024,
+		pqc.SuiteAuthBoxMLDSA87P521MLKEM1024,
+	} {
+		if _, ok := reg.LookupAuthBox(id); !ok {
+			t.Fatalf("missing AuthBox suite %#04x", uint16(id))
+		}
 	}
-	if _, ok := reg.LookupAuthBoxPSK(pqc.SuiteAuthBoxPSKX448MLKEM1024AEGIS256); !ok {
-		t.Fatalf("missing AuthBoxPSK X448MLKEM1024 suite")
-	}
-	if got := len(reg.List()); got != 13 {
-		t.Fatalf("NewTier1().List() count = %d, want 13", got)
+	if got := len(reg.List()); got != 7 {
+		t.Fatalf("NewDefault().List() count = %d, want 7", got)
 	}
 }

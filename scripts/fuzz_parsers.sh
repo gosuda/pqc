@@ -2,14 +2,15 @@
 set -euo pipefail
 
 # Deterministic untrusted-input parser fuzzing and corpus replay harness across
-# the single root module (gosuda.org/pqc), covering ./curve/x448, ./curve/ed448,
-# ./curve/decaf448, ./kem/sntrup, ./kem/hqc, ./cascade, and all other Fuzz*
-# parser targets.
+# the single root module (gosuda.org/pqc), covering root FuzzInspectPacket and
+# FuzzInspectKey, ./secretbox, ./sealbox (anonymous and PSK), ./authbox,
+# ./internal/wire, ./curve/{x448,ed448,decaf448}, ./kem/{mlkem,sntrup,hqc},
+# ./sign/mldsa, ./hpke, ./x509key, ./cascade, and all other Fuzz* parser targets.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FUZZTIME="0"
 FILTER_PKG=""
-MIN_TARGETS=12
+MIN_TARGETS=16
 
 usage() {
 	echo "usage: $0 [--fuzztime=<duration>] [--pkg=<import-path-substring>]" >&2
@@ -111,6 +112,20 @@ if [ "$TOTAL_TARGETS" -lt "$MIN_TARGETS" ]; then
 	echo "fuzz_parsers: FAIL: discovered $TOTAL_TARGETS fuzz targets (minimum required: $MIN_TARGETS)" >&2
 	exit 1
 fi
+
+for req_fn in FuzzInspectPacket FuzzInspectKey; do
+	found_req=0
+	for fn in "${DISCOVERED_FNS[@]}"; do
+		if [ "$fn" = "$req_fn" ]; then
+			found_req=1
+			break
+		fi
+	done
+	if [ "$found_req" -eq 0 ]; then
+		echo "fuzz_parsers: FAIL: required root fuzz target $req_fn not discovered" >&2
+		exit 1
+	fi
+done
 
 printf "[fuzz] discovered %d fuzz targets across %d packages\n" "$TOTAL_TARGETS" "${#UNIQUE_MOD_PKGS[@]}"
 

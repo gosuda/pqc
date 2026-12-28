@@ -14,17 +14,17 @@ import (
 
 // Domain separation constants generated verbatim from spec/protocol/cascade_ies.yml.
 const (
-	DomainPKHash     = "gosuda.org/pqc/pkhash/v1"
-	DomainH0         = "gosuda.org/pqc/cascade/h0/v1"
-	DomainCK0        = "gosuda.org/pqc/cascade/ck0/v1"
-	DomainCK0PSK     = "gosuda.org/pqc/cascade/ck0-psk/v1"
-	DomainHi         = "gosuda.org/pqc/cascade/hi/v1"
-	DomainStep       = "gosuda.org/pqc/cascade/step/v1"
-	DomainPSKFinal   = "gosuda.org/pqc/cascade/psk-final/v1"
-	DomainStream     = "gosuda.org/pqc/cascade/stream/v1"
-	DomainKeygen     = "gosuda.org/pqc/keygen/v1"
-	DomainAuthBoxSig = "gosuda.org/pqc/authbox/sig/v1"
-	DomainAuthBoxCtx = "gosuda.org/pqc/authbox/v1"
+	DomainPKHash     = "gosuda.org/pqc/pkhash/v2"
+	DomainH0         = "gosuda.org/pqc/cascade/h0/v2"
+	DomainCK0        = "gosuda.org/pqc/cascade/ck0/v2"
+	DomainCK0PSK     = "gosuda.org/pqc/cascade/ck0-psk/v2"
+	DomainHi         = "gosuda.org/pqc/cascade/hi/v2"
+	DomainStep       = "gosuda.org/pqc/cascade/step/v2"
+	DomainPSKFinal   = "gosuda.org/pqc/cascade/psk-final/v2"
+	DomainStream     = "gosuda.org/pqc/cascade/stream/v2"
+	DomainKeygen     = "gosuda.org/pqc/keygen/v2"
+	DomainAuthBoxSig = "gosuda.org/pqc/authbox/sig/v2"
+	DomainAuthBoxCtx = "gosuda.org/pqc/authbox/v2"
 )
 
 // State tracks the RFC 9370-inspired sequential chaining key ck_i and cumulative
@@ -98,12 +98,12 @@ func ComputePKHash(suiteID uint16, pks ...[]byte) [32]byte {
 	return out
 }
 
-// Init initializes h_0 and ck_0 for sealbox or authbox cascades.
-// extraParts may contain chunkSize(4B) for STREAM and/or lp(senderVK) for authbox.
-func Init(suiteID uint16, header9 []byte, pkHash [32]byte, epk0, userAAD []byte, chunkSize []byte, senderVK []byte) State {
+// Init initializes h_0 and ck_0 for sealbox or authbox cascades over a 2-byte StartHeader.
+// Optional chunkSize(4B) binds OAE2 STREAM chunk size and senderVK binds authbox sender identity.
+func Init(suiteID uint16, header2 []byte, pkHash [32]byte, epk0, userAAD []byte, chunkSize []byte, senderVK []byte) State {
 	xofH := newShake()
 	xofH.write([]byte(DomainH0))
-	xofH.write(header9)
+	xofH.write(header2)
 	xofH.write(pkHash[:])
 	xofH.write(epk0)
 	xofH.writeLP(userAAD)
@@ -130,15 +130,18 @@ func Init(suiteID uint16, header9 []byte, pkHash [32]byte, epk0, userAAD []byte,
 	return st
 }
 
-// InitPSK initializes h_0 and early PSK-bound ck_0 (BEFORE Stage 0) for authbox/psk.
-func InitPSK(suiteID uint16, header9 []byte, pkHash [32]byte, epk0, userAAD, psk, pskID []byte) State {
+// InitPSK initializes h_0 and early PSK-bound ck_0 (BEFORE Stage 0) for sealbox PSK modes.
+// Optional chunkSize(4B) binds OAE2 STREAM chunk size for ModeStreamPSK.
+func InitPSK(suiteID uint16, header2 []byte, pkHash [32]byte, epk0, userAAD, chunkSize, psk []byte) State {
 	xofH := newShake()
 	xofH.write([]byte(DomainH0))
-	xofH.write(header9)
+	xofH.write(header2)
 	xofH.write(pkHash[:])
 	xofH.write(epk0)
 	xofH.writeLP(userAAD)
-	xofH.writeLP(pskID)
+	if len(chunkSize) > 0 {
+		xofH.write(chunkSize)
+	}
 	var st State
 	st.suiteID = suiteID
 	st.ok = true
@@ -152,7 +155,6 @@ func InitPSK(suiteID uint16, header9 []byte, pkHash [32]byte, epk0, userAAD, psk
 	xofCK.write(sid[:])
 	xofCK.write(st.h[:])
 	xofCK.writeLP(psk)
-	xofCK.writeLP(pskID)
 	xofCK.read(st.ck[:])
 	xofCK.zeroize()
 	return st
@@ -199,8 +201,8 @@ func (st *State) AdvanceStage(ct, ss []byte, nonceLen int) (key [32]byte, nonce 
 	return key, nonce
 }
 
-// MixPSKFinal re-mixes (psk, pskID) into ck_N before the innermost DEM AEAD.
-func (st *State) MixPSKFinal(psk, pskID []byte, nonceLen int) (key [32]byte, nonce []byte) {
+// MixPSKFinal re-mixes psk into ck_N before the innermost DEM AEAD or ModeStreamPSK stream root derivation.
+func (st *State) MixPSKFinal(psk []byte, nonceLen int) (key [32]byte, nonce []byte) {
 	if st == nil || !st.ok {
 		return key, nil
 	}
@@ -209,7 +211,6 @@ func (st *State) MixPSKFinal(psk, pskID []byte, nonceLen int) (key [32]byte, non
 	xof.write(st.ck[:])
 	xof.write(st.h[:])
 	xof.writeLP(psk)
-	xof.writeLP(pskID)
 	var out [96]byte
 	total := 64 + nonceLen
 	if total > len(out) {

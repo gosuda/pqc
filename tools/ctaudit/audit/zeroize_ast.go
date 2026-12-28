@@ -739,7 +739,7 @@ func isSecretFieldType(expr ast.Expr) bool {
 	case *ast.Ident:
 		switch t.Name {
 		case "expandedSK", "benesScratch", "State", "StreamState", "Cipher", "stdPrivateBackend",
-			"basisFFT", "pendingRatchet", "transcriptState", "classicalEph":
+			"basisFFT", "pendingRatchet", "transcriptState", "classicalEph", "PSK":
 			return true
 		}
 	case *ast.SelectorExpr:
@@ -771,12 +771,13 @@ func isSecretElemType(elt ast.Expr) bool {
 var (
 	secretLocalPtrTypes = map[string]bool{
 		"hpkeCtx": true, "PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,
-		"Key": true, "StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
+		"Key": true, "DeterministicKey": true, "PSK": true,
+		"StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
 		"stdPrivateBackend": true, "ldlTree": true, "basisFFT": true,
 		"pendingRatchet": true, "transcriptState": true, "classicalEph": true, "Scalar": true,
 	}
 	secretSelectorPtrTypes = map[string]bool{
-		"PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,
+		"PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true, "DeterministicKey": true,
 		"DecapsulationKey768": true, "DecapsulationKey1024": true,
 		"StreamState": true, "ChunkWriter": true, "ChunkReader": true,
 		"Cipher": true, "State": true, "PSK": true, "Sponge": true, "State4x": true, "Sponge4x": true,

@@ -1100,12 +1100,14 @@
       "stubs": [],
       "mirrors": [],
       "required_core_symbols": [
-        "encodeFixedHeaderBytes",
+        "encodeStartHeaderBytes",
         "encodeKeyHeaderBytes",
-        "hasMagicBytes",
+        "isValidBoxStreamModeCore",
         "decodeU16BE",
         "decodeU32BE",
-        "validateFixedHeaderMatch",
+        "validateStartHeaderMatch",
+        "validKeyKindByteCore",
+        "validSuiteByteCore",
         "validateKeyHeaderCore",
         "minStreamChunkSize",
         "validStreamChunkSize",
@@ -1114,13 +1116,13 @@
         "encodeLP16Header",
         "encodeLP64Header"
       ],
-      "min_funcs": 13,
+      "min_funcs": 15,
       "min_loops": 1,
       "timeout_sec": 480,
       "serial": false,
       "entrypoints": [
         {
-          "symbol": "gosuda.org/pqc/internal/wire.encodeFixedHeaderBytes",
+          "symbol": "gosuda.org/pqc/internal/wire.encodeStartHeaderBytes",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
@@ -1140,7 +1142,7 @@
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/internal/wire.validateFixedHeaderMatch",
+          "symbol": "gosuda.org/pqc/internal/wire.validateStartHeaderMatch",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
@@ -1963,7 +1965,6 @@
         "checkAEADLimitsCore",
         "validateOpenCiphertextLenCore",
         "splitCTXDeriveLayoutCore",
-        "secretBoxKDFOutLenCore",
         "initStreamCoreState",
         "validateWriteFrameCore",
         "encodeStreamFrameHeaderCore",
@@ -1971,9 +1972,10 @@
         "validateReadFrameHeaderCore",
         "buildStreamNonceCore",
         "buildStreamFrameAADHeaderCore",
+        "advanceEpochBytesCore",
         "stepStreamAfterFrameCore"
       ],
-      "min_funcs": 18,
+      "min_funcs": 20,
       "min_loops": 2,
       "timeout_sec": 480,
       "serial": false,
@@ -1995,11 +1997,6 @@
         },
         {
           "symbol": "gosuda.org/pqc/internal/boxaead.splitCTXDeriveLayoutCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/internal/boxaead.secretBoxKDFOutLenCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
@@ -2808,117 +2805,6 @@
         },
         {
           "symbol": "gosuda.org/pqc/sign/hybrid/mldsaed448.validComposite448SigLenCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        }
-      ]
-    },
-    {
-      "id": "authbox_psk",
-      "pkg": "gosuda.org/pqc/authbox/psk",
-      "files": [
-        "authbox/psk/core_verified.go"
-      ],
-      "stubs": [],
-      "mirrors": [],
-      "required_core_symbols": [
-        "lookupBuiltInPSKSuiteCore",
-        "computePSKSealOverheadCore",
-        "copyPSKBytesCore",
-        "copyPSKToSliceCore",
-        "validatePSKSealPrecondsCore",
-        "validatePSKOpenPrecondsCore",
-        "validatePSKOpenBoundsCore",
-        "computePSKSealOutLayoutCore",
-        "validatePSKDerivedMaterialCore",
-        "validateGPQKPayloadLenCore"
-      ],
-      "min_funcs": 12,
-      "min_loops": 2,
-      "timeout_sec": 480,
-      "serial": false,
-      "entrypoints": [
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.lookupBuiltInPSKSuiteCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.computePSKSealOverheadCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.copyPSKBytesCore",
-          "self_validates_scalars": true,
-          "caller_preconds": [
-            {
-              "param": 0,
-              "kind": "non_nil"
-            },
-            {
-              "params": [
-                0,
-                1
-              ],
-              "kind": "disjoint"
-            }
-          ]
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.copyPSKToSliceCore",
-          "self_validates_scalars": true,
-          "caller_preconds": [
-            {
-              "param": 1,
-              "kind": "non_nil"
-            },
-            {
-              "params": [
-                0,
-                1
-              ],
-              "kind": "disjoint"
-            }
-          ]
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.validatePSKSealPrecondsCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.validatePSKOpenPrecondsCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.validatePSKOpenBoundsCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.computePSKSealOutLayoutCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.validatePSKDerivedMaterialCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.validateGPQKPayloadLenCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.validPSKRawLenCore",
-          "self_validates_scalars": true,
-          "caller_preconds": []
-        },
-        {
-          "symbol": "gosuda.org/pqc/authbox/psk.validPSKSuiteMetaCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         }

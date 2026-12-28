@@ -6,24 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"testing"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sealbox"
 )
 
-func ExampleSeal() {
-	sk, err := sealbox.GenerateKey(sealbox.SuiteX448MLKEM1024AEGIS256())
+func ExamplePublicKey_Seal() {
+	sk, err := sealbox.GenerateKey()
 	if err != nil {
 		panic(err)
 	}
 	defer sk.Destroy()
 
-	ct, err := sealbox.Seal(sk.PublicKey(), []byte("anonymous sealed message"), []byte("context"))
+	ct, err := sk.PublicKey().Seal([]byte("anonymous sealed message"), []byte("context"))
 	if err != nil {
 		panic(err)
 	}
-	pt, err := sealbox.Open(sk, ct, []byte("context"))
+	pt, err := sk.Open(ct, []byte("context"))
 	if err != nil {
 		panic(err)
 	}
@@ -32,57 +34,230 @@ func ExampleSeal() {
 	// anonymous sealed message
 }
 
-func TestTier1SuitesRoundTripDowngradeAndStreaming(t *testing.T) {
+func TestBaselineSuitesRoundTripPSKAndStreaming(t *testing.T) {
 	suites := []sealbox.Suite{
-		sealbox.SuiteX448MLKEM1024AEGIS256(),
-		sealbox.SuiteP384MLKEM1024AES256GCM(),
-		sealbox.SuiteP521MLKEM1024AEGIS256(),
-		sealbox.SuiteX448MLKEM1024XChaCha(),
+		sealbox.Default(),
+		sealbox.FIPS(),
 	}
 	for _, s := range suites {
 		t.Run(s.Name(), func(t *testing.T) {
 			verifySealBoxSuite(t, s)
 		})
 	}
+	for _, s := range suites {
+		got, err := sealbox.SuiteByID(s.ID())
+		if err != nil || got.ID() != s.ID() || got.Security() != s.Security() {
+			t.Fatalf("SuiteByID(%#02x) = (%v, %v)", uint16(s.ID()), got, err)
+		}
+	}
+	if _, err := sealbox.SuiteByID(pqc.SuiteSealBoxX448SNTRUP1277AEGIS256); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("SuiteByID(non-baseline) = %v, want ErrUnsupportedSuite", err)
+	}
+}
+
+func verifySealBoxSuiteSecurity(t *testing.T, s sealbox.Suite, sk *sealbox.PrivateKey) {
+	t.Helper()
+	if sk.Security() != s.Security() || sk.PublicKey().Security() != s.Security() {
+		t.Fatalf("Security mismatch")
+	}
+	if s.ID() == pqc.SuiteSealBoxP521MLKEM1024XAES256GCM && !s.Security().IsFIPS() {
+		t.Fatalf("FIPS() suite should report IsFIPS() == true")
+	}
+}
+
+type sealPair struct {
+	pk *sealbox.PublicKey
+	sk *sealbox.PrivateKey
 }
 
 func verifySealBoxSuite(t *testing.T, s sealbox.Suite) {
 	t.Helper()
-	sk, err := sealbox.GenerateKey(s)
+	sk, err := s.GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	defer sk.Destroy()
-	otherSK, err := sealbox.GenerateKey(s)
+	otherSK, err := s.GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey other: %v", err)
 	}
 	defer otherSK.Destroy()
 
+	verifySealBoxSuiteSecurity(t, s, sk)
 	pkParsed, skParsed := roundTripSealBoxKeys(t, s, sk)
 	defer skParsed.Destroy()
 
 	msg := []byte("sealed post-quantum payload")
 	aad := []byte("envelope-aad")
-	ct, err := sealbox.Seal(pkParsed, msg, aad)
+	ct, err := pkParsed.Seal(msg, aad)
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
 	if len(ct)-len(msg) != s.SealOverhead() {
 		t.Fatalf("overhead = %d, want %d", len(ct)-len(msg), s.SealOverhead())
 	}
-	pt, err := sealbox.Open(skParsed, ct, aad)
+	pt, err := skParsed.Open(ct, aad)
 	if err != nil || !bytes.Equal(pt, msg) {
 		t.Fatalf("Open: %v", err)
 	}
+
+	pair := sealPair{pk: pkParsed, sk: skParsed}
+	verifySealBoxAppendAndAlias(t, pair, msg, aad)
 	verifySealBoxTampering(t, [2]*sealbox.PrivateKey{sk, otherSK}, ct, aad)
 	verifySealBoxStreaming(t, pkParsed, skParsed, aad)
+	verifySealBoxPSKModes(t, pair, aad)
+}
+
+func verifySealBoxAppendAndAlias(t *testing.T, pair sealPair, msg, aad []byte) {
+	t.Helper()
+	ct, err := pair.pk.AppendSeal([]byte("PRE:"), msg, aad)
+	if err != nil || !bytes.HasPrefix(ct, []byte("PRE:")) {
+		t.Fatalf("AppendSeal: %v", err)
+	}
+	pt, err := pair.sk.AppendOpen([]byte("OUT:"), ct[4:], aad)
+	if err != nil || string(pt) != "OUT:"+string(msg) {
+		t.Fatalf("AppendOpen = (%q, %v)", pt, err)
+	}
+	buf := make([]byte, len(ct)+128)
+	copy(buf, msg)
+	if _, err := pair.pk.AppendSeal(buf[:0], buf[:len(msg)], aad); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("overlapping AppendSeal = %v, want ErrInvalidInput", err)
+	}
+	copy(buf, ct[4:])
+	if _, err := pair.sk.AppendOpen(buf[:0], buf[:len(ct)-4], aad); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("overlapping AppendOpen = %v, want ErrInvalidInput", err)
+	}
+}
+
+func genTestPSKs(t *testing.T) (psk1, pskCopy, psk2 *sealbox.PSK) {
+	t.Helper()
+	var err error
+	if psk1, err = sealbox.GeneratePSK(); err != nil {
+		t.Fatalf("GeneratePSK: %v", err)
+	}
+	t.Cleanup(psk1.Destroy)
+	if psk2, err = sealbox.GeneratePSK(); err != nil {
+		t.Fatalf("GeneratePSK 2: %v", err)
+	}
+	t.Cleanup(psk2.Destroy)
+	rawPSK, err := psk1.Bytes()
+	if err != nil || len(rawPSK) != sealbox.MinPSKSize {
+		t.Fatalf("PSK.Bytes = (%d, %v)", len(rawPSK), err)
+	}
+	if pskCopy, err = sealbox.NewPSK(rawPSK); err != nil || !psk1.Equal(pskCopy) || psk1.Equal(psk2) {
+		t.Fatalf("NewPSK / Equal mismatch: %v", err)
+	}
+	t.Cleanup(pskCopy.Destroy)
+	if _, err := sealbox.NewPSK(rawPSK[:31]); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("short PSK err = %v, want ErrInvalidKey", err)
+	}
+	return psk1, pskCopy, psk2
+}
+
+func verifySealBoxPSKModes(t *testing.T, pair sealPair, aad []byte) {
+	t.Helper()
+	psk1, pskCopy, psk2 := genTestPSKs(t)
+
+	msg := []byte("deniable psk-authenticated payload")
+	pskCT, err := pair.pk.SealWithPSK(psk1, msg, aad)
+	if err != nil {
+		t.Fatalf("SealWithPSK: %v", err)
+	}
+	info, err := pqc.InspectPacket(pskCT)
+	if err != nil || info.Mode != pqc.ModeSinglePSK || info.SuiteID != pair.pk.SuiteID() {
+		t.Fatalf("InspectPacket(PSK) = (%+v, %v)", info, err)
+	}
+	pt, err := pair.sk.OpenWithPSK(pskCopy, pskCT, aad)
+	if err != nil || !bytes.Equal(pt, msg) {
+		t.Fatalf("OpenWithPSK: %v", err)
+	}
+	verifySealBoxPSKSingleSeparation(t, pair, [2]*sealbox.PSK{psk1, psk2}, [2][]byte{pskCT, aad})
+	verifySealBoxPSKStream(t, pair, [2]*sealbox.PSK{psk1, psk2}, aad)
+}
+
+func verifySealBoxPSKSingleSeparation(t *testing.T, pair sealPair, psks [2]*sealbox.PSK, ctAndAAD [2][]byte) {
+	t.Helper()
+	pskCT, aad := ctAndAAD[0], ctAndAAD[1]
+	if _, err := pair.sk.OpenWithPSK(psks[1], pskCT, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong PSK OpenWithPSK = %v, want ErrOpenFailed", err)
+	}
+	if _, err := pair.sk.Open(pskCT, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("PSK ciphertext passed to Open = %v, want ErrOpenFailed", err)
+	}
+	anonCT, err := pair.pk.Seal([]byte("anon"), aad)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if _, err := pair.sk.OpenWithPSK(psks[0], anonCT, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("anon ciphertext passed to OpenWithPSK = %v, want ErrOpenFailed", err)
+	}
+}
+
+func writePSKStream(t *testing.T, pk *sealbox.PublicKey, psk *sealbox.PSK, aad []byte) (raw, want []byte) {
+	t.Helper()
+	var buf bytes.Buffer
+	sw, err := pk.NewWriterWithPSK(&buf, psk, aad, sealbox.WithChunkSize(1024))
+	if err != nil {
+		t.Fatalf("NewWriterWithPSK: %v", err)
+	}
+	want = bytes.Repeat([]byte("P"), 2500)
+	if _, err := sw.Write(want[:1200]); err != nil {
+		t.Fatalf("Write 1: %v", err)
+	}
+	if err := sw.Rekey(); err != nil {
+		t.Fatalf("Rekey: %v", err)
+	}
+	if _, err := sw.Write(want[1200:]); err != nil {
+		t.Fatalf("Write 2: %v", err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return buf.Bytes(), want
+}
+
+func verifySealBoxPSKStream(t *testing.T, pair sealPair, psks [2]*sealbox.PSK, aad []byte) {
+	t.Helper()
+	raw, want := writePSKStream(t, pair.pk, psks[0], aad)
+	info, err := pqc.InspectPacket(raw)
+	if err != nil || info.Mode != pqc.ModeStreamPSK {
+		t.Fatalf("InspectPacket(PSK stream) = (%+v, %v)", info, err)
+	}
+	sr, err := pair.sk.NewReaderWithPSK(bytes.NewReader(raw), psks[0], aad)
+	if err != nil {
+		t.Fatalf("NewReaderWithPSK: %v", err)
+	}
+	got, err := io.ReadAll(sr)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("PSK stream ReadAll mismatch: %v", err)
+	}
+	verifySealBoxPSKStreamCrossMode(t, pair, psks, [2][]byte{raw, aad})
+}
+
+func verifySealBoxPSKStreamCrossMode(t *testing.T, pair sealPair, psks [2]*sealbox.PSK, rawAndAAD [2][]byte) {
+	t.Helper()
+	raw, aad := rawAndAAD[0], rawAndAAD[1]
+	if _, err := pair.sk.NewReaderWithPSK(bytes.NewReader(raw), psks[1], aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong PSK NewReaderWithPSK = %v, want ErrOpenFailed", err)
+	}
+	if _, err := pair.sk.NewReader(bytes.NewReader(raw), aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("PSK stream passed to NewReader = %v, want ErrOpenFailed", err)
+	}
+	var anonBuf bytes.Buffer
+	asw, err := pair.pk.NewWriter(&anonBuf, aad, sealbox.WithChunkSize(1024))
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	_ = asw.Close()
+	if _, err := pair.sk.NewReaderWithPSK(bytes.NewReader(anonBuf.Bytes()), psks[0], aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("anon stream passed to NewReaderWithPSK = %v, want ErrOpenFailed", err)
+	}
 }
 
 func verifySealBoxKeyKindIsolation(t *testing.T, s sealbox.Suite, pkBin, skBin []byte) {
 	t.Helper()
-	if len(skBin) != 40 {
-		t.Fatalf("GPQK private key len = %d, want 40", len(skBin))
+	if len(skBin) != 34 {
+		t.Fatalf("v2 private key len = %d, want 34", len(skBin))
 	}
 	if _, err := s.UnmarshalPublicKey(skBin); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("KeyKind confusion sk->pk err = %v, want ErrInvalidKey", err)
@@ -117,23 +292,23 @@ func roundTripSealBoxKeys(t *testing.T, s sealbox.Suite, sk *sealbox.PrivateKey)
 func verifySealBoxTampering(t *testing.T, keys [2]*sealbox.PrivateKey, ct, aad []byte) {
 	t.Helper()
 	sk, otherSK := keys[0], keys[1]
-	if _, err := sealbox.Open(otherSK, ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+	if _, err := otherSK.Open(ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("wrong key Open err = %v, want ErrOpenFailed", err)
 	}
 	badSuite := append([]byte(nil), ct...)
-	badSuite[7] ^= 0x01
-	if _, err := sealbox.Open(sk, badSuite, aad); err == nil {
+	badSuite[1] ^= 0x01
+	if _, err := sk.Open(badSuite, aad); err == nil {
 		t.Fatalf("tampered SuiteID unexpectedly opened")
 	}
-	badKind := append([]byte(nil), ct...)
-	badKind[5] = byte(pqc.KindSealStream)
-	if _, err := sealbox.Open(sk, badKind, aad); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("tampered Kind err = %v, want ErrOpenFailed", err)
+	badMode := append([]byte(nil), ct...)
+	badMode[0] = (pqc.WireVersion << 4) | byte(pqc.ModeStream)
+	if _, err := sk.Open(badMode, aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("tampered Mode err = %v, want ErrOpenFailed", err)
 	}
-	badFlags := append([]byte(nil), ct...)
-	badFlags[8] = byte(pqc.FlagProvisionalSpec)
-	if _, err := sealbox.Open(sk, badFlags, aad); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("tampered Flags err = %v, want ErrOpenFailed", err)
+	badVer := append([]byte(nil), ct...)
+	badVer[0] = (0x01 << 4) | byte(pqc.ModeSingle)
+	if _, err := sk.Open(badVer, aad); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("tampered Version err = %v, want ErrUnsupportedSuite", err)
 	}
 }
 
@@ -141,9 +316,9 @@ func verifySealBoxStreaming(t *testing.T, pk *sealbox.PublicKey, sk *sealbox.Pri
 	t.Helper()
 	verifyEmptySealStream(t, pk, sk, aad)
 	wireBytes, want := writeSealStreamPayload(t, pk, aad)
-	sr, err := sealbox.NewStreamReader(bytes.NewReader(wireBytes), sk, aad)
+	sr, err := sk.NewReader(bytes.NewReader(wireBytes), aad)
 	if err != nil {
-		t.Fatalf("NewStreamReader: %v", err)
+		t.Fatalf("NewReader: %v", err)
 	}
 	got, err := io.ReadAll(sr)
 	if err != nil || !bytes.Equal(got, want) {
@@ -155,16 +330,16 @@ func verifySealBoxStreaming(t *testing.T, pk *sealbox.PublicKey, sk *sealbox.Pri
 func verifyEmptySealStream(t *testing.T, pk *sealbox.PublicKey, sk *sealbox.PrivateKey, aad []byte) {
 	t.Helper()
 	var emptyBuf bytes.Buffer
-	ew, err := sealbox.NewStreamWriter(&emptyBuf, pk, aad, &sealbox.StreamOptions{ChunkSize: 1024})
+	ew, err := pk.NewWriter(&emptyBuf, aad, sealbox.WithChunkSize(1024))
 	if err != nil {
-		t.Fatalf("empty NewStreamWriter: %v", err)
+		t.Fatalf("empty NewWriter: %v", err)
 	}
 	if err := ew.Close(); err != nil {
 		t.Fatalf("empty Close: %v", err)
 	}
-	er, err := sealbox.NewStreamReader(bytes.NewReader(emptyBuf.Bytes()), sk, aad)
+	er, err := sk.NewReader(bytes.NewReader(emptyBuf.Bytes()), aad)
 	if err != nil {
-		t.Fatalf("empty NewStreamReader: %v", err)
+		t.Fatalf("empty NewReader: %v", err)
 	}
 	out, err := io.ReadAll(er)
 	if err != nil || len(out) != 0 {
@@ -175,7 +350,7 @@ func verifyEmptySealStream(t *testing.T, pk *sealbox.PublicKey, sk *sealbox.Priv
 func verifySealStreamFrameAttacks(t *testing.T, sk *sealbox.PrivateKey, aad, raw []byte) {
 	t.Helper()
 	spec, _ := pqc.LookupSuiteSpec(sk.SuiteID())
-	hdrLen := 9 + spec.EncOrSaltSize + 4
+	hdrLen := 2 + spec.EncOrSaltSize + 4
 	frames := splitSealFrames(t, raw[hdrLen:], spec.TagSize)
 	if len(frames) < 4 {
 		t.Fatalf("expected >=4 sealstream frames, got %d", len(frames))
@@ -221,7 +396,7 @@ func joinSealBytes(parts ...[]byte) []byte {
 }
 
 func readSealStream(data []byte, sk *sealbox.PrivateKey, aad []byte) error {
-	sr, err := sealbox.NewStreamReader(bytes.NewReader(data), sk, aad)
+	sr, err := sk.NewReader(bytes.NewReader(data), aad)
 	if err != nil {
 		return err
 	}
@@ -232,9 +407,9 @@ func readSealStream(data []byte, sk *sealbox.PrivateKey, aad []byte) error {
 func writeSealStreamPayload(t *testing.T, pk *sealbox.PublicKey, aad []byte) (wireBytes, want []byte) {
 	t.Helper()
 	var streamBuf bytes.Buffer
-	sw, err := sealbox.NewStreamWriter(&streamBuf, pk, aad, &sealbox.StreamOptions{ChunkSize: 1024})
+	sw, err := pk.NewWriter(&streamBuf, aad, sealbox.WithChunkSize(1024))
 	if err != nil {
-		t.Fatalf("NewStreamWriter: %v", err)
+		t.Fatalf("NewWriter: %v", err)
 	}
 	p1 := bytes.Repeat([]byte("X"), 1500)
 	p2 := bytes.Repeat([]byte("Y"), 700)
@@ -253,13 +428,14 @@ func writeSealStreamPayload(t *testing.T, pk *sealbox.PublicKey, aad []byte) (wi
 	return streamBuf.Bytes(), append(append([]byte(nil), p1...), p2...)
 }
 
-func TestNewCascadedSuiteRejectsMismatch(t *testing.T) {
-	spec, _ := pqc.LookupSuiteSpec(pqc.SuiteSealBoxX448MLKEM1024AEGIS256)
-	if _, err := sealbox.NewCascadedSuite(spec, pqc.ClassicalKEMP384, pqc.AEADAEGIS256CMT); !errors.Is(err, pqc.ErrSuiteMismatch) {
-		t.Fatalf("mismatched classical err = %v, want ErrSuiteMismatch", err)
+func TestNewCascadedSuiteValidation(t *testing.T) {
+	if _, err := sealbox.NewCascadedSuite(pqc.SuiteSealBoxX448MLKEM1024AEGIS256, mlkem.MLKEM1024()); err != nil {
+		t.Fatalf("valid NewCascadedSuite: %v", err)
 	}
-	authSpec, _ := pqc.LookupSuiteSpec(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024)
-	if _, err := sealbox.NewCascadedSuite(authSpec, pqc.ClassicalKEMX448, pqc.AEADAEGIS256CMT); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := sealbox.NewCascadedSuite(pqc.SuiteSealBoxX448MLKEM1024AEGIS256, mlkem.MLKEM768()); !errors.Is(err, pqc.ErrSuiteMismatch) {
+		t.Fatalf("mismatched stage err = %v, want ErrSuiteMismatch", err)
+	}
+	if _, err := sealbox.NewCascadedSuite(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024, mlkem.MLKEM1024()); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("non-sealbox suite err = %v, want ErrUnsupportedSuite", err)
 	}
 }
@@ -279,9 +455,9 @@ func (w *sealFailAfterHeaderWriter) Write(p []byte) (int, error) {
 }
 
 func TestSealBoxFailClosedLifecycleAndCrossSuiteHeaders(t *testing.T) {
-	skSmall, _ := sealbox.GenerateKey(sealbox.SuiteX448MLKEM1024AEGIS256())
+	skSmall, _ := sealbox.Default().GenerateKey()
 	defer skSmall.Destroy()
-	skLarge, _ := sealbox.GenerateKey(sealbox.SuiteP521MLKEM1024AEGIS256())
+	skLarge, _ := sealbox.FIPS().GenerateKey()
 	defer skLarge.Destroy()
 
 	verifySealCrossSuiteAndClose(t, skSmall, skLarge)
@@ -291,20 +467,20 @@ func TestSealBoxFailClosedLifecycleAndCrossSuiteHeaders(t *testing.T) {
 func verifySealCrossSuiteAndClose(t *testing.T, skSmall, skLarge *sealbox.PrivateKey) {
 	t.Helper()
 	var smallStream, largeStream bytes.Buffer
-	sw1, _ := sealbox.NewStreamWriter(&smallStream, skSmall.PublicKey(), nil, nil)
+	sw1, _ := skSmall.PublicKey().NewWriter(&smallStream, nil)
 	_ = sw1.Close()
-	sw2, _ := sealbox.NewStreamWriter(&largeStream, skLarge.PublicKey(), nil, nil)
+	sw2, _ := skLarge.PublicKey().NewWriter(&largeStream, nil)
 	_ = sw2.Close()
 
-	if _, err := sealbox.NewStreamReader(bytes.NewReader(largeStream.Bytes()), skSmall, nil); !errors.Is(err, pqc.ErrSuiteMismatch) {
+	if _, err := skSmall.NewReader(bytes.NewReader(largeStream.Bytes()), nil); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("small key reading large header err = %v, want ErrSuiteMismatch", err)
 	}
-	if _, err := sealbox.NewStreamReader(bytes.NewReader(smallStream.Bytes()), skLarge, nil); !errors.Is(err, pqc.ErrSuiteMismatch) {
+	if _, err := skLarge.NewReader(bytes.NewReader(smallStream.Bytes()), nil); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("large key reading small header err = %v, want ErrSuiteMismatch", err)
 	}
-	sr, err := sealbox.NewStreamReader(bytes.NewReader(smallStream.Bytes()), skSmall, nil)
+	sr, err := skSmall.NewReader(bytes.NewReader(smallStream.Bytes()), nil)
 	if err != nil {
-		t.Fatalf("NewStreamReader: %v", err)
+		t.Fatalf("NewReader: %v", err)
 	}
 	_ = sr.Close()
 	_ = sr.Close()
@@ -317,10 +493,10 @@ func verifySealPoisonAndDestroyedKeys(t *testing.T, skSmall *sealbox.PrivateKey)
 	t.Helper()
 	ioErr := errors.New("broken pipe")
 	specSmall, _ := pqc.LookupSuiteSpec(skSmall.SuiteID())
-	fw := &sealFailAfterHeaderWriter{hdrBytes: 9 + specSmall.EncOrSaltSize + 4, err: ioErr}
-	sw, err := sealbox.NewStreamWriter(fw, skSmall.PublicKey(), nil, &sealbox.StreamOptions{ChunkSize: 1024})
+	fw := &sealFailAfterHeaderWriter{hdrBytes: 2 + specSmall.EncOrSaltSize + 4, err: ioErr}
+	sw, err := skSmall.PublicKey().NewWriter(fw, nil, sealbox.WithChunkSize(1024))
 	if err != nil {
-		t.Fatalf("NewStreamWriter: %v", err)
+		t.Fatalf("NewWriter: %v", err)
 	}
 	_, _ = sw.Write([]byte("chunk"))
 	if err := sw.Rekey(); !errors.Is(err, ioErr) {
@@ -337,28 +513,49 @@ func verifySealPoisonAndDestroyedKeys(t *testing.T, skSmall *sealbox.PrivateKey)
 
 func verifySealDestroyedAndZeroValues(t *testing.T) {
 	t.Helper()
-	skDead, _ := sealbox.GenerateKey(sealbox.SuiteX448MLKEM1024AEGIS256())
+	skDead, _ := sealbox.GenerateKey()
 	skDead.Destroy()
-	if _, err := sealbox.Open(skDead, []byte("short"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := skDead.Open([]byte("short"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Open err = %v, want ErrKeyDestroyed", err)
 	}
-	if _, err := sealbox.NewStreamReader(bytes.NewReader([]byte("short")), skDead, nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("destroyed NewStreamReader err = %v, want ErrKeyDestroyed", err)
+	if _, err := skDead.NewReader(bytes.NewReader([]byte("short")), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed NewReader err = %v, want ErrKeyDestroyed", err)
+	}
+	pskDead, _ := sealbox.GeneratePSK()
+	pskDead.Destroy()
+	if _, err := pskDead.Bytes(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed PSK.Bytes err = %v, want ErrKeyDestroyed", err)
+	}
+	var nilPSK *sealbox.PSK
+	if _, err := nilPSK.Bytes(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nil PSK.Bytes err = %v, want ErrInvalidKey", err)
+	}
+	skLive, _ := sealbox.GenerateKey()
+	defer skLive.Destroy()
+	if _, err := skLive.PublicKey().SealWithPSK(pskDead, []byte("x"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed PSK SealWithPSK err = %v, want ErrKeyDestroyed", err)
+	}
+	if _, err := skLive.OpenWithPSK(pskDead, []byte("short"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed PSK OpenWithPSK err = %v, want ErrKeyDestroyed", err)
 	}
 }
 
 func TestZeroValueAndNilSafety(t *testing.T) {
 	var zeroSuite sealbox.Suite
-	if zeroSuite.Name() != "sealbox-invalid" || zeroSuite.SealOverhead() != 0 {
-		t.Fatalf("zero Suite unexpected: %q %d", zeroSuite.Name(), zeroSuite.SealOverhead())
+	if zeroSuite.Name() != "sealbox-invalid" || zeroSuite.SealOverhead() != 0 || zeroSuite.Security() != (pqc.Security{}) {
+		t.Fatalf("zero Suite unexpected: %q %d %+v", zeroSuite.Name(), zeroSuite.SealOverhead(), zeroSuite.Security())
 	}
 	var zeroPK sealbox.PublicKey
-	if _, err := sealbox.Seal(&zeroPK, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroPK.Seal([]byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PublicKey Seal = %v, want ErrInvalidKey", err)
 	}
 	var zeroSK sealbox.PrivateKey
-	if _, err := sealbox.Open(&zeroSK, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.Open([]byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey Open = %v, want ErrInvalidKey", err)
+	}
+	var zeroPSK sealbox.PSK
+	if zeroPSK.Equal(&zeroPSK) {
+		t.Fatalf("zero PSK.Equal(self) = true, want false")
 	}
 	var zeroSW sealbox.StreamWriter
 	zeroSW.Destroy()
@@ -369,5 +566,115 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	_ = zeroSR.Close()
 	if _, err := zeroSR.Read(make([]byte, 4)); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("zero StreamReader err = %v, want ErrInvalidInput", err)
+	}
+}
+
+type countingSpyKEM struct {
+	pqc.KEM
+	decaps atomic.Int64
+}
+
+type countingSpyDecapsulator struct {
+	pqc.KEMDecapsulator
+	decaps *atomic.Int64
+}
+
+func (d *countingSpyDecapsulator) Decapsulate(ct []byte) ([]byte, error) {
+	d.decaps.Add(1)
+	return d.KEMDecapsulator.Decapsulate(ct)
+}
+
+func (s *countingSpyKEM) GenerateKey() (pqc.KEMDecapsulator, error) {
+	dk, err := s.KEM.GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	return &countingSpyDecapsulator{KEMDecapsulator: dk, decaps: &s.decaps}, nil
+}
+
+func (s *countingSpyKEM) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
+	dk, err := s.KEM.ExpandPrivateKey(seed)
+	if err != nil {
+		return nil, err
+	}
+	return &countingSpyDecapsulator{KEMDecapsulator: dk, decaps: &s.decaps}, nil
+}
+
+type earlyPSKTestEnv struct {
+	sk       *sealbox.PrivateKey
+	spy      *countingSpyKEM
+	goodPSK  *sealbox.PSK
+	wrongPSK *sealbox.PSK
+	aad      []byte
+}
+
+func TestPSKEarlyRejectionSkipsPQDecapsulation(t *testing.T) {
+	spy := &countingSpyKEM{KEM: mlkem.MLKEM1024()}
+	suite, err := sealbox.NewCascadedSuite(pqc.SuiteSealBoxX448MLKEM1024AEGIS256, spy)
+	if err != nil {
+		t.Fatalf("NewCascadedSuite: %v", err)
+	}
+	sk, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+
+	goodPSK, _, wrongPSK := genTestPSKs(t)
+	env := earlyPSKTestEnv{
+		sk:       sk,
+		spy:      spy,
+		goodPSK:  goodPSK,
+		wrongPSK: wrongPSK,
+		aad:      []byte("early-psk-aad"),
+	}
+	verifySingleShotEarlyPSKReject(t, env)
+	verifyStreamEarlyPSKReject(t, env)
+}
+
+func verifySingleShotEarlyPSKReject(t *testing.T, env earlyPSKTestEnv) {
+	t.Helper()
+	env.spy.decaps.Store(0)
+	msg := []byte("early-psk-reject-payload")
+	ct, err := env.sk.PublicKey().SealWithPSK(env.goodPSK, msg, env.aad)
+	if err != nil {
+		t.Fatalf("SealWithPSK: %v", err)
+	}
+	if _, err := env.sk.OpenWithPSK(env.wrongPSK, ct, env.aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong PSK OpenWithPSK err = %v, want ErrOpenFailed", err)
+	}
+	if got := env.spy.decaps.Load(); got != 0 {
+		t.Fatalf("single-shot wrong PSK triggered %d PQ Decapsulate calls, want 0", got)
+	}
+	pt, err := env.sk.OpenWithPSK(env.goodPSK, ct, env.aad)
+	if err != nil || !bytes.Equal(pt, msg) {
+		t.Fatalf("valid PSK OpenWithPSK = (%q, %v)", pt, err)
+	}
+	if got := env.spy.decaps.Load(); got != 1 {
+		t.Fatalf("single-shot valid PSK Decapsulate calls = %d, want 1", got)
+	}
+}
+
+func verifyStreamEarlyPSKReject(t *testing.T, env earlyPSKTestEnv) {
+	t.Helper()
+	env.spy.decaps.Store(0)
+	streamRaw, streamWant := writePSKStream(t, env.sk.PublicKey(), env.goodPSK, env.aad)
+	if _, err := env.sk.NewReaderWithPSK(bytes.NewReader(streamRaw), env.wrongPSK, env.aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong PSK NewReaderWithPSK err = %v, want ErrOpenFailed", err)
+	}
+	if got := env.spy.decaps.Load(); got != 0 {
+		t.Fatalf("stream wrong PSK triggered %d PQ Decapsulate calls, want 0", got)
+	}
+	sr, err := env.sk.NewReaderWithPSK(bytes.NewReader(streamRaw), env.goodPSK, env.aad)
+	if err != nil {
+		t.Fatalf("valid PSK NewReaderWithPSK: %v", err)
+	}
+	defer func() { _ = sr.Close() }()
+	gotStream, err := io.ReadAll(sr)
+	if err != nil || !bytes.Equal(gotStream, streamWant) {
+		t.Fatalf("valid PSK stream ReadAll mismatch: %v", err)
+	}
+	if got := env.spy.decaps.Load(); got != 1 {
+		t.Fatalf("stream valid PSK Decapsulate calls = %d, want 1", got)
 	}
 }

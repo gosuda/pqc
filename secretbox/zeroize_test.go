@@ -3,7 +3,7 @@ package secretbox
 import "testing"
 
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
-	k, err := GenerateKey(SuiteAEGIS256CMT())
+	k, err := GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}

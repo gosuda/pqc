@@ -17,22 +17,53 @@ import (
 // DefaultChunkSize is the default 512 KiB plaintext chunk size for authstream.
 const DefaultChunkSize = 512 * 1024
 
-// StreamOptions configures chunk sizing and ephemeral delegate signing for authstream.
-type StreamOptions struct {
-	// ChunkSize sets the maximum plaintext chunk length (64 KiB..1 MiB, default 512 KiB).
-	ChunkSize int
-	// EphemeralDelegate signs a suite-matched ephemeral hybrid key in a Delegate frame (0x03).
-	EphemeralDelegate bool
+type streamConfig struct {
+	chunkSize         int
+	ephemeralDelegate bool
 }
 
-func resolveAuthStreamChunkSize(opts *StreamOptions) (uint32, error) {
-	if opts == nil || opts.ChunkSize == 0 {
-		return DefaultChunkSize, nil
+// StreamOption configures optional parameters for authbox OAE2 STREAM writers and readers.
+type StreamOption func(*streamConfig) error
+
+// WithChunkSize sets the maximum plaintext chunk length in bytes (64 KiB..1 MiB, default 512 KiB).
+func WithChunkSize(n int) StreamOption {
+	return func(cfg *streamConfig) error {
+		if n < wire.MinAuthStreamChunkSize || n > wire.MaxChunkSize {
+			return pqc.ErrInvalidInput
+		}
+		cfg.chunkSize = n
+		return nil
 	}
-	if opts.ChunkSize < wire.MinAuthStreamChunkSize || opts.ChunkSize > wire.MaxChunkSize {
-		return 0, pqc.ErrInvalidInput
+}
+
+// WithEphemeralDelegate enables ModeStreamDelegate (0x2), signing a suite-matched ephemeral
+// signing key in an initial Delegate frame (0x03) so per-chunk signing does not touch the
+// long-term SigningKey after initialization.
+func WithEphemeralDelegate() StreamOption {
+	return func(cfg *streamConfig) error {
+		cfg.ephemeralDelegate = true
+		return nil
 	}
-	return toUint32Len(opts.ChunkSize)
+}
+
+func resolveAuthStreamConfig(opts ...StreamOption) (chunkSize uint32, useDeleg bool, err error) {
+	cfg := streamConfig{chunkSize: DefaultChunkSize}
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		if err := opt(&cfg); err != nil {
+			return 0, false, err
+		}
+	}
+	if cfg.chunkSize < wire.MinAuthStreamChunkSize || cfg.chunkSize > wire.MaxChunkSize {
+		return 0, false, pqc.ErrInvalidInput
+	}
+	cs, err := toUint32Len(cfg.chunkSize)
+	if err != nil {
+		return 0, false, err
+	}
+	return cs, cfg.ephemeralDelegate, nil
 }
 
 func maxAuthFramePayload(spec pqc.SuiteSpec, chunkSize uint32, ephDelegate bool) uint32 {
@@ -134,7 +165,8 @@ func packStreamSigPayload(sig, plaintext []byte) ([]byte, error) {
 	return inner, nil
 }
 
-// StreamWriter signs and encrypts a chained-chunk authenticated stream (KindAuthStream = 0x06).
+// StreamWriter signs and encrypts a chained-chunk authenticated OAE2 stream
+// (ModeStream = 0x1 or ModeStreamDelegate = 0x2).
 type StreamWriter struct {
 	mu sync.Mutex
 	// +checklocks:mu
@@ -163,19 +195,16 @@ type StreamWriter struct {
 	err error
 }
 
-// NewStreamWriter writes the authstream header (and Delegate frame if enabled) to w.
-//
-//nolint:complexity // exported API signature requires 5 parameters
-func NewStreamWriter(w io.Writer, senderSK *SigningKey, recipPK *RecipientPublicKey, aad []byte, opts *StreamOptions) (*StreamWriter, error) {
-	if err := validateWriterKeys(w, senderSK, recipPK); err != nil {
+// NewWriterTo writes the v2 authstream header (and Delegate frame if WithEphemeralDelegate is set) to w.
+func (sk *SigningKey) NewWriterTo(w io.Writer, recip *RecipientPublicKey, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
+	if err := validateWriterKeys(w, sk, recip); err != nil {
 		return nil, err
 	}
-	chunkSize, err := resolveAuthStreamChunkSize(opts)
+	chunkSize, useDeleg, err := resolveAuthStreamConfig(opts...)
 	if err != nil {
 		return nil, err
 	}
-	useDeleg := opts != nil && opts.EphemeralDelegate
-	return initAuthStreamWriter(w, senderSK, recipPK, streamInitOpts{
+	return initAuthStreamWriter(w, sk, recip, streamInitOpts{
 		aad:       aad,
 		chunkSize: chunkSize,
 		useDeleg:  useDeleg,
@@ -206,21 +235,20 @@ type streamInitOpts struct {
 
 func sealAuthStreamHeader(senderSK *SigningKey, recipPK *RecipientPublicKey, cfg streamInitOpts) (hdr []byte, hFinal [32]byte, streamKey [48]byte, err error) {
 	spec := recipPK.suite.prof.Spec
-	flags := spec.RequiredFlags
+	mode := pqc.ModeStream
 	if cfg.useDeleg {
-		flags |= pqc.FlagEphemeralDelegate
+		mode = pqc.ModeStreamDelegate
 	}
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+	sh := wire.EncodeStartHeader(wire.StartHeader{
 		Version: pqc.WireVersion,
-		Kind:    pqc.KindAuthStream,
+		Mode:    mode,
 		SuiteID: spec.ID,
-		Flags:   flags,
 	})
 	var csBuf [4]byte
 	binary.BigEndian.PutUint32(csBuf[:], cfg.chunkSize)
 
 	sr, err := cascade.SealHeader(recipPK.raw, cascade.HeaderParams{
-		Header9:   fh[:],
+		Header2:   sh[:],
 		UserAAD:   cfg.aad,
 		ChunkSize: csBuf[:],
 		SenderVK:  senderSK.vk.rawBytes,
@@ -238,10 +266,10 @@ func sealAuthStreamHeader(senderSK *SigningKey, recipPK *RecipientPublicKey, cfg
 	subtleext.Clear32(&rootKey)
 	subtleext.ClearBytes(noncePrefix[:])
 
-	hdr = make([]byte, wire.FixedHeaderSize+len(enc)+4)
-	copy(hdr[:wire.FixedHeaderSize], fh[:])
-	copy(hdr[wire.FixedHeaderSize:wire.FixedHeaderSize+len(enc)], enc)
-	copy(hdr[wire.FixedHeaderSize+len(enc):], csBuf[:])
+	hdr = make([]byte, wire.StartHeaderSize+len(enc)+4)
+	copy(hdr[:wire.StartHeaderSize], sh[:])
+	copy(hdr[wire.StartHeaderSize:wire.StartHeaderSize+len(enc)], enc)
+	copy(hdr[wire.StartHeaderSize+len(enc):], csBuf[:])
 	return hdr, hFinal, streamKey, nil
 }
 
@@ -314,6 +342,7 @@ func (sw *StreamWriter) emitDelegateFrameLocked(spec pqc.SuiteSpec) (retErr erro
 		chain0: sw.chain, hFinal: sw.hFinal, pkHash: sw.pkHash,
 		senderVK: sw.senderSK.vk.rawBytes, ephAlgID: spec.SigAlgID, ephPK: ephPKBytes,
 	})
+	defer subtleext.ClearBytes(delegDigest[:])
 	sigDeleg, err := sw.senderSK.signWithContext(domAuthStreamDelegateSig, delegDigest[:])
 	if err != nil {
 		return err
@@ -326,6 +355,7 @@ func (sw *StreamWriter) emitDelegateFrameLocked(spec pqc.SuiteSpec) (retErr erro
 	if err != nil {
 		return err
 	}
+	defer subtleext.ClearBytes(payload)
 	if err := sw.state.WriteFrame(sw.w, boxaead.FrameDelegate, payload); err != nil {
 		return err
 	}
@@ -397,6 +427,20 @@ func (sw *StreamWriter) failLocked(err error) error {
 	return err
 }
 
+// +checklocks:sw.mu
+func (sw *StreamWriter) checkWritableLocked() error {
+	if sw.state == nil {
+		return pqc.ErrInvalidInput
+	}
+	if sw.err != nil {
+		return sw.err
+	}
+	if sw.closed {
+		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
 // Write buffers plaintext and emits signed Data frames whenever full chunks accumulate.
 func (sw *StreamWriter) Write(p []byte) (int, error) {
 	if sw == nil {
@@ -404,14 +448,8 @@ func (sw *StreamWriter) Write(p []byte) (int, error) {
 	}
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	if sw.state == nil {
-		return 0, pqc.ErrInvalidInput
-	}
-	if sw.err != nil {
-		return 0, sw.err
-	}
-	if sw.closed {
-		return 0, pqc.ErrInvalidInput
+	if err := sw.checkWritableLocked(); err != nil {
+		return 0, err
 	}
 	written := 0
 	for len(p) > 0 {
@@ -438,13 +476,10 @@ func (sw *StreamWriter) Rekey() error {
 	}
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	if sw.state == nil {
-		return pqc.ErrInvalidInput
+	if err := sw.checkWritableLocked(); err != nil {
+		return err
 	}
-	if sw.err != nil {
-		return sw.err
-	}
-	if sw.closed {
+	if len(sw.buf) == 0 && sw.state.LastWasRekey() {
 		return pqc.ErrInvalidInput
 	}
 	if len(sw.buf) > 0 {

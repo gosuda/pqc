@@ -9,27 +9,28 @@ import (
 func BenchmarkAuthBox(b *testing.B) {
 	pt := make([]byte, 1024)
 	aad := []byte("authbox-bench")
-	s := authbox.SuiteMLDSA87Ed448X448MLKEM1024()
-	sender, _ := authbox.GenerateSigningKey(s)
-	defer sender.Destroy()
-	recip, _ := authbox.GenerateRecipientKey(s)
-	defer recip.Destroy()
-	ct, _ := authbox.Seal(sender, recip.PublicKey(), pt, aad)
+	for _, s := range []authbox.Suite{authbox.Default(), authbox.FIPS()} {
+		sender, _ := s.GenerateSigningKey()
+		recip, _ := s.GenerateRecipientKey()
+		ct, _ := sender.SealTo(recip.PublicKey(), pt, aad)
 
-	b.Run("Seal", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := authbox.Seal(sender, recip.PublicKey(), pt, aad); err != nil {
-				b.Fatal(err)
+		b.Run(s.Name()+"/SealTo", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := sender.SealTo(recip.PublicKey(), pt, aad); err != nil {
+					b.Fatal(err)
+				}
 			}
-		}
-	})
-	b.Run("Open", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			if _, err := authbox.Open(sender.VerifyKey(), recip, ct, aad); err != nil {
-				b.Fatal(err)
+		})
+		b.Run(s.Name()+"/OpenFrom", func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := recip.OpenFrom(sender.VerifyKey(), ct, aad); err != nil {
+					b.Fatal(err)
+				}
 			}
-		}
-	})
+		})
+		sender.Destroy()
+		recip.Destroy()
+	}
 }

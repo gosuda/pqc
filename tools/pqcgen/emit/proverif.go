@@ -90,7 +90,7 @@ fun kpk2bs(kem_pk) : bitstring [typeConverter].
 fun spk2bs(sig_pk) : bitstring [typeConverter].
 fun key2bs(key) : bitstring [typeConverter].
 
-(* Diffie-Hellman (X448 / P-384 / P-521) *)
+(* Diffie-Hellman (X448 / P-521) *)
 const G : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.
 fun pk_dh(dh_sk) : dh_pk.
@@ -102,7 +102,7 @@ fun kem_ct(kem_pk, kem_rand) : bitstring.
 fun kem_ss(kem_pk, kem_rand) : bitstring.
 reduc forall sk : kem_sk, r : kem_rand; kem_dec(kem_ct(kem_pk_of(sk), r), sk) = kem_ss(kem_pk_of(sk), r).
 
-(* CMT-4 AEAD (AEGIS-256-CMT / AES-256-GCM-CTX / XChaCha20-Poly1305-CTX) *)
+(* CMT-4 AEAD (AEGIS-256-CMT / XAES-256-GCM-CTX / XChaCha20-Poly1305-CTX) *)
 fun aead_enc(key, nonce, bitstring, bitstring) : bitstring.
 reduc forall k : key, n : nonce, aad : bitstring, m : bitstring;
   aead_dec(aead_enc(k, n, aad, m), k, n, aad) = m.
@@ -117,7 +117,7 @@ fun h2(bitstring, bitstring) : bitstring.
 fun h3(bitstring, bitstring, bitstring) : bitstring.
 fun h4(bitstring, bitstring, bitstring, bitstring) : bitstring.
 fun kdf_ck(bitstring, bitstring, bitstring) : bitstring.
-fun kdf_psk(bitstring, bitstring, bitstring) : bitstring.
+fun kdf_psk(bitstring, bitstring) : bitstring.
 fun kdf_k(bitstring, bitstring, bitstring) : key.
 fun kdf_n(bitstring, bitstring, bitstring) : nonce.
 fun derive_k(bitstring) : key.
@@ -160,7 +160,7 @@ type key.
 fun dpk2bs(dh_pk) : bitstring [typeConverter].
 fun kpk2bs(kem_pk) : bitstring [typeConverter].
 
-(* Diffie-Hellman (X448 / P-384 / P-521) *)
+(* Diffie-Hellman (X448 / P-521) *)
 fun pk_dh(dh_sk) : dh_pk.
 %s
 (* IND-CCA2 Post-Quantum KEM (ML-KEM-1024 / HQC-5 / sntrup / Frodo / McEliece) *)

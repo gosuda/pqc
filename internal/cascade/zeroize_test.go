@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
 func assertZero32(t *testing.T, name string, buf [32]byte) {
@@ -21,17 +22,17 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 		t.Fatal("SuiteSealBoxX448MLKEM1024AEGIS256 missing")
 	}
 	prof := Profile{
-		Spec: spec, Classical: spec.ClassicalKEM, AEAD: spec.AEAD, Stages: []pqc.StageKEM{MLKEM1024Stage()},
+		Spec: spec, Classical: spec.ClassicalKEM, AEAD: spec.AEAD, Stages: []pqc.KEM{mlkem.MLKEM1024()},
 	}
 	sk, err := GeneratePrivateKey(prof)
 	if err != nil {
 		t.Fatalf("GeneratePrivateKey: %v", err)
 	}
-	sr, err := SealHeader(sk.PublicKey(), HeaderParams{Header9: make([]byte, 9)})
+	sr, err := SealHeader(sk.PublicKey(), HeaderParams{Header2: []byte{0x20, 0x41}})
 	if err != nil {
 		t.Fatalf("SealHeader: %v", err)
 	}
-	or, err := OpenHeader(sk, sr.Enc, HeaderParams{Header9: make([]byte, 9)})
+	or, err := OpenHeader(sk, sr.Enc, HeaderParams{Header2: []byte{0x20, 0x41}})
 	if err != nil {
 		t.Fatalf("OpenHeader: %v", err)
 	}
@@ -47,7 +48,7 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	assertZero32(t, "or.DEMKey", or.DEMKey)
 	assertZero32(t, "or.State.ck", or.State.ck)
 	assertZero32(t, "or.State.h", or.State.h)
-	if sk.x448SK != nil || sk.ecdhSK != nil || !sk.destroyed {
+	if sk.x448SK != nil || sk.ecdhSK != nil || sk.stageSKs != nil || !sk.destroyed {
 		t.Fatal("sk component handles not cleared or destroyed unset")
 	}
 }

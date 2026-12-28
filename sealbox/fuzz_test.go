@@ -12,29 +12,42 @@ import (
 
 const maxFuzzInput = 65536
 
-func newDeterministicSealboxKey(f *testing.F, suite sealbox.Suite) *sealbox.PrivateKey {
+func newDeterministicSealboxKey(f *testing.F, suite sealbox.Suite) (*sealbox.PrivateKey, *sealbox.PSK) {
 	f.Helper()
-	raw := make([]byte, 40)
-	copy(raw[:4], "GPQK")
-	raw[4] = pqc.WireVersion
-	raw[5] = uint8(pqc.KeyKindSealSK)
-	binary.BigEndian.PutUint16(raw[6:8], uint16(suite.ID()))
-	for i := 8; i < len(raw); i++ {
+	raw := make([]byte, 34)
+	raw[0] = (pqc.WireVersion << 4) | byte(pqc.KeyKindSealSK)
+	raw[1] = byte(suite.ID())
+	for i := 2; i < len(raw); i++ {
 		raw[i] = byte(i + 1)
 	}
 	sk, err := suite.UnmarshalPrivateKey(raw)
 	if err != nil {
 		f.Fatalf("UnmarshalPrivateKey: %v", err)
 	}
-	return sk
+	var pskRaw [sealbox.MinPSKSize]byte
+	for i := range pskRaw {
+		pskRaw[i] = byte(i + 11)
+	}
+	psk, err := sealbox.NewPSK(pskRaw[:])
+	if err != nil {
+		sk.Destroy()
+		f.Fatalf("NewPSK: %v", err)
+	}
+	return sk, psk
 }
 
-func makeValidSealStream(f *testing.F, pk *sealbox.PublicKey, aad []byte) []byte {
+func makeValidSealStream(f *testing.F, pk *sealbox.PublicKey, psk *sealbox.PSK, aad []byte) []byte {
 	f.Helper()
 	var buf bytes.Buffer
-	sw, err := sealbox.NewStreamWriter(&buf, pk, aad, &sealbox.StreamOptions{ChunkSize: 1024})
+	var sw *sealbox.StreamWriter
+	var err error
+	if psk != nil {
+		sw, err = pk.NewWriterWithPSK(&buf, psk, aad, sealbox.WithChunkSize(1024))
+	} else {
+		sw, err = pk.NewWriter(&buf, aad, sealbox.WithChunkSize(1024))
+	}
 	if err != nil {
-		f.Fatalf("NewStreamWriter: %v", err)
+		f.Fatalf("NewWriter: %v", err)
 	}
 	if _, err := sw.Write([]byte("fuzz-stream-payload")); err != nil {
 		sw.Destroy()
@@ -46,24 +59,22 @@ func makeValidSealStream(f *testing.F, pk *sealbox.PublicKey, aad []byte) []byte
 	return buf.Bytes()
 }
 
-func seedSealboxCorpus(f *testing.F, sk *sealbox.PrivateKey, aad []byte) {
+func seedSealboxCorpus(f *testing.F, sk *sealbox.PrivateKey, psk *sealbox.PSK, aad []byte) {
 	f.Helper()
 	f.Add([]byte(nil))
 	f.Add([]byte{})
-	// Truncated GPQC header.
-	f.Add([]byte("GPQC\x01\x03\x01"))
-	// Invalid magic and unknown suite ID.
-	f.Add([]byte("BAD!\x01\x03\xff\xff\x00\x00\x00\x00"))
+	// Truncated v2 StartHeader.
+	f.Add([]byte{0x20})
+	// Invalid version and unknown suite ID.
+	f.Add([]byte{0x10, 0xff, 0x00, 0x01})
 	// Oversized stream chunkSize header.
-	oversized := make([]byte, 9+sk.Suite().Spec().EncOrSaltSize+4)
-	copy(oversized[:4], "GPQC")
-	oversized[4] = pqc.WireVersion
-	oversized[5] = uint8(pqc.KindSealStream)
-	binary.BigEndian.PutUint16(oversized[6:8], uint16(sk.SuiteID()))
+	oversized := make([]byte, 2+sk.Suite().Spec().EncOrSaltSize+4)
+	oversized[0] = (pqc.WireVersion << 4) | byte(pqc.ModeStream)
+	oversized[1] = byte(sk.SuiteID())
 	binary.BigEndian.PutUint32(oversized[len(oversized)-4:], 0xffffffff)
 	f.Add(oversized)
 
-	ct, err := sealbox.Seal(sk.PublicKey(), []byte("fuzz-seed"), aad)
+	ct, err := sk.PublicKey().Seal([]byte("fuzz-seed"), aad)
 	if err != nil {
 		f.Fatalf("Seal: %v", err)
 	}
@@ -71,26 +82,39 @@ func seedSealboxCorpus(f *testing.F, sk *sealbox.PrivateKey, aad []byte) {
 	corrupted := append([]byte(nil), ct...)
 	corrupted[len(corrupted)-1] ^= 0x01
 	f.Add(corrupted)
-	f.Add(makeValidSealStream(f, sk.PublicKey(), aad))
+	f.Add(makeValidSealStream(f, sk.PublicKey(), nil, aad))
+
+	pskCT, err := sk.PublicKey().SealWithPSK(psk, []byte("fuzz-psk-seed"), aad)
+	if err != nil {
+		f.Fatalf("SealWithPSK: %v", err)
+	}
+	f.Add(pskCT)
+	f.Add(makeValidSealStream(f, sk.PublicKey(), psk, aad))
 }
 
 func FuzzSealboxOpen(f *testing.F) {
-	suite := sealbox.SuiteX448MLKEM1024AEGIS256()
-	sk := newDeterministicSealboxKey(f, suite)
+	suite := sealbox.Default()
+	sk, psk := newDeterministicSealboxKey(f, suite)
 	defer sk.Destroy()
+	defer psk.Destroy()
 	aad := []byte("sealbox-fuzz-aad")
-	seedSealboxCorpus(f, sk, aad)
+	seedSealboxCorpus(f, sk, psk, aad)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = sealbox.Open(sk, data, aad)
+		_, _ = sk.Open(data, aad)
+		_, _ = sk.OpenWithPSK(psk, data, aad)
 		_, _ = suite.UnmarshalPublicKey(data)
 		if k, err := suite.UnmarshalPrivateKey(data); err == nil {
 			k.Destroy()
 		}
-		if sr, err := sealbox.NewStreamReader(bytes.NewReader(data), sk, aad); err == nil {
+		if sr, err := sk.NewReader(bytes.NewReader(data), aad); err == nil {
+			_, _ = io.ReadAll(sr)
+			_ = sr.Close()
+		}
+		if sr, err := sk.NewReaderWithPSK(bytes.NewReader(data), psk, aad); err == nil {
 			_, _ = io.ReadAll(sr)
 			_ = sr.Close()
 		}

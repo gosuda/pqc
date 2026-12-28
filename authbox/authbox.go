@@ -1,5 +1,5 @@
 // Package authbox implements Inside-Bound post-quantum signcryption (single-shot)
-// and chained-chunk authenticated streaming (authstream) over serial cascaded hybrid
+// and chained-chunk authenticated streaming (OAE2 authstream) over serial cascaded hybrid
 // KEM envelopes with KCI, UKS, and Surreptitious Forwarding defenses.
 package authbox
 
@@ -14,6 +14,7 @@ import (
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -86,53 +87,101 @@ func computeSingleBind(hFinal, pkHash [32]byte, senderVK, plaintext []byte) [64]
 	return out
 }
 
-// Seal performs Inside-Bound Signcryption from senderSK to recipPK over the serial cascaded KEM envelope.
-func Seal(senderSK *SigningKey, recipPK *RecipientPublicKey, plaintext, aad []byte) ([]byte, error) {
-	if err := validateSingleSealInputs(senderSK, recipPK, len(plaintext)); err != nil {
+func checkAppendAlias(dst []byte, needed int, in, aad []byte) error {
+	if len(dst) > math.MaxInt-needed {
+		return pqc.ErrMessageTooLarge
+	}
+	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
+		if slicealias.AnyOverlap(outRegion, in) || slicealias.AnyOverlap(outRegion, aad) {
+			return pqc.ErrInvalidInput
+		}
+	}
+	return nil
+}
+
+func growAppendBuf(dst []byte, needed int) []byte {
+	origLen := len(dst)
+	if cap(dst)-origLen >= needed {
+		return dst
+	}
+	grown := make([]byte, origLen, origLen+needed)
+	copy(grown, dst)
+	return grown
+}
+
+// SealTo performs Inside-Bound Signcryption from sk to recip over the serial cascaded KEM envelope.
+func (sk *SigningKey) SealTo(recip *RecipientPublicKey, plaintext, aad []byte) ([]byte, error) {
+	return sk.AppendSealTo(nil, recip, plaintext, aad)
+}
+
+func (sk *SigningKey) signAndPackSingle(hFinal, pkHash [32]byte, plaintext []byte) ([]byte, error) {
+	bind := computeSingleBind(hFinal, pkHash, sk.vk.rawBytes, plaintext)
+	sig, err := sk.signWithContext(cascade.DomainAuthBoxCtx, bind[:])
+	subtleext.ClearBytes(bind[:])
+	if err != nil {
 		return nil, err
 	}
-	spec := recipPK.suite.prof.Spec
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+	defer subtleext.ClearBytes(sig)
+	if len(sig) != sk.suite.prof.Spec.SigSize {
+		return nil, pqc.ErrInvalidSignature
+	}
+	inner := make([]byte, len(sig)+len(plaintext))
+	copy(inner[:len(sig)], sig)
+	copy(inner[len(sig):], plaintext)
+	return inner, nil
+}
+
+// AppendSealTo performs Inside-Bound Signcryption from sk to recip and appends the v2 packet to dst.
+func (sk *SigningKey) AppendSealTo(dst []byte, recip *RecipientPublicKey, plaintext, aad []byte) ([]byte, error) {
+	if err := validateSingleSealInputs(sk, recip, len(plaintext)); err != nil {
+		return nil, err
+	}
+	spec := recip.suite.prof.Spec
+	overhead := wire.StartHeaderSize + spec.EncOrSaltSize + spec.SigSize + spec.TagSize
+	if len(plaintext) > math.MaxInt-overhead {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	needed := overhead + len(plaintext)
+	if err := checkAppendAlias(dst, needed, plaintext, aad); err != nil {
+		return nil, err
+	}
+
+	sh := wire.EncodeStartHeader(wire.StartHeader{
 		Version: pqc.WireVersion,
-		Kind:    pqc.KindAuthBox,
+		Mode:    pqc.ModeSingle,
 		SuiteID: spec.ID,
-		Flags:   spec.RequiredFlags,
 	})
-	sr, err := cascade.SealHeader(recipPK.raw, cascade.HeaderParams{
-		Header9:  fh[:],
+	sr, err := cascade.SealHeader(recip.raw, cascade.HeaderParams{
+		Header2:  sh[:],
 		UserAAD:  aad,
-		SenderVK: senderSK.vk.rawBytes,
+		SenderVK: sk.vk.rawBytes,
 	})
 	if err != nil {
 		return nil, err
 	}
 	defer sr.Destroy()
 
-	bind := computeSingleBind(sr.TranscriptHash, recipPK.raw.PKHash, senderSK.vk.rawBytes, plaintext)
-	sig, err := senderSK.signWithContext(cascade.DomainAuthBoxCtx, bind[:])
-	subtleext.ClearBytes(bind[:])
+	inner, err := sk.signAndPackSingle(sr.TranscriptHash, recip.raw.PKHash, plaintext)
 	if err != nil {
 		return nil, err
 	}
-	defer subtleext.ClearBytes(sig)
-	if len(sig) != spec.SigSize {
-		return nil, pqc.ErrInvalidSignature
-	}
-
-	inner := make([]byte, len(sig)+len(plaintext))
-	copy(inner[:len(sig)], sig)
-	copy(inner[len(sig):], plaintext)
 	defer subtleext.ClearBytes(inner)
 
-	out := make([]byte, wire.FixedHeaderSize+len(sr.Enc), wire.FixedHeaderSize+len(sr.Enc)+len(inner)+spec.TagSize)
-	copy(out[:wire.FixedHeaderSize], fh[:])
-	copy(out[wire.FixedHeaderSize:], sr.Enc)
-	return boxaead.SealSingle(boxaead.Op{
+	origLen := len(dst)
+	dst = growAppendBuf(dst, needed)
+	dst = append(dst, sh[:]...)
+	dst = append(dst, sr.Enc...)
+	sealed, err := boxaead.SealSingle(boxaead.Op{
 		AEADID: spec.AEAD,
 		Key:    &sr.DEMKey,
 		Nonce:  sr.DEMNonce,
 		AAD:    sr.TranscriptHash[:],
-	}, out, inner)
+	}, dst, inner)
+	if err != nil {
+		subtleext.ClearBytes(dst[origLen:])
+		return nil, err
+	}
+	return sealed, nil
 }
 
 func validateSingleSealInputs(senderSK *SigningKey, recipPK *RecipientPublicKey, ptLen int) error {
@@ -158,32 +207,41 @@ func toUint32Len(n int) (uint32, error) {
 	return uint32(n), nil
 }
 
-// Open verifies and decrypts a single-shot authbox ciphertext using AEAD-first verification.
-// On any AEAD or signature failure, Open returns uniform ErrOpenFailed and wipes plaintext buffers.
-func Open(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext, aad []byte) ([]byte, error) {
-	headerLen, err := validateSingleOpenInputs(senderVK, recipSK, ciphertext)
+// OpenFrom verifies and decrypts a single-shot authbox ciphertext using AEAD-first verification.
+// On any AEAD or signature failure, OpenFrom returns uniform ErrOpenFailed and wipes plaintext buffers.
+func (sk *RecipientPrivateKey) OpenFrom(sender *VerifyKey, ciphertext, aad []byte) ([]byte, error) {
+	return sk.AppendOpenFrom(nil, sender, ciphertext, aad)
+}
+
+// AppendOpenFrom verifies and decrypts a single-shot authbox ciphertext using AEAD-first verification,
+// appending authenticated plaintext to dst only after both AEAD and signature checks succeed.
+func (sk *RecipientPrivateKey) AppendOpenFrom(dst []byte, sender *VerifyKey, ciphertext, aad []byte) ([]byte, error) {
+	headerLen, ptLen, err := validateSingleOpenInputs(sender, sk, ciphertext)
 	if err != nil {
 		return nil, err
 	}
-	spec := recipSK.suite.prof.Spec
+	if err := checkAppendAlias(dst, ptLen, ciphertext, aad); err != nil {
+		return nil, err
+	}
+	spec := sk.suite.prof.Spec
 	header := ciphertext[:headerLen]
 	body := ciphertext[headerLen:]
 
-	recipSK.mu.RLock()
-	if recipSK.destroyed {
-		recipSK.mu.RUnlock()
+	sk.mu.RLock()
+	if sk.destroyed {
+		sk.mu.RUnlock()
 		return nil, pqc.ErrKeyDestroyed
 	}
-	if recipSK.raw == nil {
-		recipSK.mu.RUnlock()
+	if sk.raw == nil {
+		sk.mu.RUnlock()
 		return nil, pqc.ErrInvalidKey
 	}
-	or, hErr := cascade.OpenHeader(recipSK.raw, header[wire.FixedHeaderSize:], cascade.HeaderParams{
-		Header9:  header[:wire.FixedHeaderSize],
+	or, hErr := cascade.OpenHeader(sk.raw, header[wire.StartHeaderSize:], cascade.HeaderParams{
+		Header2:  header[:wire.StartHeaderSize],
 		UserAAD:  aad,
-		SenderVK: senderVK.rawBytes,
+		SenderVK: sender.rawBytes,
 	})
-	recipSK.mu.RUnlock()
+	sk.mu.RUnlock()
 	if errors.Is(hErr, pqc.ErrKeyDestroyed) {
 		return nil, pqc.ErrKeyDestroyed
 	}
@@ -204,53 +262,65 @@ func Open(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext, aad []b
 		subtleext.ClearBytes(inner)
 		return nil, pqc.ErrOpenFailed
 	}
-	return verifyAndExtractSingle(senderVK, recipSK.pub.raw.PKHash, or.TranscriptHash, inner)
+	return verifyAndExtractSingle(dst, verifyExtractArgs{
+		senderVK: sender,
+		pkHash:   sk.pub.raw.PKHash,
+		hFinal:   or.TranscriptHash,
+		inner:    inner,
+	})
 }
 
-func validateSingleOpenInputs(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext []byte) (int, error) {
+func validateSingleOpenInputs(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext []byte) (headerLen, ptLen int, err error) {
 	if senderVK == nil || !senderVK.suite.valid() || senderVK.raw == nil {
-		return 0, pqc.ErrInvalidKey
+		return 0, 0, pqc.ErrInvalidKey
 	}
 	if err := recipSK.checkAlive(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if senderVK.suite.prof.Spec.ID != recipSK.suite.prof.Spec.ID {
-		return 0, pqc.ErrSuiteMismatch
+		return 0, 0, pqc.ErrSuiteMismatch
 	}
 	spec := recipSK.suite.prof.Spec
 	if _, _, err := wire.ValidateSingleHeader(ciphertext, spec.ID); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	headerLen := wire.FixedHeaderSize + spec.EncOrSaltSize
+	headerLen = wire.StartHeaderSize + spec.EncOrSaltSize
 	if len(ciphertext) < headerLen+spec.SigSize+spec.TagSize {
-		return 0, pqc.ErrOpenFailed
+		return 0, 0, pqc.ErrOpenFailed
 	}
-	if len(ciphertext)-headerLen-spec.SigSize-spec.TagSize > DefaultMaxMessageSize {
-		return 0, pqc.ErrMessageTooLarge
+	ptLen = len(ciphertext) - headerLen - spec.SigSize - spec.TagSize
+	if ptLen > DefaultMaxMessageSize {
+		return 0, 0, pqc.ErrMessageTooLarge
 	}
-	return headerLen, nil
+	return headerLen, ptLen, nil
 }
 
-func verifyAndExtractSingle(senderVK *VerifyKey, pkHash, hFinal [32]byte, inner []byte) ([]byte, error) {
-	spec := senderVK.suite.prof.Spec
-	if len(inner) < spec.SigSize {
-		subtleext.ClearBytes(inner)
+type verifyExtractArgs struct {
+	senderVK *VerifyKey
+	pkHash   [32]byte
+	hFinal   [32]byte
+	inner    []byte
+}
+
+func verifyAndExtractSingle(dst []byte, args verifyExtractArgs) ([]byte, error) {
+	spec := args.senderVK.suite.prof.Spec
+	if len(args.inner) < spec.SigSize {
+		subtleext.ClearBytes(args.inner)
 		return nil, pqc.ErrOpenFailed
 	}
-	sig := inner[:spec.SigSize]
-	pt := inner[spec.SigSize:]
+	sig := args.inner[:spec.SigSize]
+	pt := args.inner[spec.SigSize:]
 
-	bind := computeSingleBind(hFinal, pkHash, senderVK.rawBytes, pt)
-	vErr := senderVK.suite.sig.verify(senderVK.raw, bind[:], sig, &pqc.SignOptions{Context: cascade.DomainAuthBoxCtx})
+	bind := computeSingleBind(args.hFinal, args.pkHash, args.senderVK.rawBytes, pt)
+	vErr := args.senderVK.suite.sig.verify(args.senderVK.raw, bind[:], sig, &pqc.SignOptions{Context: cascade.DomainAuthBoxCtx})
 	subtleext.ClearBytes(bind[:])
 
 	d2 := decideAfterVerify(true, vErr == nil)
 	if d2.ZeroizePT {
-		subtleext.ClearBytes(inner)
+		subtleext.ClearBytes(args.inner)
 		return nil, pqc.ErrOpenFailed
 	}
-	out := make([]byte, len(pt))
-	copy(out, pt)
-	subtleext.ClearBytes(inner)
-	return out, nil
+	dst = append(dst, pt...)
+	subtleext.ClearBytes(args.inner)
+	return dst, nil
 }

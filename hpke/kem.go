@@ -17,6 +17,7 @@ import (
 type KEMDesc struct {
 	ID                uint16
 	Name              string
+	Security          pqc.Security
 	PublicKeySize     int
 	PrivateKeySize    int
 	EncSize           int
@@ -115,6 +116,7 @@ func XWing() KEM {
 	return KEM{desc: KEMDesc{
 		ID:                pqc.KEMIDXWing,
 		Name:              "X-Wing",
+		Security:          xwing.Security(),
 		PublicKeySize:     xwing.PublicKeySize,
 		PrivateKeySize:    xwing.SeedSize,
 		EncSize:           xwing.CiphertextSize,
@@ -134,6 +136,7 @@ func mlkemKEM(id uint16, p mlkem.Parameters) KEM {
 	return KEM{desc: KEMDesc{
 		ID:                id,
 		Name:              p.String(),
+		Security:          p.Security(),
 		PublicKeySize:     p.PublicKeySize(),
 		PrivateKeySize:    mlkem.SeedSize,
 		EncSize:           p.CiphertextSize(),
@@ -150,6 +153,7 @@ func mlkemECDH(id uint16, p mlkemecdh.Parameters) KEM {
 	return KEM{desc: KEMDesc{
 		ID:                id,
 		Name:              p.String(),
+		Security:          p.Security(),
 		PublicKeySize:     p.PublicKeySize(),
 		PrivateKeySize:    mlkemecdh.SeedSize,
 		EncSize:           p.CiphertextSize(),
@@ -175,6 +179,14 @@ func (k KEM) Name() string {
 		return "hpke-invalid"
 	}
 	return k.desc.Name
+}
+
+// Security returns the security metadata for k, or a zero value for invalid KEMs.
+func (k KEM) Security() pqc.Security {
+	if !k.valid() {
+		return pqc.Security{}
+	}
+	return k.desc.Security
 }
 
 // PublicKeySize returns the encoded public key size in bytes.

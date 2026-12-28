@@ -39,7 +39,6 @@ var (
 		"./secretbox",
 		"./sealbox",
 		"./authbox",
-		"./authbox/psk",
 		"./suites",
 		"./x509key",
 		"./registry",

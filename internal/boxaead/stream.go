@@ -15,17 +15,18 @@ import (
 	"gosuda.org/pqc/internal/wire"
 )
 
-// STREAM frame types shared by secretstream, sealstream, and authstream.
+// STREAM frame types shared by secretbox, sealbox, and authbox streams.
 const (
 	FrameData     uint8 = 0x00
 	FrameFinal    uint8 = 0x01
 	FrameRekey    uint8 = 0x02
 	FrameDelegate uint8 = 0x03
 
-	frameHeaderSize    = 5 // PlaintextLen(4B BE) | FrameType(1B)
-	aesGCMAutoRekeySeq = coreAESGCMAutoRekey
-	maxNoncePrefixSize = 23
-	maxEmptyReads      = 100
+	frameHeaderSize      = 5 // PlaintextLen(4B BE) | FrameType(1B)
+	aesGCMAutoRekeySeq   = coreAESGCMAutoRekey
+	aesGCMAutoRekeyBytes = coreAESGCMAutoRekeyBytes
+	maxNoncePrefixSize   = 23
+	maxEmptyReads        = 100
 )
 
 // StreamConfig configures a new STREAM framing state.
@@ -37,17 +38,19 @@ type StreamConfig struct {
 	MaxFramePayload uint32
 }
 
-// StreamState tracks the epoch key, nonce prefix, sequence counter, reusable frame buffers,
-// and AAD binding for STREAM framing.
+// StreamState tracks the epoch key, nonce prefix, sequence counter, epoch byte volume,
+// reusable frame buffers, and AAD binding for STREAM framing.
 type StreamState struct {
 	aeadID          pqc.AEADID
 	noncePrefixLen  int
 	tagSize         int
 	autoRekeyAt     uint64
+	autoRekeyBytes  uint64
 	key             [SymKeySize]byte
 	noncePrefix     [maxNoncePrefixSize]byte
 	epoch           uint64
 	seq             uint64
+	epochBytes      uint64
 	firstFrameAAD   []byte
 	frameBuf        []byte
 	maxFramePayload uint32
@@ -89,6 +92,7 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 		noncePrefixLen:  core.NoncePrefixLen,
 		tagSize:         core.TagSize,
 		autoRekeyAt:     core.AutoRekeyAt,
+		autoRekeyBytes:  core.AutoRekeyBytes,
 		maxFramePayload: core.MaxFramePayload,
 	}
 	copy(st.key[:], derived[:SymKeySize])
@@ -107,9 +111,11 @@ func (st *StreamState) coreState() streamCoreState {
 		NoncePrefixLen:  st.noncePrefixLen,
 		TagSize:         st.tagSize,
 		AutoRekeyAt:     st.autoRekeyAt,
+		AutoRekeyBytes:  st.autoRekeyBytes,
 		MaxFramePayload: st.maxFramePayload,
 		Epoch:           st.epoch,
 		Seq:             st.seq,
+		EpochBytes:      st.epochBytes,
 		LastWasRekey:    st.lastWasRekey,
 		FinalSeen:       st.closed,
 		Closed:          st.closed,
@@ -146,10 +152,16 @@ func (st *StreamState) Epoch() uint64 { return st.epoch }
 // Seq returns the current sequence number within the epoch.
 func (st *StreamState) Seq() uint64 { return st.seq }
 
-// NeedsAutoRekey reports whether the stream has reached the per-epoch AES-GCM/GCM-SIV frame ceiling.
+// EpochBytes returns the accumulated plaintext byte count within the current epoch.
+func (st *StreamState) EpochBytes() uint64 { return st.epochBytes }
+
+// NeedsAutoRekey reports whether the stream has reached the per-epoch frame or byte ceiling.
 func (st *StreamState) NeedsAutoRekey() bool {
 	return needsAutoRekeyCore(st.coreState())
 }
+
+// LastWasRekey reports whether the previous frame was a FrameRekey.
+func (st *StreamState) LastWasRekey() bool { return st != nil && st.lastWasRekey }
 
 func (st *StreamState) buildNonce(frameType uint8) ([32]byte, int, bool) {
 	var nonce [32]byte
@@ -178,7 +190,7 @@ func (st *StreamState) buildFrameAAD(dst []byte, frameType uint8, ptLen uint32) 
 	return dst, nil
 }
 
-func (st *StreamState) advanceAfterFrame(frameType uint8) error {
+func (st *StreamState) advanceAfterFrame(frameType uint8, ptLen uint32) error {
 	if st.epoch == 0 && st.seq == 0 && st.firstFrameAAD != nil {
 		subtleext.ClearBytes(st.firstFrameAAD)
 		st.firstFrameAAD = nil
@@ -186,12 +198,13 @@ func (st *StreamState) advanceAfterFrame(frameType uint8) error {
 	if frameType == FrameRekey {
 		return st.rotateKey()
 	}
-	next, _, destroyState, ok := stepStreamAfterFrameCore(st.coreState(), frameType)
+	next, _, destroyState, ok := stepStreamAfterFrameCore(st.coreState(), frameType, ptLen)
 	if !ok {
 		return st.poison(pqc.ErrMessageTooLarge)
 	}
 	st.epoch = next.Epoch
 	st.seq = next.Seq
+	st.epochBytes = next.EpochBytes
 	st.lastWasRekey = next.LastWasRekey
 	if destroyState {
 		st.Destroy()
@@ -201,13 +214,14 @@ func (st *StreamState) advanceAfterFrame(frameType uint8) error {
 
 func (st *StreamState) rotateKey() error {
 	oldEpoch, oldSeq := st.epoch, st.seq
-	next, rotate, _, ok := stepStreamAfterFrameCore(st.coreState(), coreFrameRekey)
+	next, rotate, _, ok := stepStreamAfterFrameCore(st.coreState(), coreFrameRekey, 0)
 	if !ok || !rotate {
 		return st.poison(pqc.ErrMessageTooLarge)
 	}
 	st.rotateKeyMaterial(oldEpoch, oldSeq)
 	st.epoch = next.Epoch
 	st.seq = next.Seq
+	st.epochBytes = next.EpochBytes
 	st.lastWasRekey = next.LastWasRekey
 	return nil
 }
@@ -253,10 +267,10 @@ func (st *StreamState) WriteFrame(w io.Writer, frameType uint8, payload []byte) 
 	if st.stickyErr != nil {
 		return st.stickyErr
 	}
-	if st.closed {
+	if st.closed || w == nil {
 		return pqc.ErrInvalidInput
 	}
-	if frameType == FrameRekey && st.lastWasRekey {
+	if _, _, ok := validateWriteFrameCore(st.coreState(), frameType, len(payload)); !ok {
 		return pqc.ErrInvalidInput
 	}
 	if frameType != FrameRekey && st.NeedsAutoRekey() {
@@ -325,7 +339,7 @@ func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []by
 	if n != len(sealed) {
 		return st.poison(io.ErrShortWrite)
 	}
-	return st.advanceAfterFrame(frameType)
+	return st.advanceAfterFrame(frameType, ptLen)
 }
 
 // ReadFrame reads, authenticates, and decrypts the next frame from r.
@@ -395,7 +409,7 @@ func (st *StreamState) openFrameBody(frameType uint8, ptLen uint32, ctBuf []byte
 	if err != nil {
 		return nil, st.poison(pqc.ErrOpenFailed)
 	}
-	if err := st.advanceAfterFrame(frameType); err != nil {
+	if err := st.advanceAfterFrame(frameType, ptLen); err != nil {
 		subtleext.ClearBytes(pt)
 		return nil, err
 	}
@@ -445,19 +459,36 @@ func WriteFull(w io.Writer, b []byte) error {
 	return nil
 }
 
-// ReadValidatedStreamHeader reads the 9-byte FixedHeader first so cross-suite headers
+// ReadValidatedStreamHeader reads the 2-byte StartHeader first so cross-suite headers
 // reliably return ErrSuiteMismatch even when EncOrSalt sizes differ across suites.
-func ReadValidatedStreamHeader(r io.Reader, expectedKind pqc.Kind, spec pqc.SuiteSpec) ([]byte, wire.StreamHeaderResult, error) {
-	var fh [wire.FixedHeaderSize]byte
-	if _, err := io.ReadFull(r, fh[:]); err != nil {
+func ReadValidatedStreamHeader(r io.Reader, expectedMode pqc.Mode, spec pqc.SuiteSpec) ([]byte, wire.StreamHeaderResult, error) {
+	var sh [wire.StartHeaderSize]byte
+	if _, err := io.ReadFull(r, sh[:]); err != nil {
 		return nil, wire.StreamHeaderResult{}, mapReadErr(err)
 	}
-	if _, _, err := wire.DecodeFixedHeaderFor(fh[:], expectedKind, spec.ID); err != nil {
+	if _, _, err := wire.DecodeStartHeaderFor(sh[:], expectedMode, spec.ID); err != nil {
 		return nil, wire.StreamHeaderResult{}, err
 	}
-	hdr := make([]byte, wire.FixedHeaderSize+spec.EncOrSaltSize+4)
-	copy(hdr[:wire.FixedHeaderSize], fh[:])
-	if _, err := io.ReadFull(r, hdr[wire.FixedHeaderSize:]); err != nil {
+	return readStreamHeaderRemainder(r, sh, spec)
+}
+
+// ReadValidatedStreamHeaderModes reads the 2-byte StartHeader first and accepts any mode
+// listed in allowedModes for spec.ID (for example, ModeStream or ModeStreamDelegate on authbox).
+func ReadValidatedStreamHeaderModes(r io.Reader, spec pqc.SuiteSpec, allowedModes ...pqc.Mode) ([]byte, wire.StreamHeaderResult, error) {
+	var sh [wire.StartHeaderSize]byte
+	if _, err := io.ReadFull(r, sh[:]); err != nil {
+		return nil, wire.StreamHeaderResult{}, mapReadErr(err)
+	}
+	if _, _, err := wire.DecodeStartHeaderForModes(sh[:], spec.ID, allowedModes...); err != nil {
+		return nil, wire.StreamHeaderResult{}, err
+	}
+	return readStreamHeaderRemainder(r, sh, spec)
+}
+
+func readStreamHeaderRemainder(r io.Reader, sh [wire.StartHeaderSize]byte, spec pqc.SuiteSpec) ([]byte, wire.StreamHeaderResult, error) {
+	hdr := make([]byte, wire.StartHeaderSize+spec.EncOrSaltSize+4)
+	copy(hdr[:wire.StartHeaderSize], sh[:])
+	if _, err := io.ReadFull(r, hdr[wire.StartHeaderSize:]); err != nil {
 		return nil, wire.StreamHeaderResult{}, mapReadErr(err)
 	}
 	res, err := wire.ValidateStreamHeader(hdr)
@@ -508,6 +539,20 @@ func (cw *ChunkWriter) failLocked(err error) error {
 	return err
 }
 
+// +checklocks:cw.mu
+func (cw *ChunkWriter) checkWritableLocked() error {
+	if cw.state == nil {
+		return pqc.ErrInvalidInput
+	}
+	if cw.err != nil {
+		return cw.err
+	}
+	if cw.closed {
+		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
 // Write buffers p and emits FrameData frames whenever full chunks accumulate.
 func (cw *ChunkWriter) Write(p []byte) (int, error) {
 	if cw == nil {
@@ -515,14 +560,8 @@ func (cw *ChunkWriter) Write(p []byte) (int, error) {
 	}
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
-	if cw.state == nil {
-		return 0, pqc.ErrInvalidInput
-	}
-	if cw.err != nil {
-		return 0, cw.err
-	}
-	if cw.closed {
-		return 0, pqc.ErrInvalidInput
+	if err := cw.checkWritableLocked(); err != nil {
+		return 0, err
 	}
 	written := 0
 	for len(p) > 0 {
@@ -549,13 +588,10 @@ func (cw *ChunkWriter) Rekey() error {
 	}
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
-	if cw.state == nil {
-		return pqc.ErrInvalidInput
+	if err := cw.checkWritableLocked(); err != nil {
+		return err
 	}
-	if cw.err != nil {
-		return cw.err
-	}
-	if cw.closed {
+	if len(cw.buf) == 0 && cw.state.LastWasRekey() {
 		return pqc.ErrInvalidInput
 	}
 	if len(cw.buf) > 0 {

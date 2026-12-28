@@ -73,6 +73,15 @@ func (a AEAD) Overhead() int {
 	return overhead
 }
 
+func (a AEAD) fipsMode() pqc.FIPSMode {
+	switch a.id {
+	case aeadIDAES128GCM, aeadIDAES256GCM, aeadIDExportOnly:
+		return pqc.FIPSDelegated
+	default:
+		return pqc.FIPSNone
+	}
+}
+
 func (a AEAD) newCipher(key []byte) (cipher.AEAD, error) {
 	if len(key) != a.KeySize() {
 		return nil, pqc.ErrInvalidKey

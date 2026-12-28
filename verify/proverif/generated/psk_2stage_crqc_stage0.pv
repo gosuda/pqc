@@ -20,7 +20,7 @@ fun kpk2bs(kem_pk) : bitstring [typeConverter].
 fun spk2bs(sig_pk) : bitstring [typeConverter].
 fun key2bs(key) : bitstring [typeConverter].
 
-(* Diffie-Hellman (X448 / P-384 / P-521) *)
+(* Diffie-Hellman (X448 / P-521) *)
 const G : dh_pk.
 fun dh(dh_sk, dh_pk) : bitstring.
 fun pk_dh(dh_sk) : dh_pk.
@@ -32,7 +32,7 @@ fun kem_ct(kem_pk, kem_rand) : bitstring.
 fun kem_ss(kem_pk, kem_rand) : bitstring.
 reduc forall sk : kem_sk, r : kem_rand; kem_dec(kem_ct(kem_pk_of(sk), r), sk) = kem_ss(kem_pk_of(sk), r).
 
-(* CMT-4 AEAD (AEGIS-256-CMT / AES-256-GCM-CTX / XChaCha20-Poly1305-CTX) *)
+(* CMT-4 AEAD (AEGIS-256-CMT / XAES-256-GCM-CTX / XChaCha20-Poly1305-CTX) *)
 fun aead_enc(key, nonce, bitstring, bitstring) : bitstring.
 reduc forall k : key, n : nonce, aad : bitstring, m : bitstring;
   aead_dec(aead_enc(k, n, aad, m), k, n, aad) = m.
@@ -47,7 +47,7 @@ fun h2(bitstring, bitstring) : bitstring.
 fun h3(bitstring, bitstring, bitstring) : bitstring.
 fun h4(bitstring, bitstring, bitstring, bitstring) : bitstring.
 fun kdf_ck(bitstring, bitstring, bitstring) : bitstring.
-fun kdf_psk(bitstring, bitstring, bitstring) : bitstring.
+fun kdf_psk(bitstring, bitstring) : bitstring.
 fun kdf_k(bitstring, bitstring, bitstring) : key.
 fun kdf_n(bitstring, bitstring, bitstring) : nonce.
 fun derive_k(bitstring) : key.
@@ -72,7 +72,6 @@ const TAG_TR_I2R, TAG_TR_R2I : bitstring.
 
 free payload : bitstring [private].
 free psk : bitstring [private].
-free pskID : bitstring.
 free aad : bitstring.
 
 event PSKSenderSent(bitstring, bitstring).
@@ -80,16 +79,16 @@ event PSKRecipientStage0Passed(bitstring).
 event PSKRecipientAccepted(bitstring, bitstring).
 
 query attacker(payload).
-query event(PSKRecipientStage0Passed(pskID)) ==> event(PSKSenderSent(pskID, payload)).
-query m : bitstring; event(PSKRecipientAccepted(pskID, m)) ==> event(PSKSenderSent(pskID, m)).
+query pkh : bitstring; event(PSKRecipientStage0Passed(pkh)) ==> event(PSKSenderSent(pkh, payload)).
+query pkh : bitstring, m : bitstring; event(PSKRecipientAccepted(pkh, m)) ==> event(PSKSenderSent(pkh, m)).
 
 let Sender(pk0 : dh_pk, pk1 : kem_pk) =
   new e0 : dh_sk;
   out(c, e0);
   let epk0 = pk_dh(e0) in
   let pkh = h2(DOM_H0, (pk0, pk1)) in
-  let h0 = h4(DOM_H0, pkh, (epk0, pskID), aad) in
-  let ck0 = kdf_psk(h0, psk, pskID) in
+  let h0 = h4(DOM_H0, pkh, dpk2bs(epk0), aad) in
+  let ck0 = kdf_psk(h0, psk) in
   let ss0 = dh(e0, pk0) in
   let ck1 = kdf_ck(ck0, dpk2bs(epk0), ss0) in
   let k0 = derive_k(ck1) in
@@ -100,30 +99,30 @@ let Sender(pk0 : dh_pk, pk1 : kem_pk) =
   let enc0 = aead_enc(k0, n0, h0, ct1) in
   let h1 = h3(DOM_HI, h0, ct1) in
   let ck2 = kdf_ck(ck1, ct1, ss1) in
-  let kf = derive_k(kdf_ck(ck2, pskID, psk)) in
+  let kf = derive_k(kdf_ck(ck2, h1, psk)) in
   let nf = n_of(h1) in
-  event PSKSenderSent(pskID, payload);
+  event PSKSenderSent(pkh, payload);
   let dem = aead_enc(kf, nf, h1, payload) in
   out(c, (epk0, enc0, dem)).
 
 let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   in(c, (epk0 : dh_pk, enc0 : bitstring, dem : bitstring));
   let pkh = h2(DOM_H0, (pk_dh(sk0), kem_pk_of(sk1))) in
-  let h0 = h4(DOM_H0, pkh, (epk0, pskID), aad) in
-  let ck0 = kdf_psk(h0, psk, pskID) in
+  let h0 = h4(DOM_H0, pkh, dpk2bs(epk0), aad) in
+  let ck0 = kdf_psk(h0, psk) in
   let ss0 = dh(sk0, epk0) in
   let ck1 = kdf_ck(ck0, dpk2bs(epk0), ss0) in
   let k0 = derive_k(ck1) in
   let n0 = n_of(h0) in
   let ct1 = aead_dec(enc0, k0, n0, h0) in
-  event PSKRecipientStage0Passed(pskID);
+  event PSKRecipientStage0Passed(pkh);
   let ss1 = kem_dec(ct1, sk1) in
   let h1 = h3(DOM_HI, h0, ct1) in
   let ck2 = kdf_ck(ck1, ct1, ss1) in
-  let kf = derive_k(kdf_ck(ck2, pskID, psk)) in
+  let kf = derive_k(kdf_ck(ck2, h1, psk)) in
   let nf = n_of(h1) in
   let pt = aead_dec(dem, kf, nf, h1) in
-  event PSKRecipientAccepted(pskID, pt).
+  event PSKRecipientAccepted(pkh, pt).
 
 process
   new r_sk0 : dh_sk;

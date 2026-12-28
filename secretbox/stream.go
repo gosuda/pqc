@@ -16,60 +16,74 @@ type noCopy struct{}
 func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
-// StreamOptions configures chunk sizing for secretbox STREAM writers.
-type StreamOptions struct {
-	// ChunkSize sets the maximum plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB).
-	ChunkSize int
+type streamConfig struct {
+	chunkSize int
 }
 
-func resolveChunkSize(opts *StreamOptions) (uint32, error) {
-	if opts == nil || opts.ChunkSize == 0 {
-		return DefaultChunkSize, nil
+// StreamOption configures optional parameters for secretbox OAE2 STREAM writers and readers.
+type StreamOption func(*streamConfig) error
+
+// WithChunkSize sets the maximum plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB).
+func WithChunkSize(n int) StreamOption {
+	return func(cfg *streamConfig) error {
+		if n < wire.MinChunkSize || n > wire.MaxChunkSize {
+			return pqc.ErrInvalidInput
+		}
+		cfg.chunkSize = n
+		return nil
 	}
-	if opts.ChunkSize < wire.MinChunkSize || opts.ChunkSize > wire.MaxChunkSize {
+}
+
+func resolveStreamConfig(opts ...StreamOption) (uint32, error) {
+	cfg := streamConfig{chunkSize: DefaultChunkSize}
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		if err := opt(&cfg); err != nil {
+			return 0, err
+		}
+	}
+	if cfg.chunkSize < wire.MinChunkSize || cfg.chunkSize > wire.MaxChunkSize {
 		return 0, pqc.ErrInvalidInput
 	}
-	return uint32(opts.ChunkSize), nil
+	return uint32(cfg.chunkSize), nil
 }
 
-// StreamWriter encrypts an arbitrarily long byte stream into authenticated CMT-4 STREAM frames.
+// StreamWriter encrypts an arbitrarily long byte stream into authenticated CMT-4 OAE2 STREAM frames.
 type StreamWriter struct {
 	noCopy noCopy
 	cw     *boxaead.ChunkWriter
 }
 
-// NewStreamWriter writes the secretstream header to w and returns a streaming writer.
-func NewStreamWriter(w io.Writer, key *Key, aad []byte, opts *StreamOptions) (*StreamWriter, error) {
+// NewWriter writes the v2 stream header to w and returns a streaming writer bound to k.
+func (k *Key) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
 	if w == nil {
 		return nil, pqc.ErrInvalidInput
 	}
-	chunkSize, err := resolveChunkSize(opts)
+	chunkSize, err := resolveStreamConfig(opts...)
 	if err != nil {
 		return nil, err
 	}
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
-	spec, err := key.snapshot(&raw)
+	spec, err := k.snapshot(&raw)
 	if err != nil {
 		return nil, err
 	}
-	if spec.StreamKind != pqc.KindSecretStream {
+	if !spec.SupportsMode(pqc.ModeStream) || spec.EncOrSaltSize <= 0 || spec.EncOrSaltSize > boxaead.SaltSize {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+	sh := wire.EncodeStartHeader(wire.StartHeader{
 		Version: pqc.WireVersion,
-		Kind:    pqc.KindSecretStream,
+		Mode:    pqc.ModeStream,
 		SuiteID: spec.ID,
-		Flags:   spec.RequiredFlags,
 	})
-	var salt [boxaead.SaltSize]byte
-	_, _ = rand.Read(salt[:])
-
-	hdr := make([]byte, wire.FixedHeaderSize+boxaead.SaltSize+4)
-	copy(hdr[:wire.FixedHeaderSize], fh[:])
-	copy(hdr[wire.FixedHeaderSize:wire.FixedHeaderSize+boxaead.SaltSize], salt[:])
-	binary.BigEndian.PutUint32(hdr[wire.FixedHeaderSize+boxaead.SaltSize:], chunkSize)
+	hdr := make([]byte, wire.StartHeaderSize+spec.EncOrSaltSize+4)
+	copy(hdr[:wire.StartHeaderSize], sh[:])
+	_, _ = rand.Read(hdr[wire.StartHeaderSize : wire.StartHeaderSize+spec.EncOrSaltSize])
+	binary.BigEndian.PutUint32(hdr[wire.StartHeaderSize+spec.EncOrSaltSize:], chunkSize)
 
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
 		AEADID: spec.AEAD, StreamHeader: hdr, StreamKey: raw[:], UserAAD: aad, MaxFramePayload: chunkSize,
@@ -116,27 +130,30 @@ func (sw *StreamWriter) Destroy() {
 	sw.cw.Destroy()
 }
 
-// StreamReader authenticates and decrypts a secretstream produced by NewStreamWriter.
+// StreamReader authenticates and decrypts an OAE2 stream produced by NewWriter.
 type StreamReader struct {
 	noCopy noCopy
 	cr     *boxaead.ChunkReader
 }
 
-// NewStreamReader reads and validates the secretstream header from r.
-func NewStreamReader(r io.Reader, key *Key, aad []byte) (*StreamReader, error) {
+// NewReader reads and validates the v2 stream header from r and returns a streaming reader bound to k.
+func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamReader, error) {
 	if r == nil {
 		return nil, pqc.ErrInvalidInput
 	}
+	if _, err := resolveStreamConfig(opts...); err != nil {
+		return nil, err
+	}
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
-	spec, err := key.snapshot(&raw)
+	spec, err := k.snapshot(&raw)
 	if err != nil {
 		return nil, err
 	}
-	if spec.StreamKind != pqc.KindSecretStream {
+	if !spec.SupportsMode(pqc.ModeStream) {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.KindSecretStream, spec)
+	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.ModeStream, spec)
 	if err != nil {
 		return nil, err
 	}

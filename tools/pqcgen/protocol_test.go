@@ -321,7 +321,7 @@ func buildPropagationCases(base loadedProtocolSet) []propagationCase {
 			goPaths: []string{"sign/hybrid/mldsaed25519/domains_gen.go", "sign/hybrid/mldsaed448/domains_gen.go"},
 			pvFiles: []string{"hybrid_sign_classical_broken.pv", "hybrid_sign_pq_broken.pv"},
 		},
-		// aead_commit.yml (10/10)
+		// aead_commit.yml (7/7)
 		{
 			name: "aead_commit/aegis256_cmt_ad", orig: base.aeadCommitSpec.Domains["aegis256_cmt_ad"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["aegis256_cmt_ad"] = v },
@@ -329,38 +329,20 @@ func buildPropagationCases(base loadedProtocolSet) []propagationCase {
 			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "aead_cmt4_sealbox_authbox.pv"},
 		},
 		{
-			name: "aead_commit/sb_xchacha", orig: base.aeadCommitSpec.Domains["sb_xchacha"],
-			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["sb_xchacha"] = v },
-			goPaths: []string{"internal/boxaead/domains_gen.go"},
-			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
-		},
-		{
-			name: "aead_commit/sb_aesgcm", orig: base.aeadCommitSpec.Domains["sb_aesgcm"],
-			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["sb_aesgcm"] = v },
-			goPaths: []string{"internal/boxaead/domains_gen.go"},
-			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
-		},
-		{
-			name: "aead_commit/sb_gcmsiv", orig: base.aeadCommitSpec.Domains["sb_gcmsiv"],
-			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["sb_gcmsiv"] = v },
-			goPaths: []string{"internal/boxaead/domains_gen.go"},
-			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
-		},
-		{
-			name: "aead_commit/ctx_xchacha", orig: base.aeadCommitSpec.Domains["ctx_xchacha"],
-			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["ctx_xchacha"] = v },
-			goPaths: []string{"internal/boxaead/domains_gen.go"},
-			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
-		},
-		{
-			name: "aead_commit/ctx_aesgcm", orig: base.aeadCommitSpec.Domains["ctx_aesgcm"],
-			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["ctx_aesgcm"] = v },
-			goPaths: []string{"internal/boxaead/domains_gen.go"},
+			name: "aead_commit/ctx_xaes", orig: base.aeadCommitSpec.Domains["ctx_xaes"],
+			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["ctx_xaes"] = v },
+			goPaths: []string{"internal/boxaead/domains_gen.go", "aead/xaes256gcm/domains_gen.go"},
 			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
 		},
 		{
 			name: "aead_commit/ctx_gcmsiv", orig: base.aeadCommitSpec.Domains["ctx_gcmsiv"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["ctx_gcmsiv"] = v },
+			goPaths: []string{"internal/boxaead/domains_gen.go", "aead/aesgcmsiv/domains_gen.go"},
+			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
+		},
+		{
+			name: "aead_commit/ctx_xchacha", orig: base.aeadCommitSpec.Domains["ctx_xchacha"],
+			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["ctx_xchacha"] = v },
 			goPaths: []string{"internal/boxaead/domains_gen.go"},
 			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
 		},
@@ -555,7 +537,7 @@ func TestProtocolDomainCollisions(t *testing.T) {
 	coll.hybridKEMSpec.Domains["mlkem_ecdh_p256"] = shared
 	coll.hybridKEMSpec.Domains["mlkem_ecdh_p384"] = shared
 	coll.aeadCommitSpec.Domains["ctx_xchacha"] = shared
-	coll.aeadCommitSpec.Domains["ctx_aesgcm"] = shared
+	coll.aeadCommitSpec.Domains["ctx_xaes"] = shared
 
 	arts, err := emit.ProVerifModels(coll.scenarios, coll.domainSet())
 	if err != nil {
@@ -570,7 +552,7 @@ func TestProtocolDomainCollisions(t *testing.T) {
 		{"hpke_base.pv", []string{"ROLE_HPKE_STD", "ROLE_HPKE_PRIV"}},
 		{"hybrid_sign_cross_alg_resist.pv", []string{"ROLE_MLDSA65_ED25519", "ROLE_MLDSA87_ED448"}},
 		{"hybrid_kem_downgrade_resist.pv", []string{"ROLE_XWING", "ROLE_MLKEM_P256", "ROLE_MLKEM_P384"}},
-		{"aead_cmt4_key_context_binding.pv", []string{"ROLE_CTX_XCHACHA", "ROLE_CTX_AESGCM"}},
+		{"aead_cmt4_key_context_binding.pv", []string{"ROLE_CTX_XCHACHA", "ROLE_CTX_XAES"}},
 	}
 	for _, cc := range checks {
 		assertValidProVerifConstsAndEvents(t, cc.pv, byName[cc.pv])
@@ -626,6 +608,11 @@ func assertProtocolMetadataFailClosed(t *testing.T, specDir string, base loadedP
 	extraKey.hpkeSpec.Domains["unknown_extra_key"] = "bogus"
 	if err := extraKey.validateComplete(specDir); err == nil {
 		t.Fatal("validateComplete unexpectedly accepted unknown extra domain key in hpke.yml")
+	}
+	extraIESKey := cloneProtocolSet(base)
+	extraIESKey.iesSpec.Domains["unknown_ies_key"] = "bogus"
+	if err := extraIESKey.validateComplete(specDir); err == nil {
+		t.Fatal("validateComplete unexpectedly accepted unknown extra domain key in cascade_ies.yml")
 	}
 	var badSet loadedProtocolSet
 	badSpec := base.hpkeSpec

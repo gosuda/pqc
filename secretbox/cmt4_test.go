@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/sha3"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -87,17 +87,30 @@ func ghashBlocks(h gf128, aad, ct []byte) gf128 {
 	return gf128Mul(gf128Xor(y, gf128FromBytes(lenBlk[:])), h)
 }
 
-func deriveAESGCMKeyNonceForTest(fixedHeader, rawKey, salt []byte) (key [32]byte, nonce [12]byte) {
-	var buf [44]byte
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte("gosuda.pqc.sb.aesgcm.v1"))
-	_, _ = xof.Write(fixedHeader)
-	_, _ = xof.Write(rawKey)
-	_, _ = xof.Write(salt)
-	_, _ = xof.Read(buf[:])
-	copy(key[:], buf[:32])
-	copy(nonce[:], buf[32:44])
-	return key, nonce
+func deriveXAESSubKeyForTest(t *testing.T, rawKey, n1 []byte) [32]byte {
+	t.Helper()
+	blk, err := aes.NewCipher(rawKey)
+	if err != nil {
+		t.Fatalf("aes.NewCipher: %v", err)
+	}
+	var zero16, l, k1, m1, m2 [16]byte
+	cipher.NewCBCEncrypter(blk, zero16[:]).CryptBlocks(l[:], zero16[:])
+	msb := l[0] >> 7
+	mask := uint8(0) - msb
+	for i := range 15 {
+		k1[i] = (l[i] << 1) | (l[i+1] >> 7)
+	}
+	k1[15] = (l[15] << 1) ^ (0x87 & mask)
+	m1[0], m1[1], m1[2], m1[3] = 0x00^k1[0], 0x01^k1[1], 'X'^k1[2], 0x00^k1[3]
+	m2[0], m2[1], m2[2], m2[3] = 0x00^k1[0], 0x02^k1[1], 'X'^k1[2], 0x00^k1[3]
+	for i := range 12 {
+		m1[4+i] = n1[i] ^ k1[4+i]
+		m2[4+i] = n1[i] ^ k1[4+i]
+	}
+	var kSub [32]byte
+	cipher.NewCBCEncrypter(blk, zero16[:]).CryptBlocks(kSub[:16], m1[:])
+	cipher.NewCBCEncrypter(blk, zero16[:]).CryptBlocks(kSub[16:], m2[:])
+	return kSub
 }
 
 func buildSingleAADForTest(header, aad []byte) []byte {
@@ -107,14 +120,20 @@ func buildSingleAADForTest(header, aad []byte) []byte {
 	return append(out, aad...)
 }
 
-func computeCTXTagForTest(key, nonce, aadIn, origTag []byte) [32]byte {
-	h := sha3.New256()
-	_, _ = h.Write([]byte("gosuda.pqc.sb.aesgcm.ctx.v1"))
+func computeCTXTagV2ForTest(key, nonce, aadIn, origTag []byte) [32]byte {
+	const dom = "gosuda.pqc.ctx.xaes256gcm.v2"
+	h := sha512.New512_256()
+	var u16 [2]byte
+	var u64 [8]byte
+	binary.BigEndian.PutUint16(u16[:], uint16(len(dom)))
+	_, _ = h.Write(u16[:])
+	_, _ = io.WriteString(h, dom)
 	_, _ = h.Write(key)
+	binary.BigEndian.PutUint16(u16[:], uint16(len(nonce)))
+	_, _ = h.Write(u16[:])
 	_, _ = h.Write(nonce)
-	var lenBuf [8]byte
-	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(aadIn)))
-	_, _ = h.Write(lenBuf[:])
+	binary.BigEndian.PutUint64(u64[:], uint64(len(aadIn)))
+	_, _ = h.Write(u64[:])
 	_, _ = h.Write(aadIn)
 	_, _ = h.Write(origTag)
 	var out [32]byte
@@ -129,10 +148,10 @@ func gcmParams(t *testing.T, key [32]byte, nonce [12]byte) (cipher.AEAD, gf128, 
 		t.Fatalf("aes.NewCipher: %v", err)
 	}
 	var zero, hBytes, j0, s0Bytes [16]byte
-	blk.Encrypt(hBytes[:], zero[:])
+	cipher.NewCBCEncrypter(blk, zero[:]).CryptBlocks(hBytes[:], zero[:])
 	copy(j0[:12], nonce[:])
 	j0[15] = 1
-	blk.Encrypt(s0Bytes[:], j0[:])
+	cipher.NewCBCEncrypter(blk, zero[:]).CryptBlocks(s0Bytes[:], j0[:])
 	gcm, err := cipher.NewGCM(blk)
 	if err != nil {
 		t.Fatalf("cipher.NewGCM: %v", err)
@@ -140,22 +159,25 @@ func gcmParams(t *testing.T, key [32]byte, nonce [12]byte) (cipher.AEAD, gf128, 
 	return gcm, gf128FromBytes(hBytes[:]), gf128FromBytes(s0Bytes[:])
 }
 
-// TestCMT4RealTwoKeyAESGCMCollisionRejected constructs a real 32-byte ciphertext + 16-byte
-// GCM tag that simultaneously opens cleanly under two distinct keys (k1, k2) in raw AES-256-GCM,
-// then proves secretbox AES-256-GCM-CTX opens it under k1 and rejects it under k2.
-func TestCMT4RealTwoKeyAESGCMCollisionRejected(t *testing.T) {
-	k1, err := secretbox.GenerateKey(secretbox.SuiteAES256GCMCTX())
+// TestCMT4RealTwoKeyXAESGCMCollisionRejected constructs a real 32-byte ciphertext + 16-byte
+// GCM tag that simultaneously opens cleanly under two distinct keys (k1, k2) in raw XAES-256-GCM,
+// then proves secretbox.FIPS() (XAES-256-GCM-CTX) opens it under k1 and rejects it under k2.
+func TestCMT4RealTwoKeyXAESGCMCollisionRejected(t *testing.T) {
+	k1, err := secretbox.FIPS().GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey k1: %v", err)
 	}
 	defer k1.Destroy()
-	k2, err := secretbox.GenerateKey(secretbox.SuiteAES256GCMCTX())
+	k2, err := secretbox.FIPS().GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey k2: %v", err)
 	}
 	defer k2.Destroy()
 
-	hdr := buildAESGCMHeaderForTest()
+	hdr := buildXAESGCMHeaderForTest()
+	wireNonce := hdr[2:]
+	var n2 [12]byte
+	copy(n2[:], wireNonce[12:24])
 	userAAD := []byte("cmt4-collision-aad")
 	aadIn := buildSingleAADForTest(hdr, userAAD)
 	k1Bytes, err := k1.Bytes()
@@ -166,28 +188,26 @@ func TestCMT4RealTwoKeyAESGCMCollisionRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("k2.Bytes: %v", err)
 	}
-	ek1, n1 := deriveAESGCMKeyNonceForTest(hdr[:9], k1Bytes, hdr[9:])
-	ek2, n2 := deriveAESGCMKeyNonceForTest(hdr[:9], k2Bytes, hdr[9:])
-	collidingCT, tag1, pt1 := solveTwoKeyAESGCMCollision(t, [2][32]byte{ek1, ek2}, [2][12]byte{n1, n2}, aadIn)
+	sub1 := deriveXAESSubKeyForTest(t, k1Bytes, wireNonce[:12])
+	sub2 := deriveXAESSubKeyForTest(t, k2Bytes, wireNonce[:12])
+	collidingCT, tag1, pt1 := solveTwoKeyAESGCMCollision(t, [2][32]byte{sub1, sub2}, [2][12]byte{n2, n2}, aadIn)
 
-	ctxTag := computeCTXTagForTest(ek1[:], n1[:], aadIn, tag1[:])
+	ctxTag := computeCTXTagV2ForTest(k1Bytes, wireNonce, aadIn, tag1[:])
 	env := concatBytes(hdr, collidingCT, tag1[:], ctxTag[:])
-	gotPT, err := secretbox.Open(k1, env, userAAD)
+	gotPT, err := k1.Open(env, userAAD)
 	if err != nil || !bytes.Equal(gotPT, pt1) {
-		t.Fatalf("secretbox.Open(k1) failed on valid CTX envelope: %v", err)
+		t.Fatalf("k1.Open failed on valid CTX envelope: %v", err)
 	}
-	if _, err := secretbox.Open(k2, env, userAAD); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("secretbox.Open(k2) accepted colliding ciphertext: err=%v, want ErrOpenFailed", err)
+	if _, err := k2.Open(env, userAAD); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("k2.Open accepted colliding ciphertext: err=%v, want ErrOpenFailed", err)
 	}
 }
 
-func buildAESGCMHeaderForTest() []byte {
-	hdr := make([]byte, 41)
-	copy(hdr[0:4], "GPQC")
-	hdr[4] = byte(pqc.WireVersion)
-	hdr[5] = byte(pqc.KindSecretBox)
-	binary.BigEndian.PutUint16(hdr[6:8], uint16(pqc.SuiteSecretBoxAES256GCMCTX))
-	for i := 9; i < 41; i++ {
+func buildXAESGCMHeaderForTest() []byte {
+	hdr := make([]byte, 2+24)
+	hdr[0] = (pqc.WireVersion << 4) | byte(pqc.ModeSingle)
+	hdr[1] = byte(pqc.SuiteSecretBoxXAES256GCMCTX)
+	for i := 2; i < len(hdr); i++ {
 		hdr[i] = byte(i)
 	}
 	return hdr
@@ -257,19 +277,19 @@ func verifySecretBoxZeroValues(t *testing.T) {
 
 func verifySecretStreamCloseAndCrossSuite(t *testing.T) {
 	t.Helper()
-	k1, _ := secretbox.GenerateKey(secretbox.SuiteAEGIS256CMT())
+	k1, _ := secretbox.Default().GenerateKey()
 	defer k1.Destroy()
-	k2, _ := secretbox.GenerateKey(secretbox.SuiteAES256GCMCTX())
+	k2, _ := secretbox.FIPS().GenerateKey()
 	defer k2.Destroy()
 
 	var fullBuf bytes.Buffer
-	swGood, _ := secretbox.NewStreamWriter(&fullBuf, k1, []byte("aad"), &secretbox.StreamOptions{ChunkSize: 1024})
+	swGood, _ := k1.NewWriter(&fullBuf, []byte("aad"), secretbox.WithChunkSize(1024))
 	_, _ = swGood.Write([]byte("hello stream"))
 	_ = swGood.Close()
 
-	sr, err := secretbox.NewStreamReader(bytes.NewReader(fullBuf.Bytes()), k1, []byte("aad"))
+	sr, err := k1.NewReader(bytes.NewReader(fullBuf.Bytes()), []byte("aad"))
 	if err != nil {
-		t.Fatalf("NewStreamReader: %v", err)
+		t.Fatalf("NewReader: %v", err)
 	}
 	if err := sr.Close(); err != nil {
 		t.Fatalf("StreamReader.Close: %v", err)
@@ -280,11 +300,11 @@ func verifySecretStreamCloseAndCrossSuite(t *testing.T) {
 	if _, err := sr.Read(make([]byte, 4)); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("Read after Close err = %v, want ErrInvalidInput", err)
 	}
-	if _, err := secretbox.NewStreamReader(bytes.NewReader(fullBuf.Bytes()), k2, []byte("aad")); !errors.Is(err, pqc.ErrSuiteMismatch) {
-		t.Fatalf("cross-suite NewStreamReader err = %v, want ErrSuiteMismatch", err)
+	if _, err := k2.NewReader(bytes.NewReader(fullBuf.Bytes()), []byte("aad")); !errors.Is(err, pqc.ErrSuiteMismatch) {
+		t.Fatalf("cross-suite NewReader err = %v, want ErrSuiteMismatch", err)
 	}
 	wErr := errors.New("disk full")
-	if _, err := secretbox.NewStreamWriter(failOnceWriter{err: wErr}, k1, nil, nil); !errors.Is(err, wErr) {
+	if _, err := k1.NewWriter(failOnceWriter{err: wErr}, nil); !errors.Is(err, wErr) {
 		t.Fatalf("failing header Write err = %v, want %v", err, wErr)
 	}
 }
@@ -304,14 +324,14 @@ func (w *failAfterHeaderWriter) Write(p []byte) (int, error) {
 }
 
 func TestSecretStreamWriterPoisonOnBodyIOError(t *testing.T) {
-	k, _ := secretbox.GenerateKey(secretbox.SuiteAES256GCMCTX())
+	k, _ := secretbox.FIPS().GenerateKey()
 	defer k.Destroy()
 
 	ioErr := errors.New("connection reset")
-	fw := &failAfterHeaderWriter{hdrBytes: 45, err: ioErr}
-	sw, err := secretbox.NewStreamWriter(fw, k, []byte("aad"), &secretbox.StreamOptions{ChunkSize: 1024})
+	fw := &failAfterHeaderWriter{hdrBytes: 2 + secretbox.FIPS().Spec().EncOrSaltSize + 4, err: ioErr}
+	sw, err := k.NewWriter(fw, []byte("aad"), secretbox.WithChunkSize(1024))
 	if err != nil {
-		t.Fatalf("NewStreamWriter: %v", err)
+		t.Fatalf("NewWriter: %v", err)
 	}
 	if _, err := sw.Write([]byte("buffered")); err != nil {
 		t.Fatalf("buffered Write: %v", err)

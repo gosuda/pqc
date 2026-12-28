@@ -17,7 +17,7 @@ type key.
 fun dpk2bs(dh_pk) : bitstring [typeConverter].
 fun kpk2bs(kem_pk) : bitstring [typeConverter].
 
-(* Diffie-Hellman (X448 / P-384 / P-521) *)
+(* Diffie-Hellman (X448 / P-521) *)
 fun pk_dh(dh_sk) : dh_pk.
 (* CRQC discrete-log oracle: adversary computes Stage 0 DH directly from public keys *)
 fun dh_pub(dh_pk, dh_pk) : bitstring.

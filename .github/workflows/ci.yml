@@ -571,7 +571,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-proverif-verified
-          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}
+          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'aead/xaes256gcm/domains_gen.go', 'aead/aesgcmsiv/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}
 
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
@@ -580,8 +580,8 @@ jobs:
           proverif -help | head -n 5
           proverif -help 2>&1 | grep -q "2\.05"
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
-          git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/
-          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/)"
+          git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/
+          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/)"
           if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
             echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             cat "$HOME/.cache/pqc-proverif-verified/report.txt"

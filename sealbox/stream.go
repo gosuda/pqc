@@ -16,59 +16,81 @@ type noCopy struct{}
 func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
-// StreamOptions configures chunk sizing for sealbox STREAM writers.
-type StreamOptions struct {
-	// ChunkSize sets the maximum plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB).
-	ChunkSize int
+type streamConfig struct {
+	chunkSize int
 }
 
-func resolveChunkSize(opts *StreamOptions) (uint32, error) {
-	if opts == nil || opts.ChunkSize == 0 {
-		return DefaultChunkSize, nil
+// StreamOption configures optional parameters for sealbox OAE2 STREAM writers and readers.
+type StreamOption func(*streamConfig) error
+
+// WithChunkSize sets the maximum plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB).
+func WithChunkSize(n int) StreamOption {
+	return func(cfg *streamConfig) error {
+		if n < wire.MinChunkSize || n > wire.MaxChunkSize {
+			return pqc.ErrInvalidInput
+		}
+		cfg.chunkSize = n
+		return nil
 	}
-	if opts.ChunkSize < wire.MinChunkSize || opts.ChunkSize > wire.MaxChunkSize {
+}
+
+func resolveStreamConfig(opts ...StreamOption) (uint32, error) {
+	cfg := streamConfig{chunkSize: DefaultChunkSize}
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		if err := opt(&cfg); err != nil {
+			return 0, err
+		}
+	}
+	if cfg.chunkSize < wire.MinChunkSize || cfg.chunkSize > wire.MaxChunkSize {
 		return 0, pqc.ErrInvalidInput
 	}
-	return uint32(opts.ChunkSize), nil
+	return uint32(cfg.chunkSize), nil
 }
 
-// StreamWriter encrypts a byte stream to recipient PublicKey using serial cascaded KEM + CMT-4 STREAM.
+// StreamWriter encrypts a byte stream to a recipient PublicKey using serial cascaded KEM + CMT-4 STREAM.
 type StreamWriter struct {
 	noCopy noCopy
 	cw     *boxaead.ChunkWriter
 }
 
-// NewStreamWriter writes the sealstream header to w and returns a streaming writer.
-func NewStreamWriter(w io.Writer, pk *PublicKey, aad []byte, opts *StreamOptions) (*StreamWriter, error) {
-	if w == nil {
+type writerInitArgs struct {
+	w         io.Writer
+	mode      pqc.Mode
+	pskRaw    []byte
+	aad       []byte
+	chunkSize uint32
+}
+
+func (pk *PublicKey) newWriter(args writerInitArgs) (*StreamWriter, error) {
+	if args.w == nil {
 		return nil, pqc.ErrInvalidInput
 	}
 	if pk == nil || !pk.suite.valid() || pk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	chunkSize, err := resolveChunkSize(opts)
-	if err != nil {
-		return nil, err
-	}
 	spec := pk.suite.prof.Spec
-	fh := wire.EncodeFixedHeader(wire.FixedHeader{
+	sh := wire.EncodeStartHeader(wire.StartHeader{
 		Version: pqc.WireVersion,
-		Kind:    pqc.KindSealStream,
+		Mode:    args.mode,
 		SuiteID: spec.ID,
-		Flags:   spec.RequiredFlags,
 	})
 	var csBuf [4]byte
-	binary.BigEndian.PutUint32(csBuf[:], chunkSize)
+	binary.BigEndian.PutUint32(csBuf[:], args.chunkSize)
 
 	sr, err := cascade.SealHeader(pk.raw, cascade.HeaderParams{
-		Header9:   fh[:],
-		UserAAD:   aad,
+		Header2:   sh[:],
+		UserAAD:   args.aad,
 		ChunkSize: csBuf[:],
+		PSK:       args.pskRaw,
 	})
 	if err != nil {
 		return nil, err
 	}
 	rootKey, noncePrefix := sr.State.DeriveStreamRoot()
+	enc := sr.Enc
 	sr.Destroy()
 
 	var streamKey [48]byte
@@ -78,26 +100,61 @@ func NewStreamWriter(w io.Writer, pk *PublicKey, aad []byte, opts *StreamOptions
 	subtleext.ClearBytes(noncePrefix[:])
 	defer subtleext.ClearBytes(streamKey[:])
 
-	hdr := make([]byte, wire.FixedHeaderSize+len(sr.Enc)+4)
-	copy(hdr[:wire.FixedHeaderSize], fh[:])
-	copy(hdr[wire.FixedHeaderSize:wire.FixedHeaderSize+len(sr.Enc)], sr.Enc)
-	copy(hdr[wire.FixedHeaderSize+len(sr.Enc):], csBuf[:])
+	hdr := make([]byte, wire.StartHeaderSize+len(enc)+4)
+	copy(hdr[:wire.StartHeaderSize], sh[:])
+	copy(hdr[wire.StartHeaderSize:wire.StartHeaderSize+len(enc)], enc)
+	copy(hdr[wire.StartHeaderSize+len(enc):], csBuf[:])
 
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
 		AEADID:          spec.AEAD,
 		StreamHeader:    hdr,
 		StreamKey:       streamKey[:],
-		UserAAD:         aad,
-		MaxFramePayload: chunkSize,
+		UserAAD:         args.aad,
+		MaxFramePayload: args.chunkSize,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := boxaead.WriteFull(w, hdr); err != nil {
+	if err := boxaead.WriteFull(args.w, hdr); err != nil {
 		st.Destroy()
 		return nil, err
 	}
-	return &StreamWriter{cw: boxaead.NewChunkWriter(w, st, chunkSize)}, nil
+	return &StreamWriter{cw: boxaead.NewChunkWriter(args.w, st, args.chunkSize)}, nil
+}
+
+// NewWriter writes an anonymous v2 sealstream header (ModeStream = 0x1) to w and returns a streaming writer.
+func (pk *PublicKey) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
+	chunkSize, err := resolveStreamConfig(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return pk.newWriter(writerInitArgs{
+		w:         w,
+		mode:      pqc.ModeStream,
+		aad:       aad,
+		chunkSize: chunkSize,
+	})
+}
+
+// NewWriterWithPSK writes a PSK-authenticated v2 sealstream header (ModeStreamPSK = 0x3) to w
+// and returns a streaming writer with early and final PSK confirmation.
+func (pk *PublicKey) NewWriterWithPSK(w io.Writer, psk *PSK, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
+	chunkSize, err := resolveStreamConfig(opts...)
+	if err != nil {
+		return nil, err
+	}
+	pskRaw, err := psk.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	defer subtleext.ClearBytes(pskRaw)
+	return pk.newWriter(writerInitArgs{
+		w:         w,
+		mode:      pqc.ModeStreamPSK,
+		pskRaw:    pskRaw,
+		aad:       aad,
+		chunkSize: chunkSize,
+	})
 }
 
 // Write buffers plaintext and emits encrypted Data frames when full chunks accumulate.
@@ -132,22 +189,28 @@ func (sw *StreamWriter) Destroy() {
 	sw.cw.Destroy()
 }
 
-// StreamReader decrypts and authenticates a sealstream produced by NewStreamWriter.
+// StreamReader decrypts and authenticates a sealstream produced by NewWriter or NewWriterWithPSK.
 type StreamReader struct {
 	noCopy noCopy
 	cr     *boxaead.ChunkReader
 }
 
-// NewStreamReader reads and validates the sealstream header from r.
-func NewStreamReader(r io.Reader, sk *PrivateKey, aad []byte) (*StreamReader, error) {
-	if r == nil {
+type readerInitArgs struct {
+	r      io.Reader
+	mode   pqc.Mode
+	pskRaw []byte
+	aad    []byte
+}
+
+func (sk *PrivateKey) newReader(args readerInitArgs) (*StreamReader, error) {
+	if args.r == nil {
 		return nil, pqc.ErrInvalidInput
 	}
 	if err := sk.checkAlive(); err != nil {
 		return nil, err
 	}
 	spec := sk.suite.prof.Spec
-	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.KindSealStream, spec)
+	hdr, res, err := boxaead.ReadValidatedStreamHeader(args.r, args.mode, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -164,9 +227,10 @@ func NewStreamReader(r io.Reader, sk *PrivateKey, aad []byte) (*StreamReader, er
 		return nil, pqc.ErrInvalidKey
 	}
 	or, err := cascade.OpenHeader(sk.raw, res.EncOrSalt, cascade.HeaderParams{
-		Header9:   hdr[:wire.FixedHeaderSize],
-		UserAAD:   aad,
+		Header2:   hdr[:wire.StartHeaderSize],
+		UserAAD:   args.aad,
 		ChunkSize: csBuf[:],
+		PSK:       args.pskRaw,
 	})
 	sk.mu.RUnlock()
 	if err != nil {
@@ -186,13 +250,44 @@ func NewStreamReader(r io.Reader, sk *PrivateKey, aad []byte) (*StreamReader, er
 		AEADID:          spec.AEAD,
 		StreamHeader:    hdr,
 		StreamKey:       streamKey[:],
-		UserAAD:         aad,
+		UserAAD:         args.aad,
 		MaxFramePayload: res.ChunkSize,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &StreamReader{cr: boxaead.NewChunkReader(r, st)}, nil
+	return &StreamReader{cr: boxaead.NewChunkReader(args.r, st)}, nil
+}
+
+// NewReader reads and validates an anonymous v2 sealstream header (ModeStream = 0x1) from r.
+func (sk *PrivateKey) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamReader, error) {
+	if _, err := resolveStreamConfig(opts...); err != nil {
+		return nil, err
+	}
+	return sk.newReader(readerInitArgs{
+		r:    r,
+		mode: pqc.ModeStream,
+		aad:  aad,
+	})
+}
+
+// NewReaderWithPSK reads and validates a PSK-mode v2 sealstream header (ModeStreamPSK = 0x3) from r.
+// Wrong PSKs fail early before PQ decapsulation and return uniform ErrOpenFailed.
+func (sk *PrivateKey) NewReaderWithPSK(r io.Reader, psk *PSK, aad []byte, opts ...StreamOption) (*StreamReader, error) {
+	if _, err := resolveStreamConfig(opts...); err != nil {
+		return nil, err
+	}
+	pskRaw, err := psk.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	defer subtleext.ClearBytes(pskRaw)
+	return sk.newReader(readerInitArgs{
+		r:      r,
+		mode:   pqc.ModeStreamPSK,
+		pskRaw: pskRaw,
+		aad:    aad,
+	})
 }
 
 // Read authenticates frames and copies decrypted plaintext into p.

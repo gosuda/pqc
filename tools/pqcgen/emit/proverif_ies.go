@@ -266,7 +266,6 @@ process
 const pvPSK2StageTemplate = `%s
 free payload : bitstring [private].
 free psk : bitstring [private].
-free pskID : bitstring.
 free aad : bitstring.
 
 event PSKSenderSent(bitstring, bitstring).
@@ -274,15 +273,15 @@ event PSKRecipientStage0Passed(bitstring).
 event PSKRecipientAccepted(bitstring, bitstring).
 
 query attacker(payload).
-query event(PSKRecipientStage0Passed(pskID)) ==> event(PSKSenderSent(pskID, payload)).
-query m : bitstring; event(PSKRecipientAccepted(pskID, m)) ==> event(PSKSenderSent(pskID, m)).
+query pkh : bitstring; event(PSKRecipientStage0Passed(pkh)) ==> event(PSKSenderSent(pkh, payload)).
+query pkh : bitstring, m : bitstring; event(PSKRecipientAccepted(pkh, m)) ==> event(PSKSenderSent(pkh, m)).
 
 let Sender(pk0 : dh_pk, pk1 : kem_pk) =
   new e0 : dh_sk;
 %s  let epk0 = pk_dh(e0) in
   let pkh = h2(DOM_H0, (pk0, pk1)) in
-  let h0 = h4(DOM_H0, pkh, (epk0, pskID), aad) in
-  let ck0 = kdf_psk(h0, psk, pskID) in
+  let h0 = h4(DOM_H0, pkh, dpk2bs(epk0), aad) in
+  let ck0 = kdf_psk(h0, psk) in
   let ss0 = dh(e0, pk0) in
   let ck1 = kdf_ck(ck0, dpk2bs(epk0), ss0) in
   let k0 = derive_k(ck1) in
@@ -293,30 +292,30 @@ let Sender(pk0 : dh_pk, pk1 : kem_pk) =
   let enc0 = aead_enc(k0, n0, h0, ct1) in
   let h1 = h3(DOM_HI, h0, ct1) in
   let ck2 = kdf_ck(ck1, ct1, ss1) in
-  let kf = derive_k(kdf_ck(ck2, pskID, psk)) in
+  let kf = derive_k(kdf_ck(ck2, h1, psk)) in
   let nf = n_of(h1) in
-  event PSKSenderSent(pskID, payload);
+  event PSKSenderSent(pkh, payload);
   let dem = aead_enc(kf, nf, h1, payload) in
   out(c, (epk0, enc0, dem)).
 
 let Recipient(sk0 : dh_sk, sk1 : kem_sk) =
   in(c, (epk0 : dh_pk, enc0 : bitstring, dem : bitstring));
   let pkh = h2(DOM_H0, (pk_dh(sk0), kem_pk_of(sk1))) in
-  let h0 = h4(DOM_H0, pkh, (epk0, pskID), aad) in
-  let ck0 = kdf_psk(h0, psk, pskID) in
+  let h0 = h4(DOM_H0, pkh, dpk2bs(epk0), aad) in
+  let ck0 = kdf_psk(h0, psk) in
   let ss0 = dh(sk0, epk0) in
   let ck1 = kdf_ck(ck0, dpk2bs(epk0), ss0) in
   let k0 = derive_k(ck1) in
   let n0 = n_of(h0) in
   let ct1 = aead_dec(enc0, k0, n0, h0) in
-  event PSKRecipientStage0Passed(pskID);
+  event PSKRecipientStage0Passed(pkh);
   let ss1 = kem_dec(ct1, sk1) in
   let h1 = h3(DOM_HI, h0, ct1) in
   let ck2 = kdf_ck(ck1, ct1, ss1) in
-  let kf = derive_k(kdf_ck(ck2, pskID, psk)) in
+  let kf = derive_k(kdf_ck(ck2, h1, psk)) in
   let nf = n_of(h1) in
   let pt = aead_dec(dem, kf, nf, h1) in
-  event PSKRecipientAccepted(pskID, pt).
+  event PSKRecipientAccepted(pkh, pt).
 
 process
   new r_sk0 : dh_sk;

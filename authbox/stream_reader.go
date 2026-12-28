@@ -63,7 +63,7 @@ func openAuthStreamHeader(args authStreamOpenArgs) (hFinal [32]byte, streamKey [
 		return [32]byte{}, [48]byte{}, pqc.ErrInvalidKey
 	}
 	or, err := cascade.OpenHeader(args.recipSK.raw, args.res.EncOrSalt, cascade.HeaderParams{
-		Header9:   args.hdr[:wire.FixedHeaderSize],
+		Header2:   args.hdr[:wire.StartHeaderSize],
 		UserAAD:   args.aad,
 		ChunkSize: csBuf[:],
 		SenderVK:  args.senderVK.rawBytes,
@@ -83,19 +83,22 @@ func openAuthStreamHeader(args authStreamOpenArgs) (hFinal [32]byte, streamKey [
 	return hFinal, streamKey, nil
 }
 
-// NewStreamReader reads and validates the authstream header from r.
-func NewStreamReader(r io.Reader, senderVK *VerifyKey, recipSK *RecipientPrivateKey, aad []byte) (*StreamReader, error) {
-	if err := validateAuthStreamReaderArgs(r, senderVK, recipSK); err != nil {
+// NewReaderFrom reads and validates a v2 authstream header (ModeStream = 0x1 or ModeStreamDelegate = 0x2) from r.
+func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad []byte, opts ...StreamOption) (*StreamReader, error) {
+	if _, _, err := resolveAuthStreamConfig(opts...); err != nil {
 		return nil, err
 	}
-	spec := recipSK.suite.prof.Spec
-	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.KindAuthStream, spec)
+	if err := validateAuthStreamReaderArgs(r, sender, sk); err != nil {
+		return nil, err
+	}
+	spec := sk.suite.prof.Spec
+	hdr, res, err := boxaead.ReadValidatedStreamHeaderModes(r, spec, pqc.ModeStream, pqc.ModeStreamDelegate)
 	if err != nil {
 		return nil, err
 	}
 	hFinal, streamKey, err := openAuthStreamHeader(authStreamOpenArgs{
-		senderVK: senderVK,
-		recipSK:  recipSK,
+		senderVK: sender,
+		recipSK:  sk,
 		hdr:      hdr,
 		res:      res,
 		aad:      aad,
@@ -105,7 +108,7 @@ func NewStreamReader(r io.Reader, senderVK *VerifyKey, recipSK *RecipientPrivate
 	}
 	defer subtleext.ClearBytes(streamKey[:])
 
-	useDeleg := res.Header.Flags&pqc.FlagEphemeralDelegate != 0
+	useDeleg := res.Header.Mode == pqc.ModeStreamDelegate
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
 		AEADID:          spec.AEAD,
 		StreamHeader:    hdr,
@@ -118,12 +121,12 @@ func NewStreamReader(r io.Reader, senderVK *VerifyKey, recipSK *RecipientPrivate
 	}
 	return &StreamReader{
 		r:         r,
-		senderVK:  senderVK,
+		senderVK:  sender,
 		state:     st,
 		sm:        initAuthStreamState(useDeleg),
 		hFinal:    hFinal,
-		pkHash:    recipSK.pub.raw.PKHash,
-		chain:     computeStreamChain0(hFinal, recipSK.pub.raw.PKHash, senderVK.rawBytes, aad),
+		pkHash:    sk.pub.raw.PKHash,
+		chain:     computeStreamChain0(hFinal, sk.pub.raw.PKHash, sender.rawBytes, aad),
 		chunkSize: res.ChunkSize,
 	}, nil
 }
@@ -222,7 +225,7 @@ func (sr *StreamReader) cleanupLocked() {
 // +checklocks:sr.mu
 func (sr *StreamReader) fillNextLocked() error {
 	for {
-		ft, inner, err := sr.state.ReadFrame(sr.r, true)
+		ft, inner, err := sr.state.ReadFrame(sr.r, sr.sm.ExpectDelegate)
 		if err != nil {
 			return sr.mapFrameReadErrorLocked(ft, err)
 		}
@@ -292,6 +295,7 @@ func (sr *StreamReader) handleDelegateLocked(inner []byte) error {
 		chain0: sr.chain, hFinal: sr.hFinal, pkHash: sr.pkHash,
 		senderVK: sr.senderVK.rawBytes, ephAlgID: spec.SigAlgID, ephPK: ephPKBytes,
 	})
+	defer subtleext.ClearBytes(delegDigest[:])
 	vErr := sig.verify(sr.senderVK.raw, delegDigest[:], sigDeleg, &pqc.SignOptions{Context: domAuthStreamDelegateSig})
 	var callV, stepOK bool
 	sr.sm, callV, stepOK = stepDelegateFrame(sr.sm, true, vErr == nil)

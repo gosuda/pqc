@@ -13,22 +13,21 @@ func BenchmarkSecretBox(b *testing.B) {
 		name string
 		s    secretbox.Suite
 	}{
-		{"AEGIS256CMT", secretbox.SuiteAEGIS256CMT()},
-		{"XChaCha20CTX", secretbox.SuiteXChaCha20Poly1305CTX()},
-		{"AES256GCMCTX", secretbox.SuiteAES256GCMCTX()},
-		{"AES256GCMSIVCTX", secretbox.SuiteAES256GCMSIVCTX()},
+		{"AEGIS256CMT", secretbox.Default()},
+		{"XAES256GCMCTX", secretbox.FIPS()},
+		{"XChaCha20CTX", secretbox.XChaCha()},
 	}
 	for _, tc := range suites {
-		k, _ := secretbox.GenerateKey(tc.s)
+		k, _ := tc.s.GenerateKey()
 		ctBuf := make([]byte, 0, len(pt)+128)
 		ptBuf := make([]byte, 0, len(pt))
-		ct, _ := secretbox.Seal(k, pt, aad)
+		ct, _ := k.Seal(pt, aad)
 		b.Run(tc.name+"/AppendSeal", func(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(len(pt)))
 			for b.Loop() {
 				var err error
-				ctBuf, err = secretbox.AppendSeal(ctBuf[:0], k, pt, aad)
+				ctBuf, err = k.AppendSeal(ctBuf[:0], pt, aad)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -39,7 +38,7 @@ func BenchmarkSecretBox(b *testing.B) {
 			b.SetBytes(int64(len(pt)))
 			for b.Loop() {
 				var err error
-				ptBuf, err = secretbox.AppendOpen(ptBuf[:0], k, ct, aad)
+				ptBuf, err = k.AppendOpen(ptBuf[:0], ct, aad)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -53,7 +52,7 @@ func TestZeroAllocAEGIS256CMT(t *testing.T) {
 	if raceDetectorEnabled {
 		t.Skip("race detector instrumentation adds heap allocations")
 	}
-	k, err := secretbox.GenerateKey(secretbox.SuiteAEGIS256CMT())
+	k, err := secretbox.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +63,7 @@ func TestZeroAllocAEGIS256CMT(t *testing.T) {
 	ptBuf := make([]byte, 0, len(pt))
 	if allocs := testing.AllocsPerRun(50, func() {
 		var err error
-		ctBuf, err = secretbox.AppendSeal(ctBuf[:0], k, pt, aad)
+		ctBuf, err = k.AppendSeal(ctBuf[:0], pt, aad)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +72,7 @@ func TestZeroAllocAEGIS256CMT(t *testing.T) {
 	}
 	if allocs := testing.AllocsPerRun(50, func() {
 		var err error
-		ptBuf, err = secretbox.AppendOpen(ptBuf[:0], k, ctBuf, aad)
+		ptBuf, err = k.AppendOpen(ptBuf[:0], ctBuf, aad)
 		if err != nil {
 			t.Fatal(err)
 		}

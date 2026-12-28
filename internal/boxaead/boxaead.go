@@ -1,20 +1,15 @@
 // Package boxaead implements the shared CMT-4 single-shot AEAD and STREAM framing engine
-// used by secretbox, sealbox, authbox, and authbox/psk.
+// used by secretbox, sealbox, and authbox.
 package boxaead
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/fips140"
-	"crypto/sha3"
-	"encoding/binary"
-
 	"golang.org/x/crypto/chacha20poly1305"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/aead/aegis256"
 	"gosuda.org/pqc/aead/aesgcmsiv"
-	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/aead/xaes256gcm"
+	"gosuda.org/pqc/internal/ctxaead"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -23,11 +18,11 @@ import (
 const (
 	// SymKeySize is the uniform 256-bit key size across all CMT-4 box AEADs.
 	SymKeySize = 32
-	// SaltSize is the 32-byte salt/nonce size for randomized secretbox suites.
+	// SaltSize is the 32-byte maximum nonce/salt size for secretbox suites.
 	SaltSize = 32
 	// CTXTagSize is the 32-byte commitment tag appended after the 16-byte AEAD tag.
 	CTXTagSize = 32
-	// OrigTagSize is the 16-byte authentication tag of XChaCha20-Poly1305, AES-256-GCM, and AES-256-GCM-SIV.
+	// OrigTagSize is the 16-byte authentication tag of XChaCha20-Poly1305, XAES-256-GCM, and AES-256-GCM-SIV.
 	OrigTagSize = 16
 )
 
@@ -80,92 +75,22 @@ func ctxDomain(aeadID pqc.AEADID) string {
 	switch aeadID {
 	case pqc.AEADXChaCha20Poly1305CTX:
 		return domCTXChaCha
-	case pqc.AEADAES256GCMCTX:
-		return domCTXAESGCM
-	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
+	case pqc.AEADXAES256GCMCTX:
+		return domCTXXAES
+	case pqc.AEADAES256GCMSIVDetCTX:
 		return domCTXGCMSIV
 	default:
 		return ""
 	}
 }
 
-func sbKDFDomain(aeadID pqc.AEADID) string {
-	switch aeadID {
-	case pqc.AEADXChaCha20Poly1305CTX:
-		return domSBXChaCha
-	case pqc.AEADAES256GCMCTX:
-		return domSBAESGCM
-	case pqc.AEADAES256GCMSIVCTX:
-		return domSBGCMSIV
-	default:
-		return ""
-	}
-}
-
-// DeriveSecretBoxKeyNonce derives subkey(32B) and nonce(nonceLen) into stack arrays for secretbox suites 0x0002-0x0004.
-func DeriveSecretBoxKeyNonce(aeadID pqc.AEADID, fixedHeader, key, salt []byte) (subkey [32]byte, nonce [32]byte, nonceLen int, err error) {
-	subkeyLen, nn, totalLen, ok := secretBoxKDFOutLenCore(uint16(aeadID))
-	if !ok {
-		return subkey, nonce, 0, pqc.ErrUnsupportedSuite
-	}
-	dom := sbKDFDomain(aeadID)
-	if dom == "" {
-		return subkey, nonce, 0, pqc.ErrUnsupportedSuite
-	}
-	var buf [32 + 32]byte
-	if fips140.Enabled() {
-		xof := sha3.NewSHAKE256()
-		_, _ = xof.Write([]byte(dom))
-		_, _ = xof.Write(fixedHeader)
-		_, _ = xof.Write(key)
-		_, _ = xof.Write(salt)
-		_, _ = xof.Read(buf[:totalLen])
-	} else {
-		secretmem.Do(func() {
-			xof := keccak.NewSHAKE256()
-			xof.Write([]byte(dom))
-			xof.Write(fixedHeader)
-			xof.Write(key)
-			xof.Write(salt)
-			xof.Read(buf[:totalLen])
-			xof.Zeroize()
-		})
-	}
-
-	copy(subkey[:], buf[:subkeyLen])
-	copy(nonce[:nn], buf[subkeyLen:totalLen])
-	subtleext.ClearBytes(buf[:])
-	return subkey, nonce, nn, nil
-}
-
-func (op Op) computeCTXTag(origTag []byte) [CTXTagSize]byte {
-	var lenBuf [8]byte
-	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(op.AAD)))
-
+func (op Op) computeCTXTag(origTag []byte) ([CTXTagSize]byte, error) {
 	var out [CTXTagSize]byte
-	if fips140.Enabled() {
-		h := sha3.New256()
-		_, _ = h.Write([]byte(op.ctxDom))
-		_, _ = h.Write(op.Key[:])
-		_, _ = h.Write(op.Nonce)
-		_, _ = h.Write(lenBuf[:])
-		_, _ = h.Write(op.AAD)
-		_, _ = h.Write(origTag)
-		h.Sum(out[:0])
-		return out
+	if err := ctxaead.ComputeTag(&out, op.ctxDom, op.Key[:], op.Nonce, op.AAD, origTag); err != nil {
+		subtleext.Clear32(&out)
+		return [CTXTagSize]byte{}, err
 	}
-	secretmem.Do(func() {
-		h := keccak.NewSHA3256()
-		h.Write([]byte(op.ctxDom))
-		h.Write(op.Key[:])
-		h.Write(op.Nonce)
-		h.Write(lenBuf[:])
-		h.Write(op.AAD)
-		h.Write(origTag)
-		h.Read(out[:])
-		h.Zeroize()
-	})
-	return out
+	return out, nil
 }
 
 // AEGIS256CMTOp carries key, nonce, and AAD for zero-allocation AEGIS-256-CMT operations.
@@ -216,6 +141,9 @@ func OpenSingle(op Op, dst, ciphertext []byte) ([]byte, error) {
 }
 
 func sealCore(op Op, dst, plaintext []byte) ([]byte, error) {
+	if op.Key == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	if err := CheckAEADLimits(op.AEADID, uint64(len(plaintext)), uint64(len(op.AAD))); err != nil {
 		return nil, err
 	}
@@ -255,13 +183,19 @@ func sealCTX(op Op, dst, plaintext []byte) ([]byte, error) {
 		return nil, pqc.ErrInvalidInput
 	}
 	origTag := out[len(out)-OrigTagSize:]
-	ctxTag := op.computeCTXTag(origTag)
+	ctxTag, err := op.computeCTXTag(origTag)
+	if err != nil {
+		return nil, err
+	}
 	out = append(out, ctxTag[:]...)
 	subtleext.Clear32(&ctxTag)
 	return out, nil
 }
 
 func openCore(op Op, dst, ciphertext []byte) ([]byte, error) {
+	if op.Key == nil {
+		return nil, pqc.ErrOpenFailed
+	}
 	supported, ctOK, within := validateOpenCiphertextLenCore(uint16(op.AEADID), len(ciphertext), uint64(len(op.AAD)))
 	if !supported || !ctOK {
 		return nil, pqc.ErrOpenFailed
@@ -299,11 +233,11 @@ func openCTX(op Op, dst, ciphertext []byte) ([]byte, error) {
 	copy(wantCTX[:], ciphertext[ctxTagStart:])
 
 	// Verify CTX commitment tag in constant time BEFORE calling AEAD Open.
-	gotCTX := op.computeCTXTag(origTag)
+	gotCTX, tagErr := op.computeCTXTag(origTag)
 	ok := subtleext.Equal32(&gotCTX, &wantCTX)
 	subtleext.Clear32(&gotCTX)
 	subtleext.Clear32(&wantCTX)
-	if ok != 1 {
+	if tagErr != nil || ok != 1 {
 		return nil, pqc.ErrOpenFailed
 	}
 	var pt []byte
@@ -325,13 +259,14 @@ func rawSeal(op Op, dst, plaintext []byte) ([]byte, error) {
 			return nil, pqc.ErrInvalidKey
 		}
 		return a.Seal(dst, op.Nonce, plaintext, op.AAD), nil
-	case pqc.AEADAES256GCMCTX:
-		a, err := newAESGCM(op.Key)
+	case pqc.AEADXAES256GCMCTX:
+		a, err := xaes256gcm.New(op.Key[:])
 		if err != nil {
-			return nil, err
+			return nil, pqc.ErrInvalidKey
 		}
+		defer a.Destroy()
 		return a.Seal(dst, op.Nonce, plaintext, op.AAD), nil
-	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
+	case pqc.AEADAES256GCMSIVDetCTX:
 		var n [aesgcmsiv.NonceSize]byte
 		copy(n[:], op.Nonce)
 		c := aesgcmsiv.NewCipher(op.Key)
@@ -351,13 +286,14 @@ func rawOpen(op Op, dst, ctAndOrig []byte) ([]byte, error) {
 			return nil, pqc.ErrOpenFailed
 		}
 		return a.Open(dst, op.Nonce, ctAndOrig, op.AAD)
-	case pqc.AEADAES256GCMCTX:
-		a, err := newAESGCM(op.Key)
+	case pqc.AEADXAES256GCMCTX:
+		a, err := xaes256gcm.New(op.Key[:])
 		if err != nil {
 			return nil, pqc.ErrOpenFailed
 		}
+		defer a.Destroy()
 		return a.Open(dst, op.Nonce, ctAndOrig, op.AAD)
-	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
+	case pqc.AEADAES256GCMSIVDetCTX:
 		var n [aesgcmsiv.NonceSize]byte
 		copy(n[:], op.Nonce)
 		c := aesgcmsiv.NewCipher(op.Key)
@@ -367,16 +303,4 @@ func rawOpen(op Op, dst, ctAndOrig []byte) ([]byte, error) {
 	default:
 		return nil, pqc.ErrUnsupportedSuite
 	}
-}
-
-func newAESGCM(key *[32]byte) (cipher.AEAD, error) {
-	blk, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	a, err := cipher.NewGCM(blk)
-	if err != nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	return a, nil
 }

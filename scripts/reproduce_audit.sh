@@ -310,15 +310,46 @@ import (
 	"gosuda.org/pqc/authbox"
 	"gosuda.org/pqc/cascade"
 	"gosuda.org/pqc/curve/x448"
+	"gosuda.org/pqc/sealbox"
+	"gosuda.org/pqc/secretbox"
 	"gosuda.org/pqc/sign/exp/fndsa"
 	"gosuda.org/pqc/suites"
 )
 
 func main() {
+	sbKey, err := secretbox.Default().GenerateKey()
+	if err != nil {
+		panic(err)
+	}
+	defer sbKey.Destroy()
+	sbCT, err := sbKey.Seal([]byte("repro"), nil)
+	if err != nil {
+		panic(err)
+	}
+	sbPT, err := sbKey.Open(sbCT, nil)
+	if err != nil {
+		panic(err)
+	}
+	sealSK, err := sealbox.Default().GenerateKey()
+	if err != nil {
+		panic(err)
+	}
+	defer sealSK.Destroy()
+	sealCT, err := sealSK.PublicKey().Seal(sbPT, nil)
+	if err != nil {
+		panic(err)
+	}
+	sealPT, err := sealSK.Open(sealCT, nil)
+	if err != nil {
+		panic(err)
+	}
 	fmt.Println(
+		len(sealPT),
 		x448.PublicKeySize,
-		authbox.SuiteMLDSA87Ed448X448MLKEM1024().Spec().ID,
-		suites.SealBoxX448MLKEM1024HQC5().Spec().ID,
+		secretbox.Default().ID(),
+		sealbox.Default().ID(),
+		authbox.Default().Spec().ID,
+		suites.SealBoxConservative().Spec().ID,
 		cascade.SuiteX448MLKEM1024AEGIS256().ID(),
 		fndsa.FNDSA512().PublicKeySize(),
 	)

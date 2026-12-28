@@ -14,7 +14,6 @@ import (
 	"gosuda.org/pqc/kem/hybrid/openssh"
 	"gosuda.org/pqc/kem/mceliece"
 	"gosuda.org/pqc/kem/sntrup"
-	"gosuda.org/pqc/sealbox"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 	"gosuda.org/pqc/sign/stateful"
 	"gosuda.org/pqc/sign/stateful/lms"
@@ -80,17 +79,17 @@ func checkHQCAndFlagship(t *testing.T) {
 	defer hSK.Destroy()
 	assertKEMRoundTrip(t, kemRoundTripSpec{"hqc-1", hSK.PublicKey().Encapsulate, hSK.Decapsulate, -1})
 
-	s3 := suites.SealBoxX448SNTRUP1013HQC5()
-	sk3, err := sealbox.GenerateKey(s3)
+	s3 := suites.SealBoxSNTRUP1277HQC5()
+	sk3, err := s3.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk3.Destroy()
-	ct3, err := sealbox.Seal(sk3.PublicKey(), []byte("3-stage-cat5-diffuzz"), []byte("aad"))
+	ct3, err := sk3.PublicKey().Seal([]byte("3-stage-cat5-diffuzz"), []byte("aad"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pt3, err := sealbox.Open(sk3, ct3, []byte("aad"))
+	pt3, err := sk3.Open(ct3, []byte("aad"))
 	if err != nil || string(pt3) != "3-stage-cat5-diffuzz" {
 		t.Fatalf("3-stage sealbox round-trip failed: %v", err)
 	}

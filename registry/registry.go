@@ -9,20 +9,18 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
-	"gosuda.org/pqc/authbox/psk"
 	"gosuda.org/pqc/sealbox"
 	"gosuda.org/pqc/secretbox"
 )
 
 // Entry represents a registered box suite binding in a Registry.
 type Entry struct {
-	SuiteID    pqc.SuiteID
-	Name       string
-	Kind       pqc.Kind
-	SecretBox  secretbox.Suite
-	SealBox    sealbox.Suite
-	AuthBox    authbox.Suite
-	AuthBoxPSK psk.Suite
+	SuiteID   pqc.SuiteID
+	Name      string
+	Family    pqc.Family
+	SecretBox secretbox.Suite
+	SealBox   sealbox.Suite
+	AuthBox   authbox.Suite
 }
 
 // FromSecretBox creates a Registry Entry for a secretbox Suite.
@@ -30,7 +28,7 @@ func FromSecretBox(s secretbox.Suite) Entry {
 	return Entry{
 		SuiteID:   s.ID(),
 		Name:      s.Name(),
-		Kind:      pqc.KindSecretBox,
+		Family:    pqc.FamilySecretBox,
 		SecretBox: s,
 	}
 }
@@ -40,7 +38,7 @@ func FromSealBox(s sealbox.Suite) Entry {
 	return Entry{
 		SuiteID: s.ID(),
 		Name:    s.Name(),
-		Kind:    pqc.KindSealBox,
+		Family:  pqc.FamilySealBox,
 		SealBox: s,
 	}
 }
@@ -50,23 +48,13 @@ func FromAuthBox(s authbox.Suite) Entry {
 	return Entry{
 		SuiteID: s.ID(),
 		Name:    s.Name(),
-		Kind:    pqc.KindAuthBox,
+		Family:  pqc.FamilyAuthBox,
 		AuthBox: s,
 	}
 }
 
-// FromAuthBoxPSK creates a Registry Entry for an authbox/psk Suite.
-func FromAuthBoxPSK(s psk.Suite) Entry {
-	return Entry{
-		SuiteID:    s.ID(),
-		Name:       s.Name(),
-		Kind:       pqc.KindAuthBoxPSK,
-		AuthBoxPSK: s,
-	}
-}
-
 // Registry is an explicit, concurrency-safe dynamic suite directory.
-// Callers opt into conservative suites by calling reg.Add(suites.Suites()...).
+// Callers opt into non-baseline suites by calling reg.Add(suites.All()...).
 type Registry struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -80,23 +68,17 @@ func New() *Registry {
 	}
 }
 
-// NewTier1 returns a Registry pre-populated with all Tier 1 box suites.
-func NewTier1() *Registry {
+// NewDefault returns a Registry pre-populated with all baseline box suites.
+func NewDefault() *Registry {
 	r := New()
 	entries := []Entry{
-		FromSecretBox(secretbox.SuiteAEGIS256CMT()),
-		FromSecretBox(secretbox.SuiteXChaCha20Poly1305CTX()),
-		FromSecretBox(secretbox.SuiteAES256GCMCTX()),
-		FromSecretBox(secretbox.SuiteAES256GCMSIVCTX()),
-		FromSealBox(sealbox.SuiteX448MLKEM1024AEGIS256()),
-		FromSealBox(sealbox.SuiteP384MLKEM1024AES256GCM()),
-		FromSealBox(sealbox.SuiteP521MLKEM1024AEGIS256()),
-		FromSealBox(sealbox.SuiteX448MLKEM1024XChaCha()),
-		FromAuthBox(authbox.SuiteMLDSA87Ed448X448MLKEM1024()),
-		FromAuthBox(authbox.SuiteMLDSA87Ed448P384MLKEM1024()),
-		FromAuthBox(authbox.SuiteMLDSA87Ed448P521MLKEM1024()),
-		FromAuthBoxPSK(psk.SuiteX448MLKEM1024AEGIS256()),
-		FromAuthBoxPSK(psk.SuiteP384MLKEM1024AES256GCM()),
+		FromSecretBox(secretbox.Default()),
+		FromSecretBox(secretbox.FIPS()),
+		FromSecretBox(secretbox.XChaCha()),
+		FromSealBox(sealbox.Default()),
+		FromSealBox(sealbox.FIPS()),
+		FromAuthBox(authbox.Default()),
+		FromAuthBox(authbox.FIPS()),
 	}
 	_ = r.Add(entries...)
 	return r
@@ -149,31 +131,27 @@ func validateBoundSuite(e Entry) error {
 	if !ok {
 		return pqc.ErrUnsupportedSuite
 	}
-	boundID, boundKind, count := extractBoundSuite(e)
-	if count != 1 || boundID != e.SuiteID || boundKind != spec.SingleKind || e.Kind != spec.SingleKind {
+	boundID, boundFamily, count := extractBoundSuite(e)
+	if count != 1 || boundID != e.SuiteID || boundFamily != spec.Family || e.Family != spec.Family {
 		return pqc.ErrSuiteMismatch
 	}
 	return nil
 }
 
-func extractBoundSuite(e Entry) (id pqc.SuiteID, kind pqc.Kind, count int) {
+func extractBoundSuite(e Entry) (id pqc.SuiteID, family pqc.Family, count int) {
 	if e.SecretBox.ID() != 0 {
-		id, kind = e.SecretBox.ID(), pqc.KindSecretBox
+		id, family = e.SecretBox.ID(), pqc.FamilySecretBox
 		count++
 	}
 	if e.SealBox.ID() != 0 {
-		id, kind = e.SealBox.ID(), pqc.KindSealBox
+		id, family = e.SealBox.ID(), pqc.FamilySealBox
 		count++
 	}
 	if e.AuthBox.ID() != 0 {
-		id, kind = e.AuthBox.ID(), pqc.KindAuthBox
+		id, family = e.AuthBox.ID(), pqc.FamilyAuthBox
 		count++
 	}
-	if e.AuthBoxPSK.ID() != 0 {
-		id, kind = e.AuthBoxPSK.ID(), pqc.KindAuthBoxPSK
-		count++
-	}
-	return id, kind, count
+	return id, family, count
 }
 
 // Lookup returns the registered Entry for SuiteID id.
@@ -215,15 +193,6 @@ func (r *Registry) LookupAuthBox(id pqc.SuiteID) (authbox.Suite, bool) {
 		return authbox.Suite{}, false
 	}
 	return e.AuthBox, true
-}
-
-// LookupAuthBoxPSK returns the registered authbox/psk.Suite for id.
-func (r *Registry) LookupAuthBoxPSK(id pqc.SuiteID) (psk.Suite, bool) {
-	e, ok := r.Lookup(id)
-	if !ok || e.AuthBoxPSK.ID() == 0 {
-		return psk.Suite{}, false
-	}
-	return e.AuthBoxPSK, true
 }
 
 // List returns a deterministic snapshot of all registered suite entries sorted by SuiteID.
