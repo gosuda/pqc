@@ -30,7 +30,7 @@ lake clean
 TMP_OUT="$(mktemp)"
 trap 'rm -f "$TMP_OUT"' EXIT
 
-lake build 2>&1 | tee "$TMP_OUT"
+stdbuf -oL -eL lake build 2>&1 | tee "$TMP_OUT"
 
 if grep -qF "declaration uses 'sorry'" "$TMP_OUT"; then
   echo "lean4-ci: found sorry in lake build output" >&2

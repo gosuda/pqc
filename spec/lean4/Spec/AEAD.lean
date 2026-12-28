@@ -166,41 +166,32 @@ theorem aegisUpdateUF_tail_msg_indep (aesCore : BitVec 128 → BitVec 128)
 -- 4. Full FIPS 197 QF_BV AES SubBytes, ShiftRows, MixColumns, and AESRound
 -- =============================================================================
 
-private def aesGFMulStep (acc a b : BitVec 8) (i : Nat) : BitVec 8 :=
-  let bit := (b >>> i) &&& BitVec.ofNat 8 1
-  let mask := BitVec.ofNat 8 0 - bit
-  acc ^^^ (a &&& mask)
+private def aesGFMulLoop (n : Nat) (acc a b : BitVec 8) : BitVec 8 :=
+  match n with
+  | 0 => acc
+  | k + 1 =>
+    let bit := b &&& BitVec.ofNat 8 1
+    let mask := BitVec.ofNat 8 0 - bit
+    aesGFMulLoop k (acc ^^^ (a &&& mask)) (aegisXTime a) (b >>> 1)
 
 def aesGFMul (a b : BitVec 8) : BitVec 8 :=
-  let a0 := a
-  let a1 := aegisXTime a0
-  let a2 := aegisXTime a1
-  let a3 := aegisXTime a2
-  let a4 := aegisXTime a3
-  let a5 := aegisXTime a4
-  let a6 := aegisXTime a5
-  let a7 := aegisXTime a6
-  let p0 := aesGFMulStep (BitVec.ofNat 8 0) a0 b 0
-  let p1 := aesGFMulStep p0 a1 b 1
-  let p2 := aesGFMulStep p1 a2 b 2
-  let p3 := aesGFMulStep p2 a3 b 3
-  let p4 := aesGFMulStep p3 a4 b 4
-  let p5 := aesGFMulStep p4 a5 b 5
-  let p6 := aesGFMulStep p5 a6 b 6
-  aesGFMulStep p6 a7 b 7
+  aesGFMulLoop 8 (BitVec.ofNat 8 0) a b
+
+private def aesBind (v : BitVec 8) (k : BitVec 8 → BitVec 8) : BitVec 8 :=
+  k v
 
 -- Multiplicative inverse in GF(2^8) via Fermat's Little Theorem: x^254 (with 0^254 = 0).
 def aesGFInv (x : BitVec 8) : BitVec 8 :=
-  let x2 := aesGFMul x x
-  let x3 := aesGFMul x2 x
-  let x6 := aesGFMul x3 x3
-  let x12 := aesGFMul x6 x6
-  let x14 := aesGFMul x12 x2
-  let x15 := aesGFMul x14 x
-  let x30 := aesGFMul x15 x15
-  let x60 := aesGFMul x30 x30
-  let x120 := aesGFMul x60 x60
-  let x240 := aesGFMul x120 x120
+  aesBind (aesGFMul x x) fun x2 =>
+  aesBind (aesGFMul x2 x) fun x3 =>
+  aesBind (aesGFMul x3 x3) fun x6 =>
+  aesBind (aesGFMul x6 x6) fun x12 =>
+  aesBind (aesGFMul x12 x2) fun x14 =>
+  aesBind (aesGFMul x14 x) fun x15 =>
+  aesBind (aesGFMul x15 x15) fun x30 =>
+  aesBind (aesGFMul x30 x30) fun x60 =>
+  aesBind (aesGFMul x60 x60) fun x120 =>
+  aesBind (aesGFMul x120 x120) fun x240 =>
   aesGFMul x240 x14
 
 def aesSBoxByte (x : BitVec 8) : BitVec 8 :=
@@ -276,22 +267,84 @@ def aesRoundConcrete (st rk : BitVec 128) : BitVec 128 :=
 
 theorem aesSBoxByte_zero :
     aesSBoxByte (BitVec.ofNat 8 0x00) = BitVec.ofNat 8 0x63 := by
-  simp only [aesSBoxByte, aesGFInv, aesGFMul, aesGFMulStep, aegisXTime]
-  bv_decide
+  have h0 : aesGFMul (BitVec.ofNat 8 0x00) (BitVec.ofNat 8 0x00) = BitVec.ofNat 8 0x00 := by decide
+  have hinv : aesGFInv (BitVec.ofNat 8 0x00) = BitVec.ofNat 8 0x00 := by
+    unfold aesGFInv
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    rw [h0]; dsimp only [aesBind]
+    exact h0
+  rw [aesSBoxByte, hinv]
+  decide
 
 #print axioms aesSBoxByte_zero
 
 theorem aesSBoxByte_53 :
     aesSBoxByte (BitVec.ofNat 8 0x53) = BitVec.ofNat 8 0xed := by
-  simp only [aesSBoxByte, aesGFInv, aesGFMul, aesGFMulStep, aegisXTime]
-  bv_decide
+  have h2   : aesGFMul (BitVec.ofNat 8 0x53) (BitVec.ofNat 8 0x53) = BitVec.ofNat 8 0xb5 := by decide
+  have h3   : aesGFMul (BitVec.ofNat 8 0xb5) (BitVec.ofNat 8 0x53) = BitVec.ofNat 8 0xc3 := by decide
+  have h6   : aesGFMul (BitVec.ofNat 8 0xc3) (BitVec.ofNat 8 0xc3) = BitVec.ofNat 8 0x34 := by decide
+  have h12  : aesGFMul (BitVec.ofNat 8 0x34) (BitVec.ofNat 8 0x34) = BitVec.ofNat 8 0x67 := by decide
+  have h14  : aesGFMul (BitVec.ofNat 8 0x67) (BitVec.ofNat 8 0xb5) = BitVec.ofNat 8 0xd5 := by decide
+  have h15  : aesGFMul (BitVec.ofNat 8 0xd5) (BitVec.ofNat 8 0x53) = BitVec.ofNat 8 0x4a := by decide
+  have h30  : aesGFMul (BitVec.ofNat 8 0x4a) (BitVec.ofNat 8 0x4a) = BitVec.ofNat 8 0xef := by decide
+  have h60  : aesGFMul (BitVec.ofNat 8 0xef) (BitVec.ofNat 8 0xef) = BitVec.ofNat 8 0x08 := by decide
+  have h120 : aesGFMul (BitVec.ofNat 8 0x08) (BitVec.ofNat 8 0x08) = BitVec.ofNat 8 0x40 := by decide
+  have h240 : aesGFMul (BitVec.ofNat 8 0x40) (BitVec.ofNat 8 0x40) = BitVec.ofNat 8 0xab := by decide
+  have hm   : aesGFMul (BitVec.ofNat 8 0xab) (BitVec.ofNat 8 0xd5) = BitVec.ofNat 8 0xca := by decide
+  have hinv : aesGFInv (BitVec.ofNat 8 0x53) = BitVec.ofNat 8 0xca := by
+    unfold aesGFInv
+    rw [h2]; dsimp only [aesBind]
+    rw [h3]; dsimp only [aesBind]
+    rw [h6]; dsimp only [aesBind]
+    rw [h12]; dsimp only [aesBind]
+    rw [h14]; dsimp only [aesBind]
+    rw [h15]; dsimp only [aesBind]
+    rw [h30]; dsimp only [aesBind]
+    rw [h60]; dsimp only [aesBind]
+    rw [h120]; dsimp only [aesBind]
+    rw [h240]; dsimp only [aesBind]
+    exact hm
+  rw [aesSBoxByte, hinv]
+  decide
 
 #print axioms aesSBoxByte_53
 
 theorem aesSBoxByte_ff :
     aesSBoxByte (BitVec.ofNat 8 0xff) = BitVec.ofNat 8 0x16 := by
-  simp only [aesSBoxByte, aesGFInv, aesGFMul, aesGFMulStep, aegisXTime]
-  bv_decide
+  have h2   : aesGFMul (BitVec.ofNat 8 0xff) (BitVec.ofNat 8 0xff) = BitVec.ofNat 8 0x13 := by decide
+  have h3   : aesGFMul (BitVec.ofNat 8 0x13) (BitVec.ofNat 8 0xff) = BitVec.ofNat 8 0x73 := by decide
+  have h6   : aesGFMul (BitVec.ofNat 8 0x73) (BitVec.ofNat 8 0x73) = BitVec.ofNat 8 0xd9 := by decide
+  have h12  : aesGFMul (BitVec.ofNat 8 0xd9) (BitVec.ofNat 8 0xd9) = BitVec.ofNat 8 0x6b := by decide
+  have h14  : aesGFMul (BitVec.ofNat 8 0x6b) (BitVec.ofNat 8 0x13) = BitVec.ofNat 8 0x57 := by decide
+  have h15  : aesGFMul (BitVec.ofNat 8 0x57) (BitVec.ofNat 8 0xff) = BitVec.ofNat 8 0x1d := by decide
+  have h30  : aesGFMul (BitVec.ofNat 8 0x1d) (BitVec.ofNat 8 0x1d) = BitVec.ofNat 8 0x4a := by decide
+  have h60  : aesGFMul (BitVec.ofNat 8 0x4a) (BitVec.ofNat 8 0x4a) = BitVec.ofNat 8 0xef := by decide
+  have h120 : aesGFMul (BitVec.ofNat 8 0xef) (BitVec.ofNat 8 0xef) = BitVec.ofNat 8 0x08 := by decide
+  have h240 : aesGFMul (BitVec.ofNat 8 0x08) (BitVec.ofNat 8 0x08) = BitVec.ofNat 8 0x40 := by decide
+  have hm   : aesGFMul (BitVec.ofNat 8 0x40) (BitVec.ofNat 8 0x57) = BitVec.ofNat 8 0x1c := by decide
+  have hinv : aesGFInv (BitVec.ofNat 8 0xff) = BitVec.ofNat 8 0x1c := by
+    unfold aesGFInv
+    rw [h2]; dsimp only [aesBind]
+    rw [h3]; dsimp only [aesBind]
+    rw [h6]; dsimp only [aesBind]
+    rw [h12]; dsimp only [aesBind]
+    rw [h14]; dsimp only [aesBind]
+    rw [h15]; dsimp only [aesBind]
+    rw [h30]; dsimp only [aesBind]
+    rw [h60]; dsimp only [aesBind]
+    rw [h120]; dsimp only [aesBind]
+    rw [h240]; dsimp only [aesBind]
+    exact hm
+  rw [aesSBoxByte, hinv]
+  decide
 
 #print axioms aesSBoxByte_ff
 
