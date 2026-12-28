@@ -9,7 +9,7 @@ type chainSpan struct {
 
 func (c *slhCtx) wotsChain(dst, x []byte, span chainSpan, a *adrs) {
 	n := c.spec.n
-	if n <= 0 || n > maxN || len(dst) < n || len(x) < n {
+	if n <= 0 || n > maxN || len(dst) < n || len(x) < n || !wotsChainSpanValid(int(span.start), int(span.steps)) {
 		return
 	}
 	copy(dst[:n], x[:n])
@@ -20,20 +20,7 @@ func (c *slhCtx) wotsChain(dst, x []byte, span chainSpan, a *adrs) {
 }
 
 func wotsMsgDigits(out *[maxWotsLen]uint32, msg []byte, n int) {
-	if n <= 0 || n > maxN || len(msg) < n {
-		return
-	}
-	var csum uint32
-	for i := range n {
-		hi := uint32(msg[i] >> 4)
-		lo := uint32(msg[i] & 0x0F)
-		out[2*i] = hi
-		out[2*i+1] = lo
-		csum += (15 - hi) + (15 - lo)
-	}
-	out[2*n] = (csum >> 8) & 0x0F
-	out[2*n+1] = (csum >> 4) & 0x0F
-	out[2*n+2] = csum & 0x0F
+	_ = wotsMsgDigitsVerified(out, msg, n)
 }
 
 func (c *slhCtx) wotsPKGen(dst []byte, baseAdrs *adrs) {
@@ -264,13 +251,25 @@ func (c *slhCtx) wotsPKFromSig(dst, sig, msg []byte, baseAdrs *adrs) {
 	var digits [maxWotsLen]uint32
 	wotsMsgDigits(&digits, msg, n)
 
-	chainAdrs := *baseAdrs
 	var tmp [maxWotsLen * maxN]byte
-	for i := range wLen {
-		chainAdrs.setChain(uint32(i))
-		c.wotsChain(sliceRange(tmp[:], i*n, (i+1)*n), sliceRange(sig, i*n, (i+1)*n), chainSpan{start: digits[i], steps: 15 - digits[i]}, &chainAdrs)
-	}
+	c.wotsVerifyChains(tmp[:], sig, &digits, baseAdrs)
 	c.finishWOTSPK(dst[:n], sliceRange(tmp[:], 0, wLen*n), baseAdrs)
+}
+
+func (c *slhCtx) wotsVerifyChains(tmp, sig []byte, digits *[maxWotsLen]uint32, baseAdrs *adrs) {
+	n, wLen := c.spec.n, c.spec.wotsLen()
+	if wLen <= 0 || wLen > maxWotsLen {
+		return
+	}
+	chainAdrs := *baseAdrs
+	for i := range wLen {
+		start, steps, ok := wotsVerifyChainSpan(int(digits[i]))
+		if !ok {
+			return
+		}
+		chainAdrs.setChain(uint32(i))
+		c.wotsChain(sliceRange(tmp, i*n, (i+1)*n), sliceRange(sig, i*n, (i+1)*n), chainSpan{start: start, steps: steps}, &chainAdrs)
+	}
 }
 
 func (ws *wots4xState) loadVerifyBatch(digits *[maxWotsLen]uint32, sig []byte, base, wLen int) wots4xVarArgs {
@@ -284,9 +283,13 @@ func (ws *wots4xState) loadVerifyBatch(digits *[maxWotsLen]uint32, sig []byte, b
 		if idx < 0 || idx >= maxWotsLen {
 			continue
 		}
+		start, steps, ok := wotsVerifyChainSpan(int(digits[idx]))
+		if !ok {
+			continue
+		}
 		ws.chA[lane].setChain(uint32(idx))
-		va.starts[lane] = digits[idx]
-		va.rems[lane] = 15 - digits[idx]
+		va.starts[lane] = start
+		va.rems[lane] = steps
 		va.maxR = max(va.maxR, va.rems[lane])
 		copy(ws.cur[lane][:n], sliceRange(sig, idx*n, (idx+1)*n))
 	}

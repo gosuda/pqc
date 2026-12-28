@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha512"
 	"crypto/subtle"
-	"encoding/binary"
 	"io"
 	"sync"
 
@@ -26,22 +25,27 @@ const (
 	SignatureSize = mldsa.MLDSA65SignatureSize + ed25519.SignatureSize
 )
 
-func buildCompositeMessageRep(dst *[len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + sha512.Size]byte, ctxStr string, msg []byte) []byte {
+func buildCompositeMessageRep(dst *[comp25519MPrimeMaxLen]byte, ctxStr string, msg []byte) []byte {
 	cLen := len(ctxStr)
-	if cLen > pqc.MaxContextLength {
+	if cLen > comp25519MaxCtxLen {
 		return nil
 	}
-	const prefixEnd = len(compositePrefix)
-	const labelEnd = prefixEnd + len(compositeLabel)
+	var prefixBuf [comp25519PrefixLen]byte
+	var lblBuf [comp25519LabelLen]byte
+	var ctxBuf [comp25519MaxCtxLen]byte
+	copy(prefixBuf[:], compositePrefix)
+	copy(lblBuf[:], compositeLabel)
+	copy(ctxBuf[:], ctxStr)
 	digest := sha512.Sum512(msg)
-	copy(dst[:prefixEnd], compositePrefix)
-	copy(dst[prefixEnd:labelEnd], compositeLabel)
-	dst[labelEnd] = byte(cLen)
-	ctxEnd := labelEnd + 1 + cLen
-	copy(dst[labelEnd+1:ctxEnd], ctxStr)
-	end := ctxEnd + sha512.Size
-	copy(dst[ctxEnd:], digest[:])
-	return dst[:end]
+	ctxEnd, ok := encodeComposite25519HeaderCore(dst, &prefixBuf, &lblBuf, ctxBuf[:cLen])
+	if !ok {
+		return nil
+	}
+	n, ok := appendComposite25519DigestCore(dst, ctxEnd, &digest)
+	if !ok || n < 0 || n > len(dst) {
+		return nil
+	}
+	return dst[:n]
 }
 
 func resolveSignOptions(o *pqc.SignOptions) (string, error) {
@@ -52,7 +56,11 @@ func resolveSignOptions(o *pqc.SignOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 {
+	hashID := uint8(0)
+	if o.Hash != 0 {
+		hashID = 1
+	}
+	if !validateComposite25519OptionCore(len(o.Context), o.ExternalMu, uint8(ph), hashID) {
 		return "", pqc.ErrInvalidInput
 	}
 	return o.Context, nil
@@ -84,7 +92,7 @@ type PublicKey struct {
 
 // NewPublicKey parses and validates a 1984-byte composite ML-DSA-65+Ed25519 public key.
 func NewPublicKey(encoding []byte) (*PublicKey, error) {
-	if len(encoding) != PublicKeySize {
+	if !validComposite25519PKLenCore(len(encoding)) {
 		return nil, pqc.ErrInvalidKey
 	}
 	pq, err := mldsa.NewPublicKey(mldsa.MLDSA65(), encoding[:mldsa.MLDSA65PublicKeySize])
@@ -145,14 +153,14 @@ func GenerateKey() (*PrivateKey, error) {
 
 // NewPrivateKey derives a composite ML-DSA-65+Ed25519 private key deterministically from a 32-byte master seed.
 func NewPrivateKey(seed []byte) (*PrivateKey, error) {
-	if len(seed) != SeedSize {
+	if !validComposite25519SeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
-	var expanded [64]byte
+	var expanded [comp25519ExpandedSeedSize]byte
 	xof := keccak.NewSHAKE256()
 	xof.Write([]byte(skgenDomain))
 	var lp [2]byte
-	binary.BigEndian.PutUint16(lp[:], uint16(len(compositeLabel)))
+	_ = encodeComposite25519LabelLenCore(&lp)
 	xof.Write(lp[:])
 	xof.Write([]byte(compositeLabel))
 	xof.Write(seed)
@@ -160,8 +168,12 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	xof.Zeroize()
 	defer subtleext.ClearBytes(expanded[:])
 
-	sk, err := newFromComponentSeeds(expanded[:32], expanded[32:64], seed)
-	return sk, err
+	var pqSeed [comp25519PQSeedSize]byte
+	var edSeed [comp25519EdSeedSize]byte
+	splitComposite25519ExpandedSeedCore(&pqSeed, &edSeed, &expanded)
+	defer subtleext.Clear32(&pqSeed)
+	defer subtleext.Clear32(&edSeed)
+	return newFromComponentSeeds(pqSeed[:], edSeed[:], seed)
 }
 
 // NewPrivateKeyFromComponentSeeds constructs a composite key from standard RFC 10073 component seeds
@@ -171,7 +183,8 @@ func NewPrivateKeyFromComponentSeeds(mldsaSeed, ed25519Seed []byte) (*PrivateKey
 }
 
 func newFromComponentSeeds(mldsaSeed, ed25519Seed, rootSeed []byte) (*PrivateKey, error) {
-	if len(mldsaSeed) != mldsa.SeedSize || len(ed25519Seed) != ed25519.SeedSize {
+	compOK, hasRoot := validateComposite25519SeedsCore(len(mldsaSeed), len(ed25519Seed), len(rootSeed))
+	if !compOK {
 		return nil, pqc.ErrInvalidKey
 	}
 	pqSK, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), mldsaSeed)
@@ -186,8 +199,10 @@ func newFromComponentSeeds(mldsaSeed, ed25519Seed, rootSeed []byte) (*PrivateKey
 	}
 
 	var rawPK [PublicKeySize]byte
-	copy(rawPK[:mldsa.MLDSA65PublicKeySize], pqSK.PublicKey().Bytes())
-	copy(rawPK[mldsa.MLDSA65PublicKeySize:], edSK[ed25519.SeedSize:])
+	if !packComposite25519PublicKeyCore(&rawPK, pqSK.PublicKey().Bytes(), edSK[ed25519.SeedSize:]) {
+		pqSK.Destroy()
+		return nil, pqc.ErrInvalidKey
+	}
 
 	pub := &PublicKey{pq: pqSK.PublicKey(), raw: rawPK, ok: true}
 	pub.ed = ed25519.PublicKey(pub.raw[mldsa.MLDSA65PublicKeySize:])
@@ -195,7 +210,7 @@ func newFromComponentSeeds(mldsaSeed, ed25519Seed, rootSeed []byte) (*PrivateKey
 	sk := &PrivateKey{pq: pqSK, pub: pub}
 	copy(sk.pqSeed[:], mldsaSeed)
 	copy(sk.ed[:], edSK)
-	if len(rootSeed) == SeedSize {
+	if hasRoot {
 		copy(sk.seed[:], rootSeed)
 		sk.hasRootSeed = true
 	}
@@ -244,7 +259,7 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if !sk.hasRootSeed {
 		return pqc.ErrNoSeed
 	}
-	if len(dst) != SeedSize {
+	if !validComposite25519SeedLenCore(len(dst)) {
 		return pqc.ErrShortBuffer
 	}
 	copy(dst, sk.seed[:])
@@ -322,9 +337,18 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 		subtleext.ClearBytes(edKey[:])
 	})
 	sig := make([]byte, SignatureSize)
-	copy(sig[:mldsa.MLDSA65SignatureSize], pqSig)
-	copy(sig[mldsa.MLDSA65SignatureSize:], edSig)
+	if !packComposite25519SigCore(sig, pqSig, edSig) {
+		return nil, pqc.ErrInvalidSignature
+	}
 	return sig, nil
+}
+
+func splitCompositeSig(sig []byte) (pqSig, edSig []byte, ok bool) {
+	pqEnd, totalEnd, valid := validateComposite25519SigSplitCore(len(sig))
+	if !valid || pqEnd < 0 || pqEnd > totalEnd || totalEnd > len(sig) {
+		return nil, nil, false
+	}
+	return sig[:pqEnd], sig[pqEnd:totalEnd], true
 }
 
 // Verify checks a composite ML-DSA-65+Ed25519 signature; both components must be valid.
@@ -336,14 +360,12 @@ func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
 	if err != nil {
 		return err
 	}
-	if len(sig) != SignatureSize {
+	pqSig, edSig, ok := splitCompositeSig(sig)
+	if !ok {
 		return pqc.ErrInvalidSignature
 	}
-	var mPrimeBuf [len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + sha512.Size]byte
+	var mPrimeBuf [comp25519MPrimeMaxLen]byte
 	mPrime := buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
-
-	pqSig := sig[:mldsa.MLDSA65SignatureSize]
-	edSig := sig[mldsa.MLDSA65SignatureSize:]
 	if err := mldsa.Verify(pk.pq, mPrime, pqSig, &pqc.SignOptions{Context: compositeLabel}); err != nil {
 		return pqc.ErrInvalidSignature
 	}

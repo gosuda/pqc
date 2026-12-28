@@ -106,61 +106,41 @@ type Recipient struct {
 // and "GPQC-HPKE-v1" for private KEM IDs (>= 0xFF00) so private suites never collide
 // with future IANA assignments.
 func buildSuiteID(kemID, kdfID, aeadID uint16) []byte {
-	prefix := stdSuitePrefix
-	if kemID >= privateKEMMinID {
-		prefix = privateSuitePrefix
-	}
-	sid := make([]byte, len(prefix)+6)
-	copy(sid, prefix)
-	binary.BigEndian.PutUint16(sid[len(prefix):len(prefix)+2], kemID)
-	binary.BigEndian.PutUint16(sid[len(prefix)+2:len(prefix)+4], kdfID)
-	binary.BigEndian.PutUint16(sid[len(prefix)+4:len(prefix)+6], aeadID)
+	var buf [hpkeCorePrivSuiteIDLen]byte
+	n := encodeHPKESuiteIDCore(&buf, kemID, kdfID, aeadID)
+	sid := make([]byte, n)
+	copy(sid, buf[:n])
 	return sid
 }
 
 func toUint16Len(n int) (uint16, error) {
-	if n < 0 || n > maxExportLen {
+	v, ok := checkHPKEUint16LenCore(n)
+	if !ok {
 		return 0, pqc.ErrInvalidInput
 	}
-	return uint16(n), nil
+	return v, nil
 }
 
 func checkHPKEAEADLimits(aead AEAD, ptLen, aadLen int) error {
-	if ptLen < 0 || aadLen < 0 {
+	supported, inputOK, within := validateHPKEAEADLimitsCore(aead.id, ptLen, aadLen)
+	if !inputOK {
 		return pqc.ErrInvalidInput
 	}
-	ptU := uint64(ptLen)
-	aadU := uint64(aadLen)
-	switch aead.id {
-	case aeadIDAES128GCM, aeadIDAES256GCM:
-		const maxAESGCMPlaintext uint64 = (1 << 36) - 32
-		const maxAESGCMAAD uint64 = (1 << 61) - 1
-		if ptU > maxAESGCMPlaintext || aadU > maxAESGCMAAD {
-			return pqc.ErrMessageTooLarge
-		}
-		return nil
-	case aeadIDChaCha20Poly1305:
-		const maxChaChaPlaintext uint64 = (1 << 38) - 64
-		if ptU > maxChaChaPlaintext {
-			return pqc.ErrMessageTooLarge
-		}
-		return nil
-	default:
+	if !supported {
 		return pqc.ErrUnsupportedSuite
 	}
+	if !within {
+		return pqc.ErrMessageTooLarge
+	}
+	return nil
 }
 
 func validatePSKArgs(mode uint8, psk PSK) error {
-	if mode == ModeBase {
-		if len(psk.Key) != 0 || len(psk.ID) != 0 {
-			return pqc.ErrInvalidInput
-		}
-		return nil
-	}
-	if mode != ModePSK {
+	modeOK, argsOK := validateHPKEModeAndPSKCore(mode, len(psk.Key), len(psk.ID))
+	if !modeOK {
 		return pqc.ErrUnsupportedSuite
 	}
-	if len(psk.Key) < minPSKLength || len(psk.ID) == 0 {
+	if !argsOK {
 		return pqc.ErrInvalidInput
 	}
 	return nil
@@ -186,43 +166,40 @@ func newContext(args keyScheduleArgs) (*hpkeCtx, error) {
 	return ctx, err
 }
 
-func newContextOneStage(a keyScheduleArgs) (*hpkeCtx, error) {
-	pskLen, err := toUint16Len(len(a.psk.Key))
-	if err != nil {
-		return nil, err
+func (a keyScheduleArgs) layoutCheck() hpkeKeyScheduleCheck {
+	return hpkeKeyScheduleCheck{
+		KDFID: a.kdf.id, AEADID: a.aead.id, Mode: a.mode,
+		SSLen: len(a.sharedSecret), PSKKeyLen: len(a.psk.Key),
+		PSKIDLen: len(a.psk.ID), InfoLen: len(a.info),
 	}
-	ssLen, err := toUint16Len(len(a.sharedSecret))
-	if err != nil {
-		return nil, err
-	}
-	pskIDLen, err := toUint16Len(len(a.psk.ID))
-	if err != nil {
-		return nil, err
-	}
-	infoLen, err := toUint16Len(len(a.info))
-	if err != nil {
-		return nil, err
-	}
+}
 
-	secrets := make([]byte, 0, 2+len(a.psk.Key)+2+len(a.sharedSecret))
+func newContextOneStage(a keyScheduleArgs) (*hpkeCtx, error) {
+	lay, ok := validateHPKEKeyScheduleLayoutCore(a.layoutCheck())
+	if !ok {
+		return nil, pqc.ErrInvalidInput
+	}
+	pskLen, _ := toUint16Len(len(a.psk.Key))
+	ssLen, _ := toUint16Len(len(a.sharedSecret))
+	pskIDLen, _ := toUint16Len(len(a.psk.ID))
+	infoLen, _ := toUint16Len(len(a.info))
+
+	secrets := make([]byte, 0, lay.SecretsLen)
 	secrets = binary.BigEndian.AppendUint16(secrets, pskLen)
 	secrets = append(secrets, a.psk.Key...)
 	secrets = binary.BigEndian.AppendUint16(secrets, ssLen)
 	secrets = append(secrets, a.sharedSecret...)
 	defer subtleext.ClearBytes(secrets)
 
-	ksCtx := make([]byte, 0, 1+2+len(a.psk.ID)+2+len(a.info))
+	ksCtx := make([]byte, 0, lay.KSCtxLen)
 	ksCtx = append(ksCtx, a.mode)
 	ksCtx = binary.BigEndian.AppendUint16(ksCtx, pskIDLen)
 	ksCtx = append(ksCtx, a.psk.ID...)
 	ksCtx = binary.BigEndian.AppendUint16(ksCtx, infoLen)
 	ksCtx = append(ksCtx, a.info...)
 
-	nk, nn, nh := a.aead.KeySize(), a.aead.NonceSize(), a.kdf.Size()
-	totalLen, err := toUint16Len(nk + nn + nh)
-	if err != nil {
-		return nil, err
-	}
+	nk, nn := lay.KeySize, lay.NonceSize
+	totalLen, _ := toUint16Len(lay.DeriveLen)
 	derived, err := a.kdf.labeledDerive(kdfOp{
 		ver: stdVersionLabel, sid: a.suiteID, ikm: secrets, label: "secret", ctx: ksCtx, length: totalLen,
 	})
@@ -234,7 +211,11 @@ func newContextOneStage(a keyScheduleArgs) (*hpkeCtx, error) {
 }
 
 func newContextTwoStage(a keyScheduleArgs) (*hpkeCtx, error) {
-	kdf, aead := a.kdf, a.aead
+	lay, ok := validateHPKEKeyScheduleLayoutCore(a.layoutCheck())
+	if !ok {
+		return nil, pqc.ErrInvalidInput
+	}
+	kdf := a.kdf
 	pskIDHash, err := kdf.labeledExtract(kdfOp{ver: stdVersionLabel, sid: a.suiteID, label: "psk_id_hash", ikm: a.psk.ID})
 	if err != nil {
 		return nil, err
@@ -243,7 +224,7 @@ func newContextTwoStage(a keyScheduleArgs) (*hpkeCtx, error) {
 	if err != nil {
 		return nil, err
 	}
-	ksCtx := make([]byte, 0, 1+len(pskIDHash)+len(infoHash))
+	ksCtx := make([]byte, 0, lay.KSCtxLen)
 	ksCtx = append(ksCtx, a.mode)
 	ksCtx = append(ksCtx, pskIDHash...)
 	ksCtx = append(ksCtx, infoHash...)
@@ -255,9 +236,9 @@ func newContextTwoStage(a keyScheduleArgs) (*hpkeCtx, error) {
 	defer subtleext.ClearBytes(secret)
 
 	var key, baseNonce []byte
-	if !aead.isExportOnly() {
-		nk, _ := toUint16Len(aead.KeySize())
-		nn, _ := toUint16Len(aead.NonceSize())
+	if !lay.ExportOnly {
+		nk, _ := toUint16Len(lay.KeySize)
+		nn, _ := toUint16Len(lay.NonceSize)
 		key, err = kdf.labeledExpand(kdfOp{ver: stdVersionLabel, sid: a.suiteID, ikm: secret, label: "key", ctx: ksCtx, length: nk})
 		if err != nil {
 			return nil, err
@@ -269,7 +250,7 @@ func newContextTwoStage(a keyScheduleArgs) (*hpkeCtx, error) {
 		}
 		defer subtleext.ClearBytes(baseNonce)
 	}
-	nh, _ := toUint16Len(kdf.Size())
+	nh, _ := toUint16Len(lay.DeriveLen)
 	expSecret, err := kdf.labeledExpand(kdfOp{ver: stdVersionLabel, sid: a.suiteID, ikm: secret, label: "exp", ctx: ksCtx, length: nh})
 	if err != nil {
 		return nil, err
@@ -279,8 +260,12 @@ func newContextTwoStage(a keyScheduleArgs) (*hpkeCtx, error) {
 }
 
 func finishContext(a keyScheduleArgs, key, baseNonce, expSecret []byte) (*hpkeCtx, error) {
+	seqSt, ok := initHPKESeqStateCore(a.aead.id)
+	if !ok {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	var ca cipher.AEAD
-	if !a.aead.isExportOnly() {
+	if !seqSt.ExportOnly {
 		var err error
 		ca, err = a.aead.newCipher(key)
 		if err != nil {
@@ -295,8 +280,9 @@ func finishContext(a keyScheduleArgs, key, baseNonce, expSecret []byte) (*hpkeCt
 		aead:           a.aead,
 		suiteID:        a.suiteID,
 		cipherAEAD:     ca,
-		nonceLen:       len(baseNonce),
+		nonceLen:       seqSt.NonceLen,
 		exporterSecret: expCopy,
+		seqNum:         seqSt.Seq,
 	}
 	copy(ctx.baseNonce[:], baseNonce)
 	return ctx, nil
@@ -549,17 +535,44 @@ func (c *hpkeCtx) validateSealInputsLocked(dst, aad, plaintext []byte) error {
 }
 
 // +checklocks:c.mu
+func (c *hpkeCtx) seqStateLocked() hpkeSeqState {
+	return hpkeSeqState{
+		Seq:        c.seqNum,
+		NonceLen:   c.nonceLen,
+		ExportOnly: c.aead.isExportOnly(),
+		Destroyed:  c.destroyed,
+	}
+}
+
+func mapHPKESeqErr(code uint8) error {
+	switch code {
+	case hpkeCoreErrDestroyed:
+		return pqc.ErrKeyDestroyed
+	case hpkeCoreErrOverflow:
+		return pqc.ErrMessageTooLarge
+	case hpkeCoreErrOpenFailed:
+		return pqc.ErrOpenFailed
+	default:
+		return pqc.ErrUnsupportedSuite
+	}
+}
+
+// +checklocks:c.mu
 func (c *hpkeCtx) sealLocalLocked(dst, aad, plaintext []byte) ([]byte, error) {
 	if c.cipherAEAD == nil {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if c.seqNum == math.MaxUint64 {
-		return nil, pqc.ErrMessageTooLarge
+	st := c.seqStateLocked()
+	next, assignedSeq, errCode, ok := stepHPKESeqCore(st, true)
+	if !ok {
+		return nil, mapHPKESeqErr(errCode)
 	}
-	c.computeNonceLocked()
+	if !computeHPKEXORNonceCore(&c.nonceBuf, &c.baseNonce, c.nonceLen, assignedSeq) {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	out := c.cipherAEAD.Seal(dst, c.nonceBuf[:c.nonceLen], plaintext, aad)
 	subtleext.ClearBytes(c.nonceBuf[:])
-	c.seqNum++
+	c.seqNum = next.Seq
 	return out, nil
 }
 
@@ -663,21 +676,25 @@ func (c *hpkeCtx) openLocalLocked(dst, aad, ciphertext []byte) ([]byte, error) {
 	if c.cipherAEAD == nil {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if c.seqNum == math.MaxUint64 {
-		return nil, pqc.ErrMessageTooLarge
+	st := c.seqStateLocked()
+	if errCode, allow := canStepHPKESeqCore(st); !allow {
+		return nil, mapHPKESeqErr(errCode)
 	}
 	origLen := len(dst)
 	ptLen := len(ciphertext) - c.aead.Overhead()
-	c.computeNonceLocked()
+	if !computeHPKEXORNonceCore(&c.nonceBuf, &c.baseNonce, c.nonceLen, st.Seq) {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	pt, err := c.cipherAEAD.Open(dst, c.nonceBuf[:c.nonceLen], ciphertext, aad)
 	subtleext.ClearBytes(c.nonceBuf[:])
-	if err != nil {
+	next, _, errCode, ok := stepHPKESeqCore(st, err == nil)
+	if !ok {
 		if cap(dst)-origLen >= ptLen {
 			subtleext.ClearBytes(dst[origLen : origLen+ptLen])
 		}
-		return nil, pqc.ErrOpenFailed
+		return nil, mapHPKESeqErr(errCode)
 	}
-	c.seqNum++
+	c.seqNum = next.Seq
 	return pt, nil
 }
 
@@ -705,15 +722,6 @@ func (r *Recipient) usesStdlib() bool {
 	return r.ctx.stdRecipient != nil
 }
 
-// +checklocks:c.mu
-func (c *hpkeCtx) computeNonceLocked() {
-	c.nonceBuf = [12]byte{}
-	binary.BigEndian.PutUint64(c.nonceBuf[c.nonceLen-8:c.nonceLen], c.seqNum)
-	for i := range c.nonceLen {
-		c.nonceBuf[i] ^= c.baseNonce[i]
-	}
-}
-
 func (c *hpkeCtx) export(exporterContext string, length int) ([]byte, error) {
 	l16, err := toUint16Len(length)
 	if err != nil {
@@ -724,7 +732,7 @@ func (c *hpkeCtx) export(exporterContext string, length int) ([]byte, error) {
 	if c.destroyed {
 		return nil, pqc.ErrKeyDestroyed
 	}
-	if !c.kdf.OneStage() && length > 255*c.kdf.Size() {
+	if !validateHPKEExportLenCore(c.kdf.id, length) {
 		return nil, pqc.ErrInvalidInput
 	}
 	if c.stdSender != nil {

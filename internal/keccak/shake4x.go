@@ -23,11 +23,11 @@ func (s *Sponge4x) InitSHAKE256x4(in0, in1, in2, in3 []byte) {
 }
 
 func (s *Sponge4x) init4(rate int, ins [4][]byte) {
-	if rate != RateSHAKE128 && rate != RateSHAKE256 {
+	if !validSponge4xRate(rate) {
 		panic("keccak: invalid 4x sponge rate")
 	}
 	for k := range 4 {
-		if len(ins[k]) >= rate {
+		if !sponge4xValidAbsorbLen(rate, len(ins[k])) {
 			panic("keccak: Sponge4x input length must be strictly less than rate")
 		}
 	}
@@ -41,18 +41,11 @@ func (s *Sponge4x) init4(rate int, ins [4][]byte) {
 	Permute24x4(&s.st[0], &s.st[1], &s.st[2], &s.st[3])
 }
 
-func absorbLane4(st *[25]uint64, b *[RateSHAKE128]byte, in []byte, rate int) {
-	maxIn := RateSHAKE128 - 1
-	words := 21
-	if rate == RateSHAKE256 {
-		maxIn = RateSHAKE256 - 1
-		words = 17
+func absorbLane4(st *[25]uint64, b *[RateSHAKE128]byte, src []byte, rate int) {
+	words, ok := sponge4xPadLane(b, src, rate)
+	if !ok {
+		panic("keccak: invalid Sponge4x absorb lane")
 	}
-	n := copy(b[:maxIn], in)
-	if uint(n) < RateSHAKE128 {
-		b[n] ^= 0x1F
-	}
-	b[maxIn] ^= 0x80
 	for w := range 21 {
 		if w < words {
 			st[w] = binary.LittleEndian.Uint64(b[w*8 : w*8+8])
@@ -80,12 +73,12 @@ func squeezeLaneBlock(b *[RateSHAKE128]byte, st *[25]uint64, rate int) []byte {
 // Panics if the sponge is uninitialized or any output slice length does not equal the sponge rate.
 func (s *Sponge4x) SqueezeBlocks(out0, out1, out2, out3 []byte) {
 	rate := s.rate
-	if rate != RateSHAKE128 && rate != RateSHAKE256 {
+	if !validSponge4xRate(rate) {
 		panic("keccak: uninitialized Sponge4x")
 	}
 	outs := [4][]byte{out0, out1, out2, out3}
 	for k := range 4 {
-		if len(outs[k]) != rate {
+		if !sponge4xValidSqueezeLen(rate, len(outs[k])) {
 			panic("keccak: Sponge4x SqueezeBlocks output length must equal rate")
 		}
 	}
@@ -97,21 +90,17 @@ func (s *Sponge4x) SqueezeBlocks(out0, out1, out2, out3 []byte) {
 	Permute24x4(&s.st[0], &s.st[1], &s.st[2], &s.st[3])
 }
 
-func checkEqualReadLens(outs [4][]byte) {
-	if len(outs[1]) != len(outs[0]) || len(outs[2]) != len(outs[0]) || len(outs[3]) != len(outs[0]) {
-		panic("keccak: Sponge4x ReadExact requires equal-length outputs")
-	}
-}
-
 // ReadExact squeezes exact equal-length outputs into out0..out3.
 // Panics if the sponge is uninitialized or output slice lengths differ.
 func (s *Sponge4x) ReadExact(out0, out1, out2, out3 []byte) {
 	rate := s.rate
-	if rate != RateSHAKE128 && rate != RateSHAKE256 {
+	if !validSponge4xRate(rate) {
 		panic("keccak: uninitialized Sponge4x")
 	}
+	if !sponge4xEqualLens(len(out0), len(out1), len(out2), len(out3)) {
+		panic("keccak: Sponge4x ReadExact requires equal-length outputs")
+	}
 	outs := [4][]byte{out0, out1, out2, out3}
-	checkEqualReadLens(outs)
 	var blk [4][RateSHAKE128]byte
 	for len(outs[0]) > 0 {
 		for k := range 4 {

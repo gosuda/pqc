@@ -1,0 +1,35 @@
+// Auto-generated from spec/lean4/Spec/ExportBitopsRoot.lean (Layer 0 -> Layer 1 bridge)
+// Do not edit by hand; validated against Layer 2 pqctv_root_bitops.yml.
+package subtleext
+
+ensures res == 0 || res == 1
+ensures (v == 0) ==> (res == 1)
+ensures (v != 0) ==> (res == 0)
+decreases
+pure func IsZeroU8(v uint8) (res uint8)
+
+ensures res == 0 || res == 1
+ensures (v == 0) ==> (res == 0)
+ensures (v != 0) ==> (res == 1)
+decreases
+pure func IsNonZeroU32(v uint32) (res uint8)
+
+ensures (cond == 0) ==> (res == 0)
+ensures (cond != 0) ==> (res == 255)
+decreases
+pure func SelectMaskU8(cond uint8) (res uint8)
+
+ensures (cond == 0) ==> (res == 0)
+ensures (cond != 0) ==> (res == 4294967295)
+decreases
+pure func SelectMaskU32(cond uint32) (res uint32)
+
+ensures (cond == 0) ==> (res == b)
+ensures (cond != 0) ==> (res == a)
+decreases
+pure func SelectI16(cond uint16, a, b int16) (res int16)
+
+ensures (cond == 0) ==> (res == b)
+ensures (cond != 0) ==> (res == a)
+decreases
+pure func SelectI32(cond uint32, a, b int32) (res int32)

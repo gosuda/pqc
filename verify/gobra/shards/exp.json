@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "shard": "exp",
+  "module": "gosuda.org/pqc/exp",
+  "include_dirs": [
+    "verify/gobra/stubs"
+  ],
+  "targets": [
+    {
+      "id": "exp_cascade",
+      "pkg": "gosuda.org/pqc/exp/cascade",
+      "files": [
+        "exp/cascade/statemachine_core.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "initHandshakeCore",
+        "stepHandshakeFlightCore",
+        "stepHandshakeSplitCore",
+        "stepTransportSealCore",
+        "stepTransportOpenCore",
+        "stepKEMRatchetInitCore",
+        "stepKEMRatchetCommitCore"
+      ],
+      "min_funcs": 6,
+      "min_loops": 0,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.initHandshakeCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepHandshakeFlightCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepHandshakeSplitCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepTransportSealCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/exp/cascade.stepTransportOpenCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    }
+  ]
+}

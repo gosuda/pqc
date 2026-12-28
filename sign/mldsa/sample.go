@@ -1,13 +1,14 @@
 package mldsa
 
-// Bit-extraction leaves for FIPS 204 ML-DSA sampling.
-// Isolated from core_verified_sample.go so Layer 1 Gobra verifies tight
-// coefficient ranges without depending on uninterpreted bitwise axioms.
+// Layer 1 Gobra-verified bit-extraction wrapper for FIPS 204 ML-DSA sampling,
+// delegating bitwise extraction to sample_leaves.go.
+
+/*@
+requires true
+ensures  0 <= lo && lo < 16 && 0 <= hi && hi < 16
+@*/
 
 func unpackNibbles(b byte) (lo, hi uint8) {
-	return b & 0x0F, b >> 4
-}
-
-func lowBitU64(x uint64) uint64 {
-	return x & 1
+	p := unpackNibblesPacked(b)
+	return uint8(p % 256), uint8(p / 256) //nolint:gosec // each nibble < 16
 }

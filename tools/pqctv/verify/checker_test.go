@@ -20,7 +20,7 @@ func TestVerifyRepoMVP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyRepo failed: %v", err)
 	}
-	if rep.CheckedKernels != 63 || rep.CheckedTargets != 5 || rep.EmittedQueries != 740 || rep.CHarnessIRPath == "" {
+	if rep.CheckedKernels < 99 || rep.CheckedTargets != 5 || rep.EmittedQueries < 1100 || rep.CHarnessIRPath == "" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
 }
@@ -33,12 +33,61 @@ func TestArrayKindDispatchAndValidation(t *testing.T) {
 	checkRenamedArrayKernelDispatch(t, specRaw)
 
 	tmp := filepath.Join(t.TempDir(), "bad_array_kind.yml")
-	badManifest := "version: 1\nkernels:\n  - name: BadArr\n    go_pkg: example.com/x\n    go_func: BadArr\n    array_kind: unknown_shape\n"
+	badManifest := "version: 1\nspec_smt: spec/generated/scalar_mvp.smt2\nkernels:\n  - name: BadArr\n    go_pkg: example.com/x\n    go_func: BadArr\n    smt_spec: spec_x\n    array_kind: unknown_shape\n"
 	if err := os.WriteFile(tmp, []byte(badManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := verify.ParseManifest(tmp); err == nil {
 		t.Fatal("ParseManifest unexpectedly accepted unknown array_kind")
+	}
+
+	tmpNoSpec := filepath.Join(t.TempDir(), "go_only_missing_spec.yml")
+	badGoOnly := "version: 1\nkernels:\n  - name: GoOnlyNoSpec\n    go_pkg: example.com/x\n    go_func: Foo\n"
+	if err := os.WriteFile(tmpNoSpec, []byte(badGoOnly), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verify.ParseManifest(tmpNoSpec); err == nil {
+		t.Fatal("ParseManifest unexpectedly accepted Go-only manifest without spec_smt")
+	}
+}
+
+func TestVerifyGoOnlyScalarSMTManifest(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpDir := t.TempDir()
+	specPath := filepath.Join(tmpDir, "bitops.smt2")
+	const smtSpec = "(define-fun spec_is_zero_u8 ((v (_ BitVec 8))) (_ BitVec 8)\n  (ite (= v #x00) #x01 #x00))\n"
+	mustWriteFixture(t, specPath, smtSpec)
+	relSpec, err := filepath.Rel(repoRoot, specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(tmpDir, "go_only.yml")
+	manifestContent := "version: 1\nspec_smt: " + filepath.ToSlash(relSpec) + "\nkernels:\n" +
+		"  - name: SubtleIsZeroU8Test\n" +
+		"    go_pkg: gosuda.org/pqc/internal/subtleext\n" +
+		"    go_func: IsZeroU8\n" +
+		"    smt_spec: spec_is_zero_u8\n" +
+		"    secret_args: [v]\n" +
+		"    public_args: []\n" +
+		"    preconds: [\"0 <= v <= 255\"]\n" +
+		"    wrap_allowed_ops: [\"add:uint8\"]\n"
+	mustWriteFixture(t, manifestPath, manifestContent)
+	rep, err := verify.VerifyManifestFile(context.Background(), repoRoot, manifestPath, verify.VerifyOptions{})
+	if err != nil {
+		t.Fatalf("VerifyManifestFile Go-only scalar manifest failed: %v", err)
+	}
+	if rep.CheckedKernels != 1 || rep.CheckedTargets != 5 || rep.EmittedQueries != 10 || rep.CHarnessIRPath != "" {
+		t.Fatalf("unexpected Go-only report: %+v", rep)
+	}
+}
+
+func mustWriteFixture(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

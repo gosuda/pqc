@@ -6,20 +6,8 @@ import (
 	"gosuda.org/pqc/internal/subtleext"
 )
 
-func sliceRange(b []byte, lo, hi int) []byte {
-	if lo < 0 || hi < lo || hi > len(b) {
-		return nil
-	}
-	return b[lo:hi]
-}
-
-func (s paramSpec) validTree() bool {
-	return s.hp >= 0 && s.hp <= 16 && s.d > 0 && s.d <= 24 && s.k > 0 && s.k <= 35 && s.a > 0 && s.a <= 16
-}
-
 func (s paramSpec) valid() bool {
-	wLen := s.wotsLen()
-	return s.n > 0 && s.n <= maxN && wLen > 0 && wLen <= maxWotsLen && s.m > 0 && s.m <= 64 && s.validTree()
+	return validSLHParamSpec(s)
 }
 
 func (c *slhCtx) validSpec() bool {
@@ -27,7 +15,7 @@ func (c *slhCtx) validSpec() bool {
 }
 
 func getKeyPair(a *adrs) uint32 {
-	return uint32(a[20])<<24 | uint32(a[21])<<16 | uint32(a[22])<<8 | uint32(a[23])
+	return adrsGetKeyPairBytes((*[adrsSize]byte)(a))
 }
 
 func (c *slhCtx) xmssNode(dst []byte, idx, z uint32, baseAdrs *adrs) {
@@ -65,8 +53,11 @@ func (c *slhCtx) xmssSign(sigOut, msg []byte, idx uint32, baseAdrs *adrs) {
 
 	for j := range hp {
 		sib := (idx >> uint(j)) ^ 1
-		off := authOff + j*n
-		c.xmssNode(sliceRange(sigOut, off, off+n), sib, uint32(j), baseAdrs)
+		lo, hi, ok := xmssAuthSliceBounds(c.spec, j)
+		if !ok {
+			return
+		}
+		c.xmssNode(sliceRange(sigOut, lo, hi), sib, uint32(j), baseAdrs)
 	}
 }
 
@@ -92,8 +83,11 @@ func (c *slhCtx) xmssPKFromSig(dst []byte, in xmssSigInput, baseAdrs *adrs) {
 	tAdrs.setTypeAndClear(adrsTree)
 	curIdx := in.idx
 	for k := range hp {
-		off := authOff + k*n
-		auth := sliceRange(in.sig, off, off+n)
+		lo, hi, ok := xmssAuthSliceBounds(c.spec, k)
+		if !ok {
+			return
+		}
+		auth := sliceRange(in.sig, lo, hi)
 		tAdrs.setTreeHeight(uint32(k + 1))
 		tAdrs.setTreeIndex(curIdx >> 1)
 		if (curIdx & 1) == 0 {
@@ -108,14 +102,14 @@ func (c *slhCtx) xmssPKFromSig(dst []byte, in xmssSigInput, baseAdrs *adrs) {
 
 func (c *slhCtx) htSign(sigOut, msg []byte, idxTree uint64, idxLeaf uint32) {
 	n, hp, d := c.spec.n, c.spec.hp, c.spec.d
-	if !c.validSpec() || n <= 0 || n > maxN {
+	lo0, hi0, ok0 := htLayerSliceBounds(c.spec, 0)
+	if !ok0 || n <= 0 || n > maxN {
 		return
 	}
-	layerSize := (c.spec.wotsLen() + hp) * n
 	var a adrs
 	a.setLayer(0)
 	a.setTree(idxTree)
-	firstLayer := sliceRange(sigOut, 0, layerSize)
+	firstLayer := sliceRange(sigOut, lo0, hi0)
 	c.xmssSign(firstLayer, msg, idxLeaf, &a)
 
 	var root [maxN]byte
@@ -127,7 +121,11 @@ func (c *slhCtx) htSign(sigOut, msg []byte, idxTree uint64, idxLeaf uint32) {
 		idxTree >>= uint(hp)
 		a.setLayer(uint32(j))
 		a.setTree(idxTree)
-		layer := sliceRange(sigOut, j*layerSize, (j+1)*layerSize)
+		lo, hi, ok := htLayerSliceBounds(c.spec, j)
+		if !ok {
+			return
+		}
+		layer := sliceRange(sigOut, lo, hi)
 		c.xmssSign(layer, root[:n], idxLeaf, &a)
 		if j < d-1 {
 			c.xmssPKFromSig(root[:n], xmssSigInput{idx: idxLeaf, sig: layer, msg: root[:n]}, &a)
@@ -137,15 +135,15 @@ func (c *slhCtx) htSign(sigOut, msg []byte, idxTree uint64, idxLeaf uint32) {
 
 func (c *slhCtx) htVerify(msg, sigHT []byte, idxTree uint64, idxLeaf uint32) bool {
 	n, hp, d := c.spec.n, c.spec.hp, c.spec.d
-	if !c.validSpec() || n <= 0 || n > maxN {
+	lo0, hi0, ok0 := htLayerSliceBounds(c.spec, 0)
+	if !ok0 || n <= 0 || n > maxN {
 		return false
 	}
-	layerSize := (c.spec.wotsLen() + hp) * n
 	var a adrs
 	a.setLayer(0)
 	a.setTree(idxTree)
 	var node [maxN]byte
-	c.xmssPKFromSig(node[:n], xmssSigInput{idx: idxLeaf, sig: sliceRange(sigHT, 0, layerSize), msg: msg}, &a)
+	c.xmssPKFromSig(node[:n], xmssSigInput{idx: idxLeaf, sig: sliceRange(sigHT, lo0, hi0), msg: msg}, &a)
 
 	leafMask := uint64((1 << uint(hp)) - 1)
 	for j := 1; j < d; j++ {
@@ -153,7 +151,11 @@ func (c *slhCtx) htVerify(msg, sigHT []byte, idxTree uint64, idxLeaf uint32) boo
 		idxTree >>= uint(hp)
 		a.setLayer(uint32(j))
 		a.setTree(idxTree)
-		layer := sliceRange(sigHT, j*layerSize, (j+1)*layerSize)
+		lo, hi, ok := htLayerSliceBounds(c.spec, j)
+		if !ok {
+			return false
+		}
+		layer := sliceRange(sigHT, lo, hi)
 		c.xmssPKFromSig(node[:n], xmssSigInput{idx: idxLeaf, sig: layer, msg: node[:n]}, &a)
 	}
 	return subtle.ConstantTimeCompare(node[:n], c.pkRoot[:n]) == 1
@@ -265,15 +267,20 @@ func (c *slhCtx) forsSign(sigOut, md []byte, baseAdrs *adrs) {
 	var indices [35]uint32
 	base2b(indices[:k], md, a, k)
 
-	treeStride := (1 + a) * n
 	for i := range k {
-		base := i * treeStride
+		base, _, okTree := forsTreeSliceBounds(c.spec, i)
+		if !okTree {
+			return
+		}
 		treeOff := uint32(i) << uint(a)
 		c.forsSKGen(sliceRange(sigOut, base, base+n), baseAdrs, treeOff+indices[i])
 		for j := range a {
 			sib := (indices[i] >> uint(j)) ^ 1
-			off := base + (1+j)*n
-			c.forsNode(sliceRange(sigOut, off, off+n), (uint32(i)<<uint(a-j))+sib, uint32(j), baseAdrs)
+			lo, hi, okAuth := forsAuthPathBounds(c.spec, base, j)
+			if !okAuth {
+				return
+			}
+			c.forsNode(sliceRange(sigOut, lo, hi), (uint32(i)<<uint(a-j))+sib, uint32(j), baseAdrs)
 		}
 	}
 }
@@ -292,7 +299,11 @@ func (c *slhCtx) forsTreeRoot(node []byte, leaf forsLeaf, baseAdrs *adrs) {
 	fAdrs.setTreeIndex(treeIdx)
 	c.hashF(node, sliceRange(leaf.sigTree, 0, n), &fAdrs)
 	for j := range a {
-		auth := sliceRange(leaf.sigTree, (1+j)*n, (2+j)*n)
+		lo, hi, ok := forsAuthPathBounds(c.spec, 0, j)
+		if !ok {
+			return
+		}
+		auth := sliceRange(leaf.sigTree, lo, hi)
 		fAdrs.setTreeHeight(uint32(j + 1))
 		isRight := (leaf.idx >> uint(j)) & 1
 		treeIdx >>= 1
@@ -315,9 +326,12 @@ func (c *slhCtx) forsPKFromSig(dst, sigFORS, md []byte, baseAdrs *adrs) {
 
 	var roots [35 * maxN]byte
 	var node [maxN]byte
-	treeStride := (1 + a) * n
 	for i := range k {
-		sigTree := sliceRange(sigFORS, i*treeStride, (i+1)*treeStride)
+		lo, hi, ok := forsTreeSliceBounds(c.spec, i)
+		if !ok {
+			return
+		}
+		sigTree := sliceRange(sigFORS, lo, hi)
 		c.forsTreeRoot(node[:n], forsLeaf{treeNum: uint32(i), idx: indices[i], sigTree: sigTree}, baseAdrs)
 		copy(sliceRange(roots[:], i*n, (i+1)*n), node[:n])
 	}
@@ -336,11 +350,15 @@ func readBEUint64(b []byte) uint64 {
 }
 
 func splitDigest(spec paramSpec, digest []byte) (md []byte, idxTree uint64, idxLeaf uint32) {
-	kaBytes := (spec.k*spec.a + 7) / 8
-	treeBits := spec.h - spec.hp
-	treeBytes := (treeBits + 7) / 8
-	leafBits := spec.hp
-	leafBytes := (leafBits + 7) / 8
+	lay, ok := computeSLHDigestLayout(spec)
+	if !ok {
+		return nil, 0, 0
+	}
+	kaBytes := int(lay.kaBytes)
+	treeBits := int(lay.treeBits)
+	treeBytes := int(lay.treeBytes)
+	leafBits := int(lay.leafBits)
+	leafBytes := int(lay.leafBytes)
 
 	md = sliceRange(digest, 0, kaBytes)
 	idxTree = readBEUint64(sliceRange(digest, kaBytes, kaBytes+treeBytes))
@@ -383,8 +401,9 @@ type slhSignArgs struct {
 }
 
 func signInternal(spec paramSpec, args slhSignArgs, sigOut []byte) {
+	lay, ok := computeSLHSigLayout(spec)
 	n, m := spec.n, spec.m
-	if !spec.valid() || n <= 0 || n > maxN || m <= 0 || m > 64 {
+	if !ok || n <= 0 || n > maxN || m <= 0 || m > 64 {
 		return
 	}
 	sk := args.sk
@@ -394,7 +413,7 @@ func signInternal(spec paramSpec, args slhSignArgs, sigOut []byte) {
 	copy(ctx.pkSeed[:n], sliceRange(sk, 2*n, 3*n))
 	copy(ctx.pkRoot[:n], sliceRange(sk, 3*n, 4*n))
 
-	r := sliceRange(sigOut, 0, n)
+	r := sliceRange(sigOut, int(lay.rOff), int(lay.forsOff))
 	ctx.prfMsg(r, sliceRange(sk, n, 2*n), [3][]byte{args.optRand, args.mPrefix, args.msg})
 
 	var digest [64]byte
@@ -406,19 +425,19 @@ func signInternal(spec paramSpec, args slhSignArgs, sigOut []byte) {
 	fAdrs.setTree(idxTree)
 	fAdrs.setKeyPair(idxLeaf)
 
-	forsSize := spec.k * (1 + spec.a) * n
-	sigFORS := sliceRange(sigOut, n, n+forsSize)
+	sigFORS := sliceRange(sigOut, int(lay.forsOff), int(lay.htOff))
 	ctx.forsSign(sigFORS, md, &fAdrs)
 
 	var pkFORS [maxN]byte
 	ctx.forsPKFromSig(pkFORS[:n], sigFORS, md, &fAdrs)
-	ctx.htSign(sliceRange(sigOut, n+forsSize, len(sigOut)), pkFORS[:n], idxTree, idxLeaf)
+	ctx.htSign(sliceRange(sigOut, int(lay.htOff), len(sigOut)), pkFORS[:n], idxTree, idxLeaf)
 	subtleext.ClearBytes(ctx.skSeed[:])
 }
 
 func verifyInternal(spec paramSpec, pk, sig []byte, msgParts [2][]byte) bool {
+	lay, ok := computeSLHSigLayout(spec)
 	n, m := spec.n, spec.m
-	if !spec.valid() || n <= 0 || n > maxN || m <= 0 || m > 64 || len(pk) != 2*n || len(sig) != spec.sigSize {
+	if !ok || n <= 0 || n > maxN || m <= 0 || m > 64 || len(pk) != 2*n || len(sig) != spec.sigSize {
 		return false
 	}
 	var ctx slhCtx
@@ -426,7 +445,7 @@ func verifyInternal(spec paramSpec, pk, sig []byte, msgParts [2][]byte) bool {
 	copy(ctx.pkSeed[:n], sliceRange(pk, 0, n))
 	copy(ctx.pkRoot[:n], sliceRange(pk, n, 2*n))
 
-	r := sliceRange(sig, 0, n)
+	r := sliceRange(sig, int(lay.rOff), int(lay.forsOff))
 	var digest [64]byte
 	ctx.hMsg(digest[:m], r, msgParts[0], msgParts[1])
 	md, idxTree, idxLeaf := splitDigest(spec, digest[:m])
@@ -436,8 +455,7 @@ func verifyInternal(spec paramSpec, pk, sig []byte, msgParts [2][]byte) bool {
 	fAdrs.setTree(idxTree)
 	fAdrs.setKeyPair(idxLeaf)
 
-	forsSize := spec.k * (1 + spec.a) * n
 	var pkFORS [maxN]byte
-	ctx.forsPKFromSig(pkFORS[:n], sliceRange(sig, n, n+forsSize), md, &fAdrs)
-	return ctx.htVerify(pkFORS[:n], sliceRange(sig, n+forsSize, len(sig)), idxTree, idxLeaf)
+	ctx.forsPKFromSig(pkFORS[:n], sliceRange(sig, int(lay.forsOff), int(lay.htOff)), md, &fAdrs)
+	return ctx.htVerify(pkFORS[:n], sliceRange(sig, int(lay.htOff), len(sig)), idxTree, idxLeaf)
 }

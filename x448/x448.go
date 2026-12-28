@@ -9,7 +9,6 @@ import (
 
 	"gosuda.org/pqc"
 	internaled448 "gosuda.org/pqc/internal/ed448"
-	"gosuda.org/pqc/internal/kernels"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 )
@@ -22,15 +21,6 @@ var (
 	_ interface {
 		Equal(crypto.PublicKey) bool
 	} = (*PublicKey)(nil)
-)
-
-const (
-	// SeedSize is the length in bytes of an X448 private key seed.
-	SeedSize = 56
-	// PublicKeySize is the length in bytes of an X448 public key.
-	PublicKeySize = 56
-	// SharedKeySize is the length in bytes of an X448 shared secret.
-	SharedKeySize = 56
 )
 
 type x448LadderState struct {
@@ -71,9 +61,7 @@ func x448LadderStep(st *x448LadderState) {
 
 func scalarMult(dst, scalar, point *[PublicKeySize]byte) {
 	var k [SeedSize]byte
-	copy(k[:], scalar[:])
-	k[0] = kernels.X448ClampLow(k[0])
-	k[55] = kernels.X448ClampHigh(k[55])
+	x448ClampScalarCopy(&k, scalar)
 
 	var st x448LadderState
 	feFromBytes(&st.x1, point)
@@ -82,8 +70,17 @@ func scalarMult(dst, scalar, point *[PublicKeySize]byte) {
 	st.x3 = st.x1
 	feOne(&st.z3)
 
-	for bit := 447; bit >= 0; bit-- { // ct:public-loop
-		kt := (k[bit/8] >> uint8(bit%8)) & 1
+	sched := initX448LadderSchedule()
+	for !x448LadderFinished(sched) { // ct:public-loop
+		nextSched, _, byteIdx, bitOff, ok := stepX448LadderSchedule(sched)
+		if !ok {
+			break
+		}
+		sched = nextSched
+		kt, bitOK := x448ReadScalarBit(&k, byteIdx, bitOff)
+		if !bitOK {
+			break
+		}
 		st.swap ^= kt
 		x448LadderStep(&st)
 		st.swap = kt
@@ -116,7 +113,7 @@ type PublicKey struct {
 // NewPublicKey parses an X448 public key from its 56-byte RFC 7748 encoding.
 // Non-canonical u >= p inputs are accepted and reduced modulo p during ECDH per RFC 7748.
 func NewPublicKey(encoding []byte) (*PublicKey, error) {
-	if len(encoding) != PublicKeySize {
+	if !validX448KeyLen(len(encoding)) {
 		return nil, pqc.ErrInvalidKey
 	}
 	pk := &PublicKey{ok: true}
@@ -167,7 +164,7 @@ func GenerateKey() (*PrivateKey, error) {
 // The unclamped seed bytes are preserved verbatim for Seed/SeedTo, and clamping is
 // applied to a stack copy during scalar multiplication per RFC 7748.
 func NewPrivateKey(seed []byte) (*PrivateKey, error) {
-	if len(seed) != SeedSize {
+	if !validX448SeedLen(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
 	var seedArr [SeedSize]byte
@@ -226,7 +223,7 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk.pub == nil || !sk.pub.ok {
 		return pqc.ErrInvalidKey
 	}
-	if len(dst) != SeedSize {
+	if !validX448SeedLen(len(dst)) {
 		return pqc.ErrShortBuffer
 	}
 	copy(dst, sk.seed[:])
@@ -258,7 +255,7 @@ func (sk *PrivateKey) ECDHTo(dst []byte, remote *PublicKey) error {
 	if sk.pub == nil || !sk.pub.ok || remote == nil || !remote.ok {
 		return pqc.ErrInvalidKey
 	}
-	if len(dst) != SharedKeySize {
+	if !validX448SharedLen(len(dst)) {
 		return pqc.ErrShortBuffer
 	}
 	var seedLocal [SeedSize]byte
@@ -269,9 +266,9 @@ func (sk *PrivateKey) ECDHTo(dst []byte, remote *PublicKey) error {
 	secretmem.Do(func() {
 		scalarMult(&ss, &seedLocal, &peerRaw)
 	})
-	isZero := subtleext.IsZero56(&ss)
+	isZero := x448SharedSecretIsZero(&ss)
 	subtleext.Clear56(&seedLocal)
-	if isZero == 1 {
+	if !x448AcceptSharedSecret(isZero) {
 		subtleext.Clear56(&ss)
 		return pqc.ErrInvalidKey
 	}

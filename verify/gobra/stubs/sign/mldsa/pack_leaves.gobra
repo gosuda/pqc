@@ -1,0 +1,86 @@
+// Auto-generated from spec/lean4/Spec/ExportBitopsRoot.lean (Layer 0 -> Layer 1 bridge)
+// Do not edit by hand; validated against Layer 2 pqctv_root_bitops.yml.
+package mldsa
+
+ensures bit == 0 || bit == 1
+decreases
+pure func lowBitU64(x uint64) (bit uint64)
+
+ensures 0 <= packed % 256 && packed % 256 < 16
+ensures 0 <= packed / 256 && packed / 256 < 16
+decreases
+pure func unpackNibblesPacked(b uint8) (packed uint16)
+
+ensures 0 <= packed % 65536 && packed % 65536 < 1024
+ensures 0 <= packed / 65536 && packed / 65536 < 1024
+decreases
+pure func unpackT1PairLo(b0, b1, b2 uint8) (packed uint32)
+
+ensures 0 <= packed % 65536 && packed % 65536 < 1024
+ensures 0 <= packed / 65536 && packed / 65536 < 1024
+decreases
+pure func unpackT1PairHi(b2, b3, b4 uint8) (packed uint32)
+
+ensures 0 <= packed % 65536 && packed % 65536 < 8192
+ensures 0 <= packed / 65536 && packed / 65536 < 8192
+decreases
+pure func unpack13Pair0(b0, b1, b2, b3 uint8) (packed uint32)
+
+ensures 0 <= packed % 65536 && packed % 65536 < 8192
+ensures 0 <= packed / 65536 && packed / 65536 < 8192
+decreases
+pure func unpack13Pair1(b3, b4, b5, b6 uint8) (packed uint32)
+
+ensures 0 <= packed % 65536 && packed % 65536 < 8192
+ensures 0 <= packed / 65536 && packed / 65536 < 8192
+decreases
+pure func unpack13Pair2(b6, b7, b8, b9 uint8) (packed uint32)
+
+ensures 0 <= packed % 65536 && packed % 65536 < 8192
+ensures 0 <= packed / 65536 && packed / 65536 < 8192
+decreases
+pure func unpack13Pair3(b9, b10, b11, b12 uint8) (packed uint32)
+
+ensures 0 <= packed % 256 && packed % 256 < 8
+ensures 0 <= packed / 256 && packed / 256 < 8
+decreases
+pure func unpackEta2Pair0(b0 uint8) (packed uint16)
+
+ensures 0 <= packed % 256 && packed % 256 < 8
+ensures 0 <= packed / 256 && packed / 256 < 8
+decreases
+pure func unpackEta2Pair1(b0, b1 uint8) (packed uint16)
+
+ensures 0 <= packed % 256 && packed % 256 < 8
+ensures 0 <= packed / 256 && packed / 256 < 8
+decreases
+pure func unpackEta2Pair2(b1, b2 uint8) (packed uint16)
+
+ensures 0 <= packed % 256 && packed % 256 < 8
+ensures 0 <= packed / 256 && packed / 256 < 8
+decreases
+pure func unpackEta2Pair3(b2 uint8) (packed uint16)
+
+ensures 0 <= val && val < 262144
+decreases
+pure func unpackZ18Lane0(b0, b1, b2 uint8) (val uint32)
+
+ensures 0 <= val && val < 262144
+decreases
+pure func unpackZ18Lane1(b2, b3, b4 uint8) (val uint32)
+
+ensures 0 <= val && val < 262144
+decreases
+pure func unpackZ18Lane2(b4, b5, b6 uint8) (val uint32)
+
+ensures 0 <= val && val < 262144
+decreases
+pure func unpackZ18Lane3(b6, b7, b8 uint8) (val uint32)
+
+ensures 0 <= val && val < 1048576
+decreases
+pure func unpackZ20Lane0(b0, b1, b2 uint8) (val uint32)
+
+ensures 0 <= val && val < 1048576
+decreases
+pure func unpackZ20Lane1(b2, b3, b4 uint8) (val uint32)

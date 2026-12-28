@@ -267,12 +267,11 @@ func scFromCanonicalBytes(dst *scalar, src *[57]byte) uint8 {
 
 // scNibble returns the 4-bit nibble at index w (0..111) of s in constant time.
 func scNibble(s *scalar, w int) uint8 {
-	if w < 0 || w >= 112 {
+	word, shift, ok := ed448WindowNibblePos(w)
+	if !ok || word < 0 || word >= ed448ScalarLimbs || shift < 0 || shift > 60 {
 		return 0
 	}
-	word := w >> 4
-	shift := uint8((w & 15) * 4)
-	return uint8((s[word] >> shift) & 0x0F)
+	return uint8((s[word] >> uint8(shift)) & 0x0F)
 }
 
 // scIsZero returns 1 if all 7 limbs of s are zero and 0 otherwise in constant time.

@@ -11,12 +11,6 @@ import (
 // Since W*V = 16 does not divide T = 446, L_pad = W*V*E = 448 > 446 and the top-bit
 // sign d[111] = +1 unconditionally eliminates any carry out of bit 447.
 const (
-	combV         = 4
-	combW         = 4
-	combE         = 28
-	combD         = combE * combV // 112
-	combTableSize = 1 << (combW - 1)
-
 	mask28 uint64 = (1 << 28) - 1
 	mask47 uint64 = (1 << 47) - 1
 	mask48 uint64 = (1 << 48) - 1

@@ -4,7 +4,6 @@ import (
 	"crypto"
 	stdhpke "crypto/hpke"
 	"crypto/subtle"
-	"encoding/binary"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -36,33 +35,23 @@ type KEM struct {
 
 // NewPrivateKEM registers a private-use HPKE KEM (ID must be in 0xFF00..0xFFFF).
 func NewPrivateKEM(desc KEMDesc) (KEM, error) {
-	if desc.ID < privateKEMMinID {
+	idOK, descOK := validateHPKEKEMDescCore(hpkeKEMDescCheck{
+		ID:                 desc.ID,
+		NameLen:            len(desc.Name),
+		PublicKeySize:      desc.PublicKeySize,
+		PrivateKeySize:     desc.PrivateKeySize,
+		EncSize:            desc.EncSize,
+		SharedSecretSize:   desc.SharedSecretSize,
+		HasPrivateKeyBytes: desc.PrivateKeyBytes != nil,
+		HasCallbacks:       desc.GenerateKey != nil && desc.NewPublicKey != nil && desc.NewPrivateKey != nil,
+	})
+	if !idOK {
 		return KEM{}, pqc.ErrUnsupportedSuite
 	}
-	if err := validateKEMDesc(desc); err != nil {
-		return KEM{}, err
+	if !descOK {
+		return KEM{}, pqc.ErrInvalidInput
 	}
 	return KEM{desc: desc}, nil
-}
-
-func validateKEMDesc(desc KEMDesc) error {
-	if !kemSizesValid(desc) {
-		return pqc.ErrInvalidInput
-	}
-	if desc.GenerateKey == nil || desc.NewPublicKey == nil || desc.NewPrivateKey == nil {
-		return pqc.ErrInvalidInput
-	}
-	return nil
-}
-
-func kemSizesValid(desc KEMDesc) bool {
-	if desc.Name == "" || desc.PublicKeySize <= 0 || desc.EncSize <= 0 || desc.SharedSecretSize <= 0 {
-		return false
-	}
-	if desc.PrivateKeySize < 0 || (desc.PrivateKeyBytes != nil && desc.PrivateKeySize == 0) {
-		return false
-	}
-	return true
 }
 
 // NewKEM returns a built-in Tier 1 HPKE KEM by RFC 9180bis / draft-ietf-hpke-pq ID.
@@ -174,7 +163,7 @@ func mlkemECDH(id uint16, p mlkemecdh.Parameters) KEM {
 }
 
 func (k KEM) valid() bool {
-	return k.desc.ID != 0 && k.desc.GenerateKey != nil && k.desc.NewPublicKey != nil && k.desc.NewPrivateKey != nil
+	return validHPKEKEMIDCore(k.desc.ID) && k.desc.GenerateKey != nil && k.desc.NewPublicKey != nil && k.desc.NewPrivateKey != nil
 }
 
 // ID returns the 16-bit HPKE KEM identifier.
@@ -225,9 +214,8 @@ func (k KEM) DeriveKeyPair(ikm []byte) (*PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	var suiteID [5]byte
-	suiteID[0], suiteID[1], suiteID[2] = 'K', 'E', 'M'
-	binary.BigEndian.PutUint16(suiteID[3:5], k.desc.ID)
+	var suiteID [hpkeCoreKEMSuiteIDLen]byte
+	encodeHPKEKEMSuiteIDCore(&suiteID, k.desc.ID)
 	dk, err := SHAKE256().labeledDerive(kdfOp{
 		ver:    stdVersionLabel,
 		sid:    suiteID[:],

@@ -43,49 +43,34 @@ func NewAEAD(id uint16) (AEAD, error) {
 }
 
 func (a AEAD) valid() bool {
-	switch a.id {
-	case aeadIDAES128GCM, aeadIDAES256GCM, aeadIDChaCha20Poly1305, aeadIDExportOnly:
-		return true
-	default:
-		return false
-	}
+	_, _, _, _, ok := lookupHPKEAEADCore(a.id)
+	return ok
 }
 
-func (a AEAD) isExportOnly() bool { return a.id == aeadIDExportOnly }
+func (a AEAD) isExportOnly() bool {
+	_, _, _, exportOnly, ok := lookupHPKEAEADCore(a.id)
+	return ok && exportOnly
+}
 
 // ID returns the 16-bit RFC 9180 AEAD identifier.
 func (a AEAD) ID() uint16 { return a.id }
 
 // KeySize returns the AEAD key size in bytes (0 for ExportOnly).
 func (a AEAD) KeySize() int {
-	switch a.id {
-	case aeadIDAES128GCM:
-		return 16
-	case aeadIDAES256GCM, aeadIDChaCha20Poly1305:
-		return 32
-	default:
-		return 0
-	}
+	nk, _, _, _, _ := lookupHPKEAEADCore(a.id)
+	return nk
 }
 
 // NonceSize returns the AEAD nonce size in bytes (0 for ExportOnly).
 func (a AEAD) NonceSize() int {
-	switch a.id {
-	case aeadIDAES128GCM, aeadIDAES256GCM, aeadIDChaCha20Poly1305:
-		return 12
-	default:
-		return 0
-	}
+	_, nn, _, _, _ := lookupHPKEAEADCore(a.id)
+	return nn
 }
 
 // Overhead returns the AEAD authentication tag size in bytes (0 for ExportOnly).
 func (a AEAD) Overhead() int {
-	switch a.id {
-	case aeadIDAES128GCM, aeadIDAES256GCM, aeadIDChaCha20Poly1305:
-		return 16
-	default:
-		return 0
-	}
+	_, _, overhead, _, _ := lookupHPKEAEADCore(a.id)
+	return overhead
 }
 
 func (a AEAD) newCipher(key []byte) (cipher.AEAD, error) {

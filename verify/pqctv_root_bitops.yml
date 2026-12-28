@@ -1,0 +1,291 @@
+version: 1
+spec_smt: spec/generated/root_bitops.smt2
+kernels:
+  - name: SubtleIsZeroU8
+    go_pkg: gosuda.org/pqc/internal/subtleext
+    go_func: IsZeroU8
+    smt_spec: spec_subtle_is_zero_u8
+    secret_args: [v]
+    public_args: []
+    preconds: ["0 <= v <= 255"]
+    wrap_allowed_ops: ["add:uint8"]
+  - name: SubtleIsNonZeroU32
+    go_pkg: gosuda.org/pqc/internal/subtleext
+    go_func: IsNonZeroU32
+    smt_spec: spec_subtle_is_nonzero_u32
+    secret_args: [v]
+    public_args: []
+    preconds: ["0 <= v <= 4294967295"]
+    wrap_allowed_ops: ["add:uint32"]
+  - name: SubtleSelectMaskU8
+    go_pkg: gosuda.org/pqc/internal/subtleext
+    go_func: SelectMaskU8
+    smt_spec: spec_subtle_select_mask_u8
+    secret_args: [cond]
+    public_args: []
+    preconds: ["0 <= cond <= 255"]
+    wrap_allowed_ops: ["add:uint8", "sub:uint8"]
+  - name: SubtleSelectMaskU32
+    go_pkg: gosuda.org/pqc/internal/subtleext
+    go_func: SelectMaskU32
+    smt_spec: spec_subtle_select_mask_u32
+    secret_args: [cond]
+    public_args: []
+    preconds: ["0 <= cond <= 4294967295"]
+    wrap_allowed_ops: ["add:uint32", "sub:uint32"]
+  - name: SubtleSelectI16
+    go_pkg: gosuda.org/pqc/internal/subtleext
+    go_func: SelectI16
+    smt_spec: spec_subtle_select_i16
+    secret_args: [cond, a, b]
+    public_args: []
+    preconds: ["0 <= cond <= 65535", "-32768 <= a <= 32767", "-32768 <= b <= 32767"]
+    wrap_allowed_ops: ["add:uint16"]
+  - name: SubtleSelectI32
+    go_pkg: gosuda.org/pqc/internal/subtleext
+    go_func: SelectI32
+    smt_spec: spec_subtle_select_i32
+    secret_args: [cond, a, b]
+    public_args: []
+    preconds: ["0 <= cond <= 4294967295", "-2147483648 <= a <= 2147483647", "-2147483648 <= b <= 2147483647"]
+    wrap_allowed_ops: ["add:uint32"]
+  - name: MLKEMExtractBitU32
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: extractBitU32
+    smt_spec: spec_mlkem_extract_bit
+    secret_args: [b]
+    public_args: [j]
+    preconds: ["0 <= b <= 255", "0 <= j <= 7"]
+    wrap_allowed_ops: ["sub:uint8"]
+  - name: MLKEMUnpack4PairPacked
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack4PairPacked
+    smt_spec: spec_mlkem_unpack4_pair_packed
+    secret_args: [b]
+    public_args: []
+    preconds: ["0 <= b <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack10PairLo
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack10PairLo
+    smt_spec: spec_mlkem_unpack10_pair_lo
+    secret_args: [b0, b1, b2]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255", "0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack10PairHi
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack10PairHi
+    smt_spec: spec_mlkem_unpack10_pair_hi
+    secret_args: [b2, b3, b4]
+    public_args: []
+    preconds: ["0 <= b2 <= 255", "0 <= b3 <= 255", "0 <= b4 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack11Pair0
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack11Pair0
+    smt_spec: spec_mlkem_unpack11_pair0
+    secret_args: [b0, b1, b2]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255", "0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack11Pair1
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack11Pair1
+    smt_spec: spec_mlkem_unpack11_pair1
+    secret_args: [b2, b3, b4, b5]
+    public_args: []
+    preconds: ["0 <= b2 <= 255", "0 <= b3 <= 255", "0 <= b4 <= 255", "0 <= b5 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack11Pair2
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack11Pair2
+    smt_spec: spec_mlkem_unpack11_pair2
+    secret_args: [b5, b6, b7, b8]
+    public_args: []
+    preconds: ["0 <= b5 <= 255", "0 <= b6 <= 255", "0 <= b7 <= 255", "0 <= b8 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack11Pair3
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack11Pair3
+    smt_spec: spec_mlkem_unpack11_pair3
+    secret_args: [b8, b9, b10]
+    public_args: []
+    preconds: ["0 <= b8 <= 255", "0 <= b9 <= 255", "0 <= b10 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack5Pair0
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack5Pair0
+    smt_spec: spec_mlkem_unpack5_pair0
+    secret_args: [b0, b1]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack5Pair1
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack5Pair1
+    smt_spec: spec_mlkem_unpack5_pair1
+    secret_args: [b1, b2]
+    public_args: []
+    preconds: ["0 <= b1 <= 255", "0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack5Pair2
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack5Pair2
+    smt_spec: spec_mlkem_unpack5_pair2
+    secret_args: [b2, b3]
+    public_args: []
+    preconds: ["0 <= b2 <= 255", "0 <= b3 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLKEMUnpack5Pair3
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    go_func: unpack5Pair3
+    smt_spec: spec_mlkem_unpack5_pair3
+    secret_args: [b3, b4]
+    public_args: []
+    preconds: ["0 <= b3 <= 255", "0 <= b4 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSALowBitU64
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: lowBitU64
+    smt_spec: spec_mldsa_low_bit_u64
+    secret_args: [x]
+    public_args: []
+    preconds: ["0 <= x <= 18446744073709551615"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackNibblesPacked
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackNibblesPacked
+    smt_spec: spec_mldsa_unpack_nibbles_packed
+    secret_args: [b]
+    public_args: []
+    preconds: ["0 <= b <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackT1PairLo
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackT1PairLo
+    smt_spec: spec_mldsa_unpack_t1_pair_lo
+    secret_args: [b0, b1, b2]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255", "0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackT1PairHi
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackT1PairHi
+    smt_spec: spec_mldsa_unpack_t1_pair_hi
+    secret_args: [b2, b3, b4]
+    public_args: []
+    preconds: ["0 <= b2 <= 255", "0 <= b3 <= 255", "0 <= b4 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpack13Pair0
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpack13Pair0
+    smt_spec: spec_mldsa_unpack13_pair0
+    secret_args: [b0, b1, b2, b3]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255", "0 <= b2 <= 255", "0 <= b3 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpack13Pair1
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpack13Pair1
+    smt_spec: spec_mldsa_unpack13_pair1
+    secret_args: [b3, b4, b5, b6]
+    public_args: []
+    preconds: ["0 <= b3 <= 255", "0 <= b4 <= 255", "0 <= b5 <= 255", "0 <= b6 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpack13Pair2
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpack13Pair2
+    smt_spec: spec_mldsa_unpack13_pair2
+    secret_args: [b6, b7, b8, b9]
+    public_args: []
+    preconds: ["0 <= b6 <= 255", "0 <= b7 <= 255", "0 <= b8 <= 255", "0 <= b9 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpack13Pair3
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpack13Pair3
+    smt_spec: spec_mldsa_unpack13_pair3
+    secret_args: [b9, b10, b11, b12]
+    public_args: []
+    preconds: ["0 <= b9 <= 255", "0 <= b10 <= 255", "0 <= b11 <= 255", "0 <= b12 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackEta2Pair0
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackEta2Pair0
+    smt_spec: spec_mldsa_unpack_eta2_pair0
+    secret_args: [b0]
+    public_args: []
+    preconds: ["0 <= b0 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackEta2Pair1
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackEta2Pair1
+    smt_spec: spec_mldsa_unpack_eta2_pair1
+    secret_args: [b0, b1]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackEta2Pair2
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackEta2Pair2
+    smt_spec: spec_mldsa_unpack_eta2_pair2
+    secret_args: [b1, b2]
+    public_args: []
+    preconds: ["0 <= b1 <= 255", "0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackEta2Pair3
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackEta2Pair3
+    smt_spec: spec_mldsa_unpack_eta2_pair3
+    secret_args: [b2]
+    public_args: []
+    preconds: ["0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackZ18Lane0
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackZ18Lane0
+    smt_spec: spec_mldsa_unpack_z18_lane0
+    secret_args: [b0, b1, b2]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255", "0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackZ18Lane1
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackZ18Lane1
+    smt_spec: spec_mldsa_unpack_z18_lane1
+    secret_args: [b2, b3, b4]
+    public_args: []
+    preconds: ["0 <= b2 <= 255", "0 <= b3 <= 255", "0 <= b4 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackZ18Lane2
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackZ18Lane2
+    smt_spec: spec_mldsa_unpack_z18_lane2
+    secret_args: [b4, b5, b6]
+    public_args: []
+    preconds: ["0 <= b4 <= 255", "0 <= b5 <= 255", "0 <= b6 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackZ18Lane3
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackZ18Lane3
+    smt_spec: spec_mldsa_unpack_z18_lane3
+    secret_args: [b6, b7, b8]
+    public_args: []
+    preconds: ["0 <= b6 <= 255", "0 <= b7 <= 255", "0 <= b8 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackZ20Lane0
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackZ20Lane0
+    smt_spec: spec_mldsa_unpack_z20_lane0
+    secret_args: [b0, b1, b2]
+    public_args: []
+    preconds: ["0 <= b0 <= 255", "0 <= b1 <= 255", "0 <= b2 <= 255"]
+    wrap_allowed_ops: []
+  - name: MLDSAUnpackZ20Lane1
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    go_func: unpackZ20Lane1
+    smt_spec: spec_mldsa_unpack_z20_lane1
+    secret_args: [b2, b3, b4]
+    public_args: []
+    preconds: ["0 <= b2 <= 255", "0 <= b3 <= 255", "0 <= b4 <= 255"]
+    wrap_allowed_ops: []

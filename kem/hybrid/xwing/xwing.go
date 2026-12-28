@@ -31,25 +31,21 @@ const (
 )
 
 func combineSharedSecret(ssPQ, ssX, ctX, pkX []byte) [SharedKeySize]byte {
+	var inBuf [xwingCoreCombinerInputSize]byte
+	_ = buildXWingCombinerInputCore(&inBuf, xwingCombinerArgs{SSPQ: ssPQ, SSX: ssX, CTX: ctX, PKX: pkX})
 	var out [SharedKeySize]byte
 	if fips140.Enabled() {
 		h := sha3.New256()
-		_, _ = h.Write(ssPQ)
-		_, _ = h.Write(ssX)
-		_, _ = h.Write(ctX)
-		_, _ = h.Write(pkX)
-		_, _ = h.Write([]byte(xwingDomainLabel))
+		_, _ = h.Write(inBuf[:])
 		h.Sum(out[:0])
+		subtleext.ClearBytes(inBuf[:])
 		return out
 	}
 	s := keccak.NewSHA3256()
-	s.Write(ssPQ)
-	s.Write(ssX)
-	s.Write(ctX)
-	s.Write(pkX)
-	s.Write([]byte(xwingDomainLabel))
+	s.Write(inBuf[:])
 	s.Read(out[:])
 	s.Zeroize()
+	subtleext.ClearBytes(inBuf[:])
 	return out
 }
 
@@ -64,7 +60,7 @@ type PublicKey struct {
 // NewPublicKey parses and validates a 1216-byte X-Wing encapsulation key,
 // rejecting Curve25519 low-order points so Encapsulate never fails or panics on accepted keys.
 func NewPublicKey(b []byte) (*PublicKey, error) {
-	if len(b) != PublicKeySize {
+	if !validXWingPKLenCore(len(b)) {
 		return nil, pqc.ErrInvalidKey
 	}
 	pq, err := mlkem.NewPublicKey(mlkem.MLKEM768(), b[:mlkem.MLKEM768PublicKeySize])
@@ -137,7 +133,7 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
-	if len(sharedKey) != SharedKeySize || len(ciphertext) != CiphertextSize {
+	if !validateXWingEncapOutLensCore(len(sharedKey), len(ciphertext)) {
 		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
@@ -166,8 +162,10 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssX)
 	})
-	copy(ctBuf[:mlkem.MLKEM768CiphertextSize], ctPQ[:])
-	copy(ctBuf[mlkem.MLKEM768CiphertextSize:], ctX)
+	if !packXWingCiphertextCore(&ctBuf, ctPQ[:], ctX) {
+		subtleext.Clear32(&ss)
+		return pqc.ErrInvalidKey
+	}
 	copy(sharedKey, ss[:])
 	copy(ciphertext, ctBuf[:])
 	subtleext.Clear32(&ss)
@@ -199,10 +197,10 @@ func GenerateKey() (*PrivateKey, error) {
 
 // NewPrivateKey derives an X-Wing private key from a 32-byte master seed per draft-connolly-cfrg-xwing-kem-11.
 func NewPrivateKey(seed []byte) (*PrivateKey, error) {
-	if len(seed) != SeedSize {
+	if !validXWingSeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
-	var expanded [96]byte
+	var expanded [xwingCoreExpandedSeedSize]byte
 	if fips140.Enabled() {
 		sx := sha3.NewSHAKE256()
 		_, _ = sx.Write(seed)
@@ -215,18 +213,26 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	}
 	defer subtleext.ClearBytes(expanded[:])
 
-	pq, err := mlkem.NewPrivateKey(mlkem.MLKEM768(), expanded[:64])
+	var pqSeed [xwingCorePQSeedSize]byte
+	var xSeed [xwingCoreX25519Size]byte
+	splitXWingExpandedSeedCore(&pqSeed, &xSeed, &expanded)
+	defer subtleext.ClearBytes(pqSeed[:])
+	defer subtleext.Clear32(&xSeed)
+
+	pq, err := mlkem.NewPrivateKey(mlkem.MLKEM768(), pqSeed[:])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	xPriv, err := ecdh.X25519().NewPrivateKey(expanded[64:96])
+	xPriv, err := ecdh.X25519().NewPrivateKey(xSeed[:])
 	if err != nil {
 		pq.Destroy()
 		return nil, pqc.ErrInvalidKey
 	}
 	var rawPK [PublicKeySize]byte
-	copy(rawPK[:mlkem.MLKEM768PublicKeySize], pq.PublicKey().Bytes())
-	copy(rawPK[mlkem.MLKEM768PublicKeySize:], xPriv.PublicKey().Bytes())
+	if !packXWingPublicKeyCore(&rawPK, pq.PublicKey().Bytes(), xPriv.PublicKey().Bytes()) {
+		pq.Destroy()
+		return nil, pqc.ErrInvalidKey
+	}
 	pub := &PublicKey{pq: pq.PublicKey(), x: xPriv.PublicKey(), raw: rawPK, ok: true}
 
 	var seedBuf [SeedSize]byte
@@ -280,7 +286,7 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if !sk.isInitLocked() {
 		return pqc.ErrInvalidKey
 	}
-	if len(dst) != SeedSize {
+	if !validXWingSeedLenCore(len(dst)) {
 		return pqc.ErrShortBuffer
 	}
 	copy(dst, sk.seed[:])
@@ -322,10 +328,11 @@ func (sk *PrivateKey) checkDecapPrecondLocked(sharedKey, ciphertext []byte) erro
 	if !sk.isInitLocked() {
 		return pqc.ErrInvalidKey
 	}
-	if len(sharedKey) != SharedKeySize {
+	ssOK, ctOK := validateXWingDecapLensCore(len(sharedKey), len(ciphertext))
+	if !ssOK {
 		return pqc.ErrShortBuffer
 	}
-	if len(ciphertext) != CiphertextSize {
+	if !ctOK {
 		return pqc.ErrInvalidCiphertext
 	}
 	return nil

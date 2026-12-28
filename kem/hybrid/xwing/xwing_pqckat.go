@@ -15,7 +15,7 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	if pk == nil || !pk.ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	if len(seed) != EncapsulationSeedSize {
+	if !validXWingEncapSeedLenCore(len(seed)) {
 		return nil, nil, pqc.ErrInvalidInput
 	}
 	ssPQ, ctPQ, err := pk.pq.EncapsulateWithSeedForKAT(seed[:32])
@@ -35,9 +35,13 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	ctX := ephX.PublicKey().Bytes()
 	ss := combineSharedSecret(ssPQ, ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
 
+	var ctBuf [CiphertextSize]byte
+	if !packXWingCiphertextCore(&ctBuf, ctPQ, ctX) {
+		subtleext.Clear32(&ss)
+		return nil, nil, pqc.ErrInvalidKey
+	}
 	ct := make([]byte, CiphertextSize)
-	copy(ct[:mlkem.MLKEM768CiphertextSize], ctPQ)
-	copy(ct[mlkem.MLKEM768CiphertextSize:], ctX)
+	copy(ct, ctBuf[:])
 	out := append([]byte(nil), ss[:]...)
 	subtleext.Clear32(&ss)
 	return out, ct, nil

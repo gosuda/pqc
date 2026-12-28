@@ -23,10 +23,10 @@ type Sponge4x struct {
 	rate int
 }
 
-ensures true
+ensures s.rate == RateSHAKE128 && s.pos == 0 && !s.squeezing && !s.rounds12
 func NewSHAKE128() (s Sponge)
 
-ensures true
+ensures s.rate == RateSHAKE256 && s.pos == 0 && !s.squeezing && !s.rounds12
 func NewSHAKE256() (s Sponge)
 
 requires acc(s) && forall i int :: 0 <= i && i < len(p) ==> acc(&p[i], 1/8)

@@ -12,19 +12,6 @@ import (
 	"gosuda.org/pqc/internal/subtleext"
 )
 
-const (
-	// KeySize is the AEGIS-256 key size in bytes.
-	KeySize = 32
-	// NonceSize is the AEGIS-256 nonce size in bytes.
-	NonceSize = 32
-	// TagSize128 is the 128-bit authentication tag size in bytes.
-	TagSize128 = 16
-	// TagSize256 is the 256-bit authentication tag size in bytes.
-	TagSize256 = 32
-
-	maxRFC10032Bytes = uint64(1)<<61 - 1
-)
-
 var (
 	constC0 = [16]byte{
 		0x00, 0x01, 0x01, 0x02, 0x03, 0x05, 0x08, 0x0d,
@@ -173,75 +160,99 @@ func (s *state) finalize128(adBitLen, msgBitLen uint64) [TagSize128]byte {
 }
 
 func (s *state) absorbAD(ad []byte) {
-	var blk [16]byte
-	for len(ad) >= 16 {
-		copy(blk[:], ad[:16])
-		s.update(blk)
-		ad = ad[16:]
+	plan, ok := aegisComputeBlockPlan(int64(len(ad)))
+	if !ok {
+		return
 	}
-	if len(ad) > 0 {
-		blk = [16]byte{}
-		copy(blk[:], ad)
+	var blk [aegisBlockSize]byte
+	for b := int64(0); b < plan.fullBlocks && len(ad) >= aegisBlockSize; b++ {
+		if !aegisCopyFullBlock(&blk, ad) {
+			break
+		}
+		s.update(blk)
+		ad = ad[aegisBlockSize:]
+	}
+	if plan.remBytes > 0 && len(ad) > 0 && aegisPadLastBlock(&blk, ad) {
 		s.update(blk)
 	}
 	subtleext.ClearBytes(blk[:])
+}
+
+func (s *state) encTailBlock(dst, plaintext []byte, xi *[aegisBlockSize]byte) {
+	if len(plaintext) == 0 || !aegisPadLastBlock(xi, plaintext) {
+		return
+	}
+	z := s.keystream()
+	ci := xor16(*xi, z)
+	if aegisWriteBlock(dst, &ci, len(plaintext)) {
+		s.update(*xi)
+	}
 }
 
 func (s *state) encBlocks(dst, plaintext []byte) {
 	if len(dst) != len(plaintext) {
 		panic("aegis256: destination length mismatch")
 	}
-	var xi [16]byte
-	for len(plaintext) >= 16 {
-		if len(dst) < 16 {
+	plan, ok := aegisComputeBlockPlan(int64(len(plaintext)))
+	if !ok {
+		return
+	}
+	var xi [aegisBlockSize]byte
+	for b := int64(0); b < plan.fullBlocks && len(plaintext) >= aegisBlockSize && len(dst) >= aegisBlockSize; b++ {
+		if !aegisCopyFullBlock(&xi, plaintext) {
 			break
 		}
-		copy(xi[:], plaintext[:16])
 		z := s.keystream()
 		ci := xor16(xi, z)
-		copy(dst[:16], ci[:])
+		if !aegisWriteBlock(dst, &ci, aegisBlockSize) {
+			break
+		}
 		s.update(xi)
-		dst = dst[16:]
-		plaintext = plaintext[16:]
+		dst = dst[aegisBlockSize:]
+		plaintext = plaintext[aegisBlockSize:]
 	}
-	if len(plaintext) > 0 {
-		xi = [16]byte{}
-		copy(xi[:], plaintext)
-		z := s.keystream()
-		ci := xor16(xi, z)
-		copy(dst, ci[:])
-		s.update(xi)
+	if plan.remBytes > 0 {
+		s.encTailBlock(dst, plaintext, &xi)
 	}
 	subtleext.ClearBytes(xi[:])
+}
+
+func (s *state) decTailBlock(dst, ciphertext []byte, ci, xi *[aegisBlockSize]byte) {
+	rem := len(ciphertext)
+	if rem == 0 || !aegisPadLastBlock(ci, ciphertext) {
+		return
+	}
+	z := s.keystream()
+	*xi = xor16(*ci, z)
+	if aegisWriteBlock(dst, xi, rem) && aegisZeroPadTail(xi, rem) {
+		s.update(*xi)
+	}
 }
 
 func (s *state) decBlocks(dst, ciphertext []byte) {
 	if len(dst) != len(ciphertext) {
 		panic("aegis256: destination length mismatch")
 	}
-	var ci, xi [16]byte
-	for len(ciphertext) >= 16 {
-		if len(dst) < 16 {
+	plan, ok := aegisComputeBlockPlan(int64(len(ciphertext)))
+	if !ok {
+		return
+	}
+	var ci, xi [aegisBlockSize]byte
+	for b := int64(0); b < plan.fullBlocks && len(ciphertext) >= aegisBlockSize && len(dst) >= aegisBlockSize; b++ {
+		if !aegisCopyFullBlock(&ci, ciphertext) {
 			break
 		}
-		copy(ci[:], ciphertext[:16])
 		z := s.keystream()
 		xi = xor16(ci, z)
-		copy(dst[:16], xi[:])
-		s.update(xi)
-		dst = dst[16:]
-		ciphertext = ciphertext[16:]
-	}
-	if rem := len(ciphertext); rem > 0 {
-		ci = [16]byte{}
-		copy(ci[:], ciphertext)
-		z := s.keystream()
-		xi = xor16(ci, z)
-		copy(dst, xi[:])
-		if rem < 16 {
-			clear(xi[rem:])
+		if !aegisWriteBlock(dst, &xi, aegisBlockSize) {
+			break
 		}
 		s.update(xi)
+		dst = dst[aegisBlockSize:]
+		ciphertext = ciphertext[aegisBlockSize:]
+	}
+	if plan.remBytes > 0 {
+		s.decTailBlock(dst, ciphertext, &ci, &xi)
 	}
 	subtleext.ClearBytes(ci[:])
 	subtleext.ClearBytes(xi[:])
@@ -253,11 +264,11 @@ func inexactOverlap(x, y []byte) bool {
 
 func sliceForAppend(in []byte, n int) (head, tail []byte) {
 	base := len(in)
-	if n < 0 || base > math.MaxInt-n {
+	total, ok := aegisCheckedAddLen(base, n, math.MaxInt)
+	if !ok || total < 0 {
 		panic("aegis256: output buffer length overflow")
 	}
-	total := base + n
-	if total >= 0 && cap(in) >= total {
+	if cap(in) >= total {
 		head = in[:total]
 	} else {
 		head = make([]byte, total)
@@ -269,23 +280,13 @@ func sliceForAppend(in []byte, n int) (head, tail []byte) {
 	return head, head[base:]
 }
 
-func checkBitLength(n int) uint64 {
-	if n < 0 {
-		panic("aegis256: negative slice length")
-	}
-	u := uint64(n)
-	if u > maxRFC10032Bytes {
-		panic("aegis256: input exceeds RFC 10032 maximum length")
-	}
-	return u * 8
-}
-
 func prepareSealBuffers(dst, plaintext []byte, tagSize int) (ret, ptOut, tagOut []byte) {
 	ptLen := len(plaintext)
-	if ptLen > math.MaxInt-tagSize {
+	totalOut, ok := aegisCheckedAddLen(ptLen, tagSize, math.MaxInt)
+	if !ok {
 		panic("aegis256: plaintext too large")
 	}
-	ret, out := sliceForAppend(dst, ptLen+tagSize)
+	ret, out := sliceForAppend(dst, totalOut)
 	if inexactOverlap(out, plaintext) {
 		panic("aegis256: invalid buffer overlap")
 	}
@@ -297,14 +298,23 @@ func prepareSealBuffers(dst, plaintext []byte, tagSize int) (ret, ptOut, tagOut 
 
 // SealRaw256 encrypts plaintext and authenticates ad using RFC 10032 AEGIS-256 with a 256-bit tag.
 func (c *Cipher) SealRaw256(dst []byte, nonce *[NonceSize]byte, plaintext, ad []byte) []byte {
-	adBits, ptBits := checkBitLength(len(ad)), checkBitLength(len(plaintext))
-	ret, ptOut, tagOut := prepareSealBuffers(dst, plaintext, TagSize256)
+	plan, ok := aegisPrepareAEADPlan(aegisPlanRequest{
+		keyLen:   KeySize,
+		nonceLen: NonceSize,
+		tagSize:  TagSize256,
+		adLen:    int64(len(ad)),
+		msgLen:   int64(len(plaintext)),
+	})
+	if !ok {
+		panic("aegis256: input exceeds RFC 10032 maximum length")
+	}
+	ret, ptOut, tagOut := prepareSealBuffers(dst, plaintext, int(plan.tagSize))
 	secretmem.Do(func() {
 		var s state
 		s.init(&c.key, nonce)
 		s.absorbAD(ad)
 		s.encBlocks(ptOut, plaintext)
-		tag := s.finalize256(adBits, ptBits)
+		tag := s.finalize256(plan.adBits, plan.msgBits)
 		copy(tagOut, tag[:])
 		subtleext.Clear32(&tag)
 		s.clear()
@@ -314,14 +324,23 @@ func (c *Cipher) SealRaw256(dst []byte, nonce *[NonceSize]byte, plaintext, ad []
 
 // SealRaw128 encrypts plaintext and authenticates ad using RFC 10032 AEGIS-256 with a 128-bit tag.
 func (c *Cipher) SealRaw128(dst []byte, nonce *[NonceSize]byte, plaintext, ad []byte) []byte {
-	adBits, ptBits := checkBitLength(len(ad)), checkBitLength(len(plaintext))
-	ret, ptOut, tagOut := prepareSealBuffers(dst, plaintext, TagSize128)
+	plan, ok := aegisPrepareAEADPlan(aegisPlanRequest{
+		keyLen:   KeySize,
+		nonceLen: NonceSize,
+		tagSize:  TagSize128,
+		adLen:    int64(len(ad)),
+		msgLen:   int64(len(plaintext)),
+	})
+	if !ok {
+		panic("aegis256: input exceeds RFC 10032 maximum length")
+	}
+	ret, ptOut, tagOut := prepareSealBuffers(dst, plaintext, int(plan.tagSize))
 	secretmem.Do(func() {
 		var s state
 		s.init(&c.key, nonce)
 		s.absorbAD(ad)
 		s.encBlocks(ptOut, plaintext)
-		tag128 := s.finalize128(adBits, ptBits)
+		tag128 := s.finalize128(plan.adBits, plan.msgBits)
 		copy(tagOut, tag128[:])
 		subtleext.ClearBytes(tag128[:])
 		s.clear()
@@ -329,39 +348,60 @@ func (c *Cipher) SealRaw128(dst []byte, nonce *[NonceSize]byte, plaintext, ad []
 	return ret
 }
 
+func prepareOpen256(ciphertextAndTag, ad []byte) (aegisAEADPlan, []byte, [TagSize256]byte, error) {
+	var wantTag [TagSize256]byte
+	if len(ciphertextAndTag) < TagSize256 {
+		return aegisAEADPlan{}, nil, wantTag, pqc.ErrOpenFailed
+	}
+	ctLen64, _, splitOK := aegisOpenSplitBounds(int64(len(ciphertextAndTag)), TagSize256)
+	if !splitOK {
+		return aegisAEADPlan{}, nil, wantTag, pqc.ErrMessageTooLarge
+	}
+	plan, planOK := aegisPrepareAEADPlan(aegisPlanRequest{
+		keyLen:   KeySize,
+		nonceLen: NonceSize,
+		tagSize:  TagSize256,
+		adLen:    int64(len(ad)),
+		msgLen:   ctLen64,
+	})
+	if !planOK {
+		return aegisAEADPlan{}, nil, wantTag, pqc.ErrMessageTooLarge
+	}
+	ctLen := len(ciphertextAndTag) - TagSize256
+	ct := ciphertextAndTag[:ctLen]
+	if !aegisExtractTag256(&wantTag, ciphertextAndTag[ctLen:]) {
+		return aegisAEADPlan{}, nil, wantTag, pqc.ErrOpenFailed
+	}
+	return plan, ct, wantTag, nil
+}
+
 // OpenRaw256 decrypts ciphertext || tag(32B) using RFC 10032 AEGIS-256 with a 256-bit tag.
 func (c *Cipher) OpenRaw256(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag, ad []byte) ([]byte, error) {
-	if len(ciphertextAndTag) < TagSize256 {
-		return nil, pqc.ErrOpenFailed
+	plan, ct, wantTag, err := prepareOpen256(ciphertextAndTag, ad)
+	if err != nil {
+		return nil, err
 	}
-	ct := ciphertextAndTag[:len(ciphertextAndTag)-TagSize256]
-	if uint64(len(ad)) > maxRFC10032Bytes || uint64(len(ct)) > maxRFC10032Bytes {
-		return nil, pqc.ErrMessageTooLarge
-	}
-	adBits := uint64(len(ad)) * 8
-	ptBits := uint64(len(ct)) * 8
-
-	var wantTag [TagSize256]byte
-	copy(wantTag[:], ciphertextAndTag[len(ct):])
-
 	ret, pt := sliceForAppend(dst, len(ct))
 	if inexactOverlap(pt, ciphertextAndTag) {
 		panic("aegis256: invalid buffer overlap")
 	}
-	var ok uint8
+	var eq uint8
 	secretmem.Do(func() {
 		var s state
 		s.init(&c.key, nonce)
 		s.absorbAD(ad)
 		s.decBlocks(pt, ct)
-		gotTag := s.finalize256(adBits, ptBits)
-		ok = subtleext.Equal32(&gotTag, &wantTag)
+		gotTag := s.finalize256(plan.adBits, plan.msgBits)
+		eq = subtleext.Equal32(&gotTag, &wantTag)
 		subtleext.Clear32(&gotTag)
 		subtleext.Clear32(&wantTag)
 		s.clear()
 	})
-	if ok != 1 {
-		subtleext.ClearBytes(pt)
+	accept, zeroizePT := aegisOpenTagDecision(eq)
+	if !accept {
+		if zeroizePT {
+			subtleext.ClearBytes(pt)
+		}
 		return nil, pqc.ErrOpenFailed
 	}
 	return ret, nil

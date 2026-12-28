@@ -42,8 +42,45 @@ func VerifyGoSSAFunctionalSemantics(fn *ssa.Function, ks KernelSpec) error {
 	case "keccak_round":
 		return evalKeccakRoundSSA(fn)
 	default:
+		if ks.CSymbol == "" && ks.SMTSpec != "" && allParamsScalar(fn) {
+			return evalGoOnlyScalarSmoke(fn, ks)
+		}
 		return fmt.Errorf("no functional semantics oracle registered for kernel %q", ks.Name)
 	}
+}
+
+func evalGoOnlyScalarSmoke(fn *ssa.Function, ks KernelSpec) error {
+	preMap, err := validateAndParseAllPreconds(fn, ks, 64)
+	if err != nil {
+		return err
+	}
+	loArgs := make([]int64, len(fn.Params))
+	midArgs := make([]int64, len(fn.Params))
+	hiArgs := make([]int64, len(fn.Params))
+	for i, p := range fn.Params {
+		iv := preMap[p]
+		loArgs[i] = bigIntToSampleI64(iv.lo)
+		hiArgs[i] = bigIntToSampleI64(iv.hi)
+		mid := new(big.Int).Add(iv.lo, iv.hi)
+		mid.Rsh(mid, 1)
+		midArgs[i] = bigIntToSampleI64(mid)
+	}
+	for _, sample := range [][]int64{loArgs, midArgs, hiArgs} {
+		if _, err := EvalScalarSSA(fn, sample...); err != nil {
+			return fmt.Errorf("go-only scalar SSA smoke eval failed for %s: %w", ks.Name, err)
+		}
+	}
+	return nil
+}
+
+func bigIntToSampleI64(v *big.Int) int64 {
+	if v.IsInt64() {
+		return v.Int64()
+	}
+	if v.IsUint64() {
+		return int64(v.Uint64()) //nolint:gosec // bit-exact uint64-to-int64 transport for SSA eval
+	}
+	return 0
 }
 
 // VerifyLLVMScalarSemantics runs the exact same Layer 0 functional oracles over a lifted C23 LLVM IR function,

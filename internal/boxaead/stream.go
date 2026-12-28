@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"math"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -24,7 +23,7 @@ const (
 	FrameDelegate uint8 = 0x03
 
 	frameHeaderSize    = 5 // PlaintextLen(4B BE) | FrameType(1B)
-	aesGCMAutoRekeySeq = uint64(1) << 30
+	aesGCMAutoRekeySeq = coreAESGCMAutoRekey
 	maxNoncePrefixSize = 23
 	maxEmptyReads      = 100
 )
@@ -59,17 +58,14 @@ type StreamState struct {
 
 // InitStreamState derives (key_0, nonce_prefix_0) from cfg.
 func InitStreamState(cfg StreamConfig) (*StreamState, error) {
-	np, autoAt, err := streamParams(cfg.AEADID)
-	if err != nil {
-		return nil, err
+	core, supported, ok := initStreamCoreState(uint16(cfg.AEADID), cfg.MaxFramePayload)
+	if !supported {
+		return nil, pqc.ErrUnsupportedSuite
 	}
-	tagSz, err := TagSize(cfg.AEADID)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.MaxFramePayload > uint32(math.MaxInt32-frameHeaderSize-tagSz) { //nolint:gosec // tagSz is 32 or 48
+	if !ok {
 		return nil, pqc.ErrInvalidInput
 	}
+	np := core.NoncePrefixLen
 	var derived [SymKeySize + maxNoncePrefixSize]byte
 	if fips140.Enabled() {
 		xof := sha3.NewSHAKE256()
@@ -90,10 +86,10 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 
 	st := &StreamState{
 		aeadID:          cfg.AEADID,
-		noncePrefixLen:  np,
-		tagSize:         tagSz,
-		autoRekeyAt:     autoAt,
-		maxFramePayload: cfg.MaxFramePayload,
+		noncePrefixLen:  core.NoncePrefixLen,
+		tagSize:         core.TagSize,
+		autoRekeyAt:     core.AutoRekeyAt,
+		maxFramePayload: core.MaxFramePayload,
 	}
 	copy(st.key[:], derived[:SymKeySize])
 	copy(st.noncePrefix[:np], derived[SymKeySize:SymKeySize+np])
@@ -105,16 +101,18 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 	return st, nil
 }
 
-func streamParams(aeadID pqc.AEADID) (noncePrefixLen int, autoRekey uint64, err error) {
-	switch aeadID {
-	case pqc.AEADAEGIS256CMT:
-		return 23, 0, nil
-	case pqc.AEADXChaCha20Poly1305CTX:
-		return 15, 0, nil
-	case pqc.AEADAES256GCMCTX, pqc.AEADAES256GCMSIVCTX:
-		return 3, aesGCMAutoRekeySeq, nil
-	default:
-		return 0, 0, pqc.ErrUnsupportedSuite
+func (st *StreamState) coreState() streamCoreState {
+	return streamCoreState{
+		AEADID:          uint16(st.aeadID),
+		NoncePrefixLen:  st.noncePrefixLen,
+		TagSize:         st.tagSize,
+		AutoRekeyAt:     st.autoRekeyAt,
+		MaxFramePayload: st.maxFramePayload,
+		Epoch:           st.epoch,
+		Seq:             st.seq,
+		LastWasRekey:    st.lastWasRekey,
+		FinalSeen:       st.closed,
+		Closed:          st.closed,
 	}
 }
 
@@ -150,23 +148,27 @@ func (st *StreamState) Seq() uint64 { return st.seq }
 
 // NeedsAutoRekey reports whether the stream has reached the per-epoch AES-GCM/GCM-SIV frame ceiling.
 func (st *StreamState) NeedsAutoRekey() bool {
-	return st.autoRekeyAt != 0 && st.seq >= st.autoRekeyAt
+	return needsAutoRekeyCore(st.coreState())
 }
 
-func (st *StreamState) buildNonce(frameType uint8) [32]byte {
+func (st *StreamState) buildNonce(frameType uint8) ([32]byte, int, bool) {
 	var nonce [32]byte
-	copy(nonce[:st.noncePrefixLen], st.noncePrefix[:st.noncePrefixLen])
-	binary.BigEndian.PutUint64(nonce[st.noncePrefixLen:st.noncePrefixLen+8], st.seq)
-	nonce[st.noncePrefixLen+8] = frameType
-	return nonce
+	nonceLen, ok := buildStreamNonceCore(&nonce, &st.noncePrefix, streamNonceParams{
+		PrefixLen: st.noncePrefixLen,
+		Seq:       st.seq,
+		FrameType: frameType,
+	})
+	return nonce, nonceLen, ok
 }
 
 func (st *StreamState) buildFrameAAD(dst []byte, frameType uint8, ptLen uint32) []byte {
-	var hdr [21]byte
-	binary.BigEndian.PutUint64(hdr[0:8], st.epoch)
-	binary.BigEndian.PutUint64(hdr[8:16], st.seq)
-	hdr[16] = frameType
-	binary.BigEndian.PutUint32(hdr[17:21], ptLen)
+	var hdr [coreFrameAADHeaderLen]byte
+	_ = buildStreamFrameAADHeaderCore(&hdr, streamAADParams{
+		Epoch:     st.epoch,
+		Seq:       st.seq,
+		FrameType: frameType,
+		PTLen:     ptLen,
+	})
 	dst = append(dst[:0], hdr[:]...)
 	if st.epoch == 0 && st.seq == 0 && len(st.firstFrameAAD) > 0 {
 		dst = append(dst, st.firstFrameAAD...)
@@ -180,28 +182,38 @@ func (st *StreamState) advanceAfterFrame(frameType uint8) error {
 		st.firstFrameAAD = nil
 	}
 	if frameType == FrameRekey {
-		st.lastWasRekey = true
 		return st.rotateKey()
 	}
-	st.lastWasRekey = false
-	if frameType == FrameFinal {
-		st.Destroy()
-		return nil
-	}
-	if st.seq == math.MaxUint64 {
+	next, _, destroyState, ok := stepStreamAfterFrameCore(st.coreState(), frameType)
+	if !ok {
 		return st.poison(pqc.ErrMessageTooLarge)
 	}
-	st.seq++
+	st.epoch = next.Epoch
+	st.seq = next.Seq
+	st.lastWasRekey = next.LastWasRekey
+	if destroyState {
+		st.Destroy()
+	}
 	return nil
 }
 
 func (st *StreamState) rotateKey() error {
-	if st.epoch == math.MaxUint64 {
+	oldEpoch, oldSeq := st.epoch, st.seq
+	next, rotate, _, ok := stepStreamAfterFrameCore(st.coreState(), coreFrameRekey)
+	if !ok || !rotate {
 		return st.poison(pqc.ErrMessageTooLarge)
 	}
+	st.rotateKeyMaterial(oldEpoch, oldSeq)
+	st.epoch = next.Epoch
+	st.seq = next.Seq
+	st.lastWasRekey = next.LastWasRekey
+	return nil
+}
+
+func (st *StreamState) rotateKeyMaterial(epoch, seq uint64) {
 	var epochSeq [16]byte
-	binary.BigEndian.PutUint64(epochSeq[0:8], st.epoch)
-	binary.BigEndian.PutUint64(epochSeq[8:16], st.seq)
+	binary.BigEndian.PutUint64(epochSeq[0:8], epoch)
+	binary.BigEndian.PutUint64(epochSeq[8:16], seq)
 
 	var derived [SymKeySize + maxNoncePrefixSize]byte
 	if fips140.Enabled() {
@@ -228,9 +240,6 @@ func (st *StreamState) rotateKey() error {
 	copy(st.key[:], derived[:SymKeySize])
 	copy(st.noncePrefix[:st.noncePrefixLen], derived[SymKeySize:SymKeySize+st.noncePrefixLen])
 	subtleext.ClearBytes(derived[:])
-	st.epoch++
-	st.seq = 0
-	return nil
 }
 
 // WriteFrame encrypts and writes a single STREAM frame to w.
@@ -267,19 +276,26 @@ func (st *StreamState) ensureFrameBuf(need int) {
 }
 
 func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []byte) error {
-	ptLen, err := validateWriteFrame(frameType, len(payload), st.maxFramePayload)
-	if err != nil {
-		return err
+	ptLen, wireTotal, ok := validateWriteFrameCore(st.coreState(), frameType, len(payload))
+	if !ok {
+		return pqc.ErrInvalidInput
 	}
-	nonceBuf := st.buildNonce(frameType)
-	nonce := nonceBuf[:st.noncePrefixLen+9]
+	nonceBuf, nonceLen, nonceOK := st.buildNonce(frameType)
+	if !nonceOK {
+		return st.poison(pqc.ErrInvalidInput)
+	}
+	nonce := nonceBuf[:nonceLen]
 	var aadStack [64]byte
 	aad := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
 
-	st.ensureFrameBuf(frameHeaderSize + int(ptLen) + st.tagSize)
+	st.ensureFrameBuf(wireTotal)
 	wireBuf := st.frameBuf[:frameHeaderSize]
-	binary.BigEndian.PutUint32(wireBuf[0:4], ptLen)
-	wireBuf[4] = frameType
+	var hdrBuf [coreFrameHeaderSize]byte
+	if !encodeStreamFrameHeaderCore(&hdrBuf, ptLen, frameType) {
+		subtleext.Clear32(&nonceBuf)
+		return st.poison(pqc.ErrInvalidInput)
+	}
+	copy(wireBuf, hdrBuf[:])
 	sealed, err := sealCore(Op{
 		AEADID: st.aeadID,
 		Key:    &st.key,
@@ -303,27 +319,16 @@ func (st *StreamState) writeFrameOnce(w io.Writer, frameType uint8, payload []by
 	return st.advanceAfterFrame(frameType)
 }
 
-func validateWriteFrame(frameType uint8, n int, maxPayload uint32) (uint32, error) {
-	if n < 0 || uint64(n) > uint64(maxPayload) {
-		return 0, pqc.ErrInvalidInput
-	}
-	if !frameLenAllowed(frameType, n, true) {
-		return 0, pqc.ErrInvalidInput
-	}
-	return uint32(n), nil //nolint:gosec // bounded by maxPayload (uint32)
-}
-
 // ReadFrame reads, authenticates, and decrypts the next frame from r.
 // If allowDelegate is false, FrameDelegate is rejected with ErrOpenFailed.
 func (st *StreamState) ReadFrame(r io.Reader, allowDelegate bool) (frameType uint8, plaintext []byte, err error) {
 	if st == nil || st.closed {
 		return 0, nil, pqc.ErrOpenFailed
 	}
-	frameType, ptLen, err := st.readAndCheckFrameHeader(r, allowDelegate)
+	frameType, ptLen, ctLen, err := st.readAndCheckFrameHeader(r, allowDelegate)
 	if err != nil {
 		return 0, nil, st.poison(err)
 	}
-	ctLen := int(ptLen) + st.tagSize
 	st.ensureFrameBuf(ctLen)
 	ctBuf := st.frameBuf[:ctLen]
 	if _, err := io.ReadFull(r, ctBuf); err != nil {
@@ -342,28 +347,28 @@ func (st *StreamState) ReadFrame(r io.Reader, allowDelegate bool) (frameType uin
 	return frameType, pt, nil
 }
 
-func (st *StreamState) readAndCheckFrameHeader(r io.Reader, allowDelegate bool) (uint8, uint32, error) {
-	var hdr [frameHeaderSize]byte
+func (st *StreamState) readAndCheckFrameHeader(r io.Reader, allowDelegate bool) (uint8, uint32, int, error) {
+	var hdr [coreFrameHeaderSize]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return 0, 0, mapReadErr(err)
+		return 0, 0, 0, mapReadErr(err)
 	}
-	ptLen := binary.BigEndian.Uint32(hdr[0:4])
-	frameType := hdr[4]
-	if ptLen > st.maxFramePayload || !frameLenAllowed(frameType, int(ptLen), allowDelegate) {
-		return 0, 0, pqc.ErrOpenFailed
+	parsed, ok := decodeStreamFrameHeaderCore(&hdr)
+	if !ok {
+		return 0, 0, 0, pqc.ErrOpenFailed
 	}
-	if frameType == FrameRekey && st.lastWasRekey {
-		return 0, 0, pqc.ErrOpenFailed
+	ctLen, ok := validateReadFrameHeaderCore(st.coreState(), parsed, allowDelegate)
+	if !ok {
+		return 0, 0, 0, pqc.ErrOpenFailed
 	}
-	if frameType != FrameRekey && st.NeedsAutoRekey() {
-		return 0, 0, pqc.ErrOpenFailed
-	}
-	return frameType, ptLen, nil
+	return parsed.FrameType, parsed.PlaintextLen, ctLen, nil
 }
 
 func (st *StreamState) openFrameBody(frameType uint8, ptLen uint32, ctBuf []byte) ([]byte, error) {
-	nonceBuf := st.buildNonce(frameType)
-	nonce := nonceBuf[:st.noncePrefixLen+9]
+	nonceBuf, nonceLen, nonceOK := st.buildNonce(frameType)
+	if !nonceOK {
+		return nil, st.poison(pqc.ErrOpenFailed)
+	}
+	nonce := nonceBuf[:nonceLen]
 	var aadStack [64]byte
 	aad := st.buildFrameAAD(aadStack[:0], frameType, ptLen)
 	pt, err := openCore(Op{
@@ -382,21 +387,6 @@ func (st *StreamState) openFrameBody(frameType uint8, ptLen uint32, ctBuf []byte
 		return nil, err
 	}
 	return pt, nil
-}
-
-func frameLenAllowed(frameType uint8, n int, allowDelegate bool) bool {
-	switch frameType {
-	case FrameData:
-		return n > 0
-	case FrameFinal:
-		return true
-	case FrameRekey:
-		return n == 0
-	case FrameDelegate:
-		return allowDelegate && n > 0
-	default:
-		return false
-	}
 }
 
 func mapReadErr(err error) error {

@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "shard": "conservative",
+  "module": "gosuda.org/pqc/conservative",
+  "include_dirs": [
+    "verify/gobra/stubs/conservative"
+  ],
+  "targets": [
+    {
+      "id": "conservative_statecore",
+      "pkg": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore",
+      "files": [
+        "conservative/sign/stateful/internal/statecore/reservation_core.go"
+      ],
+      "stubs": [],
+      "mirrors": [],
+      "required_core_symbols": [
+        "ValidRangeState",
+        "InitRangeState",
+        "AcquireLeaseState",
+        "ReserveRangeState",
+        "SplitRangeState",
+        "CurrentRangeState"
+      ],
+      "min_funcs": 6,
+      "min_loops": 0,
+      "timeout_sec": 480,
+      "serial": false,
+      "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.InitRangeState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.AcquireLeaseState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.ReserveRangeState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.SplitRangeState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/conservative/sign/stateful/internal/statecore.CurrentRangeState",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        }
+      ]
+    }
+  ]
+}

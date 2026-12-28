@@ -62,15 +62,17 @@ type repoManifestEntry struct {
 	required bool
 }
 
-// VerifyRepo validates every kernel in verify/pqctv.yml, verify/pqctv_phase2.yml, and
-// verify/pqctv_phase3.yml across all StandardTargets, emits Go-SSA-to-SMT equivalence and
-// 2-hypersafety VCs across every target, lifts C23 LLVM IR to QF_BV + checks UB-absence/equivalence,
-// and runs UBSan parity.
+// VerifyRepo validates every kernel in verify/pqctv.yml, verify/pqctv_phase2.yml,
+// verify/pqctv_phase3.yml, and optional Go-only bitops manifests across all StandardTargets,
+// emits Go-SSA-to-SMT equivalence and 2-hypersafety VCs across every target, lifts C23 LLVM IR
+// to QF_BV + checks UB-absence/equivalence when c_harness is configured, and runs UBSan parity.
 func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Report, error) {
 	manifests := []repoManifestEntry{
 		{file: filepath.Join("verify", "pqctv.yml"), driver: cHarnessDriverSrc, required: true},
 		{file: filepath.Join("verify", "pqctv_phase2.yml"), driver: phase2CHarnessDriverSrc, required: true},
 		{file: filepath.Join("verify", "pqctv_phase3.yml"), driver: phase3CHarnessDriverSrc, required: true},
+		{file: filepath.Join("verify", "pqctv_root_bitops.yml"), required: true},
+		{file: filepath.Join("verify", "pqctv_cons_bitops.yml"), required: false},
 	}
 	var total Report
 	total.CheckedTargets = len(StandardTargets)
@@ -88,10 +90,19 @@ func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Repor
 		}
 		total.CheckedKernels += rep.CheckedKernels
 		total.EmittedQueries += rep.EmittedQueries
-		total.SolversRun = rep.SolversRun
-		total.CHarnessIRPath = rep.CHarnessIRPath
+		if len(rep.SolversRun) > 0 {
+			total.SolversRun = rep.SolversRun
+		}
+		if rep.CHarnessIRPath != "" {
+			total.CHarnessIRPath = rep.CHarnessIRPath
+		}
 	}
 	return total, nil
+}
+
+// VerifyManifestFile validates a single manifest file against all StandardTargets.
+func VerifyManifestFile(ctx context.Context, repoRoot, manifestPath string, opts VerifyOptions) (Report, error) {
+	return verifyManifest(ctx, manifestSpec{repoRoot: repoRoot, manifestPath: manifestPath}, opts)
 }
 
 type manifestSpec struct {

@@ -15,18 +15,6 @@ import (
 	"gosuda.org/pqc/internal/subtleext"
 )
 
-const (
-	// KeySize is the AES-256-GCM-SIV key size in bytes.
-	KeySize = 32
-	// NonceSize is the AES-256-GCM-SIV nonce size in bytes.
-	NonceSize = 12
-	// TagSize is the AES-256-GCM-SIV authentication tag size in bytes.
-	TagSize = 16
-
-	// RFC 8452 Section 6 limits AAD and plaintext lengths to 2^36 bytes.
-	maxRFC8452Bytes uint64 = 1 << 36
-)
-
 // Cipher holds an AES-256-GCM-SIV key on the stack.
 type Cipher struct {
 	key [KeySize]byte
@@ -116,15 +104,19 @@ func (p *polyvalState) updateBlock(blk *[16]byte) {
 }
 
 func (p *polyvalState) updatePadded(data []byte) {
-	var blk [16]byte
-	for len(data) >= 16 {
-		copy(blk[:], data[:16])
-		p.updateBlock(&blk)
-		data = data[16:]
+	plan, ok := gcmsivComputeBlockPlan(int64(len(data)))
+	if !ok {
+		return
 	}
-	if len(data) > 0 {
-		blk = [16]byte{}
-		copy(blk[:], data)
+	var blk [gcmsivBlockSize]byte
+	for b := int64(0); b < plan.fullBlocks && len(data) >= gcmsivBlockSize; b++ {
+		if !gcmsivCopyFullBlock(&blk, data) {
+			break
+		}
+		p.updateBlock(&blk)
+		data = data[gcmsivBlockSize:]
+	}
+	if plan.remBytes > 0 && len(data) > 0 && gcmsivPadLastBlock(&blk, data) {
 		p.updateBlock(&blk)
 	}
 	subtleext.ClearBytes(blk[:])
@@ -137,16 +129,16 @@ func (p *polyvalState) clear() {
 }
 
 func deriveSubKeys(base cipher.Block, nonce *[NonceSize]byte, authKey *[16]byte, encKey *[32]byte) {
-	var inBlk, outBlk [16]byte
-	copy(inBlk[4:16], nonce[:])
-	var raw [48]byte
-	for i := range uint32(6) {
-		binary.LittleEndian.PutUint32(inBlk[0:4], i)
+	var inBlk, outBlk [gcmsivBlockSize]byte
+	var raw [gcmsivSubKeyBytes]byte
+	for i := range gcmsivSubKeyBlocks {
+		if !gcmsivInitKDFBlock(&inBlk, nonce, i) {
+			break
+		}
 		base.Encrypt(outBlk[:], inBlk[:])
-		copy(raw[i*8:i*8+8], outBlk[0:8])
+		_ = gcmsivCopyKDFHalf(&raw, &outBlk, i)
 	}
-	copy(authKey[:], raw[0:16])
-	copy(encKey[:], raw[16:48])
+	gcmsivSplitDerivedKeys(&raw, authKey, encKey)
 	subtleext.ClearBytes(raw[:])
 	subtleext.ClearBytes(inBlk[:])
 	subtleext.ClearBytes(outBlk[:])
@@ -164,17 +156,14 @@ func computeTag(encBlock cipher.Block, in tagInputs) [TagSize]byte {
 	pv.updatePadded(in.aad)
 	pv.updatePadded(in.plaintext)
 
-	var lenBlk [16]byte
-	binary.LittleEndian.PutUint64(lenBlk[0:8], uint64(len(in.aad))*8)
-	binary.LittleEndian.PutUint64(lenBlk[8:16], uint64(len(in.plaintext))*8)
+	var lenBlk [gcmsivBlockSize]byte
+	if !gcmsivEncodeLengthBlock(&lenBlk, int64(len(in.aad)), int64(len(in.plaintext))) {
+		panic("aesgcmsiv: input exceeds RFC 8452 maximum length")
+	}
 	pv.updateBlock(&lenBlk)
 
-	var s [16]byte
-	copy(s[:], pv.s[:])
-	for i := range NonceSize {
-		s[i] ^= in.nonce[i]
-	}
-	s[15] &^= 0x80
+	var s [gcmsivBlockSize]byte
+	gcmsivMaskTagPreimage(&s, &pv.s, in.nonce)
 
 	var tag [TagSize]byte
 	encBlock.Encrypt(tag[:], s[:])
@@ -184,54 +173,68 @@ func computeTag(encBlock cipher.Block, in tagInputs) [TagSize]byte {
 	return tag
 }
 
+func ctrXORTail(encBlock cipher.Block, ctr *[gcmsivBlockSize]byte, dst, src []byte) {
+	var blk [gcmsivBlockSize]byte
+	if len(src) == 0 || !gcmsivPadLastBlock(&blk, src) {
+		return
+	}
+	var ks [gcmsivBlockSize]byte
+	encBlock.Encrypt(ks[:], ctr[:])
+	xorBlock16(&blk, &ks)
+	_ = gcmsivWriteBlock(dst, &blk, len(src))
+	subtleext.ClearBytes(blk[:])
+	subtleext.ClearBytes(ks[:])
+}
+
 func ctrXOR(encBlock cipher.Block, tag *[TagSize]byte, dst, src []byte) {
 	if len(dst) != len(src) {
 		panic("aesgcmsiv: destination length mismatch")
 	}
-	var ctr, ks [16]byte
-	copy(ctr[:], tag[:])
-	ctr[15] |= 0x80
+	plan, ok := gcmsivComputeBlockPlan(int64(len(src)))
+	if !ok {
+		return
+	}
+	var ctr, ks, blk [gcmsivBlockSize]byte
+	gcmsivInitCounterBlock(&ctr, tag)
 
-	for len(src) >= 16 {
-		if len(dst) < 16 {
+	for b := int64(0); b < plan.fullBlocks && len(src) >= gcmsivBlockSize && len(dst) >= gcmsivBlockSize; b++ {
+		if !gcmsivCopyFullBlock(&blk, src) {
 			break
 		}
 		encBlock.Encrypt(ks[:], ctr[:])
-		for i := range 16 {
-			dst[i] = src[i] ^ ks[i]
+		xorBlock16(&blk, &ks)
+		if !gcmsivWriteBlock(dst, &blk, gcmsivBlockSize) {
+			break
 		}
 		incCounterLE32(&ctr)
-		dst = dst[16:]
-		src = src[16:]
+		dst = dst[gcmsivBlockSize:]
+		src = src[gcmsivBlockSize:]
 	}
-	if rem := len(src); rem > 0 && rem <= len(dst) && rem <= len(ks) {
-		encBlock.Encrypt(ks[:], ctr[:])
-		for i := range rem {
-			dst[i] = src[i] ^ ks[i]
-		}
+	if plan.remBytes > 0 {
+		ctrXORTail(encBlock, &ctr, dst, src)
 	}
+	subtleext.ClearBytes(blk[:])
 	subtleext.ClearBytes(ctr[:])
 	subtleext.ClearBytes(ks[:])
 }
 
 func incCounterLE32(ctr *[16]byte) {
-	c := binary.LittleEndian.Uint32(ctr[0:4])
-	binary.LittleEndian.PutUint32(ctr[0:4], c+1)
+	gcmsivIncCounterLE32(ctr)
 }
 
 func checkLength(n int) {
-	if n < 0 || uint64(n) > maxRFC8452Bytes {
+	if _, ok := gcmsivCheckedByteLen(int64(n)); !ok {
 		panic("aesgcmsiv: input exceeds RFC 8452 maximum length")
 	}
 }
 
 func sliceForAppend(in []byte, n int) (head, tail []byte) {
 	base := len(in)
-	if n < 0 || base > math.MaxInt-n {
+	total, ok := gcmsivCheckedAddLen(base, n, math.MaxInt)
+	if !ok || total < 0 {
 		panic("aesgcmsiv: output buffer length overflow")
 	}
-	total := base + n
-	if total >= 0 && cap(in) >= total {
+	if cap(in) >= total {
 		head = in[:total]
 	} else {
 		head = make([]byte, total)
@@ -246,10 +249,17 @@ func sliceForAppend(in []byte, n int) (head, tail []byte) {
 // Seal encrypts and authenticates plaintext with RFC 8452 AES-256-GCM-SIV,
 // appending ciphertext || tag(16B) to dst.
 func (c *Cipher) Seal(dst []byte, nonce *[NonceSize]byte, plaintext, aad []byte) []byte {
+	if !validGCMSIVParams(len(c.key), len(nonce), TagSize) {
+		panic("aesgcmsiv: invalid key length")
+	}
 	checkLength(len(aad))
 	checkLength(len(plaintext))
 	ptLen := len(plaintext)
-	ret, out := sliceForAppend(dst, ptLen+TagSize)
+	totalOut, okOut := gcmsivCheckedAddLen(ptLen, TagSize, math.MaxInt)
+	if !okOut {
+		panic("aesgcmsiv: output buffer length overflow")
+	}
+	ret, out := sliceForAppend(dst, totalOut)
 	if slicealias.InexactOverlap(out, plaintext) {
 		panic("aesgcmsiv: invalid buffer overlap")
 	}
@@ -280,24 +290,39 @@ func (c *Cipher) Seal(dst []byte, nonce *[NonceSize]byte, plaintext, aad []byte)
 	return ret
 }
 
+func prepareOpen(ciphertextAndTag, aad []byte, keyLen, nonceLen int) ([]byte, [TagSize]byte, error) {
+	var wantTag [TagSize]byte
+	if !validGCMSIVParams(keyLen, nonceLen, TagSize) {
+		return nil, wantTag, pqc.ErrInvalidKey
+	}
+	if len(ciphertextAndTag) < TagSize {
+		return nil, wantTag, pqc.ErrOpenFailed
+	}
+	if _, _, splitOK := gcmsivOpenSplitBounds(int64(len(ciphertextAndTag))); !splitOK {
+		return nil, wantTag, pqc.ErrMessageTooLarge
+	}
+	if _, aadOK := gcmsivCheckedByteLen(int64(len(aad))); !aadOK {
+		return nil, wantTag, pqc.ErrMessageTooLarge
+	}
+	ctLen := len(ciphertextAndTag) - TagSize
+	ct := ciphertextAndTag[:ctLen]
+	if !gcmsivExtractTag16(&wantTag, ciphertextAndTag[ctLen:]) {
+		return nil, wantTag, pqc.ErrOpenFailed
+	}
+	return ct, wantTag, nil
+}
+
 // Open decrypts and authenticates ciphertext || tag(16B) with RFC 8452 AES-256-GCM-SIV.
 func (c *Cipher) Open(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag, aad []byte) ([]byte, error) {
-	if len(ciphertextAndTag) < TagSize {
-		return nil, pqc.ErrOpenFailed
+	ct, wantTag, err := prepareOpen(ciphertextAndTag, aad, len(c.key), len(nonce))
+	if err != nil {
+		return nil, err
 	}
-	ct := ciphertextAndTag[:len(ciphertextAndTag)-TagSize]
-	if uint64(len(aad)) > maxRFC8452Bytes || uint64(len(ct)) > maxRFC8452Bytes {
-		return nil, pqc.ErrMessageTooLarge
-	}
-
-	var wantTag [TagSize]byte
-	copy(wantTag[:], ciphertextAndTag[len(ct):])
-
 	ret, pt := sliceForAppend(dst, len(ct))
 	if slicealias.InexactOverlap(pt, ciphertextAndTag) || slicealias.AnyOverlap(pt, aad) {
 		return nil, pqc.ErrInvalidInput
 	}
-	var ok uint8
+	var eq uint8
 	secretmem.Do(func() {
 		base, err := aes.NewCipher(c.key[:])
 		if err != nil {
@@ -312,14 +337,17 @@ func (c *Cipher) Open(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag, aad 
 		}
 		ctrXOR(encBlock, &wantTag, pt, ct)
 		gotTag := computeTag(encBlock, tagInputs{authKey: &authKey, nonce: nonce, aad: aad, plaintext: pt})
-		ok = equal16(&gotTag, &wantTag)
+		eq = equal16(&gotTag, &wantTag)
 		subtleext.ClearBytes(gotTag[:])
 		subtleext.ClearBytes(wantTag[:])
 		subtleext.ClearBytes(authKey[:])
 		subtleext.Clear32(&encKey)
 	})
-	if ok != 1 {
-		subtleext.ClearBytes(pt)
+	accept, zeroizePT := gcmsivOpenTagDecision(eq)
+	if !accept {
+		if zeroizePT {
+			subtleext.ClearBytes(pt)
+		}
 		return nil, pqc.ErrOpenFailed
 	}
 	return ret, nil

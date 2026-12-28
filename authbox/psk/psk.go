@@ -7,6 +7,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/subtle"
+	"errors"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -52,14 +53,14 @@ func SuiteP384MLKEM1024AES256GCM() Suite {
 
 // SuiteByID looks up a built-in Tier 1 authbox/psk suite by SuiteID.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
-	switch id {
-	case pqc.SuiteAuthBoxPSKX448MLKEM1024AEGIS256:
-		return SuiteX448MLKEM1024AEGIS256(), nil
-	case pqc.SuiteAuthBoxPSKP384MLKEM1024AES256GCM:
-		return SuiteP384MLKEM1024AES256GCM(), nil
-	default:
+	meta, ok := lookupBuiltInPSKSuiteCore(uint16(id))
+	if !ok {
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
+	if meta.SuiteID == pskCoreSuiteX448AEGIS {
+		return SuiteX448MLKEM1024AEGIS256(), nil
+	}
+	return SuiteP384MLKEM1024AES256GCM(), nil
 }
 
 // NewCascadedSuite constructs a validated serial cascaded authbox/psk Suite.
@@ -83,8 +84,18 @@ func NewCascadedSuite(spec pqc.SuiteSpec, classical pqc.ClassicalKEMID, aead pqc
 	return Suite{prof: prof}, nil
 }
 
+func (s Suite) coreMeta() pskSuiteMeta {
+	return pskSuiteMeta{
+		SuiteID:       uint16(s.prof.Spec.ID),
+		SingleKind:    uint8(s.prof.Spec.SingleKind),
+		StageCount:    len(s.prof.Stages),
+		EncOrSaltSize: s.prof.Spec.EncOrSaltSize,
+		TagSize:       s.prof.Spec.TagSize,
+	}
+}
+
 func (s Suite) valid() bool {
-	return s.prof.Spec.ID != 0 && len(s.prof.Stages) > 0
+	return validPSKSuiteMetaCore(s.coreMeta())
 }
 
 // ID returns the 16-bit SuiteID of s.
@@ -103,10 +114,11 @@ func (s Suite) Spec() pqc.SuiteSpec { return s.prof.Spec }
 
 // SealOverhead returns the exact byte overhead added by Seal, or 0 for invalid suites.
 func (s Suite) SealOverhead() int {
-	if !s.valid() {
+	_, overhead, ok := computePSKSealOverheadCore(s.coreMeta())
+	if !ok {
 		return 0
 	}
-	return wire.FixedHeaderSize + s.prof.Spec.EncOrSaltSize + s.prof.Spec.TagSize
+	return overhead
 }
 
 // PSK holds a dedicated 32-byte pre-shared key (KeyKindAuthPSK = 0x08).
@@ -134,11 +146,13 @@ func NewPSK(s Suite, raw []byte) (*PSK, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if len(raw) != PSKSize {
+	if !validPSKRawLenCore(len(raw)) {
 		return nil, pqc.ErrInvalidKey
 	}
 	k := &PSK{suite: s}
-	copy(k.raw[:], raw)
+	if !copyPSKBytesCore(&k.raw, raw) {
+		return nil, pqc.ErrInvalidKey
+	}
 	return k, nil
 }
 
@@ -184,15 +198,18 @@ func (k *PSK) Bytes() ([]byte, error) {
 
 // BytesTo copies the 32-byte raw PSK into dst without heap allocation.
 func (k *PSK) BytesTo(dst []byte) error {
-	if len(dst) != PSKSize {
+	if !validPSKRawLenCore(len(dst)) {
 		return pqc.ErrShortBuffer
 	}
 	var raw [PSKSize]byte
 	if err := k.snapshot(&raw); err != nil {
 		return err
 	}
-	copy(dst, raw[:])
+	ok := copyPSKToSliceCore(dst, &raw)
 	subtleext.Clear32(&raw)
+	if !ok {
+		return pqc.ErrShortBuffer
+	}
 	return nil
 }
 
@@ -517,7 +534,14 @@ func Seal(key *PSK, recipPK *RecipientPublicKey, pskID, plaintext, aad []byte) (
 	}
 	defer sr.Destroy()
 
-	out := make([]byte, wire.FixedHeaderSize+len(sr.Enc), wire.FixedHeaderSize+len(sr.Enc)+len(plaintext)+spec.TagSize)
+	if !validatePSKDerivedMaterialCore(len(sr.Enc), spec.EncOrSaltSize, len(sr.DEMNonce), len(sr.TranscriptHash)) {
+		return nil, pqc.ErrInvalidInput
+	}
+	hdrLen, totalCap, ok := computePSKSealOutLayoutCore(len(sr.Enc), len(plaintext), spec.TagSize)
+	if !ok {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	out := make([]byte, hdrLen, totalCap)
 	copy(out[:wire.FixedHeaderSize], fh[:])
 	copy(out[wire.FixedHeaderSize:], sr.Enc)
 	return boxaead.SealSingle(boxaead.Op{
@@ -528,23 +552,54 @@ func Seal(key *PSK, recipPK *RecipientPublicKey, pskID, plaintext, aad []byte) (
 	}, out, plaintext)
 }
 
-func validatePSKSealArgs(recipPK *RecipientPublicKey, preSharedKey *PSK, pskID []byte, dst *[PSKSize]byte) error {
-	if recipPK == nil || !recipPK.suite.valid() || recipPK.raw == nil {
-		return pqc.ErrInvalidKey
-	}
-	if preSharedKey == nil || !preSharedKey.suite.valid() {
-		return pqc.ErrInvalidKey
-	}
-	if err := preSharedKey.snapshot(dst); err != nil {
-		return err
-	}
-	if recipPK.suite.prof.Spec.ID != preSharedKey.suite.prof.Spec.ID {
-		subtleext.Clear32(dst)
+func mapPSKCoreErr(code uint8) error {
+	switch code {
+	case pskCoreErrKeyDestroyed:
+		return pqc.ErrKeyDestroyed
+	case pskCoreErrSuiteMismatch:
 		return pqc.ErrSuiteMismatch
-	}
-	if len(pskID) == 0 {
-		subtleext.Clear32(dst)
+	case pskCoreErrInvalidInput:
 		return pqc.ErrInvalidInput
+	case pskCoreErrOpenFailed:
+		return pqc.ErrOpenFailed
+	default:
+		return pqc.ErrInvalidKey
+	}
+}
+
+func snapshotPSKState(preSharedKey *PSK, dst *[PSKSize]byte) (suiteID uint16, valid, destroyed bool) {
+	if preSharedKey == nil || !preSharedKey.suite.valid() {
+		return 0, false, false
+	}
+	suiteID = uint16(preSharedKey.suite.prof.Spec.ID)
+	if err := preSharedKey.snapshot(dst); err != nil {
+		return suiteID, errors.Is(err, pqc.ErrKeyDestroyed), errors.Is(err, pqc.ErrKeyDestroyed)
+	}
+	return suiteID, true, false
+}
+
+func validatePSKSealArgs(recipPK *RecipientPublicKey, preSharedKey *PSK, pskID []byte, dst *[PSKSize]byte) error {
+	recipValid := recipPK != nil && recipPK.suite.valid() && recipPK.raw != nil
+	var recipID uint16
+	if recipValid {
+		recipID = uint16(recipPK.suite.prof.Spec.ID)
+	}
+	var pskSuiteID uint16
+	var pskValid, pskDestroyed bool
+	if recipValid {
+		pskSuiteID, pskValid, pskDestroyed = snapshotPSKState(preSharedKey, dst)
+	}
+	errCode, ok := validatePSKSealPrecondsCore(pskSealCheck{
+		RecipSuiteID: recipID,
+		RecipValid:   recipValid,
+		PSKSuiteID:   pskSuiteID,
+		PSKValid:     pskValid,
+		PSKDestroyed: pskDestroyed,
+		PSKIDLen:     len(pskID),
+	})
+	if !ok {
+		subtleext.Clear32(dst)
+		return mapPSKCoreErr(errCode)
 	}
 	return nil
 }
@@ -587,6 +642,9 @@ func Open(key *PSK, recipSK *RecipientPrivateKey, pskID, ciphertext, aad []byte)
 	}
 	defer or.Destroy()
 
+	if !validatePSKDerivedMaterialCore(len(header)-wire.FixedHeaderSize, spec.EncOrSaltSize, len(or.DEMNonce), len(or.TranscriptHash)) {
+		return nil, pqc.ErrOpenFailed
+	}
 	return boxaead.OpenSingle(boxaead.Op{
 		AEADID: spec.AEAD,
 		Key:    &or.DEMKey,
@@ -596,30 +654,41 @@ func Open(key *PSK, recipSK *RecipientPrivateKey, pskID, ciphertext, aad []byte)
 }
 
 func validatePSKOpenArgs(recipSK *RecipientPrivateKey, preSharedKey *PSK, pskID, ciphertext []byte) (int, error) {
-	if err := recipSK.checkAlive(); err != nil {
-		return 0, err
+	errAlive := recipSK.checkAlive()
+	recipDestroyed := errors.Is(errAlive, pqc.ErrKeyDestroyed)
+	recipValid := errAlive == nil || recipDestroyed
+	pskValid := preSharedKey != nil && preSharedKey.suite.valid()
+	var recipID, pskSuiteID uint16
+	if recipValid {
+		recipID = uint16(recipSK.suite.prof.Spec.ID)
 	}
-	if preSharedKey == nil || !preSharedKey.suite.valid() {
-		return 0, pqc.ErrInvalidKey
+	if pskValid {
+		pskSuiteID = uint16(preSharedKey.suite.prof.Spec.ID)
 	}
-	if recipSK.suite.prof.Spec.ID != preSharedKey.suite.prof.Spec.ID {
-		return 0, pqc.ErrSuiteMismatch
-	}
-	if len(pskID) == 0 {
-		return 0, pqc.ErrInvalidInput
+	errCode, ok := validatePSKOpenPrecondsCore(pskOpenCheck{
+		RecipSuiteID:   recipID,
+		RecipValid:     recipValid,
+		RecipDestroyed: recipDestroyed,
+		PSKSuiteID:     pskSuiteID,
+		PSKValid:       pskValid,
+		PSKIDLen:       len(pskID),
+	})
+	if !ok {
+		return 0, mapPSKCoreErr(errCode)
 	}
 	spec := recipSK.suite.prof.Spec
 	if _, _, err := wire.ValidateSingleHeader(ciphertext, spec.ID); err != nil {
 		return 0, err
 	}
-	headerLen := wire.FixedHeaderSize + spec.EncOrSaltSize
-	if len(ciphertext) < headerLen+spec.TagSize {
+	headerLen, _, boundsOK := validatePSKOpenBoundsCore(recipSK.suite.coreMeta(), len(ciphertext))
+	if !boundsOK {
 		return 0, pqc.ErrOpenFailed
 	}
 	return headerLen, nil
 }
 
 func appendGPQK(dst []byte, kind pqc.KeyKind, suiteID pqc.SuiteID, raw []byte) []byte {
+	_, _ = validateGPQKPayloadLenCore(uint8(kind), len(raw))
 	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
 		Version: pqc.WireVersion,
 		KeyKind: kind,

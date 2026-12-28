@@ -9,43 +9,22 @@ import (
 	"gosuda.org/pqc/internal/subtleext"
 )
 
-const (
-	adrsWOTSHash  uint32 = 0
-	adrsWOTSPK    uint32 = 1
-	adrsTree      uint32 = 2
-	adrsFORSTree  uint32 = 3
-	adrsFORSRoots uint32 = 4
-	adrsWOTSPRF   uint32 = 5
-	adrsFORSPRF   uint32 = 6
-)
+type adrs [adrsSize]byte
 
-type adrs [32]byte
+func (a *adrs) setLayer(l uint32) { adrsSetLayerBytes((*[adrsSize]byte)(a), l) }
 
-func (a *adrs) setLayer(l uint32) { binary.BigEndian.PutUint32(a[0:4], l) }
+func (a *adrs) setTree(t uint64) { adrsSetTreeBytes((*[adrsSize]byte)(a), t) }
 
-func (a *adrs) setTree(t uint64) {
-	a[4], a[5], a[6], a[7] = 0, 0, 0, 0
-	binary.BigEndian.PutUint64(a[8:16], t)
-}
+func (a *adrs) setTypeAndClear(typ uint32) { adrsSetTypeAndClearBytes((*[adrsSize]byte)(a), typ) }
 
-func (a *adrs) setTypeAndClear(typ uint32) {
-	binary.BigEndian.PutUint32(a[16:20], typ)
-	clear(a[20:32])
-}
+func (a *adrs) setKeyPair(kp uint32)   { adrsSetKeyPairBytes((*[adrsSize]byte)(a), kp) }
+func (a *adrs) setChain(c uint32)      { adrsSetChainOrHeightBytes((*[adrsSize]byte)(a), c) }
+func (a *adrs) setTreeHeight(h uint32) { adrsSetChainOrHeightBytes((*[adrsSize]byte)(a), h) }
+func (a *adrs) setHash(h uint32)       { adrsSetHashOrIndexBytes((*[adrsSize]byte)(a), h) }
+func (a *adrs) setTreeIndex(i uint32)  { adrsSetHashOrIndexBytes((*[adrsSize]byte)(a), i) }
 
-func (a *adrs) setKeyPair(kp uint32)   { binary.BigEndian.PutUint32(a[20:24], kp) }
-func (a *adrs) setChain(c uint32)      { binary.BigEndian.PutUint32(a[24:28], c) }
-func (a *adrs) setTreeHeight(h uint32) { binary.BigEndian.PutUint32(a[24:28], h) }
-func (a *adrs) setHash(h uint32)       { binary.BigEndian.PutUint32(a[28:32], h) }
-func (a *adrs) setTreeIndex(i uint32)  { binary.BigEndian.PutUint32(a[28:32], i) }
-
-func (a *adrs) compress() [22]byte {
-	var c [22]byte
-	c[0] = a[3]
-	copy(c[1:9], a[8:16])
-	c[9] = a[19]
-	copy(c[10:22], a[20:32])
-	return c
+func (a *adrs) compress() [adrsCompressedSize]byte {
+	return adrsCompressBytes((*[adrsSize]byte)(a))
 }
 
 type slhCtx struct {

@@ -227,8 +227,7 @@ func extractCheckedPK[P any](nonNil bool, raw []byte, oidFn func(P) (asn1.Object
 }
 
 func parseAlgorithmIdentifierNoParams(algBody []byte) (asn1.ObjectIdentifier, error) {
-	tag, _, rest, err := readTLV(algBody)
-	if err != nil || tag != derTagOID || len(rest) != 0 {
+	if !parseDEROIDOnlyAtCore(algBody, 0, len(algBody)) {
 		return nil, pqc.ErrInvalidKey
 	}
 	var oid asn1.ObjectIdentifier
@@ -243,33 +242,17 @@ func parseAlgorithmIdentifierNoParams(algBody []byte) (asn1.ObjectIdentifier, er
 	return oid, nil
 }
 
-func parseBitStringNoUnusedBits(src []byte) ([]byte, error) {
-	bitTag, bitBody, trailing, err := readTLV(src)
-	if err != nil || bitTag != derTagBitString || len(trailing) != 0 || len(bitBody) < 1 || bitBody[0] != 0 {
-		return nil, pqc.ErrInvalidKey
-	}
-	return bitBody[1:], nil
-}
-
 // ParsePKIXPublicKey strictly parses a canonical DER SubjectPublicKeyInfo into a Tier 1 public key.
 func ParsePKIXPublicKey(der []byte) (any, error) {
-	seqBody, err := readExactTLV(der, derTagSequence)
-	if err != nil {
-		return nil, err
-	}
-	algTag, algBody, rest, err := readTLV(seqBody)
-	if err != nil || algTag != derTagSequence {
+	sp, ok := parseDERSPKISpansCore(der)
+	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
-	oid, err := parseAlgorithmIdentifierNoParams(algBody)
+	oid, err := parseAlgorithmIdentifierNoParams(der[sp.AlgStart:sp.AlgEnd])
 	if err != nil {
 		return nil, err
 	}
-	rawPub, err := parseBitStringNoUnusedBits(rest)
-	if err != nil {
-		return nil, err
-	}
-	return decodePublicKeyByOID(oid, rawPub)
+	return decodePublicKeyByOID(oid, der[sp.PubStart:sp.PubEnd])
 }
 
 func decodePublicKeyByOID(oid asn1.ObjectIdentifier, raw []byte) (any, error) {
@@ -455,54 +438,19 @@ func extractCompositeSeeds(oid asn1.ObjectIdentifier, fn func() ([]byte, []byte,
 	return oid, out, nil
 }
 
-func parseOptionalV1PublicKey(ver int, rest []byte) ([]byte, error) {
-	if len(rest) == 0 {
-		return nil, nil
-	}
-	optTag, optVal, tail, err := readTLV(rest)
-	if err != nil || len(tail) != 0 || optTag == derTagAttributes || optTag != derTagImplicit1 || ver == 0 {
-		return nil, pqc.ErrInvalidKey
-	}
-	if len(optVal) < 1 || optVal[0] != 0 {
-		return nil, pqc.ErrInvalidKey
-	}
-	return optVal[1:], nil
-}
-
-func parsePKCS8VersionAndOID(der []byte) (ver int, oid asn1.ObjectIdentifier, rest []byte, err error) {
-	seqBody, err := readExactTLV(der, derTagSequence)
-	if err != nil {
-		return 0, nil, nil, err
-	}
-	ver, rest, err = readSmallNonNegInt(seqBody)
-	if err != nil || (ver != 0 && ver != 1) {
-		return 0, nil, nil, pqc.ErrInvalidKey
-	}
-	algTag, algBody, rest, err := readTLV(rest)
-	if err != nil || algTag != derTagSequence {
-		return 0, nil, nil, pqc.ErrInvalidKey
-	}
-	oid, err = parseAlgorithmIdentifierNoParams(algBody)
-	if err != nil {
-		return 0, nil, nil, err
-	}
-	return ver, oid, rest, nil
-}
-
 func parsePKCS8Envelope(der []byte) (oid asn1.ObjectIdentifier, pkBytes, wantPub []byte, err error) {
-	ver, oid, rest, err := parsePKCS8VersionAndOID(der)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	pkTag, pkBytes, rest, err := readTLV(rest)
-	if err != nil || pkTag != derTagOctetString {
+	sp, ok := parseDERPKCS8SpansCore(der)
+	if !ok {
 		return nil, nil, nil, pqc.ErrInvalidKey
 	}
-	wantPub, err = parseOptionalV1PublicKey(ver, rest)
+	oid, err = parseAlgorithmIdentifierNoParams(der[sp.AlgStart:sp.AlgEnd])
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return oid, pkBytes, wantPub, nil
+	if sp.HasPub {
+		wantPub = der[sp.PubStart:sp.PubEnd]
+	}
+	return oid, der[sp.PKStart:sp.PKEnd], wantPub, nil
 }
 
 // ParsePKCS8PrivateKey strictly parses a canonical DER PKCS#8 (OneAsymmetricKey v0 or v1)
@@ -590,15 +538,11 @@ func decodePrivateKeyByOID(oid asn1.ObjectIdentifier, inner []byte) (any, error)
 }
 
 func parseBothChoiceSequence(seqBody []byte) (seed, expanded []byte, err error) {
-	t1, seed, rest, err := readTLV(seqBody)
-	if err != nil || t1 != derTagOctetString {
+	seedStart, seedEnd, expStart, expEnd, ok := parseDERBothChoiceSpansCore(seqBody)
+	if !ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	t2, expanded, tail, err := readTLV(rest)
-	if err != nil || t2 != derTagOctetString || len(tail) != 0 {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	return seed, expanded, nil
+	return seqBody[seedStart:seedEnd], seqBody[expStart:expEnd], nil
 }
 
 type rfcChoiceKey interface {

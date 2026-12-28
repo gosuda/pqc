@@ -61,33 +61,24 @@ func NewKDF(id uint16) (KDF, error) {
 	return k, nil
 }
 
-func (k KDF) valid() bool { return k.Size() > 0 }
+func (k KDF) valid() bool {
+	_, _, ok := lookupHPKEKDFCore(k.id)
+	return ok
+}
 
 // ID returns the 16-bit RFC 9180bis KDF identifier.
 func (k KDF) ID() uint16 { return k.id }
 
 // OneStage reports whether k is a one-stage XOF KDF (SHAKE or TurboSHAKE).
 func (k KDF) OneStage() bool {
-	switch k.id {
-	case pqc.KDFIDSHAKE128, pqc.KDFIDSHAKE256, pqc.KDFIDTurboSHAKE128, pqc.KDFIDTurboSHAKE256:
-		return true
-	default:
-		return false
-	}
+	_, oneStage, _ := lookupHPKEKDFCore(k.id)
+	return oneStage
 }
 
 // Size returns the digest / exporter secret size Nh in bytes.
 func (k KDF) Size() int {
-	switch k.id {
-	case pqc.KDFIDHKDFSHA256, pqc.KDFIDSHAKE128, pqc.KDFIDTurboSHAKE128:
-		return 32
-	case pqc.KDFIDHKDFSHA384:
-		return 48
-	case pqc.KDFIDHKDFSHA512, pqc.KDFIDSHAKE256, pqc.KDFIDTurboSHAKE256:
-		return 64
-	default:
-		return 0
-	}
+	nh, _, _ := lookupHPKEKDFCore(k.id)
+	return nh
 }
 
 func (k KDF) hashFunc() func() hash.Hash {
@@ -122,7 +113,7 @@ func (k KDF) labeledExpand(op kdfOp) ([]byte, error) {
 	if hf == nil {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	if int(op.length) > 255*k.Size() {
+	if !validateHPKEExportLenCore(k.id, int(op.length)) {
 		return nil, pqc.ErrInvalidInput
 	}
 	labeledInfo := make([]byte, 0, 2+len(op.ver)+len(op.sid)+len(op.label)+len(op.ctx))

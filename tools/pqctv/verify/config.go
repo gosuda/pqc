@@ -168,6 +168,9 @@ func validateManifest(m Manifest) (Manifest, error) {
 	if len(m.Kernels) == 0 {
 		return Manifest{}, fmt.Errorf("pqctv: manifest defines zero kernels")
 	}
+	if m.CHarness == "" && m.SpecSMT == "" {
+		return Manifest{}, fmt.Errorf("pqctv: Go-only manifest (empty c_harness) must specify spec_smt")
+	}
 	for _, k := range m.Kernels {
 		if err := validateKernelSpec(k); err != nil {
 			return Manifest{}, err
@@ -179,6 +182,9 @@ func validateManifest(m Manifest) (Manifest, error) {
 func validateKernelSpec(k KernelSpec) error {
 	if k.Name == "" || k.GoPkg == "" || k.GoFunc == "" {
 		return fmt.Errorf("pqctv: incomplete kernel entry %+v", k)
+	}
+	if k.CSymbol == "" && k.SMTSpec == "" {
+		return fmt.Errorf("pqctv: Go-only kernel %s (empty c_symbol) must specify smt_spec", k.Name)
 	}
 	if k.ArrayKind != "" && k.ArrayKind != "gf2_xor8" && k.ArrayKind != "keccak_round" {
 		return fmt.Errorf("pqctv: unsupported array_kind %q for kernel %s", k.ArrayKind, k.Name)

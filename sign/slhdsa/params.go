@@ -61,26 +61,6 @@ func SLHDSASHAKE_256s() Parameters { return Parameters{id: paramSHAKE_256s} }
 // SLHDSASHAKE_256f returns the FIPS 205 SLH-DSA-SHAKE-256f parameter set.
 func SLHDSASHAKE_256f() Parameters { return Parameters{id: paramSHAKE_256f} }
 
-type paramSpec struct {
-	name    string
-	isSHAKE bool
-	n       int
-	h       int
-	d       int
-	hp      int
-	a       int
-	k       int
-	m       int
-	sigSize int
-}
-
-const (
-	maxN       = 32
-	maxWotsLen = 67
-	maxSKSize  = 4 * maxN
-	maxPKSize  = 2 * maxN
-)
-
 var paramTable = [13]paramSpec{
 	paramSHA2_128s:  {name: "SLH-DSA-SHA2-128s", isSHAKE: false, n: 16, h: 63, d: 7, hp: 9, a: 12, k: 14, m: 30, sigSize: 7856},
 	paramSHA2_128f:  {name: "SLH-DSA-SHA2-128f", isSHAKE: false, n: 16, h: 66, d: 22, hp: 3, a: 6, k: 33, m: 34, sigSize: 17088},
@@ -96,7 +76,7 @@ var paramTable = [13]paramSpec{
 	paramSHAKE_256f: {name: "SLH-DSA-SHAKE-256f", isSHAKE: true, n: 32, h: 68, d: 17, hp: 4, a: 9, k: 35, m: 49, sigSize: 49856},
 }
 
-func (s paramSpec) wotsLen() int { return 2*s.n + 3 }
+func (s paramSpec) wotsLen() int { return wotsLenForN(s.n) }
 
 func (p Parameters) spec() (paramSpec, error) {
 	if p.id < paramSHA2_128s || p.id > paramSHAKE_256f {

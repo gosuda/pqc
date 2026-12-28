@@ -42,60 +42,29 @@ type Op struct {
 
 // NonceSize returns the AEAD nonce length in bytes for aeadID.
 func NonceSize(aeadID pqc.AEADID) (int, error) {
-	switch aeadID {
-	case pqc.AEADAEGIS256CMT:
-		return aegis256.NonceSize, nil
-	case pqc.AEADXChaCha20Poly1305CTX:
-		return chacha20poly1305.NonceSizeX, nil
-	case pqc.AEADAES256GCMCTX, pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
-		return 12, nil
-	default:
+	spec, ok := lookupBoxAEADSuiteCore(uint16(aeadID))
+	if !ok {
 		return 0, pqc.ErrUnsupportedSuite
 	}
+	return spec.NonceSize, nil
 }
 
 // TagSize returns the wire authentication tag length in bytes for aeadID.
 func TagSize(aeadID pqc.AEADID) (int, error) {
-	switch aeadID {
-	case pqc.AEADAEGIS256CMT:
-		return aegis256.TagSize256, nil
-	case pqc.AEADXChaCha20Poly1305CTX, pqc.AEADAES256GCMCTX, pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
-		return OrigTagSize + CTXTagSize, nil
-	default:
+	spec, ok := lookupBoxAEADSuiteCore(uint16(aeadID))
+	if !ok {
 		return 0, pqc.ErrUnsupportedSuite
 	}
-}
-
-func aeadByteLimits(aeadID pqc.AEADID) (maxPT, maxAAD uint64, ok bool) {
-	const (
-		maxAEGISPlaintext  uint64 = (1 << 61) - 1
-		maxChaChaPlaintext uint64 = (1 << 38) - 64
-		maxAESGCMPlaintext uint64 = (1 << 36) - 32
-		maxAESGCMAAD       uint64 = (1 << 61) - 1
-		maxRFC8452Bytes    uint64 = 1 << 36
-		noAADLimit         uint64 = ^uint64(0)
-	)
-	switch aeadID {
-	case pqc.AEADAEGIS256CMT:
-		return maxAEGISPlaintext, noAADLimit, true
-	case pqc.AEADXChaCha20Poly1305CTX:
-		return maxChaChaPlaintext, noAADLimit, true
-	case pqc.AEADAES256GCMCTX:
-		return maxAESGCMPlaintext, maxAESGCMAAD, true
-	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
-		return maxRFC8452Bytes, maxRFC8452Bytes, true
-	default:
-		return 0, 0, false
-	}
+	return spec.TagSize, nil
 }
 
 // CheckAEADLimits enforces per-AEAD message and AAD byte-length ceilings.
 func CheckAEADLimits(aeadID pqc.AEADID, ptLen, aadLen uint64) error {
-	maxPT, maxAAD, ok := aeadByteLimits(aeadID)
-	if !ok {
+	supported, within := checkAEADLimitsCore(uint16(aeadID), ptLen, aadLen)
+	if !supported {
 		return pqc.ErrUnsupportedSuite
 	}
-	if ptLen > maxPT || aadLen > maxAAD {
+	if !within {
 		return pqc.ErrMessageTooLarge
 	}
 	return nil
@@ -135,9 +104,9 @@ func sbKDFDomain(aeadID pqc.AEADID) string {
 
 // DeriveSecretBoxKeyNonce derives subkey(32B) and nonce(nonceLen) into stack arrays for secretbox suites 0x0002-0x0004.
 func DeriveSecretBoxKeyNonce(aeadID pqc.AEADID, fixedHeader, key, salt []byte) (subkey [32]byte, nonce [32]byte, nonceLen int, err error) {
-	nn, err := NonceSize(aeadID)
-	if err != nil {
-		return subkey, nonce, 0, err
+	subkeyLen, nn, totalLen, ok := secretBoxKDFOutLenCore(uint16(aeadID))
+	if !ok {
+		return subkey, nonce, 0, pqc.ErrUnsupportedSuite
 	}
 	dom := sbKDFDomain(aeadID)
 	if dom == "" {
@@ -150,7 +119,7 @@ func DeriveSecretBoxKeyNonce(aeadID pqc.AEADID, fixedHeader, key, salt []byte) (
 		_, _ = xof.Write(fixedHeader)
 		_, _ = xof.Write(key)
 		_, _ = xof.Write(salt)
-		_, _ = xof.Read(buf[:32+nn])
+		_, _ = xof.Read(buf[:totalLen])
 	} else {
 		secretmem.Do(func() {
 			xof := keccak.NewSHAKE256()
@@ -158,13 +127,13 @@ func DeriveSecretBoxKeyNonce(aeadID pqc.AEADID, fixedHeader, key, salt []byte) (
 			xof.Write(fixedHeader)
 			xof.Write(key)
 			xof.Write(salt)
-			xof.Read(buf[:32+nn])
+			xof.Read(buf[:totalLen])
 			xof.Zeroize()
 		})
 	}
 
-	copy(subkey[:], buf[:32])
-	copy(nonce[:nn], buf[32:32+nn])
+	copy(subkey[:], buf[:subkeyLen])
+	copy(nonce[:nn], buf[subkeyLen:totalLen])
 	subtleext.ClearBytes(buf[:])
 	return subkey, nonce, nn, nil
 }
@@ -221,12 +190,12 @@ func SealAEGIS256CMT(op AEGIS256CMTOp, dst, plaintext []byte) ([]byte, error) {
 // OpenAEGIS256CMT verifies and decrypts ciphertext directly via AEGIS-256-CMT with zero heap allocations
 // when dst has sufficient spare capacity.
 func OpenAEGIS256CMT(op AEGIS256CMTOp, dst, ciphertext []byte) ([]byte, error) {
-	if len(ciphertext) < aegis256.TagSize256 {
+	supported, ctOK, within := validateOpenCiphertextLenCore(uint16(pqc.AEADAEGIS256CMT), len(ciphertext), uint64(len(op.AAD)))
+	if !supported || !ctOK {
 		return nil, pqc.ErrOpenFailed
 	}
-	ptLen := uint64(len(ciphertext)) - aegis256.TagSize256
-	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, ptLen, uint64(len(op.AAD))); err != nil {
-		return nil, err
+	if !within {
+		return nil, pqc.ErrMessageTooLarge
 	}
 	c := aegis256.New(op.Key)
 	pt, err := c.OpenCMT(dst, op.Nonce, ciphertext, op.AAD)
@@ -293,16 +262,12 @@ func sealCTX(op Op, dst, plaintext []byte) ([]byte, error) {
 }
 
 func openCore(op Op, dst, ciphertext []byte) ([]byte, error) {
-	tagSz, err := TagSize(op.AEADID)
-	if err != nil || tagSz < 0 {
+	supported, ctOK, within := validateOpenCiphertextLenCore(uint16(op.AEADID), len(ciphertext), uint64(len(op.AAD)))
+	if !supported || !ctOK {
 		return nil, pqc.ErrOpenFailed
 	}
-	if len(ciphertext) < tagSz {
-		return nil, pqc.ErrOpenFailed
-	}
-	ptLen := uint64(len(ciphertext)) - uint64(tagSz)
-	if err := CheckAEADLimits(op.AEADID, ptLen, uint64(len(op.AAD))); err != nil {
-		return nil, err
+	if !within {
+		return nil, pqc.ErrMessageTooLarge
 	}
 	if op.AEADID == pqc.AEADAEGIS256CMT {
 		if len(op.Nonce) != aegis256.NonceSize {
@@ -324,13 +289,14 @@ func openCTX(op Op, dst, ciphertext []byte) ([]byte, error) {
 	if err != nil || len(op.Nonce) != nn {
 		return nil, pqc.ErrOpenFailed
 	}
-	if len(ciphertext) < OrigTagSize+CTXTagSize {
+	ctAndOrigEnd, origTagStart, ctxTagStart, okLayout := splitCTXDeriveLayoutCore(uint16(op.AEADID), len(ciphertext))
+	if !okLayout {
 		return nil, pqc.ErrOpenFailed
 	}
-	ctAndOrig := ciphertext[:len(ciphertext)-CTXTagSize]
-	origTag := ctAndOrig[len(ctAndOrig)-OrigTagSize:]
+	ctAndOrig := ciphertext[:ctAndOrigEnd]
+	origTag := ciphertext[origTagStart:ctAndOrigEnd]
 	var wantCTX [CTXTagSize]byte
-	copy(wantCTX[:], ciphertext[len(ciphertext)-CTXTagSize:])
+	copy(wantCTX[:], ciphertext[ctxTagStart:])
 
 	// Verify CTX commitment tag in constant time BEFORE calling AEAD Open.
 	gotCTX := op.computeCTXTag(origTag)

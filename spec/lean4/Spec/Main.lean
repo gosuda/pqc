@@ -15,6 +15,7 @@ import Spec.ExportGobra
 import Spec.ExportPhase2
 import Spec.ExportPhase3
 import Spec.ExportSIMD
+import Spec.ExportBitopsRoot
 
 def checkExports : Bool :=
   Spec.ExportSMT.checkBoundarySamples &&
@@ -23,7 +24,9 @@ def checkExports : Bool :=
   Spec.ExportSMT.checkExportConsistency Spec.ExportCL.scalarCryptoLine Spec.ExportGobra.scalarGobraStubs &&
   Spec.ExportPhase2.checkPhase2ExportConsistency Spec.ExportPhase2.phase2ScalarCryptoLine Spec.ExportPhase2.phase2GobraStubs &&
   Spec.ExportPhase3.checkPhase3ExportConsistency &&
-  Spec.ExportSIMD.checkSIMDExportConsistency
+  Spec.ExportSIMD.checkSIMDExportConsistency &&
+  Spec.ExportBitopsRoot.checkBitopsRootBoundarySamples &&
+  Spec.ExportBitopsRoot.checkBitopsRootExportConsistency
 
 def writeOutputs : IO Unit :=
   Bind.bind (IO.FS.writeFile "../generated/scalar_mvp.smt2" Spec.ExportSMT.scalarSMTLib) (fun _ =>
@@ -36,7 +39,11 @@ def writeOutputs : IO Unit :=
   Bind.bind (IO.FS.writeFile "../generated/simd_contracts.json" Spec.ExportSIMD.simdContractsJSON) (fun _ =>
   Bind.bind (IO.FS.writeFile "../generated/aegis_asm.smt2" Spec.ExportSIMD.aegisAsmSMTLib) (fun _ =>
   Bind.bind (IO.FS.writeFile "../generated/keccak_rc.smt2" Spec.ExportSIMD.keccakRCSMTLib) (fun _ =>
-  IO.println "exported Phase 1, Phase 2, Phase 3, and SIMD/ASM SMT, CryptoLine, JSON, and Gobra artifacts"))))))))))
+  Bind.bind (IO.FS.writeFile "../generated/root_bitops.smt2" Spec.ExportBitopsRoot.rootBitopsSMTLib) (fun _ =>
+  Bind.bind (IO.FS.writeFile "../../verify/gobra/stubs/internal/subtleext/scalar_leaves.gobra" Spec.ExportBitopsRoot.subtleextScalarGobraStubs) (fun _ =>
+  Bind.bind (IO.FS.writeFile "../../verify/gobra/stubs/kem/mlkem/bitpack_leaves.gobra" Spec.ExportBitopsRoot.mlkemBitpackGobraStubs) (fun _ =>
+  Bind.bind (IO.FS.writeFile "../../verify/gobra/stubs/sign/mldsa/pack_leaves.gobra" Spec.ExportBitopsRoot.mldsaPackGobraStubs) (fun _ =>
+  IO.println "exported Phase 1, Phase 2, Phase 3, SIMD/ASM, and Root Bitops SMT, CryptoLine, JSON, and Gobra artifacts"))))))))))))))
 
 def main : IO Unit :=
   if checkExports then

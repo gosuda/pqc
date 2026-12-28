@@ -383,7 +383,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/pqctv_phase3.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/pqctv.yml', 'verify/pqctv_phase2.yml', 'verify/pqctv_phase3.yml', 'verify/pqctv_root_bitops.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'kem/mlkem/bitpack_leaves.go', 'sign/mldsa/sample_leaves.go', 'sign/mldsa/pack_leaves.go', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'tools/pqctv/**') }}
 
       - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -563,8 +563,64 @@ jobs:
           path: receipts/audit-receipt-proverif.json
           retention-days: 7
 
-  formal-gobra:
-    name: Formal Verification (Gobra Live Separation Logic)
+  formal-gobra-root:
+    name: Formal Verification (Gobra Root Shard)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 40
+    env:
+      GOBRA_IMAGE: ghcr.io/viperproject/gobra@sha256:5e96431b06c2e6209aa767df9153bb4cf8b2620598598f1d7d3f3a74c09c14f9
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull pinned Gobra v26.09 image and install CLI shim
+        run: |
+          docker pull "$GOBRA_IMAGE"
+          mkdir -p "$HOME/.local/pqc-gobra"
+          cat > "$HOME/.local/pqc-gobra/gobra" <<SH
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm --memory=4g -e JAVA_TOOL_OPTIONS=-Xmx3g -v "\$PWD:\$PWD" "$GOBRA_IMAGE" "\$@"
+          SH
+          chmod 0755 "$HOME/.local/pqc-gobra/gobra"
+
+      - name: Cache Gobra root verification results
+        id: cache-gobra-root-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-gobra-root
+          key: gobra-root-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'internal/keccak/**', 'internal/wire/**', 'internal/subtleext/**', 'internal/cascade/**', 'internal/slicealias/**', 'internal/ed448/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/boxaead/**', 'kem/mlkem/**', 'kem/hybrid/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'sign/hybrid/**', 'x448/**', 'hpke/**', 'authbox/**', 'x509key/**') }}
+          restore-keys: |
+            gobra-root-v26.09-5e96431b-linux-x86_64-
+
+      - name: Run live Layer 1 Gobra root shard verifier
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-gobra:$PATH"
+          gobra --version || gobra --help | head -n 10
+          if [ "${{ steps.cache-gobra-root-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-root/report.txt" ]; then
+            echo "Gobra root cache hit: verified files and stubs unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-gobra-root/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-root/targets" make gobra-root-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-gobra-root"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-root/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-gobra-root.json <<EOF
+          {"layer":"gobra-root","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-root-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload gobra-root proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-gobra-root
+          path: receipts/audit-receipt-gobra-root.json
+          retention-days: 7
+
+  formal-gobra-conservative:
+    name: Formal Verification (Gobra Conservative Shard)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 35
     env:
@@ -579,42 +635,100 @@ jobs:
           cat > "$HOME/.local/pqc-gobra/gobra" <<SH
           #!/usr/bin/env bash
           set -euo pipefail
-          exec docker run --rm -v "\$PWD:\$PWD" "$GOBRA_IMAGE" "\$@"
+          exec docker run --rm --memory=4g -e JAVA_TOOL_OPTIONS=-Xmx3g -v "\$PWD:\$PWD" "$GOBRA_IMAGE" "\$@"
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
-      - name: Cache Gobra verification results
-        id: cache-gobra-proofs
+      - name: Cache Gobra conservative verification results
+        id: cache-gobra-conservative-proofs
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pqc-gobra-verified
-          key: gobra-proofs-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'conservative/go.mod', 'exp/go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportPhase2.lean', 'internal/keccak/keccak.go', 'internal/keccak/shake4x.go', 'internal/cascade/**', 'internal/slicealias/**', 'conservative/internal/slicealias/**', 'exp/internal/slicealias/**', 'exp/cascade/**', 'kem/mlkem/**', 'sign/mldsa/**', 'authbox/**', 'conservative/sign/stateful/internal/statecore/**') }}
+          path: ~/.cache/pqc-gobra-conservative
+          key: gobra-conservative-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'conservative/go.mod', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportPhase2.lean', 'conservative/internal/slicealias/**', 'conservative/sign/stateful/internal/statecore/**') }}
+          restore-keys: |
+            gobra-conservative-v26.09-5e96431b-linux-x86_64-
 
-      - name: Run live Layer 1 Gobra verifier (gobra-ci)
+      - name: Run live Layer 1 Gobra conservative shard verifier
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-gobra:$PATH"
           gobra --version || gobra --help | head -n 10
-          if [ "${{ steps.cache-gobra-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-verified/report.txt" ]; then
-            echo "Gobra cache hit: verified files and stubs unchanged; reusing verified proof report"
-            cat "$HOME/.cache/pqc-gobra-verified/report.txt"
+          if [ "${{ steps.cache-gobra-conservative-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-conservative/report.txt" ]; then
+            echo "Gobra conservative cache hit: verified files and stubs unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-gobra-conservative/report.txt"
           else
             TMP_REPORT="$(mktemp)"
             trap 'rm -f "$TMP_REPORT"' EXIT
-            make gobra-ci | tee "$TMP_REPORT"
-            mkdir -p "$HOME/.cache/pqc-gobra-verified"
-            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-verified/report.txt"
+            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-conservative/targets" make gobra-conservative-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-gobra-conservative"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-conservative/report.txt"
           fi
           mkdir -p receipts
-          cat > receipts/audit-receipt-gobra.json <<EOF
-          {"layer":"gobra","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-proofs.outputs.cache-hit }}"}
+          cat > receipts/audit-receipt-gobra-conservative.json <<EOF
+          {"layer":"gobra-conservative","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-conservative-proofs.outputs.cache-hit }}"}
           EOF
 
-      - name: Upload gobra proof receipt
+      - name: Upload gobra-conservative proof receipt
         uses: actions/upload-artifact@v4
         with:
-          name: audit-receipt-gobra
-          path: receipts/audit-receipt-gobra.json
+          name: audit-receipt-gobra-conservative
+          path: receipts/audit-receipt-gobra-conservative.json
+          retention-days: 7
+
+  formal-gobra-exp:
+    name: Formal Verification (Gobra Exp Shard)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 35
+    env:
+      GOBRA_IMAGE: ghcr.io/viperproject/gobra@sha256:5e96431b06c2e6209aa767df9153bb4cf8b2620598598f1d7d3f3a74c09c14f9
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull pinned Gobra v26.09 image and install CLI shim
+        run: |
+          docker pull "$GOBRA_IMAGE"
+          mkdir -p "$HOME/.local/pqc-gobra"
+          cat > "$HOME/.local/pqc-gobra/gobra" <<SH
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm --memory=4g -e JAVA_TOOL_OPTIONS=-Xmx3g -v "\$PWD:\$PWD" "$GOBRA_IMAGE" "\$@"
+          SH
+          chmod 0755 "$HOME/.local/pqc-gobra/gobra"
+
+      - name: Cache Gobra exp verification results
+        id: cache-gobra-exp-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-gobra-exp
+          key: gobra-exp-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'exp/go.mod', 'Makefile', 'verify/gobra/**', 'exp/internal/slicealias/**', 'exp/cascade/**') }}
+          restore-keys: |
+            gobra-exp-v26.09-5e96431b-linux-x86_64-
+
+      - name: Run live Layer 1 Gobra exp shard verifier
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-gobra:$PATH"
+          gobra --version || gobra --help | head -n 10
+          if [ "${{ steps.cache-gobra-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-exp/report.txt" ]; then
+            echo "Gobra exp cache hit: verified files and stubs unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-gobra-exp/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-exp/targets" make gobra-exp-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-gobra-exp"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-exp/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-gobra-exp.json <<EOF
+          {"layer":"gobra-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-exp-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload gobra-exp proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-gobra-exp
+          path: receipts/audit-receipt-gobra-exp.json
           retention-days: 7
 
   formal-cryptoline:
@@ -786,7 +900,9 @@ jobs:
     timeout-minutes: 5
     needs:
       - formal-lean4
-      - formal-gobra
+      - formal-gobra-root
+      - formal-gobra-conservative
+      - formal-gobra-exp
       - formal-pqctv-and-audit
       - formal-cryptoline
       - formal-binsec
@@ -806,7 +922,16 @@ jobs:
           from pathlib import Path
 
           want_sha = sys.argv[1]
-          required = ("lean4", "gobra", "pqctv", "cryptoline", "binsec", "proverif")
+          required = (
+              "lean4",
+              "gobra-root",
+              "gobra-conservative",
+              "gobra-exp",
+              "pqctv",
+              "cryptoline",
+              "binsec",
+              "proverif",
+          )
           base = Path("receipts")
           summary = []
           for layer in required:

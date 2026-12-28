@@ -13,86 +13,55 @@ const (
 	derTagAttributes  byte = 0xA0
 )
 
-func readLongDERLength(src []byte, numBytes int) (int, error) {
-	if numBytes == 0 || numBytes > 4 || len(src) < numBytes || src[0] == 0 {
-		return 0, pqc.ErrInvalidKey
-	}
-	var l int
-	for i := range numBytes {
-		l = (l << 8) | int(src[i])
-	}
-	if l < 0x80 || len(src)-numBytes < l {
-		return 0, pqc.ErrInvalidKey
-	}
-	return l, nil
-}
-
 // readTLV reads one strict canonical DER Tag-Length-Value from src.
 // Rejects indefinite lengths, non-minimal length encodings, and truncated values.
 func readTLV(src []byte) (tag byte, val, rest []byte, err error) {
-	if len(src) < 2 {
+	span, ok := parseDERHeaderSpanCore(src)
+	if !ok {
 		return 0, nil, nil, pqc.ErrInvalidKey
 	}
-	tag = src[0]
-	b1 := src[1]
-	if b1 < 0x80 {
-		l := int(b1)
-		if len(src)-2 < l {
-			return 0, nil, nil, pqc.ErrInvalidKey
-		}
-		return tag, src[2 : 2+l], src[2+l:], nil
-	}
-	numBytes := int(b1 & 0x7F)
-	l, err := readLongDERLength(src[2:], numBytes)
-	if err != nil {
-		return 0, nil, nil, err
-	}
-	start := 2 + numBytes
-	return tag, src[start : start+l], src[start+l:], nil
+	return span.Tag, src[span.ValStart:span.ValEnd], src[span.NextOffset:], nil
 }
 
 // readExactTLV reads a single strict canonical DER TLV expecting exactTag and zero trailing bytes.
 func readExactTLV(src []byte, exactTag byte) ([]byte, error) {
-	tag, val, rest, err := readTLV(src)
-	if err != nil || tag != exactTag || len(rest) != 0 {
+	valStart, valEnd, ok := parseDERExactTLVCore(src, exactTag)
+	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
-	return val, nil
+	return src[valStart:valEnd], nil
 }
 
 // readSmallNonNegInt parses a canonical DER INTEGER in [0, 127].
 func readSmallNonNegInt(src []byte) (val int, rest []byte, err error) {
-	tag, body, rest, err := readTLV(src)
-	if err != nil || tag != derTagInteger || len(body) != 1 || body[0]&0x80 != 0 {
+	v, nextOff, ok := parseDERSmallNonNegIntAtCore(src, 0, len(src))
+	if !ok {
 		return 0, nil, pqc.ErrInvalidKey
 	}
-	return int(body[0]), rest, nil
+	return v, src[nextOff:], nil
 }
 
 // appendDERLength appends a minimal canonical DER length for n >= 0.
 func appendDERLength(dst []byte, n int) []byte {
-	if n < 0 {
+	var buf [5]byte
+	written, ok := encodeDERLengthCore(&buf, n)
+	if !ok {
 		return dst
 	}
-	u := uint64(n)
-	switch {
-	case u < 0x80:
-		return append(dst, byte(u&0xFF))
-	case u < 0x100:
-		return append(dst, 0x81, byte(u&0xFF))
-	case u < 0x10000:
-		return append(dst, 0x82, byte((u>>8)&0xFF), byte(u&0xFF))
-	case u < 0x1000000:
-		return append(dst, 0x83, byte((u>>16)&0xFF), byte((u>>8)&0xFF), byte(u&0xFF))
-	default:
-		return append(dst, 0x84, byte((u>>24)&0xFF), byte((u>>16)&0xFF), byte((u>>8)&0xFF), byte(u&0xFF))
-	}
+	return append(dst, buf[:written]...)
 }
 
 // marshalTLV encodes a canonical DER TLV with tag and body.
 func marshalTLV(tag byte, body []byte) []byte {
-	out := make([]byte, 0, 5+len(body))
-	out = append(out, tag)
-	out = appendDERLength(out, len(body))
+	var hdr [6]byte
+	hdrLen, totalLen, ok := encodeDERTLVHeaderCore(&hdr, tag, len(body))
+	if !ok {
+		out := make([]byte, 0, 5+len(body))
+		out = append(out, tag)
+		out = appendDERLength(out, len(body))
+		return append(out, body...)
+	}
+	out := make([]byte, 0, totalLen)
+	out = append(out, hdr[:hdrLen]...)
 	return append(out, body...)
 }

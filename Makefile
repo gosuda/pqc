@@ -1,6 +1,6 @@
 GO_BUILD_FLAGS ?=
 
-.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci gobra gobra-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci audit-reproduce
+.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci gobra gobra-ci gobra-root-ci gobra-conservative-ci gobra-exp-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci audit-reproduce
 
 build:
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) ./...
@@ -65,6 +65,15 @@ gobra:
 gobra-ci:
 	./verify/gobra/run_gobra.sh --require-tools
 
+gobra-root-ci:
+	./verify/gobra/run_gobra.sh --shard root --require-tools
+
+gobra-conservative-ci:
+	./verify/gobra/run_gobra.sh --shard conservative --require-tools
+
+gobra-exp-ci:
+	./verify/gobra/run_gobra.sh --shard exp --require-tools
+
 cryptoline:
 	./verify/cryptoline/verify_cryptoline.sh
 
@@ -90,7 +99,7 @@ lean4:
 		$(MAKE) lean4-ci; \
 	else \
 		if ! find spec/lean4/Spec -type f -name "*.lean" -print0 | xargs -0 awk '\''{ line = $$0; sub(/--.*/, "", line); if (line ~ /(^|[^A-Za-z0-9_])sorry([^A-Za-z0-9_]|$$)/) { print FILENAME ":" FNR ":" $$0 > "/dev/stderr"; bad = 1 } } END { exit bad }'\''; then echo "lean4: found sorry in spec/lean4/Spec" >&2; exit 1; fi; \
-		test -s spec/generated/scalar_mvp.smt2 && test -s spec/generated/scalar_mvp.cl && test -s spec/generated/phase2_scalar.smt2 && test -s spec/generated/phase2_scalar.cl && test -s spec/generated/phase3_scalar.smt2 && test -s spec/generated/simd_contracts.json && test -s spec/generated/aegis_asm.smt2 && test -s spec/generated/keccak_rc.smt2; \
+		test -s spec/generated/scalar_mvp.smt2 && test -s spec/generated/scalar_mvp.cl && test -s spec/generated/phase2_scalar.smt2 && test -s spec/generated/phase2_scalar.cl && test -s spec/generated/phase3_scalar.smt2 && test -s spec/generated/simd_contracts.json && test -s spec/generated/aegis_asm.smt2 && test -s spec/generated/keccak_rc.smt2 && test -s spec/generated/root_bitops.smt2; \
 		python3 verify/cryptoline/check_simd_export_parity.py; \
 		echo "lean4: lake not in PATH; verified 0 sorry/axiom/unsafe/native_decide/implemented_by/extern and non-empty committed spec/generated artifacts"; \
 	fi'

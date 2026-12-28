@@ -9,15 +9,6 @@ import (
 )
 
 const (
-	// SeedSize is the length in bytes of an Ed448 private key seed.
-	SeedSize = 57
-	// PublicKeySize is the length in bytes of an Ed448 public key.
-	PublicKeySize = 57
-	// PrivateKeySize is the length in bytes of an expanded Ed448 private key (seed || pub).
-	PrivateKeySize = 114
-	// SignatureSize is the length in bytes of an Ed448 signature (R || S).
-	SignatureSize = 114
-
 	// ed448DNeg is -d = 39081 for the untwisted Edwards curve x^2 + y^2 = 1 - 39081*x^2*y^2.
 	ed448DNeg uint64 = 39081
 )
@@ -127,7 +118,13 @@ func pointScalarMult(dst, p *projPoint, s *scalar) {
 	var acc, selected projPoint
 	pointIdentity(&acc)
 	// Process 112 4-bit windows from most-significant nibble (bit 444..447) down to 0.
-	for w := 111; w >= 0; w-- { // ct:public-loop
+	sched := initEd448WindowSchedule()
+	for !ed448WindowFinished(sched) { // ct:public-loop
+		nextSched, w, ok := stepEd448WindowSchedule(sched)
+		if !ok {
+			break
+		}
+		sched = nextSched
 		pointDouble(&acc, &acc)
 		pointDouble(&acc, &acc)
 		pointDouble(&acc, &acc)
@@ -157,14 +154,14 @@ func pointEncode(out *[PublicKeySize]byte, p *projPoint) {
 }
 
 func pointDecode(dst *projPoint, enc *[PublicKeySize]byte) bool {
-	if enc[56]&0x7F != 0 {
+	xSign, okTop := ed448CheckPointTopByte(enc[56])
+	if !okTop {
 		return false
 	}
-	xSign := enc[56] >> 7
 	var yBytes [56]byte
 	copy(yBytes[:], enc[:56])
 	var y fieldElem
-	if feFromBytesStrict(&y, &yBytes) == 0 {
+	if feFromBytesStrict(&y, &yBytes) == 0 || !ed448CheckCanonicalLimbs((*[ed448Limbs]uint64)(&y)) {
 		return false
 	}
 	// Recover x from x^2 = (y^2 - 1) / (d*y^2 - 1) = (1 - y^2) / (1 + 39081*y^2).
@@ -191,7 +188,7 @@ func pointDecode(dst *projPoint, enc *[PublicKeySize]byte) bool {
 	if feEqual(&check, &u) == 0 {
 		return false
 	}
-	if feIsZero(&x) == 1 && xSign == 1 {
+	if !ed448DecodeXSignValid(feIsZero(&x) == 1, xSign) {
 		return false
 	}
 	var xBytes [56]byte
@@ -224,6 +221,9 @@ func pointIsSmallOrder(p *projPoint) bool {
 }
 
 func writeDom4(xof *keccak.Sponge, phFlag byte, ctx []byte) {
+	if !validEd448ContextLen(len(ctx)) || !validEd448PHFlag(phFlag) {
+		return
+	}
 	xof.Write(dom4Prefix[:])
 	var hdr [2]byte
 	hdr[0] = phFlag
@@ -232,21 +232,33 @@ func writeDom4(xof *keccak.Sponge, phFlag byte, ctx []byte) {
 	xof.Write(ctx)
 }
 
+func ed448BaseMult(dst *projPoint, k *scalar) {
+	if _, _, ok := ed448ValidCombGeometry(combV, combW, combE, combTableSize); !ok {
+		return
+	}
+	scalarBaseMultComb(dst, k)
+}
+
 func clampEd448Scalar(s *[57]byte) {
-	s[0] &= 0xFC
-	s[55] |= 0x80
-	s[56] = 0x00
+	clampEd448ScalarVerified(s)
 }
 
 // ValidatePublicKey reports whether pk is a canonical RFC 8032 Edwards448 point
 // outside the 4-torsion subgroup.
 func ValidatePublicKey(pk *[PublicKeySize]byte) bool {
 	var aPt projPoint
-	return pointDecode(&aPt, pk) && !pointIsSmallOrder(&aPt)
+	decoded := pointDecode(&aPt, pk)
+	if !decoded {
+		return ed448PointAccepted(false, false)
+	}
+	return ed448PointAccepted(true, pointIsSmallOrder(&aPt))
 }
 
 // NewKeyFromSeed derives a 114-byte Ed448 private key (seed || pub) from a 57-byte seed.
 func NewKeyFromSeed(seed *[SeedSize]byte, dst *[PrivateKeySize]byte) {
+	if !validEd448KeySigLens(len(seed), PublicKeySize, len(dst), SignatureSize) {
+		return
+	}
 	var h [114]byte
 	xof := keccak.NewSHAKE256()
 	xof.Write(seed[:])
@@ -260,13 +272,12 @@ func NewKeyFromSeed(seed *[SeedSize]byte, dst *[PrivateKeySize]byte) {
 	scFrom57(&s, &clamped)
 
 	var pubPt projPoint
-	scalarBaseMultComb(&pubPt, &s)
+	ed448BaseMult(&pubPt, &s)
 
 	var pub [PublicKeySize]byte
 	pointEncode(&pub, &pubPt)
 
-	copy(dst[:SeedSize], seed[:])
-	copy(dst[SeedSize:], pub[:])
+	ed448JoinPair57(dst, seed, &pub)
 
 	subtleext.ClearBytes(h[:])
 	subtleext.ClearBytes(clamped[:])
@@ -296,7 +307,7 @@ type ed448Input struct {
 }
 
 func signWithPH(sk *[PrivateKeySize]byte, in ed448Input, sig *[SignatureSize]byte) {
-	if len(in.ctx) > 255 {
+	if !validEd448ContextLen(len(in.ctx)) || !validEd448PHFlag(in.phFlag) {
 		panic("ed448: context length exceeds 255 bytes")
 	}
 	var h [114]byte
@@ -315,7 +326,7 @@ func signWithPH(sk *[PrivateKeySize]byte, in ed448Input, sig *[SignatureSize]byt
 	hashDom4Scalar(&r, in.phFlag, in.ctx, h[57:], in.msg)
 
 	var rPt projPoint
-	scalarBaseMultComb(&rPt, &r)
+	ed448BaseMult(&rPt, &r)
 	var rEnc [PublicKeySize]byte
 	pointEncode(&rEnc, &rPt)
 
@@ -325,8 +336,7 @@ func signWithPH(sk *[PrivateKeySize]byte, in ed448Input, sig *[SignatureSize]byt
 
 	var sEnc [57]byte
 	scToBytes(&sEnc, &bigS)
-	copy(sig[:57], rEnc[:])
-	copy(sig[57:], sEnc[:])
+	ed448JoinPair57(sig, &rEnc, &sEnc)
 
 	subtleext.ClearBytes(h[:])
 	subtleext.ClearBytes(clamped[:])
@@ -348,22 +358,31 @@ func SignPreHash(sk *[PrivateKeySize]byte, phDigest *[64]byte, ctx []byte, sig *
 }
 
 func verifyWithPH(pk *[PublicKeySize]byte, in ed448Input, sig *[SignatureSize]byte) bool {
-	if len(in.ctx) > 255 {
+	if !validEd448ContextLen(len(in.ctx)) || !validEd448PHFlag(in.phFlag) {
 		return false
 	}
 	var aPt, rPt projPoint
-	if !pointDecode(&aPt, pk) || pointIsSmallOrder(&aPt) {
+	aDecoded := pointDecode(&aPt, pk)
+	aSmall := aDecoded && pointIsSmallOrder(&aPt)
+	if !ed448PointAccepted(aDecoded, aSmall) {
 		return false
 	}
-	var rEnc [PublicKeySize]byte
-	copy(rEnc[:], sig[:57])
-	if !pointDecode(&rPt, &rEnc) || pointIsSmallOrder(&rPt) {
-		return false
-	}
-	var sEnc [57]byte
-	copy(sEnc[:], sig[57:])
+	var rEnc, sEnc [PublicKeySize]byte
+	ed448SplitSigParts(sig, &rEnc, &sEnc)
+	rDecoded := pointDecode(&rPt, &rEnc)
+	rSmall := rDecoded && pointIsSmallOrder(&rPt)
 	var bigS scalar
-	if scFromCanonicalBytes(&bigS, &sEnc) == 0 {
+	sCanon := scFromCanonicalBytes(&bigS, &sEnc) == 1
+	gate := ed448VerifyGate{
+		ctxLen:      int32(len(in.ctx)), //nolint:gosec // validated <= 255 above
+		phFlag:      in.phFlag,
+		aDecoded:    aDecoded,
+		aSmallOrder: aSmall,
+		rDecoded:    rDecoded,
+		rSmallOrder: rSmall,
+		sCanonical:  sCanon,
+	}
+	if !ed448VerifyGateAccepted(gate) {
 		return false
 	}
 	var kHash [114]byte
@@ -379,7 +398,7 @@ func verifyWithPH(pk *[PublicKeySize]byte, in ed448Input, sig *[SignatureSize]by
 	scReduce114(&k, &kHash)
 
 	var lhs, kA, rhs projPoint
-	scalarBaseMultComb(&lhs, &bigS)
+	ed448BaseMult(&lhs, &bigS)
 	pointScalarMult(&kA, &aPt, &k)
 	pointAdd(&rhs, &rPt, &kA)
 	return pointEqual(&lhs, &rhs)

@@ -76,7 +76,7 @@ var paramTable = [3]paramSpec{
 }
 
 func (p Parameters) spec() (paramSpec, error) {
-	if p.id < param768P256 || p.id > param1024P384 {
+	if !validHybridParamIDCore(uint8(p.id)) || p.id < param768P256 || p.id > param1024P384 {
 		return paramSpec{}, pqc.ErrInvalidKey
 	}
 	return paramTable[p.id], nil
@@ -123,26 +123,26 @@ func (p Parameters) SharedKeySize() int {
 // EncapsulationSeedSize returns the deterministic encapsulation seed length (32B ML-KEM || curveSeedSize).
 func (p Parameters) EncapsulationSeedSize() int { s, _ := p.spec(); return s.encSeedSize }
 
-func (s paramSpec) combineSharedSecret(ssPQ, ssT, ctT, pkT []byte) [SharedKeySize]byte {
+func (s paramSpec) combineSharedSecret(id paramID, args hybridCombinerArgs) [SharedKeySize]byte {
+	var inBuf [hybridCoreMaxCombinerLen]byte
+	n, ok := buildHybridCombinerInputCore(&inBuf, uint8(id), args)
+	if !ok || n < 0 || n > len(inBuf) {
+		subtleext.ClearBytes(inBuf[:])
+		return [SharedKeySize]byte{}
+	}
 	var out [SharedKeySize]byte
 	if fips140.Enabled() {
 		h := sha3.New256()
-		_, _ = h.Write(ssPQ)
-		_, _ = h.Write(ssT)
-		_, _ = h.Write(ctT)
-		_, _ = h.Write(pkT)
-		_, _ = h.Write([]byte(s.label))
+		_, _ = h.Write(inBuf[:n])
 		h.Sum(out[:0])
+		subtleext.ClearBytes(inBuf[:])
 		return out
 	}
 	k := keccak.NewSHA3256()
-	k.Write(ssPQ)
-	k.Write(ssT)
-	k.Write(ctT)
-	k.Write(pkT)
-	k.Write([]byte(s.label))
+	k.Write(inBuf[:n])
 	k.Read(out[:])
 	k.Zeroize()
+	subtleext.ClearBytes(inBuf[:])
 	return out
 }
 
@@ -157,12 +157,11 @@ type PublicKey struct {
 
 // NewPublicKey parses and validates an MLKEM768-P256 or MLKEM1024-P384 public key.
 func NewPublicKey(params Parameters, b []byte) (*PublicKey, error) {
-	spec, err := params.spec()
-	if err != nil {
+	if _, err := params.spec(); err != nil {
 		return nil, err
 	}
-	pkSize, pqPKSize := spec.pkSize, spec.pqPKSize
-	if len(b) != pkSize || pqPKSize < 0 || pqPKSize > len(b) || pkSize > MLKEM1024P384PublicKeySize {
+	pqPKSize, pkSize, ok := validateHybridPublicKeyLenCore(uint8(params.id), len(b))
+	if !ok || pqPKSize < 0 || pqPKSize > len(b) || pkSize > MLKEM1024P384PublicKeySize {
 		return nil, pqc.ErrInvalidKey
 	}
 	pq, err := parsePQPublicKey(params.id, b[:pqPKSize])
@@ -258,13 +257,8 @@ func (s paramSpec) validCTBounds() bool {
 	return s.pqCTSize >= 0 && s.pqCTSize <= s.ctSize && s.ctSize <= MLKEM1024P384CiphertextSize
 }
 
-func writeHybridCT(dst, ctPQ, ctT []byte, spec paramSpec) {
-	pqCTSize, ctSize := spec.pqCTSize, spec.ctSize
-	if pqCTSize < 0 || pqCTSize > ctSize || ctSize > len(dst) {
-		return
-	}
-	copy(dst[:pqCTSize], ctPQ)
-	copy(dst[pqCTSize:ctSize], ctT)
+func writeHybridCT(dst, ctPQ, ctT []byte, id paramID) {
+	_, _ = packHybridCiphertextCore(dst, uint8(id), ctPQ, ctT)
 }
 
 func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) (paramSpec, []byte, error) {
@@ -275,7 +269,7 @@ func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) (paramSp
 	if err != nil {
 		return paramSpec{}, nil, err
 	}
-	if len(sharedKey) != SharedKeySize || len(ciphertext) != spec.ctSize {
+	if _, _, ok := validateHybridEncapOutLensCore(uint8(pk.params.id), len(sharedKey), len(ciphertext)); !ok {
 		return paramSpec{}, nil, pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
@@ -319,11 +313,11 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	var ss [SharedKeySize]byte
 	var ctBuf [MLKEM1024P384CiphertextSize]byte
 	secretmem.Do(func() {
-		ss = spec.combineSharedSecret(ssPQ[:], ssT, ctT, pkT)
+		ss = spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: ssPQ[:], SST: ssT, CTT: ctT, PKT: pkT})
 		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssT)
 	})
-	writeHybridCT(ctBuf[:], ctPQ, ctT, spec)
+	writeHybridCT(ctBuf[:], ctPQ, ctT, pk.params.id)
 	copy(sharedKey, ss[:])
 	copy(ciphertext, ctBuf[:])
 	subtleext.Clear32(&ss)
@@ -389,14 +383,12 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 
-	pqPKSize, pkSize := spec.pqPKSize, spec.pkSize
-	if pqPKSize < 0 || pqPKSize > pkSize || pkSize > MLKEM1024P384PublicKeySize {
+	var rawPK [MLKEM1024P384PublicKeySize]byte
+	pkSize, ok := packHybridPublicKeyCore(&rawPK, uint8(params.id), pq.PublicKey().Bytes(), tPriv.PublicKey().Bytes())
+	if !ok {
 		pq.Destroy()
 		return nil, pqc.ErrInvalidKey
 	}
-	var rawPK [MLKEM1024P384PublicKeySize]byte
-	copy(rawPK[:pqPKSize], pq.PublicKey().Bytes())
-	copy(rawPK[pqPKSize:pkSize], tPriv.PublicKey().Bytes())
 	pub := &PublicKey{params: params, pq: pq.PublicKey(), t: tPriv.PublicKey(), raw: rawPK, rawLen: pkSize}
 
 	var seedBuf [SeedSize]byte
@@ -525,24 +517,25 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if err := sk.checkDecapPrecondLocked(spec, sharedKey, ciphertext); err != nil {
+	if err := sk.checkDecapPrecondLocked(sharedKey, ciphertext); err != nil {
 		return err
 	}
 	return sk.decapsLocked(spec, sharedKey, ciphertext)
 }
 
 // +checklocksread:sk.mu
-func (sk *PrivateKey) checkDecapPrecondLocked(spec paramSpec, sharedKey, ciphertext []byte) error {
+func (sk *PrivateKey) checkDecapPrecondLocked(sharedKey, ciphertext []byte) error {
 	if sk.destroyed {
 		return pqc.ErrKeyDestroyed
 	}
 	if !sk.isInitLocked() {
 		return pqc.ErrInvalidKey
 	}
-	if len(sharedKey) != SharedKeySize {
+	ssOK, ctOK, _ := validateHybridDecapLensCore(uint8(sk.params.id), len(sharedKey), len(ciphertext))
+	if !ssOK {
 		return pqc.ErrShortBuffer
 	}
-	if len(ciphertext) != spec.ctSize {
+	if !ctOK {
 		return pqc.ErrInvalidCiphertext
 	}
 	return nil
@@ -550,9 +543,9 @@ func (sk *PrivateKey) checkDecapPrecondLocked(spec paramSpec, sharedKey, ciphert
 
 // +checklocksread:sk.mu
 func (sk *PrivateKey) decapsLocked(spec paramSpec, sharedKey, ciphertext []byte) error {
-	pqCTSize, pqPKSize, pkSize := spec.pqCTSize, spec.pqPKSize, spec.pkSize
-	if pqCTSize < 0 || pqCTSize > len(ciphertext) ||
-		pqPKSize < 0 || pqPKSize > pkSize || pkSize > len(sk.pub.raw) {
+	_, ctOK, pqCTSize := validateHybridDecapLensCore(uint8(sk.params.id), len(sharedKey), len(ciphertext))
+	pkT, pkOK := sk.pub.rawTail(spec.pqPKSize, spec.pkSize)
+	if !ctOK || !pkOK || pqCTSize < 0 || pqCTSize > len(ciphertext) {
 		return pqc.ErrInvalidCiphertext
 	}
 	ctPQ := ciphertext[:pqCTSize]
@@ -573,9 +566,8 @@ func (sk *PrivateKey) decapsLocked(spec paramSpec, sharedKey, ciphertext []byte)
 		return pqc.ErrInvalidCiphertext
 	}
 	var ss [SharedKeySize]byte
-	pkT := sk.pub.raw[pqPKSize:pkSize]
 	secretmem.Do(func() {
-		ss = spec.combineSharedSecret(ssPQ[:], ssT, ctT, pkT)
+		ss = spec.combineSharedSecret(sk.params.id, hybridCombinerArgs{SSPQ: ssPQ[:], SST: ssT, CTT: ctT, PKT: pkT})
 		subtleext.Clear32(&ssPQ)
 		subtleext.ClearBytes(ssT)
 	})
