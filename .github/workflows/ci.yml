@@ -456,7 +456,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: spec/lean4/.lake/build
-          key: lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'spec/lean4/Spec/**', 'Makefile') }}
+          key: lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'spec/lean4/Spec/**', 'Makefile', 'scripts/lean4_ci.sh') }}
           restore-keys: |
             lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
 
