@@ -46,6 +46,38 @@ private theorem int_mul_le_mul_left {a b c : Int} (ha : 0 ≤ a) (hbc : b ≤ c)
   rw [Int.mul_add, Int.mul_neg] at h
   omega
 
+private theorem int_ne_zero_of_pos {a : Int} (h : 0 < a) : a ≠ 0 := by
+  omega
+
+private theorem int_ofNat_lt_zero_add {a b : Nat} (h : a < b) :
+    (a : Int) < (0 : Int) + (b : Int) := by
+  omega
+
+private theorem nat_eq_of_int_ofNat_eq {a b : Nat} (h : (a : Int) = (b : Int)) : a = b := by
+  omega
+
+private theorem int_add_of_sub_eq {a r m : Int} (h : a - r = m) : a = r + m := by
+  omega
+
+private theorem int_add_of_add_eq {m r a : Int} (h : m + r = a) : a = r + m := by
+  omega
+
+private theorem int_mul_ge2 {a b : Int} (ha : 2 ≤ a) (hb : 2 ≤ b) : 2 ≤ a * b := by
+  have hm : a * 2 ≤ a * b := int_mul_le_mul_left (by omega) hb
+  omega
+
+private theorem int_quad_pos {p : Int} (hp : 2 ≤ p) : 0 < p * p - p - 1 := by
+  have hsq : p * 2 ≤ p * p := int_mul_le_mul_left (by omega) hp
+  omega
+
+private theorem int_pow2_ge2 : ∀ n : Nat, (2 : Int) ≤ (2 : Int) ^ (n + 1)
+  | 0 => by decide
+  | k + 1 => by
+    have ih := int_pow2_ge2 k
+    have hstep : (2 : Int) ^ (k + 2) = (2 : Int) ^ (k + 1) * 2 := Int.pow_succ (2 : Int) (k + 1)
+    rw [hstep]
+    exact int_mul_ge2 ih (by decide)
+
 private theorem int_eq_of_mod_eq_interval (q lo : Int) {r1 r2 : Int}
     (hq : 0 < q)
     (h1lo : lo ≤ r1) (h1hi : r1 < lo + q)
@@ -414,26 +446,56 @@ private theorem mlkemCanonicalize_mod_and_bound (a : BitVec 16) :
     have halt := a.isLt
     rcases bv16_toInt_cases a with ⟨_, h2⟩ | ⟨_, h2⟩ <;> omega
   have hsub : (a32 - r32).toInt = a.toInt - (r.toNat : Int) := by
-    rw [bv32_sub_toInt a32 r32 (by omega) (by omega), ha32, hr32]
+    have hlo : (-2147483648 : Int) ≤ a32.toInt - r32.toInt := by
+      rw [ha32, hr32]; clear hc hsplit hr32 ha32; omega
+    have hhi : a32.toInt - r32.toInt < (2147483648 : Int) := by
+      rw [ha32, hr32]; clear hc hsplit hr32 ha32; omega
+    rw [bv32_sub_toInt a32 r32 hlo hhi, ha32, hr32]
   rcases bool_or_elim hsplit.2 with heq1 | heq2
   · have hbv := bv32_eq_of_beq _ _ heq1
     have hint := congrArg BitVec.toInt hbv
     change (a32 - r32).toInt = (t * BitVec.ofNat 32 3329).toInt at hint
-    have hmul := bv32_mul_const_toInt t 3329 (by decide) (by omega) (by omega)
+    have hmlo : (-2147483648 : Int) ≤ t.toInt * (3329 : Int) := by
+      have h1 : (3329 : Int) * (-32 : Int) ≤ (3329 : Int) * t.toInt :=
+        int_mul_le_mul_left (by decide) htlo
+      rw [Int.mul_comm 3329 t.toInt] at h1
+      exact Int.le_trans (by decide) h1
+    have hmhi : t.toInt * (3329 : Int) < (2147483648 : Int) := by
+      have h1 : (3329 : Int) * t.toInt ≤ (3329 : Int) * (31 : Int) :=
+        int_mul_le_mul_left (by decide) hthi
+      rw [Int.mul_comm 3329 t.toInt] at h1
+      exact Int.lt_of_le_of_lt h1 (by decide)
+    have hmul := bv32_mul_const_toInt t 3329 (by decide) hmlo hmhi
     rw [hsub, hmul] at hint
     have hcomb : a.toInt = (r.toNat : Int) + 3329 * t.toInt := by
-      rw [Int.mul_comm 3329 t.toInt]; omega
+      rw [Int.mul_comm 3329 t.toInt]
+      exact int_add_of_sub_eq hint
     rw [hcomb, Int.add_mul_emod_self_left]
   · have hbv := bv32_eq_of_beq _ _ heq2
     have hint := congrArg BitVec.toInt hbv
     change (a32 - r32).toInt = ((t - BitVec.ofNat 32 1) * BitVec.ofNat 32 3329).toInt at hint
     have h1 : (BitVec.ofNat 32 1).toInt = 1 := by decide
     have ht1 : (t - BitVec.ofNat 32 1).toInt = t.toInt - 1 := by
-      rw [bv32_sub_toInt t (BitVec.ofNat 32 1) (by omega) (by omega), h1]
-    have hmul := bv32_mul_const_toInt (t - BitVec.ofNat 32 1) 3329 (by decide) (by omega) (by omega)
+      have hlo : (-2147483648 : Int) ≤ t.toInt - (BitVec.ofNat 32 1).toInt := by
+        rw [h1]; clear hc hsplit heq2 hbv hint; omega
+      have hhi : t.toInt - (BitVec.ofNat 32 1).toInt < (2147483648 : Int) := by
+        rw [h1]; clear hc hsplit heq2 hbv hint; omega
+      rw [bv32_sub_toInt t (BitVec.ofNat 32 1) hlo hhi, h1]
+    have hmlo : (-2147483648 : Int) ≤ (t - BitVec.ofNat 32 1).toInt * (3329 : Int) := by
+      have h2 : (3329 : Int) * (-33 : Int) ≤ (3329 : Int) * (t - BitVec.ofNat 32 1).toInt :=
+        int_mul_le_mul_left (by decide) (by rw [ht1]; clear hc hsplit heq2 hbv hint; omega)
+      rw [Int.mul_comm 3329 (t - BitVec.ofNat 32 1).toInt] at h2
+      exact Int.le_trans (by decide) h2
+    have hmhi : (t - BitVec.ofNat 32 1).toInt * (3329 : Int) < (2147483648 : Int) := by
+      have h2 : (3329 : Int) * (t - BitVec.ofNat 32 1).toInt ≤ (3329 : Int) * (31 : Int) :=
+        int_mul_le_mul_left (by decide) (by rw [ht1]; clear hc hsplit heq2 hbv hint; omega)
+      rw [Int.mul_comm 3329 (t - BitVec.ofNat 32 1).toInt] at h2
+      exact Int.lt_of_le_of_lt h2 (by decide)
+    have hmul := bv32_mul_const_toInt (t - BitVec.ofNat 32 1) 3329 (by decide) hmlo hmhi
     rw [hsub, hmul, ht1] at hint
     have hcomb : a.toInt = (r.toNat : Int) + 3329 * (t.toInt - 1) := by
-      rw [Int.mul_comm 3329 (t.toInt - 1)]; omega
+      rw [Int.mul_comm 3329 (t.toInt - 1)]
+      exact int_add_of_sub_eq hint
     rw [hcomb, Int.add_mul_emod_self_left]
 
 theorem mlkem_canonicalize_rep_indep (x y : BitVec 16)
@@ -443,10 +505,10 @@ theorem mlkem_canonicalize_rep_indep (x y : BitVec 16)
   have hy := mlkemCanonicalize_mod_and_bound y
   have hreq : ((Spec.mlkemCanonicalize x).toNat : Int) = ((Spec.mlkemCanonicalize y).toNat : Int) :=
     int_eq_of_mod_eq_interval 3329 0 (by decide)
-      (by omega) (by omega) (by omega) (by omega)
+      (Int.ofNat_zero_le _) (int_ofNat_lt_zero_add hx.1)
+      (Int.ofNat_zero_le _) (int_ofNat_lt_zero_add hy.1)
       (by rw [hx.2, hy.2, hmod])
-  apply BitVec.eq_of_toNat_eq
-  omega
+  exact BitVec.eq_of_toNat_eq (nat_eq_of_int_ofNat_eq hreq)
 
 #print axioms mlkem_canonicalize_rep_indep
 
@@ -509,48 +571,58 @@ private theorem mldsaFreeze_mod_and_bound (a : BitVec 32)
     have halt := a.isLt
     rcases bv32_toInt_cases a with ⟨_, h2⟩ | ⟨_, h2⟩ <;> omega
   have hsub : (a64 - r64).toInt = a.toInt - (r.toNat : Int) := by
-    rw [bv64_sub_toInt a64 r64 (by omega) (by omega), ha64, hr64]
+    have hlo : (-9223372036854775808 : Int) ≤ a64.toInt - r64.toInt := by
+      rw [ha64, hr64]; clear hhi hc hsplit hr64 ha64 ht64; omega
+    have hhi2 : a64.toInt - r64.toInt < (9223372036854775808 : Int) := by
+      rw [ha64, hr64]; clear hhi hc hsplit hr64 ha64 ht64; omega
+    rw [bv64_sub_toInt a64 r64 hlo hhi2, ha64, hr64]
   rcases bool_or_elim hsplit.2 with heq1 | heq2
   · have hbv := bv64_eq_of_beq _ _ heq1
     have hint := congrArg BitVec.toInt hbv
     change (a64 - r64).toInt = (t64 * BitVec.ofNat 64 8380417).toInt at hint
     have hmlo : (-9223372036854775808 : Int) ≤ t64.toInt * (8380417 : Int) := by
       have h1 : (8380417 : Int) * (-256 : Int) ≤ (8380417 : Int) * t64.toInt :=
-        int_mul_le_mul_left (by decide) (by omega)
+        int_mul_le_mul_left (by decide) (by rw [ht64]; exact htlo)
       rw [Int.mul_comm 8380417 t64.toInt] at h1
       exact Int.le_trans (by decide) h1
     have hmhi : t64.toInt * (8380417 : Int) < (9223372036854775808 : Int) := by
       have h1 : (8380417 : Int) * t64.toInt ≤ (8380417 : Int) * (255 : Int) :=
-        int_mul_le_mul_left (by decide) (by omega)
+        int_mul_le_mul_left (by decide) (by rw [ht64]; exact hthi)
       rw [Int.mul_comm 8380417 t64.toInt] at h1
       exact Int.lt_of_le_of_lt h1 (by decide)
     have hmul := bv64_mul_const_toInt t64 8380417 (by decide) hmlo hmhi
     clear hmlo hmhi
     rw [hsub, hmul, ht64] at hint
     have hcomb : a.toInt = (r.toNat : Int) + 8380417 * t.toInt := by
-      rw [Int.mul_comm 8380417 t.toInt]; omega
+      rw [Int.mul_comm 8380417 t.toInt]
+      exact int_add_of_sub_eq hint
     rw [hcomb, Int.add_mul_emod_self_left]
   · have hbv := bv64_eq_of_beq _ _ heq2
     have hint := congrArg BitVec.toInt hbv
     change (a64 - r64).toInt = ((t64 - BitVec.ofNat 64 1) * BitVec.ofNat 64 8380417).toInt at hint
     have h1 : (BitVec.ofNat 64 1).toInt = 1 := by decide
     have ht1 : (t64 - BitVec.ofNat 64 1).toInt = t.toInt - 1 := by
-      rw [bv64_sub_toInt t64 (BitVec.ofNat 64 1) (by omega) (by omega), ht64, h1]
+      have hlo : (-9223372036854775808 : Int) ≤ t64.toInt - (BitVec.ofNat 64 1).toInt := by
+        rw [ht64, h1]; clear hhi hc hsplit heq2 hbv hint; omega
+      have hhi2 : t64.toInt - (BitVec.ofNat 64 1).toInt < (9223372036854775808 : Int) := by
+        rw [ht64, h1]; clear hhi hc hsplit heq2 hbv hint; omega
+      rw [bv64_sub_toInt t64 (BitVec.ofNat 64 1) hlo hhi2, ht64, h1]
     have hmlo : (-9223372036854775808 : Int) ≤ (t64 - BitVec.ofNat 64 1).toInt * (8380417 : Int) := by
       have h2 : (8380417 : Int) * (-257 : Int) ≤ (8380417 : Int) * (t64 - BitVec.ofNat 64 1).toInt :=
-        int_mul_le_mul_left (by decide) (by omega)
+        int_mul_le_mul_left (by decide) (by rw [ht1]; clear hhi hc hsplit heq2 hbv hint; omega)
       rw [Int.mul_comm 8380417 (t64 - BitVec.ofNat 64 1).toInt] at h2
       exact Int.le_trans (by decide) h2
     have hmhi : (t64 - BitVec.ofNat 64 1).toInt * (8380417 : Int) < (9223372036854775808 : Int) := by
       have h2 : (8380417 : Int) * (t64 - BitVec.ofNat 64 1).toInt ≤ (8380417 : Int) * (255 : Int) :=
-        int_mul_le_mul_left (by decide) (by omega)
+        int_mul_le_mul_left (by decide) (by rw [ht1]; clear hhi hc hsplit heq2 hbv hint; omega)
       rw [Int.mul_comm 8380417 (t64 - BitVec.ofNat 64 1).toInt] at h2
       exact Int.lt_of_le_of_lt h2 (by decide)
     have hmul := bv64_mul_const_toInt (t64 - BitVec.ofNat 64 1) 8380417 (by decide) hmlo hmhi
     clear hmlo hmhi
     rw [hsub, hmul, ht1] at hint
     have hcomb : a.toInt = (r.toNat : Int) + 8380417 * (t.toInt - 1) := by
-      rw [Int.mul_comm 8380417 (t.toInt - 1)]; omega
+      rw [Int.mul_comm 8380417 (t.toInt - 1)]
+      exact int_add_of_sub_eq hint
     rw [hcomb, Int.add_mul_emod_self_left]
 
 theorem mldsa_freeze_rep_indep (x y : BitVec 32)
@@ -562,10 +634,10 @@ theorem mldsa_freeze_rep_indep (x y : BitVec 32)
   have hry := mldsaFreeze_mod_and_bound y hy
   have hreq : ((Spec.mldsaFreeze x).toNat : Int) = ((Spec.mldsaFreeze y).toNat : Int) :=
     int_eq_of_mod_eq_interval 8380417 0 (by decide)
-      (by omega) (by omega) (by omega) (by omega)
+      (Int.ofNat_zero_le _) (int_ofNat_lt_zero_add hrx.1)
+      (Int.ofNat_zero_le _) (int_ofNat_lt_zero_add hry.1)
       (by rw [hrx.2, hry.2, hmod])
-  apply BitVec.eq_of_toNat_eq
-  omega
+  exact BitVec.eq_of_toNat_eq (nat_eq_of_int_ofNat_eq hreq)
 
 #print axioms mldsa_freeze_rep_indep
 
@@ -588,23 +660,12 @@ theorem mldsa_ntt_intt_pointwise_rep_indep (f g : Fin 256 → BitVec 32)
 -- =============================================================================
 
 private theorem x448P_pos : (0 : Int) < Spec.X448.x448P := by
-  have hb : (2 : Int) ≤ Spec.X448.x448Base56 := by decide
-  have h1 : (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 := by
-    have hm := int_mul_le_mul_left (by omega : (0 : Int) ≤ 2) hb
-    have hm2 := int_mul_le_mul_left (by omega : (0 : Int) ≤ Spec.X448.x448Base56) hb
-    rw [Int.mul_comm Spec.X448.x448Base56 2] at hm2
-    omega
-  have h2 : (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56 := by
-    have hm := int_mul_le_mul_left (by omega : (0 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56) hb
-    omega
-  have hphi : (2 : Int) ≤ Spec.X448.x448Phi := by
-    change (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56
-    have hm := int_mul_le_mul_left (by omega : (0 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56) hb
-    omega
-  have hsq : Spec.X448.x448Phi * 2 ≤ Spec.X448.x448Phi * Spec.X448.x448Phi :=
-    int_mul_le_mul_left (by omega) hphi
-  change (0 : Int) < Spec.X448.x448Phi * Spec.X448.x448Phi - Spec.X448.x448Phi - 1
-  omega
+  have hb : (2 : Int) ≤ Spec.X448.x448Base56 := int_pow2_ge2 55
+  have h1 : (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 := int_mul_ge2 hb hb
+  have h2 : (2 : Int) ≤ Spec.X448.x448Base56 * Spec.X448.x448Base56 * Spec.X448.x448Base56 :=
+    int_mul_ge2 h1 hb
+  have hphi : (2 : Int) ≤ Spec.X448.x448Phi := int_mul_ge2 h2 hb
+  exact int_quad_pos hphi
 
 theorem x448_mul_sqr_rep_indep (a1 b1 a2 b2 u v : Fin 8 → Int)
     (ha : Spec.X448.evalFe8 a1 % Spec.X448.x448P = Spec.X448.evalFe8 a2 % Spec.X448.x448P)
@@ -619,7 +680,7 @@ theorem x448_mul_sqr_rep_indep (a1 b1 a2 b2 u v : Fin 8 → Int)
   have heq : Spec.X448.evalFe8 u % Spec.X448.x448P = Spec.X448.evalFe8 v % Spec.X448.x448P := by
     rw [hu, hv, Int.mul_emod (Spec.X448.evalFe8 a1), Int.mul_emod (Spec.X448.evalFe8 a2), ha, hb]
   have hpos := x448P_pos
-  refine ⟨heq, Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ hpos⟩
+  refine ⟨heq, Int.emod_nonneg _ (int_ne_zero_of_pos hpos), Int.emod_lt_of_pos _ hpos⟩
 
 #print axioms x448_mul_sqr_rep_indep
 
@@ -660,8 +721,8 @@ theorem sntrup_fq_reduce64_4591_rep_indep (x y : BitVec 64)
   have heqI : (Spec.SNTRUPNTT.sntrupFqReduce64_4591 x).toInt =
       (Spec.SNTRUPNTT.sntrupFqReduce64_4591 y).toInt :=
     int_eq_of_mod_eq_interval (Spec.SNTRUPNTT.fq4591Q : Int) (-2295) (by decide)
-      hx1 (by dsimp only [Spec.SNTRUPNTT.fq4591Q]; omega)
-      hy1 (by dsimp only [Spec.SNTRUPNTT.fq4591Q]; omega)
+      hx1 (Int.lt_of_le_of_lt hx2 (by decide))
+      hy1 (Int.lt_of_le_of_lt hy2 (by decide))
       (by rw [hx.2.2.2, hy.2.2.2, hmod])
   exact bv16_eq_of_toInt_eq _ _ heqI
 
@@ -690,8 +751,8 @@ theorem sntrup_fq_reduce64_7177_rep_indep (x y : BitVec 64)
   have heqI : (Spec.SNTRUPNTT.sntrupFqReduce64_7177 x).toInt =
       (Spec.SNTRUPNTT.sntrupFqReduce64_7177 y).toInt :=
     int_eq_of_mod_eq_interval (Spec.SNTRUPNTT.fq7177Q : Int) (-3588) (by decide)
-      hx1 (by dsimp only [Spec.SNTRUPNTT.fq7177Q]; omega)
-      hy1 (by dsimp only [Spec.SNTRUPNTT.fq7177Q]; omega)
+      hx1 (Int.lt_of_le_of_lt hx2 (by decide))
+      hy1 (Int.lt_of_le_of_lt hy2 (by decide))
       (by rw [hx.2.2.2, hy.2.2.2, hmod])
   exact bv16_eq_of_toInt_eq _ _ heqI
 
@@ -720,8 +781,8 @@ theorem sntrup_fq_reduce64_7879_rep_indep (x y : BitVec 64)
   have heqI : (Spec.SNTRUPNTT.sntrupFqReduce64_7879 x).toInt =
       (Spec.SNTRUPNTT.sntrupFqReduce64_7879 y).toInt :=
     int_eq_of_mod_eq_interval (Spec.SNTRUPNTT.fq7879Q : Int) (-3939) (by decide)
-      hx1 (by dsimp only [Spec.SNTRUPNTT.fq7879Q]; omega)
-      hy1 (by dsimp only [Spec.SNTRUPNTT.fq7879Q]; omega)
+      hx1 (Int.lt_of_le_of_lt hx2 (by decide))
+      hy1 (Int.lt_of_le_of_lt hy2 (by decide))
       (by rw [hx.2.2.2, hy.2.2.2, hmod])
   exact bv16_eq_of_toInt_eq _ _ heqI
 
@@ -769,13 +830,17 @@ private theorem fqFreeze_mod_of_eq (q mult : Nat) (a : BitVec 32) (r : BitVec 16
   have ha64 : (a.signExtend 64).toInt = a.toInt := bv32_signExtend64_toInt a
   have hadd : (qhat * BitVec.ofNat 64 q + r.signExtend 64).toInt =
       qhat.toInt * (q : Int) + r.toInt := by
-    rw [bv64_add_toInt (qhat * BitVec.ofNat 64 q) (r.signExtend 64)
-      (by rw [hmul, hr64]; omega) (by rw [hmul, hr64]; omega), hmul, hr64]
+    have hlo : (-9223372036854775808 : Int) ≤ (qhat * BitVec.ofNat 64 q).toInt + (r.signExtend 64).toInt := by
+      rw [hmul, hr64]; clear heq hqhatB hmul hr64 ha64; omega
+    have hhi : (qhat * BitVec.ofNat 64 q).toInt + (r.signExtend 64).toInt < (9223372036854775808 : Int) := by
+      rw [hmul, hr64]; clear heq hqhatB hmul hr64 ha64; omega
+    rw [bv64_add_toInt (qhat * BitVec.ofNat 64 q) (r.signExtend 64) hlo hhi, hmul, hr64]
   have hint := congrArg BitVec.toInt heq
   change (qhat * BitVec.ofNat 64 q + r.signExtend 64).toInt = (a.signExtend 64).toInt at hint
   rw [hadd, ha64] at hint
   have hcomb : a.toInt = r.toInt + (q : Int) * qhat.toInt := by
-    rw [Int.mul_comm (q : Int) qhat.toInt]; omega
+    rw [Int.mul_comm (q : Int) qhat.toInt]
+    exact int_add_of_add_eq hint
   rw [hcomb, Int.add_mul_emod_self_left]
 
 theorem sntrup_fq_freeze_4591_rep_indep (x y : BitVec 32)
@@ -799,13 +864,15 @@ theorem sntrup_fq_freeze_4591_rep_indep (x y : BitVec 32)
   have hy1 := hy.1; simp only [BitVec.sle, decide_eq_true_eq, hlo16] at hy1
   have hy2 := hy.2.1; simp only [BitVec.sle, decide_eq_true_eq, hhi16] at hy2
   have hmx := fqFreeze_mod_of_eq Spec.Phase2.fq4591Q Spec.Phase2.fq4591Mult x
-    (Spec.Phase2.fqFreeze4591 x) (by decide) (by decide) (by omega) (by omega) hx.2.2
+    (Spec.Phase2.fqFreeze4591 x) (by decide) (by decide)
+    (Int.le_trans (by decide) hx1) (Int.le_trans hx2 (by decide)) hx.2.2
   have hmy := fqFreeze_mod_of_eq Spec.Phase2.fq4591Q Spec.Phase2.fq4591Mult y
-    (Spec.Phase2.fqFreeze4591 y) (by decide) (by decide) (by omega) (by omega) hy.2.2
+    (Spec.Phase2.fqFreeze4591 y) (by decide) (by decide)
+    (Int.le_trans (by decide) hy1) (Int.le_trans hy2 (by decide)) hy.2.2
   have heqI : (Spec.Phase2.fqFreeze4591 x).toInt = (Spec.Phase2.fqFreeze4591 y).toInt :=
     int_eq_of_mod_eq_interval (Spec.Phase2.fq4591Q : Int) (-2295) (by decide)
-      hx1 (by dsimp only [Spec.Phase2.fq4591Q]; omega)
-      hy1 (by dsimp only [Spec.Phase2.fq4591Q]; omega)
+      hx1 (Int.lt_of_le_of_lt hx2 (by decide))
+      hy1 (Int.lt_of_le_of_lt hy2 (by decide))
       (by rw [hmx, hmy, hmod])
   exact bv16_eq_of_toInt_eq _ _ heqI
 
@@ -832,13 +899,15 @@ theorem sntrup_fq_freeze_7177_rep_indep (x y : BitVec 32)
   have hy1 := hy.1; simp only [BitVec.sle, decide_eq_true_eq, hlo16] at hy1
   have hy2 := hy.2.1; simp only [BitVec.sle, decide_eq_true_eq, hhi16] at hy2
   have hmx := fqFreeze_mod_of_eq Spec.Phase2.fq7177Q Spec.Phase2.fq7177Mult x
-    (Spec.Phase2.fqFreeze7177 x) (by decide) (by decide) (by omega) (by omega) hx.2.2
+    (Spec.Phase2.fqFreeze7177 x) (by decide) (by decide)
+    (Int.le_trans (by decide) hx1) (Int.le_trans hx2 (by decide)) hx.2.2
   have hmy := fqFreeze_mod_of_eq Spec.Phase2.fq7177Q Spec.Phase2.fq7177Mult y
-    (Spec.Phase2.fqFreeze7177 y) (by decide) (by decide) (by omega) (by omega) hy.2.2
+    (Spec.Phase2.fqFreeze7177 y) (by decide) (by decide)
+    (Int.le_trans (by decide) hy1) (Int.le_trans hy2 (by decide)) hy.2.2
   have heqI : (Spec.Phase2.fqFreeze7177 x).toInt = (Spec.Phase2.fqFreeze7177 y).toInt :=
     int_eq_of_mod_eq_interval (Spec.Phase2.fq7177Q : Int) (-3588) (by decide)
-      hx1 (by dsimp only [Spec.Phase2.fq7177Q]; omega)
-      hy1 (by dsimp only [Spec.Phase2.fq7177Q]; omega)
+      hx1 (Int.lt_of_le_of_lt hx2 (by decide))
+      hy1 (Int.lt_of_le_of_lt hy2 (by decide))
       (by rw [hmx, hmy, hmod])
   exact bv16_eq_of_toInt_eq _ _ heqI
 
@@ -865,13 +934,15 @@ theorem sntrup_fq_freeze_7879_rep_indep (x y : BitVec 32)
   have hy1 := hy.1; simp only [BitVec.sle, decide_eq_true_eq, hlo16] at hy1
   have hy2 := hy.2.1; simp only [BitVec.sle, decide_eq_true_eq, hhi16] at hy2
   have hmx := fqFreeze_mod_of_eq Spec.Phase2.fq7879Q Spec.Phase2.fq7879Mult x
-    (Spec.Phase2.fqFreeze7879 x) (by decide) (by decide) (by omega) (by omega) hx.2.2
+    (Spec.Phase2.fqFreeze7879 x) (by decide) (by decide)
+    (Int.le_trans (by decide) hx1) (Int.le_trans hx2 (by decide)) hx.2.2
   have hmy := fqFreeze_mod_of_eq Spec.Phase2.fq7879Q Spec.Phase2.fq7879Mult y
-    (Spec.Phase2.fqFreeze7879 y) (by decide) (by decide) (by omega) (by omega) hy.2.2
+    (Spec.Phase2.fqFreeze7879 y) (by decide) (by decide)
+    (Int.le_trans (by decide) hy1) (Int.le_trans hy2 (by decide)) hy.2.2
   have heqI : (Spec.Phase2.fqFreeze7879 x).toInt = (Spec.Phase2.fqFreeze7879 y).toInt :=
     int_eq_of_mod_eq_interval (Spec.Phase2.fq7879Q : Int) (-3939) (by decide)
-      hx1 (by dsimp only [Spec.Phase2.fq7879Q]; omega)
-      hy1 (by dsimp only [Spec.Phase2.fq7879Q]; omega)
+      hx1 (Int.lt_of_le_of_lt hx2 (by decide))
+      hy1 (Int.lt_of_le_of_lt hy2 (by decide))
       (by rw [hmx, hmy, hmod])
   exact bv16_eq_of_toInt_eq _ _ heqI
 
