@@ -37,22 +37,22 @@ func edgeCorporaSpecs() []EdgeCorpus {
 			Values:    []int64{0, 1, 71, 72, 73, 135, 136, 137, 167, 168, 169, 335, 336, 337, 4095, 4096},
 		},
 		{
-			Package:   "internal_aegis256",
+			Package:   "aead_aegis256",
 			Predicate: "block_boundaries",
 			Values:    []int64{0, 1, 14, 15, 16, 17, 31, 32, 33, 47, 48, 64, 65, 255, 256},
 		},
 		{
-			Package:   "conservative_sntrup",
+			Package:   "kem_sntrup",
 			Predicate: "rq_noncanonical_and_zeropivot",
 			Values:    []int64{-33554432, -7879, -7177, -4591, -3939, -3588, -2295, -1, 0, 1, 2295, 2296, 3588, 3589, 3939, 3940, 4591, 7177, 7879, 22957296, 33554432},
 		},
 		{
-			Package:   "conservative_hqc",
+			Package:   "kem_hqc",
 			Predicate: "fixed_weight_collisions_and_rmrs_radius",
 			Values:    []int64{0, 1, 15, 16, 29, 30, 63, 64, 127, 128, 17668, 17669, 35850, 35851, 57636, 57637, 16714729, 16777215},
 		},
 		{
-			Package:   "x448",
+			Package:   "curve_x448",
 			Predicate: "fe_carry_weak_extremes",
 			Values:    []int64{0, 1, 2, 72057594037927935, 72057594037927936, 144115188075855870},
 		},

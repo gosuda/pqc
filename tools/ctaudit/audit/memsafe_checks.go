@@ -520,7 +520,7 @@ func (c *auditRunCtx) isAllowedPanic(loc siteLoc) bool {
 }
 
 func isDocumentedInternalMisusePkg(pkgPath string) bool {
-	return strings.HasSuffix(pkgPath, "/internal/aegis256") ||
-		strings.HasSuffix(pkgPath, "/internal/aesgcmsiv") ||
+	return strings.HasSuffix(pkgPath, "/aead/aegis256") ||
+		strings.HasSuffix(pkgPath, "/aead/aesgcmsiv") ||
 		strings.HasSuffix(pkgPath, "/internal/keccak")
 }

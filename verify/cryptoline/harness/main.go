@@ -8,11 +8,9 @@ import (
 	"gosuda.org/pqc/internal/kernels"
 )
 
-// Linked Linux ELF verification harness for Layer 3 CryptoLine disassembly lifting (root module).
-// References every root verified leaf kernel so the Go linker preserves all target symbols.
-// Phase 2 conservative leaves live in the isolated gosuda.org/pqc/conservative module and are
-// compiled into separate linux/{amd64,arm64} ELF binaries by verify/cryptoline/phase2_lifter.py
-// so the root module maintains zero dependency edges to conservative/.
+// Linked Linux ELF verification harness for Layer 3 CryptoLine disassembly lifting.
+// References every verified scalar and SIMD/assembly leaf kernel in internal/kernels so the
+// Go linker preserves all target symbols for linux/{amd64,arm64} objdump lifting.
 func main() {
 	var seed uint64 = 0x9e3779b97f4a7c15
 	for _, arg := range os.Args {
@@ -52,6 +50,40 @@ func main() {
 	acc ^= gfDst[0]
 
 	acc ^= kernels.X448CarryStep(seed, acc&0x007FFFFFFFFFFFFF, (seed>>3)&0x3FFFFFFFFFFFFFFF)
+
+	acc ^= uint64(int64(kernels.F3Freeze(int16(seed&0x7FFF))) & 0xFFFF)
+	acc ^= uint64(int64(kernels.FqFreeze4591(int32(seed&0x00FFFFFF))) & 0xFFFF)
+	acc ^= uint64(int64(kernels.FqFreeze7177(int32(seed&0x00FFFFFF))) & 0xFFFF)
+	acc ^= uint64(int64(kernels.FqFreeze7879(int32(seed&0x00FFFFFF))) & 0xFFFF)
+	acc ^= uint64(kernels.DivStepInner(int32(seed&0xFFF), int16(seed&0xFFF)))
+	acc ^= uint64(kernels.HQCGFMul(uint8(seed&0xFF), uint8((seed>>8)&0xFF)))
+	acc ^= uint64(kernels.HQCBarrettReduce17669(uint32(seed & 0xFFFFFF)))
+	acc ^= uint64(kernels.HQCBarrettReduce35851(uint32(seed & 0xFFFFFF)))
+	acc ^= uint64(kernels.HQCBarrettReduce57637(uint32(seed & 0xFFFFFF)))
+	acc ^= uint64(kernels.HQCRMHadamardStep(int16(seed&0x3FFF), int16((seed>>16)&0x3FFF)))
+	acc ^= uint64(kernels.HQCCTDupCheckStep(uint32(seed&0xFFFF), uint32((seed>>16)&0xFFFF), uint32(seed&1)))
+	acc ^= uint64(kernels.FrodoMAC4x8Lane(
+		uint16(seed), uint16(seed>>1), uint16(seed>>2), uint16(seed>>3), uint16(seed>>4),
+		uint16(seed>>5), uint16(seed>>6), uint16(seed>>7), uint16(seed>>8),
+	))
+
+	acc ^= uint64(int64(kernels.SNTRUPFqReduce64_4591(int64(seed&0x7FFFFFFF))) & 0xFFFF)
+	acc ^= uint64(int64(kernels.SNTRUPFqReduce64_7177(int64(seed&0x7FFFFFFF))) & 0xFFFF)
+	acc ^= uint64(int64(kernels.SNTRUPFqReduce64_7879(int64(seed&0x7FFFFFFF))) & 0xFFFF)
+	acc ^= kernels.SNTRUPNTTMontMul(seed&0x3FFFFFEE00000000, acc&0x3FFFFFEE00000000)
+	acc ^= kernels.SNTRUPNTTReduce2P(seed & 0x7FFFFFDC00000001)
+	acc ^= kernels.SNTRUPNTTSub2P(seed&0x3FFFFFEE00000000, acc&0x3FFFFFEE00000000)
+	acc ^= kernels.SNTRUPNTTCanon(seed & 0x7FFFFFDC00000001)
+	acc ^= kernels.SNTRUPNTTFromI16(int16(seed & 0x7FFF))
+	acc ^= uint64(kernels.SNTRUPNTTToI64(seed & 0x7FFFFFDC00000001))
+	acc ^= kernels.SNTRUPR3LinCombPos(seed, ^seed, acc, ^acc, seed>>1, ^(seed >> 1), acc>>1, ^(acc >> 1))
+	acc ^= kernels.SNTRUPR3LinCombNeg(seed, ^seed, acc, ^acc, seed>>1, ^(seed >> 1), acc>>1, ^(acc >> 1))
+
+	var sntDst [16]int32
+	var sntA [16]int16
+	sntDst[0], sntA[0] = int32(seed&0xFFF), int16(acc&0xFFF)
+	kernels.SNTRUPPolyMulAcc16(&sntDst, &sntA, int16(seed&0xFFF))
+	acc ^= uint64(int64(sntDst[0]))
 
 	var kemA, kemB, kemC [256]int16
 	kemA[0], kemB[0] = int16(seed%3329), int16(acc%3329)

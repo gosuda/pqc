@@ -1,5 +1,5 @@
 // Layer 1 Gobra stub for internal/subtleext zeroization and explicit declassification boundaries.
-// Proved CT array ops live in mirrored ct_iface.gobra; scalar leaves live in Lean-exported scalar_leaves.gobra.
+// Proved CT array/slice ops live in mirrored ct_iface.gobra; scalar leaves live in Lean-exported scalar_leaves.gobra.
 package subtleext
 
 requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i])
@@ -21,6 +21,10 @@ func ClearU64(b []uint64)
 requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i])
 ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i])
 func ClearI8(b []int8)
+
+requires forall i int :: 0 <= i && i < len(s) ==> acc(&s[i])
+ensures  forall i int :: 0 <= i && i < len(s) ==> acc(&s[i])
+func ClearI16(s []int16)
 
 requires forall i int :: 0 <= i && i < len(b) ==> acc(&b[i])
 ensures  forall i int :: 0 <= i && i < len(b) ==> acc(&b[i])

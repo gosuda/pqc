@@ -1,7 +1,6 @@
 package audit
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,30 +9,19 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 )
 
 var allowedProductionUnsafeFiles = map[string]bool{
-	"internal/kernels/mvp_unsafe_le_gen.go":                 true,
-	"conservative/internal/kernels/phase2_unsafe_le_gen.go": true,
-	"internal/slicealias/alias.go":                          true,
-	"conservative/internal/slicealias/alias.go":             true,
-	"exp/internal/slicealias/alias.go":                      true,
+	"internal/kernels/mvp_unsafe_le_gen.go": true,
+	"internal/slicealias/alias.go":          true,
 }
 
-var sliceAliasDirs = []string{
-	"internal/slicealias",
-	"conservative/internal/slicealias",
-	"exp/internal/slicealias",
-}
-
-// CheckUnsafeAllowlist walks every non-test Go file across all build tags in the three
-// production modules (root, conservative, exp), fails if any file outside the audited
-// 5-file allowlist imports "unsafe", and enforces byte-for-byte parity across the three
-// internal/slicealias copies.
+// CheckUnsafeAllowlist walks every non-test Go file across all build tags in the single
+// root production module and fails if any file outside the audited 2-file allowlist
+// imports "unsafe" or if an allowlisted file stops importing "unsafe".
 func CheckUnsafeAllowlist(ctx context.Context, repoRoot string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -77,10 +65,7 @@ func CheckUnsafeAllowlist(ctx context.Context, repoRoot string) error {
 		sort.Strings(violations)
 		return fmt.Errorf("ctaudit unsafe-allowlist: unapproved production unsafe import(s): %s", strings.Join(violations, ", "))
 	}
-	if err := checkAllowedUnsafePresent(cleanRoot, foundUnsafe); err != nil {
-		return err
-	}
-	return checkSliceAliasParity(cleanRoot)
+	return checkAllowedUnsafePresent(cleanRoot, foundUnsafe)
 }
 
 func skipNonProdDir(cleanRoot, path, name string) error {
@@ -116,15 +101,24 @@ func fileImportsUnsafe(fset *token.FileSet, path string) (bool, error) {
 	return false, nil
 }
 
-func hasConservativeModule(cleanRoot string) (bool, error) {
-	_, err := os.Stat(filepath.Join(cleanRoot, "conservative", "go.mod"))
+func isMainPQCModule(cleanRoot string) (bool, error) {
+	raw, err := os.ReadFile(filepath.Join(cleanRoot, "go.mod")) //nolint:gosec // audited repo go.mod
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if code, _, ok := strings.Cut(line, "//"); ok {
+			line = code
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "module" {
+			return fields[1] == "gosuda.org/pqc", nil
+		}
+	}
+	return false, nil
 }
 
 func checkAllowedUnsafePresent(cleanRoot string, foundUnsafe []string) error {
@@ -132,9 +126,9 @@ func checkAllowedUnsafePresent(cleanRoot string, foundUnsafe []string) error {
 	for _, rel := range foundUnsafe {
 		foundSet[rel] = true
 	}
-	// Only check missing allowlist entries when running against a full repository containing
-	// the conservative/exp modules (synthetic temp-module negative tests only have ".").
-	ok, err := hasConservativeModule(cleanRoot)
+	// Only check missing allowlist entries when running against the gosuda.org/pqc module
+	// (synthetic temp-module negative tests use module example.com/ctneg).
+	ok, err := isMainPQCModule(cleanRoot)
 	if err != nil || !ok {
 		return err
 	}
@@ -147,70 +141,6 @@ func checkAllowedUnsafePresent(cleanRoot string, foundUnsafe []string) error {
 	if len(missing) > 0 {
 		sort.Strings(missing)
 		return fmt.Errorf("ctaudit unsafe-allowlist: stale allowlist entry (no longer imports unsafe): %s", strings.Join(missing, ", "))
-	}
-	return nil
-}
-
-func listNonTestGoFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var files []string
-	for _, e := range entries {
-		if e.IsDir() {
-			return nil, fmt.Errorf("unexpected subdirectory %q", e.Name())
-		}
-		if strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Strings(files)
-	return files, nil
-}
-
-func checkSliceAliasParity(cleanRoot string) error {
-	ok, err := hasConservativeModule(cleanRoot)
-	if err != nil || !ok {
-		return err
-	}
-	refDir := sliceAliasDirs[0]
-	refFiles, err := listNonTestGoFiles(filepath.Join(cleanRoot, filepath.FromSlash(refDir)))
-	if err != nil {
-		return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", refDir, err)
-	}
-	if len(refFiles) == 0 {
-		return fmt.Errorf("ctaudit unsafe-allowlist: %s contains no non-test .go files", refDir)
-	}
-	for _, otherDir := range sliceAliasDirs[1:] {
-		otherFiles, err := listNonTestGoFiles(filepath.Join(cleanRoot, filepath.FromSlash(otherDir)))
-		if err != nil {
-			return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", otherDir, err)
-		}
-		if !slices.Equal(refFiles, otherFiles) {
-			return fmt.Errorf("ctaudit unsafe-allowlist: %s file set %v drifted from %s %v", otherDir, otherFiles, refDir, refFiles)
-		}
-	}
-	return checkSliceAliasFileContents(cleanRoot, refDir, refFiles)
-}
-
-func checkSliceAliasFileContents(cleanRoot, refDir string, refFiles []string) error {
-	for _, name := range refFiles {
-		refRel := refDir + "/" + name
-		refData, err := os.ReadFile(filepath.Join(cleanRoot, filepath.FromSlash(refRel))) //nolint:gosec // audited repo path
-		if err != nil {
-			return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", refRel, err)
-		}
-		for _, otherDir := range sliceAliasDirs[1:] {
-			otherRel := otherDir + "/" + name
-			otherData, err := os.ReadFile(filepath.Join(cleanRoot, filepath.FromSlash(otherRel))) //nolint:gosec // audited repo path
-			if err != nil {
-				return fmt.Errorf("ctaudit unsafe-allowlist: read %s: %w", otherRel, err)
-			}
-			if !bytes.Equal(refData, otherData) {
-				return fmt.Errorf("ctaudit unsafe-allowlist: %s drifted from %s", otherRel, refRel)
-			}
-		}
 	}
 	return nil
 }

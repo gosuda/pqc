@@ -66,7 +66,7 @@ func FromAuthBoxPSK(s psk.Suite) Entry {
 }
 
 // Registry is an explicit, concurrency-safe dynamic suite directory.
-// Callers opt into conservative suites by calling reg.Add(suite.Suites()...).
+// Callers opt into conservative suites by calling reg.Add(suites.Suites()...).
 type Registry struct {
 	mu sync.RWMutex
 	// +checklocks:mu

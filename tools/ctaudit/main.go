@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"gosuda.org/pqc/tools/ctaudit/audit"
 )
@@ -38,58 +39,23 @@ func runEdgegenCmd(root string) error {
 }
 
 func runAuditCmd(ctx context.Context, sub, root string) error {
-	consRoot := filepath.Join(root, "conservative")
-	expRoot := filepath.Join(root, "exp")
 	pkgs := audit.DefaultRepoPackages()
+	objdumpPkgs := slices.Concat(pkgs.CTPkgs, pkgs.ExpObjdumpPkgs)
+	fixedWidthPkgs := slices.Concat(pkgs.CTPkgs, pkgs.ExpFixedWidthPkgs)
 	handlers := map[string]func() error{
-		"check-bce": func() error {
-			return runChecks(
-				func() error { return audit.CheckBCE(ctx, root, pkgs.RootBCE) },
-				func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) },
-			)
-		},
-		"objdump": func() error {
-			return runChecks(
-				func() error { return audit.CheckObjdump(ctx, root, pkgs.RootObjdump) },
-				func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) },
-				func() error { return audit.CheckObjdump(ctx, expRoot, pkgs.ExpObjdump) },
-			)
-		},
-		"zeroize": func() error {
-			return runChecks(
-				func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) },
-				func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, pkgs.ConservativeZero) },
-				func() error { return audit.CheckZeroizeObjdump(ctx, expRoot, pkgs.ExpZeroize) },
-			)
-		},
-		"globals": func() error {
-			return runChecks(
-				func() error { return audit.CheckGlobals(ctx, root, pkgs.RootAll) },
-				func() error { return audit.CheckGlobals(ctx, consRoot, pkgs.ConservativeAll) },
-				func() error { return audit.CheckGlobals(ctx, expRoot, pkgs.ExpAll) },
-			)
-		},
-		"fixedwidth": func() error {
-			return runChecks(
-				func() error { return audit.CheckFixedWidth(ctx, root, pkgs.RootFixedWidth) },
-				func() error { return audit.CheckFixedWidth(ctx, consRoot, pkgs.ConservativeFW) },
-				func() error { return audit.CheckFixedWidth(ctx, expRoot, pkgs.ExpFixedWidth) },
-			)
-		},
-		"isolation": func() error { return audit.CheckModuleIsolation(ctx, root) },
-		"unsafe":    func() error { return audit.CheckUnsafeAllowlist(ctx, root) },
-		"asm":       func() error { return audit.CheckAsmSafety(ctx, root) },
-		"nopanic": func() error {
-			return runChecks(
-				func() error { return audit.CheckNoPanic(ctx, root, pkgs.RootAll) },
-				func() error { return audit.CheckNoPanic(ctx, consRoot, pkgs.ConservativeAll) },
-				func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) },
-			)
-		},
-		"docs":     func() error { return audit.CheckDocs(ctx, root) },
-		"ci-cache": func() error { return audit.CheckCICache(ctx, root) },
-		"memsafe":  func() error { return audit.CheckMemSafe(ctx, root) },
-		"all":      func() error { return runAllAudits(ctx, root) },
+		"check-bce":  func() error { return audit.CheckBCE(ctx, root, pkgs.CTPkgs) },
+		"objdump":    func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
+		"zeroize":    func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.ZeroizePkgs) },
+		"globals":    func() error { return audit.CheckGlobals(ctx, root, pkgs.AllPkgs) },
+		"fixedwidth": func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
+		"isolation":  func() error { return audit.CheckModuleIsolation(ctx, root) },
+		"unsafe":     func() error { return audit.CheckUnsafeAllowlist(ctx, root) },
+		"asm":        func() error { return audit.CheckAsmSafety(ctx, root) },
+		"nopanic":    func() error { return audit.CheckNoPanic(ctx, root, pkgs.AllPkgs) },
+		"docs":       func() error { return audit.CheckDocs(ctx, root) },
+		"ci-cache":   func() error { return audit.CheckCICache(ctx, root) },
+		"memsafe":    func() error { return audit.CheckMemSafe(ctx, root) },
+		"all":        func() error { return runAllAudits(ctx, root) },
 	}
 	fn, ok := handlers[sub]
 	if !ok {
@@ -98,40 +64,20 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 	return fn()
 }
 
-func runChecks(fns ...func() error) error {
-	for _, fn := range fns {
-		if err := fn(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func runAllAudits(ctx context.Context, root string) error {
-	consRoot := filepath.Join(root, "conservative")
-	expRoot := filepath.Join(root, "exp")
 	pkgs := audit.DefaultRepoPackages()
+	objdumpPkgs := slices.Concat(pkgs.CTPkgs, pkgs.ExpObjdumpPkgs)
+	fixedWidthPkgs := slices.Concat(pkgs.CTPkgs, pkgs.ExpFixedWidthPkgs)
 	checks := []func() error{
-		func() error { return audit.CheckBCE(ctx, root, pkgs.RootBCE) },
-		func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) },
-		func() error { return audit.CheckObjdump(ctx, root, pkgs.RootObjdump) },
-		func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) },
-		func() error { return audit.CheckObjdump(ctx, expRoot, pkgs.ExpObjdump) },
-		func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) },
-		func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, pkgs.ConservativeZero) },
-		func() error { return audit.CheckZeroizeObjdump(ctx, expRoot, pkgs.ExpZeroize) },
-		func() error { return audit.CheckGlobals(ctx, root, pkgs.RootAll) },
-		func() error { return audit.CheckGlobals(ctx, consRoot, pkgs.ConservativeAll) },
-		func() error { return audit.CheckGlobals(ctx, expRoot, pkgs.ExpAll) },
-		func() error { return audit.CheckFixedWidth(ctx, root, pkgs.RootFixedWidth) },
-		func() error { return audit.CheckFixedWidth(ctx, consRoot, pkgs.ConservativeFW) },
-		func() error { return audit.CheckFixedWidth(ctx, expRoot, pkgs.ExpFixedWidth) },
+		func() error { return audit.CheckBCE(ctx, root, pkgs.CTPkgs) },
+		func() error { return audit.CheckObjdump(ctx, root, objdumpPkgs) },
+		func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.ZeroizePkgs) },
+		func() error { return audit.CheckGlobals(ctx, root, pkgs.AllPkgs) },
+		func() error { return audit.CheckFixedWidth(ctx, root, fixedWidthPkgs) },
 		func() error { return audit.CheckModuleIsolation(ctx, root) },
 		func() error { return audit.CheckUnsafeAllowlist(ctx, root) },
 		func() error { return audit.CheckAsmSafety(ctx, root) },
-		func() error { return audit.CheckNoPanic(ctx, root, pkgs.RootAll) },
-		func() error { return audit.CheckNoPanic(ctx, consRoot, pkgs.ConservativeAll) },
-		func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) },
+		func() error { return audit.CheckNoPanic(ctx, root, pkgs.AllPkgs) },
 		func() error { return audit.CheckDocs(ctx, root) },
 		func() error { return audit.CheckCICache(ctx, root) },
 		func() error { return validateAllMetaFiles(root) },

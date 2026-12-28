@@ -117,3 +117,33 @@ func (p Parameters) ExpandedPrivateKeySize() int { s, _ := p.spec(); return s.sk
 
 // SignatureSize returns the fixed signature length in bytes.
 func (p Parameters) SignatureSize() int { s, _ := p.spec(); return s.sigSize }
+
+// Security returns the security metadata for p, or a zero value for invalid parameters.
+func (p Parameters) Security() pqc.Security {
+	var cat pqc.Category
+	var bits int
+	switch p.id {
+	case param44:
+		cat = pqc.Category1
+		bits = 128
+	case param65:
+		cat = pqc.Category3
+		bits = 192
+	case param87:
+		cat = pqc.Category5
+		bits = 256
+	default:
+		return pqc.Security{}
+	}
+	return pqc.Security{
+		Category:      cat,
+		IND:           pqc.INDNone,
+		Reject:        pqc.RejectExplicit,
+		ClassicalBits: bits,
+		ConstantTime:  true,
+		FIPS:          mldsaFIPSMode(),
+		Status:        pqc.StatusFinal,
+		Assumptions:   pqc.AssumptionStructuredLattice,
+		Attrs:         pqc.AttrEUFCMA | pqc.AttrSUFCMA | pqc.AttrBUFF,
+	}
+}

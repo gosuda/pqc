@@ -9,10 +9,10 @@ import (
 	"hash"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/curve/x448"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
-	"gosuda.org/pqc/x448"
 )
 
 func initCascadeState(suiteID uint16, pkHash [32]byte, epk0 []byte, params HeaderParams) State {

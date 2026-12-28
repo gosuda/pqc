@@ -12,8 +12,8 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/aegis256"
-	"gosuda.org/pqc/internal/aesgcmsiv"
+	"gosuda.org/pqc/aead/aegis256"
+	"gosuda.org/pqc/aead/aesgcmsiv"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
@@ -181,10 +181,10 @@ func SealAEGIS256CMT(op AEGIS256CMTOp, dst, plaintext []byte) ([]byte, error) {
 	if err := CheckAEADLimits(pqc.AEADAEGIS256CMT, uint64(len(plaintext)), uint64(len(op.AAD))); err != nil {
 		return nil, err
 	}
-	c := aegis256.New(op.Key)
-	out := c.SealCMT(dst, op.Nonce, plaintext, op.AAD)
+	c := aegis256.NewCipher(op.Key)
+	out, err := c.SealCMT(dst, op.Nonce, plaintext, op.AAD)
 	c.Clear()
-	return out, nil
+	return out, err
 }
 
 // OpenAEGIS256CMT verifies and decrypts ciphertext directly via AEGIS-256-CMT with zero heap allocations
@@ -197,7 +197,7 @@ func OpenAEGIS256CMT(op AEGIS256CMTOp, dst, ciphertext []byte) ([]byte, error) {
 	if !within {
 		return nil, pqc.ErrMessageTooLarge
 	}
-	c := aegis256.New(op.Key)
+	c := aegis256.NewCipher(op.Key)
 	pt, err := c.OpenCMT(dst, op.Nonce, ciphertext, op.AAD)
 	c.Clear()
 	return pt, err
@@ -225,11 +225,11 @@ func sealCore(op Op, dst, plaintext []byte) ([]byte, error) {
 		}
 		var n [aegis256.NonceSize]byte
 		copy(n[:], op.Nonce)
-		c := aegis256.New(op.Key)
-		out := c.SealCMT(dst, &n, plaintext, op.AAD)
+		c := aegis256.NewCipher(op.Key)
+		out, err := c.SealCMT(dst, &n, plaintext, op.AAD)
 		c.Clear()
 		subtleext.Clear32(&n)
-		return out, nil
+		return out, err
 	}
 	return sealCTX(op, dst, plaintext)
 }
@@ -275,7 +275,7 @@ func openCore(op Op, dst, ciphertext []byte) ([]byte, error) {
 		}
 		var n [aegis256.NonceSize]byte
 		copy(n[:], op.Nonce)
-		c := aegis256.New(op.Key)
+		c := aegis256.NewCipher(op.Key)
 		pt, err := c.OpenCMT(dst, &n, ciphertext, op.AAD)
 		c.Clear()
 		subtleext.Clear32(&n)
@@ -334,10 +334,10 @@ func rawSeal(op Op, dst, plaintext []byte) ([]byte, error) {
 	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
 		var n [aesgcmsiv.NonceSize]byte
 		copy(n[:], op.Nonce)
-		c := aesgcmsiv.New(op.Key)
-		out := c.Seal(dst, &n, plaintext, op.AAD)
+		c := aesgcmsiv.NewCipher(op.Key)
+		out, err := c.Seal(dst, &n, plaintext, op.AAD)
 		c.Clear()
-		return out, nil
+		return out, err
 	default:
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -360,7 +360,7 @@ func rawOpen(op Op, dst, ctAndOrig []byte) ([]byte, error) {
 	case pqc.AEADAES256GCMSIVCTX, pqc.AEADAES256GCMSIVDetCTX:
 		var n [aesgcmsiv.NonceSize]byte
 		copy(n[:], op.Nonce)
-		c := aesgcmsiv.New(op.Key)
+		c := aesgcmsiv.NewCipher(op.Key)
 		pt, err := c.Open(dst, &n, ctAndOrig, op.AAD)
 		c.Clear()
 		return pt, err

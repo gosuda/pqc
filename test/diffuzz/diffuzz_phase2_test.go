@@ -9,18 +9,18 @@ import (
 	"crypto/sha3"
 	"testing"
 
-	"gosuda.org/pqc/conservative/kem/frodo"
-	"gosuda.org/pqc/conservative/kem/hqc"
-	"gosuda.org/pqc/conservative/kem/mceliece"
-	"gosuda.org/pqc/conservative/kem/openssh"
-	"gosuda.org/pqc/conservative/kem/sntrup"
-	"gosuda.org/pqc/conservative/sign/stateful"
-	"gosuda.org/pqc/conservative/sign/stateful/lms"
-	"gosuda.org/pqc/conservative/sign/stateful/statefultest"
-	"gosuda.org/pqc/conservative/sign/stateful/xmss"
-	"gosuda.org/pqc/conservative/suite"
+	"gosuda.org/pqc/kem/frodo"
+	"gosuda.org/pqc/kem/hqc"
+	"gosuda.org/pqc/kem/hybrid/openssh"
+	"gosuda.org/pqc/kem/mceliece"
+	"gosuda.org/pqc/kem/sntrup"
 	"gosuda.org/pqc/sealbox"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
+	"gosuda.org/pqc/sign/stateful"
+	"gosuda.org/pqc/sign/stateful/lms"
+	"gosuda.org/pqc/sign/stateful/statefultest"
+	"gosuda.org/pqc/sign/stateful/xmss"
+	"gosuda.org/pqc/suites"
 )
 
 func TestPhase2SuiteMetamorphicRoundTrip(t *testing.T) {
@@ -80,7 +80,7 @@ func checkHQCAndFlagship(t *testing.T) {
 	defer hSK.Destroy()
 	assertKEMRoundTrip(t, kemRoundTripSpec{"hqc-1", hSK.PublicKey().Encapsulate, hSK.Decapsulate, -1})
 
-	s3 := suite.SealBoxX448SNTRUP1013HQC5()
+	s3 := suites.SealBoxX448SNTRUP1013HQC5()
 	sk3, err := sealbox.GenerateKey(s3)
 	if err != nil {
 		t.Fatal(err)

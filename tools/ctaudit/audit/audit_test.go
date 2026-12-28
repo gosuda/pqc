@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,28 +15,23 @@ func TestRepoPassesAllGates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root := filepath.Join("..", "..", "..")
-	consRoot := filepath.Join(root, "conservative")
-	expRoot := filepath.Join(root, "exp")
 	pkgs := audit.DefaultRepoPackages()
+	objdumpPkgs := slices.Concat(pkgs.CTPkgs, pkgs.ExpObjdumpPkgs)
+	fixedWidthPkgs := slices.Concat(pkgs.CTPkgs, pkgs.ExpFixedWidthPkgs)
 
-	assertAuditGates(t, ctx, repoGateCfg{root: root, bcePkgs: pkgs.RootBCE, allCorePkgs: pkgs.RootAll})
+	assertAuditGates(t, ctx, repoGateCfg{
+		root:           root,
+		ctPkgs:         pkgs.CTPkgs,
+		objdumpPkgs:    objdumpPkgs,
+		fixedWidthPkgs: fixedWidthPkgs,
+		allPkgs:        pkgs.AllPkgs,
+	})
 	gates := []struct {
 		name string
 		run  func() error
 	}{
-		{"CheckBCE(conservative)", func() error { return audit.CheckBCE(ctx, consRoot, pkgs.ConservativeBCE) }},
-		{"CheckObjdump(conservative)", func() error { return audit.CheckObjdump(ctx, consRoot, pkgs.ConservativeObj) }},
-		{"CheckObjdump(exp)", func() error { return audit.CheckObjdump(ctx, expRoot, pkgs.ExpObjdump) }},
-		{"CheckFixedWidth(conservative)", func() error { return audit.CheckFixedWidth(ctx, consRoot, pkgs.ConservativeFW) }},
-		{"CheckFixedWidth(exp)", func() error { return audit.CheckFixedWidth(ctx, expRoot, pkgs.ExpFixedWidth) }},
-		{"CheckZeroizeObjdump(root)", func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.RootZeroize) }},
-		{"CheckZeroizeObjdump(conservative)", func() error { return audit.CheckZeroizeObjdump(ctx, consRoot, pkgs.ConservativeZero) }},
-		{"CheckZeroizeObjdump(exp)", func() error { return audit.CheckZeroizeObjdump(ctx, expRoot, pkgs.ExpZeroize) }},
-		{"CheckGlobals(conservative)", func() error { return audit.CheckGlobals(ctx, consRoot, pkgs.ConservativeAll) }},
-		{"CheckGlobals(exp)", func() error { return audit.CheckGlobals(ctx, expRoot, pkgs.ExpAll) }},
-		{"CheckNoPanic(root)", func() error { return audit.CheckNoPanic(ctx, root, pkgs.RootAll) }},
-		{"CheckNoPanic(conservative)", func() error { return audit.CheckNoPanic(ctx, consRoot, pkgs.ConservativeAll) }},
-		{"CheckNoPanic(exp)", func() error { return audit.CheckNoPanic(ctx, expRoot, pkgs.ExpAll) }},
+		{"CheckZeroizeObjdump", func() error { return audit.CheckZeroizeObjdump(ctx, root, pkgs.ZeroizePkgs) }},
+		{"CheckNoPanic", func() error { return audit.CheckNoPanic(ctx, root, pkgs.AllPkgs) }},
 		{"CheckModuleIsolation", func() error { return audit.CheckModuleIsolation(ctx, root) }},
 		{"CheckUnsafeAllowlist", func() error { return audit.CheckUnsafeAllowlist(ctx, root) }},
 		{"CheckAsmSafety", func() error { return audit.CheckAsmSafety(ctx, root) }},
@@ -50,45 +46,47 @@ func TestRepoPassesAllGates(t *testing.T) {
 }
 
 type repoGateCfg struct {
-	root        string
-	bcePkgs     []string
-	allCorePkgs []string
+	root           string
+	ctPkgs         []string
+	objdumpPkgs    []string
+	fixedWidthPkgs []string
+	allPkgs        []string
 }
 
 func assertAuditGates(t *testing.T, ctx context.Context, cfg repoGateCfg) {
 	t.Helper()
-	if err := audit.CheckBCE(ctx, cfg.root, cfg.bcePkgs); err != nil {
+	if err := audit.CheckBCE(ctx, cfg.root, cfg.ctPkgs); err != nil {
 		t.Fatalf("CheckBCE failed on repo: %v", err)
 	}
-	if err := audit.CheckObjdump(ctx, cfg.root, cfg.bcePkgs); err != nil {
+	if err := audit.CheckObjdump(ctx, cfg.root, cfg.objdumpPkgs); err != nil {
 		t.Fatalf("CheckObjdump failed on repo: %v", err)
 	}
-	if err := audit.CheckGlobals(ctx, cfg.root, cfg.allCorePkgs); err != nil {
+	if err := audit.CheckGlobals(ctx, cfg.root, cfg.allPkgs); err != nil {
 		t.Fatalf("CheckGlobals failed on repo: %v", err)
 	}
-	if err := audit.CheckFixedWidth(ctx, cfg.root, cfg.bcePkgs); err != nil {
+	if err := audit.CheckFixedWidth(ctx, cfg.root, cfg.fixedWidthPkgs); err != nil {
 		t.Fatalf("CheckFixedWidth failed on repo: %v", err)
 	}
 	for _, rel := range []string{
 		"kem/mlkem/META.yml",
 		"kem/hybrid/xwing/META.yml",
 		"kem/hybrid/mlkemecdh/META.yml",
+		"kem/hybrid/openssh/META.yml",
+		"kem/sntrup/META.yml",
+		"kem/hqc/META.yml",
+		"kem/frodo/META.yml",
+		"kem/mceliece/META.yml",
 		"sign/mldsa/META.yml",
 		"sign/slhdsa/META.yml",
 		"sign/hybrid/mldsaed25519/META.yml",
 		"sign/hybrid/mldsaed448/META.yml",
-		"conservative/kem/sntrup/META.yml",
-		"conservative/kem/openssh/META.yml",
-		"conservative/kem/hqc/META.yml",
-		"conservative/kem/frodo/META.yml",
-		"conservative/kem/mceliece/META.yml",
-		"conservative/sign/stateful/lms/META.yml",
-		"conservative/sign/stateful/xmss/META.yml",
-		"exp/sign/faest/META.yml",
-		"exp/sign/fndsa/META.yml",
-		"exp/sign/mayo/META.yml",
-		"exp/sign/sdith/META.yml",
-		"exp/sign/uov/META.yml",
+		"sign/stateful/lms/META.yml",
+		"sign/stateful/xmss/META.yml",
+		"sign/exp/faest/META.yml",
+		"sign/exp/fndsa/META.yml",
+		"sign/exp/mayo/META.yml",
+		"sign/exp/sdith/META.yml",
+		"sign/exp/uov/META.yml",
 	} {
 		if err := audit.ValidateMetaFile(filepath.Join(cfg.root, rel)); err != nil {
 			t.Fatalf("ValidateMetaFile(%s) failed: %v", rel, err)
@@ -99,38 +97,93 @@ func assertAuditGates(t *testing.T, ctx context.Context, cfg repoGateCfg) {
 func TestNegativeModuleIsolation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	testIsoCoreImportsExp(t, ctx)
+	testIsoProdImportsKemtest(t, ctx)
+	testIsoToolImportsExp(t, ctx)
+	testIsoBaselineSuiteByIDImportsConservative(t, ctx)
+	testIsoBaselineTransitiveConservative(t, ctx)
+	testIsoXWingImportsMLDSA(t, ctx)
+}
 
-	// Case 1: root external test file (_test.go XTestImports) importing gosuda.org/pqc/exp.
-	root1 := t.TempDir()
-	writeIsoFixture(t, root1, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n\nrequire gosuda.org/pqc/exp v0.0.0\n\nreplace gosuda.org/pqc/exp => ./exp\n")
-	writeIsoFixture(t, root1, "pqc.go", "package pqc\n")
-	writeIsoFixture(t, root1, "bad_test.go", "package pqc_test\nimport _ \"gosuda.org/pqc/exp\"\n")
-	writeIsoFixture(t, root1, "exp/go.mod", "module gosuda.org/pqc/exp\n\ngo 1.26.0\n")
-	writeIsoFixture(t, root1, "exp/exp.go", "package exp\n")
-	writeIsoFixture(t, root1, "conservative/go.mod", "module gosuda.org/pqc/conservative\n\ngo 1.26.0\n")
-	writeIsoFixture(t, root1, "conservative/c.go", "package conservative\n")
-	err := audit.CheckModuleIsolation(ctx, root1)
-	if err == nil || !strings.Contains(err.Error(), "isolation violation:") || !strings.Contains(err.Error(), "gosuda.org/pqc/exp") {
-		t.Fatalf("root XTestImports exp err = %v, want isolation violation mentioning gosuda.org/pqc/exp", err)
+func writeToolStubModules(t *testing.T, root string, subs ...string) {
+	t.Helper()
+	for _, sub := range subs {
+		writeIsoFixture(t, root, sub+"/go.mod", "module example.com/"+sub+"\n\ngo 1.26.0\n")
+		writeIsoFixture(t, root, sub+"/stub.go", "package stub\n")
 	}
+}
 
-	// Case 2: conservative directly importing gosuda.org/pqc/internal/secret.
-	root2 := t.TempDir()
-	writeIsoFixture(t, root2, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
-	writeIsoFixture(t, root2, "pqc.go", "package pqc\n")
-	writeIsoFixture(t, root2, "internal/sec/sec.go", "package sec\n")
-	writeIsoFixture(t, root2, "conservative/go.mod", "module gosuda.org/pqc/conservative\n\ngo 1.26.0\n\nrequire gosuda.org/pqc v0.0.0\n\nreplace gosuda.org/pqc => ..\n")
-	writeIsoFixture(t, root2, "conservative/c.go", "package conservative\nimport _ \"gosuda.org/pqc/internal/sec\"\n")
-	writeIsoFixture(t, root2, "exp/go.mod", "module gosuda.org/pqc/exp\n\ngo 1.26.0\n")
-	writeIsoFixture(t, root2, "exp/exp.go", "package exp\n")
-	for _, sub := range []string{"test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit"} {
-		writeIsoFixture(t, root2, sub+"/go.mod", "module example.com/"+sub+"\n\ngo 1.26.0\n")
-		writeIsoFixture(t, root2, sub+"/stub.go", "package stub\n")
+func assertIsoViolation(t *testing.T, label string, err error, wantPkg string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "isolation violation:") || !strings.Contains(err.Error(), wantPkg) {
+		t.Fatalf("%s err = %v, want isolation violation mentioning %s", label, err, wantPkg)
 	}
-	err2 := audit.CheckModuleIsolation(ctx, root2)
-	if err2 == nil || !strings.Contains(err2.Error(), "isolation violation:") || !strings.Contains(err2.Error(), "gosuda.org/pqc/internal/") {
-		t.Fatalf("conservative direct internal import err = %v, want isolation violation mentioning gosuda.org/pqc/internal/", err2)
-	}
+}
+
+func testIsoCoreImportsExp(t *testing.T, ctx context.Context) {
+	t.Helper()
+	root := t.TempDir()
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
+	writeIsoFixture(t, root, "bad_test.go", "package pqc_test\nimport _ \"gosuda.org/pqc/sign/exp/fndsa\"\n")
+	writeIsoFixture(t, root, "sign/exp/fndsa/fndsa.go", "package fndsa\n")
+	assertIsoViolation(t, "core XTestImports sign/exp", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/sign/exp")
+}
+
+func testIsoProdImportsKemtest(t *testing.T, ctx context.Context) {
+	t.Helper()
+	root := t.TempDir()
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "pqc.go", "package pqc\nimport _ \"gosuda.org/pqc/internal/kemtest\"\n")
+	writeIsoFixture(t, root, "internal/kemtest/kemtest.go", "package kemtest\n")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	assertIsoViolation(t, "production kemtest import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/internal/kemtest")
+}
+
+func testIsoToolImportsExp(t *testing.T, ctx context.Context) {
+	t.Helper()
+	root := t.TempDir()
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
+	writeIsoFixture(t, root, "sign/exp/fndsa/fndsa.go", "package fndsa\n")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqctv", "tools/ctaudit")
+	writeIsoFixture(t, root, "tools/pqcgen/go.mod", "module example.com/tools/pqcgen\n\ngo 1.26.0\n\nrequire gosuda.org/pqc v0.0.0\n\nreplace gosuda.org/pqc => ../..\n")
+	writeIsoFixture(t, root, "tools/pqcgen/main.go", "package main\nimport _ \"gosuda.org/pqc/sign/exp/fndsa\"\nfunc main() {}\n")
+	assertIsoViolation(t, "tools/pqcgen sign/exp import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/sign/exp")
+}
+
+func testIsoBaselineSuiteByIDImportsConservative(t *testing.T, ctx context.Context) {
+	t.Helper()
+	root := t.TempDir()
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "pqc.go", "package pqc\ntype SuiteID uint16\n")
+	writeIsoFixture(t, root, "kem/hqc/hqc.go", "package hqc\nfunc Name() string { return \"hqc\" }\n")
+	writeIsoFixture(t, root, "sealbox/sealbox.go", "package sealbox\nimport (\n\t\"gosuda.org/pqc\"\n\t\"gosuda.org/pqc/kem/hqc\"\n)\nfunc SuiteByID(id pqc.SuiteID) string {\n\tswitch id {\n\tcase 1:\n\t\treturn hqc.Name()\n\tdefault:\n\t\treturn \"\"\n\t}\n}\n")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	assertIsoViolation(t, "sealbox SuiteByID conservative import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/kem/hqc")
+}
+
+func testIsoBaselineTransitiveConservative(t *testing.T, ctx context.Context) {
+	t.Helper()
+	root := t.TempDir()
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
+	writeIsoFixture(t, root, "kem/sntrup/sntrup.go", "package sntrup\nfunc Tag() int { return 1 }\n")
+	writeIsoFixture(t, root, "internal/helper/helper.go", "package helper\nimport \"gosuda.org/pqc/kem/sntrup\"\nfunc Tag() int { return sntrup.Tag() }\n")
+	writeIsoFixture(t, root, "authbox/authbox.go", "package authbox\nimport \"gosuda.org/pqc/internal/helper\"\nfunc Tag() int { return helper.Tag() }\n")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	assertIsoViolation(t, "authbox transitive sntrup import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/kem/sntrup")
+}
+
+func testIsoXWingImportsMLDSA(t *testing.T, ctx context.Context) {
+	t.Helper()
+	root := t.TempDir()
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
+	writeIsoFixture(t, root, "sign/mldsa/mldsa.go", "package mldsa\n")
+	writeIsoFixture(t, root, "kem/hybrid/xwing/xwing.go", "package xwing\nimport _ \"gosuda.org/pqc/sign/mldsa\"\n")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	assertIsoViolation(t, "xwing mldsa import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/sign/mldsa")
 }
 
 func writeIsoFixture(t *testing.T, root, rel, content string) {
@@ -178,6 +231,24 @@ func TestNegativeNoPanic(t *testing.T) {
 	})
 	if err := audit.CheckNoPanic(ctx, dirGoodEncap, []string{"."}); err != nil {
 		t.Fatalf("annotated Encapsulate failed CheckNoPanic: %v", err)
+	}
+	dirGoodAEADSeal := makeTempModule(t, map[string]string{
+		"good.go": "package ctneg\ntype A struct{}\n// nopanic:allow-stdlib-aead-seal\nfunc (a *A) Seal(dst, nonce, plaintext, additionalData []byte) []byte { panic(\"ok\") }\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirGoodAEADSeal, []string{"."}); err != nil {
+		t.Fatalf("annotated cipher.AEAD.Seal failed CheckNoPanic: %v", err)
+	}
+	dirBadAEADSealArity := makeTempModule(t, map[string]string{
+		"bad.go": "package ctneg\ntype A struct{}\n// nopanic:allow-stdlib-aead-seal\nfunc (a *A) Seal(dst, plaintext []byte) []byte { panic(\"bad\") }\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirBadAEADSealArity, []string{"."}); err == nil {
+		t.Fatal("annotated Seal with wrong arity unexpectedly passed CheckNoPanic")
+	}
+	dirBadAEADSealRet := makeTempModule(t, map[string]string{
+		"bad.go": "package ctneg\ntype A struct{}\n// nopanic:allow-stdlib-aead-seal\nfunc (a *A) Seal(dst, nonce, plaintext, additionalData []byte) ([]byte, error) { panic(\"bad\") }\n",
+	})
+	if err := audit.CheckNoPanic(ctx, dirBadAEADSealRet, []string{"."}); err == nil {
+		t.Fatal("annotated Seal with error return unexpectedly passed CheckNoPanic")
 	}
 	dirVarInit := makeTempModule(t, map[string]string{
 		"bad.go": "package ctneg\nvar _ = func() int { panic(\"boom\") }()\n",
@@ -538,16 +609,9 @@ func makeFullUnsafeRepoFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
-	writeIsoFixture(t, root, "conservative/go.mod", "module gosuda.org/pqc/conservative\n\ngo 1.26.0\n")
-	writeIsoFixture(t, root, "exp/go.mod", "module gosuda.org/pqc/exp\n\ngo 1.26.0\n")
 	writeIsoFixture(t, root, "internal/kernels/mvp_unsafe_le_gen.go", "package kernels\nimport \"unsafe\"\nvar _ unsafe.Pointer\n")
-	writeIsoFixture(t, root, "conservative/internal/kernels/phase2_unsafe_le_gen.go", "package kernels\nimport \"unsafe\"\nvar _ unsafe.Pointer\n")
-	aliasSrc := "package slicealias\nimport \"unsafe\"\nvar _ unsafe.Pointer\n"
-	prospSrc := "package slicealias\nfunc P() bool { return false }\n"
-	for _, dir := range []string{"internal/slicealias", "conservative/internal/slicealias", "exp/internal/slicealias"} {
-		writeIsoFixture(t, root, dir+"/alias.go", aliasSrc)
-		writeIsoFixture(t, root, dir+"/prospective.go", prospSrc)
-	}
+	writeIsoFixture(t, root, "internal/slicealias/alias.go", "package slicealias\nimport \"unsafe\"\nvar _ unsafe.Pointer\n")
+	writeIsoFixture(t, root, "internal/slicealias/prospective.go", "package slicealias\nfunc P() bool { return false }\n")
 	return root
 }
 
@@ -577,26 +641,14 @@ func TestNegativeUnsafeAllowlist(t *testing.T) {
 		t.Fatalf("windows-tagged unsafe import err = %v, want allowlist failure", err)
 	}
 
-	checkUnsafeRepoParityAndStale(t, ctx)
+	checkUnsafeRepoStale(t, ctx)
 }
 
-func checkUnsafeRepoParityAndStale(t *testing.T, ctx context.Context) {
+func checkUnsafeRepoStale(t *testing.T, ctx context.Context) {
 	t.Helper()
 	baseline := makeFullUnsafeRepoFixture(t)
 	if err := audit.CheckUnsafeAllowlist(ctx, baseline); err != nil {
 		t.Fatalf("valid full unsafe fixture failed: %v", err)
-	}
-
-	driftRoot := makeFullUnsafeRepoFixture(t)
-	writeIsoFixture(t, driftRoot, "exp/internal/slicealias/prospective.go", "package slicealias\nfunc P() bool { return true }\n")
-	if err := audit.CheckUnsafeAllowlist(ctx, driftRoot); err == nil || !strings.Contains(err.Error(), "drifted from") {
-		t.Fatalf("slicealias content drift err = %v, want drift error", err)
-	}
-
-	extraRoot := makeFullUnsafeRepoFixture(t)
-	writeIsoFixture(t, extraRoot, "exp/internal/slicealias/extra.go", "package slicealias\nfunc Extra() {}\n")
-	if err := audit.CheckUnsafeAllowlist(ctx, extraRoot); err == nil || !strings.Contains(err.Error(), "file set") {
-		t.Fatalf("slicealias extra file err = %v, want file set drift error", err)
 	}
 
 	staleRoot := makeFullUnsafeRepoFixture(t)

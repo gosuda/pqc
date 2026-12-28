@@ -52,9 +52,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$SHARD" in
-  all|root|conservative|exp) ;;
+  all|core|stateful|cascade_exp) ;;
   *)
-    echo "invalid --shard value: $SHARD (expected all|root|conservative|exp)" >&2
+    echo "invalid --shard value: $SHARD (expected all|core|stateful|cascade_exp)" >&2
     exit 2
     ;;
 esac

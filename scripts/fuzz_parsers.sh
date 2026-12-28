@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Deterministic untrusted-input parser fuzzing and corpus replay harness across
-# root (gosuda.org/pqc), conservative (gosuda.org/pqc/conservative), and exp (gosuda.org/pqc/exp).
+# the single root module (gosuda.org/pqc), covering ./curve/x448, ./curve/ed448,
+# ./kem/sntrup, ./kem/hqc, ./cascade, and all other Fuzz* parser targets.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FUZZTIME="0"
@@ -51,10 +52,10 @@ GO_EXTRA_FLAGS=()
 if [ -n "${GO_BUILD_FLAGS:-}" ]; then
 	while IFS= read -r -d '' tok; do
 		GO_EXTRA_FLAGS+=("$tok")
-	done < <(python3 -c 'import os, shlex, sys; sys.stdout.write("\0".join(shlex.split(os.environ["GO_BUILD_FLAGS"])) + "\0")')
+	done < <(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import os, shlex, sys; sys.stdout.write("\0".join(shlex.split(os.environ["GO_BUILD_FLAGS"])) + "\0")')
 fi
 
-MODULES=("." "conservative" "exp")
+MODULES=(".")
 DISCOVERED_MODS=()
 DISCOVERED_PKGS=()
 DISCOVERED_FNS=()

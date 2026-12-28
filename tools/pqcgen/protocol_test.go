@@ -325,7 +325,7 @@ func buildPropagationCases(base loadedProtocolSet) []propagationCase {
 		{
 			name: "aead_commit/aegis256_cmt_ad", orig: base.aeadCommitSpec.Domains["aegis256_cmt_ad"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["aegis256_cmt_ad"] = v },
-			goPaths: []string{"internal/aegis256/domains_gen.go"},
+			goPaths: []string{"aead/aegis256/domains_gen.go"},
 			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "aead_cmt4_sealbox_authbox.pv"},
 		},
 		{

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/ed448"
+	"gosuda.org/pqc/curve/ed448"
 	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 	"gosuda.org/pqc/sign/mldsa"

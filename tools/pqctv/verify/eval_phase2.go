@@ -217,7 +217,6 @@ extern uint32_t p2_c_hqc_rm_hadamard_step(int16_t a, int16_t b);
 extern uint32_t p2_c_hqc_ct_dup_check_step(uint32_t cand, uint32_t existing, uint32_t found);
 extern uint16_t p2_c_frodo_mac_4x8_lane(uint16_t acc, uint16_t a0, uint16_t b0, uint16_t a1, uint16_t b1, uint16_t a2, uint16_t b2, uint16_t a3, uint16_t b3);
 extern uint64_t p2_c_x448_carry_step(uint64_t lo, uint64_t hi, uint64_t carryIn);
-extern void p2_c_gf2_xor_block8(uint64_t dst[8], const uint64_t src[8]);
 
 int main(void) {
     for (int32_t x = -32768; x <= 32767; x++) {
@@ -232,11 +231,6 @@ int main(void) {
     if (p2_c_hqc_ct_dup_check_step(42U, 42U, 0U) != 1U || p2_c_hqc_ct_dup_check_step(42U, 43U, 0U) != 0U) return 7;
     if (p2_c_frodo_mac_4x8_lane(1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U) != 141U) return 8;
     if (p2_c_x448_carry_step(0ULL, 1ULL, 0ULL) != 256ULL) return 9;
-    uint64_t d[8] = {1,2,3,4,5,6,7,8}, s[8] = {8,7,6,5,4,3,2,1};
-    p2_c_gf2_xor_block8(d, s);
-    for (int i = 0; i < 8; i++) {
-        if (d[i] != ((uint64_t)(i+1) ^ (uint64_t)(8-i))) return 10;
-    }
     return 0;
 }
 `

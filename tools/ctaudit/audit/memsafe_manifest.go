@@ -76,7 +76,6 @@ func (p gobraPrecond) maxBound() (int64, bool) {
 type gobraIndex struct {
 	files       map[string]bool
 	entrypoints map[string]gobraEntrypoint
-	shards      map[string]bool
 	targetCount int
 }
 
@@ -104,13 +103,9 @@ func buildGobraIndex(absRoot string, m *gobraManifest) (*gobraIndex, error) {
 	idx := &gobraIndex{
 		files:       make(map[string]bool),
 		entrypoints: make(map[string]gobraEntrypoint),
-		shards:      make(map[string]bool),
 		targetCount: len(m.Targets),
 	}
 	for _, tgt := range m.Targets {
-		if tgt.Shard != "" {
-			idx.shards[tgt.Shard] = true
-		}
 		for _, rel := range tgt.Files {
 			clean := filepath.Clean(filepath.Join(absRoot, filepath.FromSlash(rel)))
 			idx.files[clean] = true

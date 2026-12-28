@@ -390,15 +390,12 @@ func generatePhase2(cleanRoot string) error {
 func generatePhase3(cleanRoot string) error {
 	p3Root := buildPhase3RootKernels()
 	p3Cons := buildPhase3ConservativeKernels()
-	if err := writeGeneratedPureGoFile(filepath.Join(cleanRoot, "internal", "kernels"), "phase3_gen.go", p3Root); err != nil {
-		return err
-	}
-	if err := writeGeneratedPureGoFile(filepath.Join(cleanRoot, "conservative", "internal", "kernels"), "phase3_gen.go", p3Cons); err != nil {
-		return err
-	}
 	allP3 := make([]ir.Kernel, 0, len(p3Root)+len(p3Cons))
 	allP3 = append(allP3, p3Root...)
 	allP3 = append(allP3, p3Cons...)
+	if err := writeGeneratedPureGoFile(filepath.Join(cleanRoot, "internal", "kernels"), "phase3_gen.go", allP3); err != nil {
+		return err
+	}
 	return writeGeneratedIRDir(filepath.Join(cleanRoot, "verify", "ir", "phase3"), allP3)
 }
 
@@ -448,40 +445,11 @@ func writeGeneratedRootX448Go(cleanRoot string, kernels []ir.Kernel) error {
 }
 
 func writeGeneratedPhase2Go(cleanRoot string, kernels []ir.Kernel) error {
-	outDir := filepath.Join(cleanRoot, "conservative", "internal", "kernels")
-	if err := os.MkdirAll(outDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
-		return fmt.Errorf("mkdir %s: %w", outDir, err)
-	}
-	pureSrc, err := emit.PureGo("kernels", kernels)
-	if err != nil {
-		return fmt.Errorf("emit phase2 purego: %w", err)
-	}
-	unsafeSrc, err := emit.UnsafeLE("kernels", kernels)
-	if err != nil {
-		return fmt.Errorf("emit phase2 unsafe: %w", err)
-	}
-	fallbackSrc, err := emit.DispatchFallback("kernels", kernels)
-	if err != nil {
-		return fmt.Errorf("emit phase2 fallback: %w", err)
-	}
-	files := [3]struct {
-		name string
-		data []byte
-	}{
-		{"phase2_purego_gen.go", pureSrc},
-		{"phase2_unsafe_le_gen.go", unsafeSrc},
-		{"phase2_fallback_gen.go", fallbackSrc},
-	}
-	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(outDir, f.name), f.data, 0o600); err != nil { //nolint:gosec // CLI generator output
-			return fmt.Errorf("write %s: %w", f.name, err)
-		}
-	}
-	return nil
+	return writeGeneratedPureGoFile(filepath.Join(cleanRoot, "internal", "kernels"), "phase2_purego_gen.go", kernels)
 }
 
 func writeGeneratedPhase2Asm(cleanRoot string) error {
-	outDir := filepath.Join(cleanRoot, "conservative", "internal", "kernels")
+	outDir := filepath.Join(cleanRoot, "internal", "kernels")
 	if err := os.MkdirAll(outDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
 		return fmt.Errorf("mkdir %s: %w", outDir, err)
 	}
@@ -520,7 +488,7 @@ func writeGeneratedPhase2IR(cleanRoot string, kernels []ir.Kernel) error {
 func writeGeneratedAsm(cleanRoot string) error {
 	keccakDir := filepath.Join(cleanRoot, "internal", "keccak")
 	kernelsDir := filepath.Join(cleanRoot, "internal", "kernels")
-	aegisDir := filepath.Join(cleanRoot, "internal", "aegis256")
+	aegisDir := filepath.Join(cleanRoot, "aead", "aegis256")
 	for _, d := range []string{keccakDir, kernelsDir, aegisDir} {
 		if err := os.MkdirAll(d, 0o750); err != nil { //nolint:gosec // CLI generator target directory
 			return fmt.Errorf("mkdir %s: %w", d, err)

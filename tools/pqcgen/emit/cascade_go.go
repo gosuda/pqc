@@ -568,7 +568,7 @@ func CascadeIESGo(specDomains map[string]string) ([]byte, error) {
 	return format.Source(buf.Bytes())
 }
 
-// CascadePQSGo emits exp/cascade/protocol_gen.go from the declarative CascadePQS spec.
+// CascadePQSGo emits cascade/protocol_gen.go from the declarative CascadePQS spec.
 // Imports ONLY stdlib and public gosuda.org/pqc (zero root internal/* imports).
 func CascadePQSGo(specDomains map[string]string) ([]byte, error) {
 	req := []string{

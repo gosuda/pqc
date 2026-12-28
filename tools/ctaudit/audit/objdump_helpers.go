@@ -80,7 +80,7 @@ func parseArHeader(hdr []byte, remaining int) (string, int, error) {
 
 func verifyClearNotEliminated(normSym string, lines []string, goarch string) error {
 	if strings.HasSuffix(normSym, ".Destroy") {
-		if blockCallsClearLeaf(normSym, lines) {
+		if blockCallsClearLeaf(normSym, lines) || blockDelegatesDestroy(normSym, lines) {
 			return nil
 		}
 		return fmt.Errorf("ctaudit objdump: Destroy method %s does not invoke a verified clearing leaf", normSym)

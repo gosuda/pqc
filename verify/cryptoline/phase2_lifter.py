@@ -136,7 +136,7 @@ def lift_sntrup_poly_mul_acc16(
     contracts_path: str | Path | None = None,
 ) -> str:
     """Instruction-by-instruction ELF lifter for sntrupPolyMulAcc16Asm (amd64 AVX2 / arm64 NEON)."""
-    sym = "gosuda.org/pqc/conservative/internal/kernels.sntrupPolyMulAcc16Asm"
+    sym = "gosuda.org/pqc/internal/kernels.sntrupPolyMulAcc16Asm"
     proc_json = simd_lifter.load_proc_contract("sntrupPolyMulAcc16Asm", contracts_path=contracts_path)
     if elf is not None:
         elf_abi_check.verify_raw_elf_bytes(elf.read_bytes, insns, arch, sym)
@@ -1204,8 +1204,7 @@ def verify_all_phase2_cryptoline(out_dir: Path | None = None) -> tuple[int, list
         tmp = Path(tmp_s)
         target_dir = out_dir if out_dir is not None else tmp
         for arch in ("amd64", "arm64"):
-            elf = tmp / f"phase2_kernels_{arch}.test"
-            root_elf = tmp / f"root_x448_kernels_{arch}.test"
+            elf = tmp / f"kernels_{arch}.test"
             build_env = env.copy()
             build_env.update({"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": arch})
             subprocess.check_call(
@@ -1213,45 +1212,30 @@ def verify_all_phase2_cryptoline(out_dir: Path | None = None) -> tuple[int, list
                     "go", "test",
                     "-c", "-o", str(elf), "./internal/kernels",
                 ],
-                cwd=str(ROOT / "conservative"),
-                env=build_env,
-            )
-            subprocess.check_call(
-                [
-                    "go", "test",
-                    "-c", "-o", str(root_elf), "./internal/kernels",
-                ],
                 cwd=str(ROOT),
                 env=build_env,
             )
             dump = subprocess.check_output(
-                ["go", "tool", "objdump", "-s", r"gosuda\.org/pqc/conservative/internal/kernels\.", str(elf)],
-                cwd=str(ROOT / "conservative"),
-                env=env,
-                text=True,
-            )
-            root_dump = subprocess.check_output(
-                ["go", "tool", "objdump", "-s", r"gosuda\.org/pqc/internal/kernels\.x448", str(root_elf)],
+                ["go", "tool", "objdump", "-s", r"gosuda\.org/pqc/internal/kernels\.(sntrupPolyMulAcc16Asm|x448)", str(elf)],
                 cwd=str(ROOT),
                 env=env,
                 text=True,
             )
-            cons_elf_img = simd_lifter.Elf64Image(elf)
-            root_elf_img = simd_lifter.Elf64Image(root_elf)
-            snt_insns = extract_symbol_insns(dump, "gosuda.org/pqc/conservative/internal/kernels.sntrupPolyMulAcc16Asm")
-            mul_insns = extract_symbol_insns(root_dump, "gosuda.org/pqc/internal/kernels.x448FeMulAsm")
-            sqr_insns = extract_symbol_insns(root_dump, "gosuda.org/pqc/internal/kernels.x448FeSqrAsm")
+            elf_img = simd_lifter.Elf64Image(elf)
+            snt_insns = extract_symbol_insns(dump, "gosuda.org/pqc/internal/kernels.sntrupPolyMulAcc16Asm")
+            mul_insns = extract_symbol_insns(dump, "gosuda.org/pqc/internal/kernels.x448FeMulAsm")
+            sqr_insns = extract_symbol_insns(dump, "gosuda.org/pqc/internal/kernels.x448FeSqrAsm")
 
             for fname, cl_src in (
-                (f"sntrupPolyMulAcc16Asm_{arch}.cl", lift_sntrup_poly_mul_acc16(snt_insns, arch, elf=cons_elf_img)),
-                (f"x448FeMulAsm_{arch}.cl", lift_x448_field_leaf(mul_insns, arch, is_sqr=False, elf=root_elf_img)),
-                (f"x448FeSqrAsm_{arch}.cl", lift_x448_field_leaf(sqr_insns, arch, is_sqr=True, elf=root_elf_img)),
+                (f"sntrupPolyMulAcc16Asm_{arch}.cl", lift_sntrup_poly_mul_acc16(snt_insns, arch, elf=elf_img)),
+                (f"x448FeMulAsm_{arch}.cl", lift_x448_field_leaf(mul_insns, arch, is_sqr=False, elf=elf_img)),
+                (f"x448FeSqrAsm_{arch}.cl", lift_x448_field_leaf(sqr_insns, arch, is_sqr=True, elf=elf_img)),
             ):
                 _verify_emitted_cl(fname, cl_src)
                 p = target_dir / fname
                 p.write_text(cl_src, encoding="utf-8")
                 emitted.append(p)
-            _run_negative_mutation_tests(arch, snt_insns, mul_insns, sqr_insns, cons_elf_img, root_elf_img)
+            _run_negative_mutation_tests(arch, snt_insns, mul_insns, sqr_insns, elf_img, elf_img)
     return n_scalar, emitted
 
 

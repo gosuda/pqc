@@ -107,6 +107,63 @@ func (p Parameters) CiphertextSize() int {
 	return s.ctSize
 }
 
+// Name returns the canonical FIPS 203 parameter set name.
+func (p Parameters) Name() string {
+	return p.String()
+}
+
+// SeedSize returns the 64-byte FIPS 203 seed length (d || z), or 0 for invalid parameters.
+func (p Parameters) SeedSize() int {
+	if _, err := p.spec(); err != nil {
+		return 0
+	}
+	return SeedSize
+}
+
+// Security returns the security metadata for p, or a zero value for invalid parameters.
+func (p Parameters) Security() pqc.Security {
+	switch p.id {
+	case param512:
+		return pqc.Security{
+			Category:      pqc.Category1,
+			IND:           pqc.INDCCA2,
+			Reject:        pqc.RejectImplicit,
+			ClassicalBits: 128,
+			ConstantTime:  true,
+			FIPS:          pqc.FIPSNone,
+			Status:        pqc.StatusFinal,
+			Assumptions:   pqc.AssumptionStructuredLattice,
+			Attrs:         pqc.AttrHonBindKCT | pqc.AttrHonBindKPK,
+		}
+	case param768:
+		return pqc.Security{
+			Category:      pqc.Category3,
+			IND:           pqc.INDCCA2,
+			Reject:        pqc.RejectImplicit,
+			ClassicalBits: 192,
+			ConstantTime:  true,
+			FIPS:          pqc.FIPSOnly,
+			Status:        pqc.StatusFinal,
+			Assumptions:   pqc.AssumptionStructuredLattice,
+			Attrs:         pqc.AttrHonBindKCT | pqc.AttrHonBindKPK,
+		}
+	case param1024:
+		return pqc.Security{
+			Category:      pqc.Category5,
+			IND:           pqc.INDCCA2,
+			Reject:        pqc.RejectImplicit,
+			ClassicalBits: 256,
+			ConstantTime:  true,
+			FIPS:          pqc.FIPSOnly,
+			Status:        pqc.StatusFinal,
+			Assumptions:   pqc.AssumptionStructuredLattice,
+			Attrs:         pqc.AttrHonBindKCT | pqc.AttrHonBindKPK,
+		}
+	default:
+		return pqc.Security{}
+	}
+}
+
 // SharedKeySize returns the 32-byte shared secret length.
 func (p Parameters) SharedKeySize() int {
 	if _, err := p.spec(); err != nil {

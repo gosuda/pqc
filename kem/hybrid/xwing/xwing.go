@@ -389,6 +389,8 @@ func (sk *PrivateKey) decapsLocked(sharedKey, ciphertext []byte) error {
 }
 
 // Destroy wipes private key material and marks sk unusable. Repeated calls are idempotent.
+//
+//go:noinline
 func (sk *PrivateKey) Destroy() {
 	if sk == nil {
 		return

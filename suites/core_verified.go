@@ -1,0 +1,436 @@
+package suites
+
+// Layer 1 Gobra-verified Tier 2 conservative serial cascaded box suite metadata,
+// header/flag discipline, overhead bounds, and 2-/3-stage layout validation core.
+// Free of imports, locks, syscalls, clear(), range loops, and heap allocations.
+
+const (
+	consFixedHeaderSize = 9
+	consWireVersion     = uint8(0x01)
+	consX448PKSize      = 56
+	consAEGISTagSize    = 32
+
+	consKindSealBox    uint8 = 0x03
+	consKindSealStream uint8 = 0x04
+	consKindAuthBox    uint8 = 0x05
+	consKindAuthStream uint8 = 0x06
+
+	consFlagNone        uint8 = 0x00
+	consFlagProvisional uint8 = 0x01
+
+	consMaxStagePK = 600000
+	consMaxStageCT = 65536
+
+	consSigPKSize = 2649
+	consSigSKSize = 32
+	consSigSize   = 4741
+
+	consSuiteIDSealMLKEMHQC5         uint16 = 0x8111
+	consSuiteIDSealSNTRUP1013HQC5    uint16 = 0x8112
+	consSuiteIDAuthMLKEMHQC5         uint16 = 0x8211
+	consSuiteIDAuthSNTRUP1013HQC5    uint16 = 0x8212
+	consSuiteIDSealFrodo976          uint16 = 0x0191
+	consSuiteIDSealSNTRUP761Frodo976 uint16 = 0x0192
+	consSuiteIDSealMcEliece460896    uint16 = 0x0193
+)
+
+type consStageDims struct {
+	SeedSize int
+	PKSize   int
+	CTSize   int
+	SSSize   int
+}
+
+type consSuiteMeta struct {
+	SuiteID         uint16
+	SingleKind      uint8
+	StreamKind      uint8
+	RequiredFlags   uint8
+	StageCount      int
+	ClassicalPKSize int
+	KEMPKSize       int
+	EncOrSaltSize   int
+	TagSize         int
+	SigPKSize       int
+	SigSKSize       int
+	SigSize         int
+	IsAuthBox       bool
+	IsProvisional   bool
+}
+
+type consStageLayout struct {
+	PKTotal      int
+	EncTotal     int
+	Stage1PKOff  int
+	Stage1PKEnd  int
+	Stage2PKOff  int
+	Stage2PKEnd  int
+	Stage1EncOff int
+	Stage1EncEnd int
+	Stage2EncOff int
+	Stage2EncEnd int
+}
+
+/*@
+pure
+decreases
+@*/
+
+func isProvisionalConsSuiteIDCore(id uint16) bool {
+	return id == consSuiteIDSealMLKEMHQC5 ||
+		id == consSuiteIDSealSNTRUP1013HQC5 ||
+		id == consSuiteIDAuthMLKEMHQC5 ||
+		id == consSuiteIDAuthSNTRUP1013HQC5
+}
+
+/*@
+pure
+decreases
+@*/
+
+func isISOConsSuiteIDCore(id uint16) bool {
+	return id == consSuiteIDSealFrodo976 ||
+		id == consSuiteIDSealSNTRUP761Frodo976 ||
+		id == consSuiteIDSealMcEliece460896
+}
+
+/*@
+pure
+decreases
+@*/
+
+func isConservativeSuiteIDCore(id uint16) bool {
+	return isProvisionalConsSuiteIDCore(id) || isISOConsSuiteIDCore(id)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsStageDimsCore(st consStageDims) bool {
+	return st.SeedSize >= 32 &&
+		0 < st.PKSize && st.PKSize <= consMaxStagePK &&
+		0 < st.CTSize && st.CTSize <= consMaxStageCT &&
+		24 <= st.SSSize && st.SSSize <= 64
+}
+
+type consHeaderCheck struct {
+	Version  uint8
+	Kind     uint8
+	Flags    uint8
+	IsStream bool
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsAuthKindsCore(m consSuiteMeta) bool {
+	return m.SingleKind == consKindAuthBox &&
+		m.StreamKind == consKindAuthStream &&
+		m.SigPKSize == consSigPKSize &&
+		m.SigSKSize == consSigSKSize &&
+		m.SigSize == consSigSize
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsSealKindsCore(m consSuiteMeta) bool {
+	return m.SingleKind == consKindSealBox &&
+		m.StreamKind == consKindSealStream &&
+		m.SigPKSize == 0 && m.SigSKSize == 0 && m.SigSize == 0
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsSuiteKindsCore(m consSuiteMeta) bool {
+	return (m.IsAuthBox && validConsAuthKindsCore(m)) || (!m.IsAuthBox && validConsSealKindsCore(m))
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsSuiteSizesCore(m consSuiteMeta) bool {
+	return (m.StageCount == 2 || m.StageCount == 3) &&
+		m.ClassicalPKSize == consX448PKSize &&
+		m.TagSize == consAEGISTagSize &&
+		m.KEMPKSize > consX448PKSize &&
+		m.EncOrSaltSize > consX448PKSize
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsSuiteReqFlagsCore(m consSuiteMeta) bool {
+	return (m.IsProvisional && m.RequiredFlags == consFlagProvisional) ||
+		(!m.IsProvisional && m.RequiredFlags == consFlagNone)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsSuiteMetaCore(m consSuiteMeta) bool {
+	return isConservativeSuiteIDCore(m.SuiteID) &&
+		validConsSuiteKindsCore(m) &&
+		validConsSuiteSizesCore(m) &&
+		validConsSuiteReqFlagsCore(m)
+}
+
+/*@
+requires true
+ensures  ok == isProvisionalConsSuiteIDCore(id)
+ensures  ok ==> (validConsSuiteMetaCore(m) && m.SuiteID == id && m.IsProvisional && m.StageCount == 3)
+ensures  !ok ==> m.SuiteID == 0
+@*/
+
+func lookupProvisionalConsSuiteCore(id uint16) (m consSuiteMeta, ok bool) {
+	if id == consSuiteIDSealMLKEMHQC5 {
+		return consSuiteMeta{
+			SuiteID: id, SingleKind: consKindSealBox, StreamKind: consKindSealStream,
+			RequiredFlags: consFlagProvisional, StageCount: 3,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 8861, EncOrSaltSize: 16109,
+			TagSize: consAEGISTagSize, IsProvisional: true,
+		}, true
+	}
+	if id == consSuiteIDSealSNTRUP1013HQC5 {
+		return consSuiteMeta{
+			SuiteID: id, SingleKind: consKindSealBox, StreamKind: consKindSealStream,
+			RequiredFlags: consFlagProvisional, StageCount: 3,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 8916, EncOrSaltSize: 15996,
+			TagSize: consAEGISTagSize, IsProvisional: true,
+		}, true
+	}
+	if id == consSuiteIDAuthMLKEMHQC5 {
+		return consSuiteMeta{
+			SuiteID: id, SingleKind: consKindAuthBox, StreamKind: consKindAuthStream,
+			RequiredFlags: consFlagProvisional, StageCount: 3,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 8861, EncOrSaltSize: 16109,
+			TagSize: consAEGISTagSize, SigPKSize: consSigPKSize, SigSKSize: consSigSKSize, SigSize: consSigSize,
+			IsAuthBox: true, IsProvisional: true,
+		}, true
+	}
+	if id == consSuiteIDAuthSNTRUP1013HQC5 {
+		return consSuiteMeta{
+			SuiteID: id, SingleKind: consKindAuthBox, StreamKind: consKindAuthStream,
+			RequiredFlags: consFlagProvisional, StageCount: 3,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 8916, EncOrSaltSize: 15996,
+			TagSize: consAEGISTagSize, SigPKSize: consSigPKSize, SigSKSize: consSigSKSize, SigSize: consSigSize,
+			IsAuthBox: true, IsProvisional: true,
+		}, true
+	}
+	return consSuiteMeta{}, false
+}
+
+/*@
+requires true
+ensures  ok == isISOConsSuiteIDCore(id)
+ensures  ok ==> (validConsSuiteMetaCore(m) && m.SuiteID == id && !m.IsProvisional && !m.IsAuthBox)
+ensures  !ok ==> m.SuiteID == 0
+@*/
+
+func lookupISOConsSuiteCore(id uint16) (m consSuiteMeta, ok bool) {
+	if id == consSuiteIDSealFrodo976 {
+		return consSuiteMeta{
+			SuiteID: id, SingleKind: consKindSealBox, StreamKind: consKindSealStream,
+			RequiredFlags: consFlagNone, StageCount: 2,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 15688, EncOrSaltSize: 15880,
+			TagSize: consAEGISTagSize,
+		}, true
+	}
+	if id == consSuiteIDSealSNTRUP761Frodo976 {
+		return consSuiteMeta{
+			SuiteID: id, SingleKind: consKindSealBox, StreamKind: consKindSealStream,
+			RequiredFlags: consFlagNone, StageCount: 3,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 16846, EncOrSaltSize: 16951,
+			TagSize: consAEGISTagSize,
+		}, true
+	}
+	if id == consSuiteIDSealMcEliece460896 {
+		return consSuiteMeta{
+			SuiteID: id, SingleKind: consKindSealBox, StreamKind: consKindSealStream,
+			RequiredFlags: consFlagNone, StageCount: 2,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 524216, EncOrSaltSize: 244,
+			TagSize: consAEGISTagSize,
+		}, true
+	}
+	return consSuiteMeta{}, false
+}
+
+/*@
+requires true
+ensures  ok == isConservativeSuiteIDCore(id)
+ensures  ok ==> (validConsSuiteMetaCore(m) && m.SuiteID == id)
+ensures  !ok ==> m.SuiteID == 0
+@*/
+
+func lookupConservativeSuiteCore(id uint16) (m consSuiteMeta, ok bool) {
+	if isProvisionalConsSuiteIDCore(id) {
+		return lookupProvisionalConsSuiteCore(id)
+	}
+	return lookupISOConsSuiteCore(id)
+}
+
+/*@
+requires true
+ensures  ok == validConsSuiteMetaCore(m)
+ensures  ok ==> (headerLen == consFixedHeaderSize+m.EncOrSaltSize && consFixedHeaderSize < headerLen)
+ensures  ok ==> (!m.IsAuthBox ==> sealOverhead == headerLen+m.TagSize)
+ensures  ok ==> (m.IsAuthBox ==> sealOverhead == headerLen+m.TagSize+m.SigSize)
+ensures  ok ==> (headerLen < sealOverhead && minCTLen == sealOverhead)
+ensures  !ok ==> (headerLen == 0 && sealOverhead == 0 && minCTLen == 0)
+@*/
+
+func computeConsSuiteOverheadCore(m consSuiteMeta) (headerLen, sealOverhead, minCTLen int, ok bool) {
+	if !validConsSuiteMetaCore(m) {
+		return 0, 0, 0, false
+	}
+	headerLen = consFixedHeaderSize + m.EncOrSaltSize
+	if m.IsAuthBox {
+		sealOverhead = headerLen + m.TagSize + m.SigSize
+	} else {
+		sealOverhead = headerLen + m.TagSize
+	}
+	return headerLen, sealOverhead, sealOverhead, true
+}
+
+/*@
+requires true
+ensures  ok ==> (validConsSuiteMetaCore(m) && m.StageCount == 2 && validConsStageDimsCore(st1))
+ensures  ok ==> (lay.Stage1PKOff == consX448PKSize && lay.Stage1PKEnd == m.KEMPKSize && lay.PKTotal == m.KEMPKSize)
+ensures  ok ==> (lay.Stage1EncOff == consX448PKSize && lay.Stage1EncEnd == m.EncOrSaltSize && lay.EncTotal == m.EncOrSaltSize)
+ensures  !ok ==> (lay.PKTotal == 0 && lay.EncTotal == 0)
+@*/
+
+func validateCons2StageLayoutCore(m consSuiteMeta, st1 consStageDims) (lay consStageLayout, ok bool) {
+	if !validConsSuiteMetaCore(m) || m.StageCount != 2 || !validConsStageDimsCore(st1) {
+		return consStageLayout{}, false
+	}
+	pkEnd1 := m.ClassicalPKSize + st1.PKSize
+	encEnd1 := m.ClassicalPKSize + st1.CTSize + m.TagSize
+	if pkEnd1 != m.KEMPKSize || encEnd1 != m.EncOrSaltSize {
+		return consStageLayout{}, false
+	}
+	return consStageLayout{
+		PKTotal:      pkEnd1,
+		EncTotal:     encEnd1,
+		Stage1PKOff:  m.ClassicalPKSize,
+		Stage1PKEnd:  pkEnd1,
+		Stage1EncOff: m.ClassicalPKSize,
+		Stage1EncEnd: encEnd1,
+	}, true
+}
+
+/*@
+requires true
+ensures  ok ==> (validConsSuiteMetaCore(m) && m.StageCount == 3 && validConsStageDimsCore(st1) && validConsStageDimsCore(st2))
+ensures  ok ==> (lay.Stage1PKOff == consX448PKSize && lay.Stage1PKEnd == lay.Stage2PKOff && lay.Stage2PKEnd == m.KEMPKSize && lay.PKTotal == m.KEMPKSize)
+ensures  ok ==> (lay.Stage1EncOff == consX448PKSize && lay.Stage1EncEnd == lay.Stage2EncOff && lay.Stage2EncEnd == m.EncOrSaltSize && lay.EncTotal == m.EncOrSaltSize)
+ensures  !ok ==> (lay.PKTotal == 0 && lay.EncTotal == 0)
+@*/
+
+func validateCons3StageLayoutCore(m consSuiteMeta, st1, st2 consStageDims) (lay consStageLayout, ok bool) {
+	if !validConsSuiteMetaCore(m) || m.StageCount != 3 || !validConsStageDimsCore(st1) || !validConsStageDimsCore(st2) {
+		return consStageLayout{}, false
+	}
+	pkEnd1 := m.ClassicalPKSize + st1.PKSize
+	pkEnd2 := pkEnd1 + st2.PKSize
+	encEnd1 := m.ClassicalPKSize + st1.CTSize + m.TagSize
+	encEnd2 := encEnd1 + st2.CTSize + m.TagSize
+	if pkEnd2 != m.KEMPKSize || encEnd2 != m.EncOrSaltSize {
+		return consStageLayout{}, false
+	}
+	return consStageLayout{
+		PKTotal:      pkEnd2,
+		EncTotal:     encEnd2,
+		Stage1PKOff:  m.ClassicalPKSize,
+		Stage1PKEnd:  pkEnd1,
+		Stage2PKOff:  pkEnd1,
+		Stage2PKEnd:  pkEnd2,
+		Stage1EncOff: m.ClassicalPKSize,
+		Stage1EncEnd: encEnd1,
+		Stage2EncOff: encEnd1,
+		Stage2EncEnd: encEnd2,
+	}, true
+}
+
+/*@
+requires forall k int :: 0 <= k && k < len(stages) ==> acc(&stages[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(stages) ==> acc(&stages[k], 1/8)
+ensures  ok ==> (validConsSuiteMetaCore(m) && len(stages) == m.StageCount-1 && pkTotal == m.KEMPKSize && encTotal == m.EncOrSaltSize)
+ensures  !ok ==> (pkTotal == 0 && encTotal == 0)
+@*/
+
+func validateConsStagesSliceCore(m consSuiteMeta, stages []consStageDims) (pkTotal, encTotal int, ok bool) {
+	if !validConsSuiteMetaCore(m) || len(stages) != m.StageCount-1 {
+		return 0, 0, false
+	}
+	pkSum := m.ClassicalPKSize
+	encSum := m.ClassicalPKSize
+	n := len(stages)
+	//@ invariant 0 <= i && i <= n && n == m.StageCount-1
+	//@ invariant m.ClassicalPKSize <= pkSum && pkSum <= m.ClassicalPKSize+i*consMaxStagePK
+	//@ invariant m.ClassicalPKSize <= encSum && encSum <= m.ClassicalPKSize+i*(consMaxStageCT+m.TagSize)
+	//@ invariant forall k int :: 0 <= k && k < len(stages) ==> acc(&stages[k], 1/8)
+	for i := 0; i < n; {
+		st := stages[i]
+		if !validConsStageDimsCore(st) {
+			return 0, 0, false
+		}
+		pkSum += st.PKSize
+		encSum += st.CTSize + m.TagSize
+		i++
+	}
+	if pkSum != m.KEMPKSize || encSum != m.EncOrSaltSize {
+		return 0, 0, false
+	}
+	return pkSum, encSum, true
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsHeaderFlagBitsCore(m consSuiteMeta, flags uint8, isStream bool) bool {
+	return flags/4 == 0 &&
+		((m.IsProvisional && flags%2 == 1) || (!m.IsProvisional && flags%2 == 0)) &&
+		((flags/2)%2 == 0 || (m.IsAuthBox && isStream))
+}
+
+/*@
+requires true
+ensures  ok ==> (validConsSuiteMetaCore(m) && hdr.Version == consWireVersion && hdr.Flags/4 == 0)
+ensures  ok ==> (hdr.IsStream ==> hdr.Kind == m.StreamKind)
+ensures  ok ==> (!hdr.IsStream ==> hdr.Kind == m.SingleKind)
+ensures  ok ==> (m.IsProvisional ==> hdr.Flags%2 == 1)
+ensures  ok ==> (!m.IsProvisional ==> hdr.Flags%2 == 0)
+ensures  ok ==> ((hdr.Flags/2)%2 == 1 ==> (m.IsAuthBox && hdr.IsStream))
+@*/
+
+func validateConsHeaderFlagsCore(m consSuiteMeta, hdr consHeaderCheck) (ok bool) {
+	if !validConsSuiteMetaCore(m) || hdr.Version != consWireVersion {
+		return false
+	}
+	wantKind := m.SingleKind
+	if hdr.IsStream {
+		wantKind = m.StreamKind
+	}
+	if hdr.Kind != wantKind {
+		return false
+	}
+	return validConsHeaderFlagBitsCore(m, hdr.Flags, hdr.IsStream)
+}

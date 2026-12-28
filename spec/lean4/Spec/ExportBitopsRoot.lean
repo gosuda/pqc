@@ -3,23 +3,43 @@ import Std.Tactic.BVDecide
 namespace Spec.ExportBitopsRoot
 
 -- =============================================================================
--- 1. internal/subtleext constant-time scalar leaves (6 leaves)
+-- 1. internal/subtleext constant-time scalar leaves (15 leaves)
 -- =============================================================================
 
 def subtleIsZeroU8 (v : BitVec 8) : BitVec 8 :=
   let nonZero := (v ||| ((v ^^^ BitVec.ofNat 8 0xFF) + BitVec.ofNat 8 1)) >>> 7
   BitVec.ofNat 8 1 ^^^ nonZero
 
+def subtleIsNonZeroU8 (v : BitVec 8) : BitVec 8 :=
+  (v ||| ((v ^^^ BitVec.ofNat 8 0xFF) + BitVec.ofNat 8 1)) >>> 7
+
 def subtleIsNonZeroU32 (v : BitVec 32) : BitVec 8 :=
   ((v ||| ((v ^^^ BitVec.ofNat 32 0xFFFFFFFF) + BitVec.ofNat 32 1)) >>> 31).truncate 8
+
+def subtleIsNonZeroU64 (v : BitVec 64) : BitVec 8 :=
+  ((v ||| ((v ^^^ BitVec.ofNat 64 0xFFFFFFFFFFFFFFFF) + BitVec.ofNat 64 1)) >>> 63).truncate 8
 
 def subtleSelectMaskU8 (cond : BitVec 8) : BitVec 8 :=
   let nonZero := (cond ||| ((cond ^^^ BitVec.ofNat 8 0xFF) + BitVec.ofNat 8 1)) >>> 7
   BitVec.ofNat 8 0 - nonZero
 
+def subtleSelectMaskU16 (cond : BitVec 16) : BitVec 16 :=
+  let nonZero := (cond ||| ((cond ^^^ BitVec.ofNat 16 0xFFFF) + BitVec.ofNat 16 1)) >>> 15
+  BitVec.ofNat 16 0 - nonZero
+
 def subtleSelectMaskU32 (cond : BitVec 32) : BitVec 32 :=
   let nonZero := (cond ||| ((cond ^^^ BitVec.ofNat 32 0xFFFFFFFF) + BitVec.ofNat 32 1)) >>> 31
   BitVec.ofNat 32 0 - nonZero
+
+def subtleSelectU8 (cond a b : BitVec 8) : BitVec 8 :=
+  let nonZero := (cond ||| ((cond ^^^ BitVec.ofNat 8 0xFF) + BitVec.ofNat 8 1)) >>> 7
+  let mask := BitVec.ofNat 8 0 - nonZero
+  b ^^^ ((a ^^^ b) &&& mask)
+
+def subtleSelectU16 (cond a b : BitVec 16) : BitVec 16 :=
+  let nonZero := (cond ||| ((cond ^^^ BitVec.ofNat 16 0xFFFF) + BitVec.ofNat 16 1)) >>> 15
+  let mask := BitVec.ofNat 16 0 - nonZero
+  b ^^^ ((a ^^^ b) &&& mask)
 
 def subtleSelectI16 (cond a b : BitVec 16) : BitVec 16 :=
   let nonZero := (cond ||| ((cond ^^^ BitVec.ofNat 16 0xFFFF) + BitVec.ofNat 16 1)) >>> 15
@@ -31,6 +51,24 @@ def subtleSelectI32 (cond a b : BitVec 32) : BitVec 32 :=
   let mask := BitVec.ofNat 32 0 - nonZero
   b ^^^ ((a ^^^ b) &&& mask)
 
+def subtleEqMaskU8 (a b : BitVec 8) : BitVec 8 :=
+  let d := a ^^^ b
+  let nonZero := (d ||| ((d ^^^ BitVec.ofNat 8 0xFF) + BitVec.ofNat 8 1)) >>> 7
+  BitVec.ofNat 8 0 - (BitVec.ofNat 8 1 ^^^ nonZero)
+
+def subtleEqMaskU16 (a b : BitVec 16) : BitVec 16 :=
+  let d := a ^^^ b
+  let nonZero := (d ||| ((d ^^^ BitVec.ofNat 16 0xFFFF) + BitVec.ofNat 16 1)) >>> 15
+  BitVec.ofNat 16 0 - (BitVec.ofNat 16 1 ^^^ nonZero)
+
+def subtleToI16 (u : BitVec 16) : BitVec 16 :=
+  let half := (u &&& BitVec.ofNat 16 0x8000) >>> 1
+  (u &&& BitVec.ofNat 16 0x7FFF) - half - half
+
+def subtleToI8 (u : BitVec 8) : BitVec 8 :=
+  let half := (u &&& BitVec.ofNat 8 0x80) >>> 1
+  (u &&& BitVec.ofNat 8 0x7F) - half - half
+
 theorem subtleIsZeroU8_spec (v : BitVec 8) :
     subtleIsZeroU8 v = (if v == BitVec.ofNat 8 0 then BitVec.ofNat 8 1 else BitVec.ofNat 8 0) ∧
     BitVec.ule (subtleIsZeroU8 v) (BitVec.ofNat 8 1) = true := by
@@ -38,6 +76,14 @@ theorem subtleIsZeroU8_spec (v : BitVec 8) :
   bv_decide
 
 #print axioms subtleIsZeroU8_spec
+
+theorem subtleIsNonZeroU8_spec (v : BitVec 8) :
+    subtleIsNonZeroU8 v = (if v == BitVec.ofNat 8 0 then BitVec.ofNat 8 0 else BitVec.ofNat 8 1) ∧
+    BitVec.ule (subtleIsNonZeroU8 v) (BitVec.ofNat 8 1) = true := by
+  simp only [subtleIsNonZeroU8]
+  bv_decide
+
+#print axioms subtleIsNonZeroU8_spec
 
 theorem subtleIsNonZeroU32_spec (v : BitVec 32) :
     subtleIsNonZeroU32 v = (if v == BitVec.ofNat 32 0 then BitVec.ofNat 8 0 else BitVec.ofNat 8 1) ∧
@@ -47,6 +93,14 @@ theorem subtleIsNonZeroU32_spec (v : BitVec 32) :
 
 #print axioms subtleIsNonZeroU32_spec
 
+theorem subtleIsNonZeroU64_spec (v : BitVec 64) :
+    subtleIsNonZeroU64 v = (if v == BitVec.ofNat 64 0 then BitVec.ofNat 8 0 else BitVec.ofNat 8 1) ∧
+    BitVec.ule (subtleIsNonZeroU64 v) (BitVec.ofNat 8 1) = true := by
+  simp only [subtleIsNonZeroU64]
+  bv_decide
+
+#print axioms subtleIsNonZeroU64_spec
+
 theorem subtleSelectMaskU8_spec (cond : BitVec 8) :
     subtleSelectMaskU8 cond =
       (if cond == BitVec.ofNat 8 0 then BitVec.ofNat 8 0 else BitVec.ofNat 8 0xFF) := by
@@ -55,6 +109,14 @@ theorem subtleSelectMaskU8_spec (cond : BitVec 8) :
 
 #print axioms subtleSelectMaskU8_spec
 
+theorem subtleSelectMaskU16_spec (cond : BitVec 16) :
+    subtleSelectMaskU16 cond =
+      (if cond == BitVec.ofNat 16 0 then BitVec.ofNat 16 0 else BitVec.ofNat 16 0xFFFF) := by
+  simp only [subtleSelectMaskU16]
+  bv_decide
+
+#print axioms subtleSelectMaskU16_spec
+
 theorem subtleSelectMaskU32_spec (cond : BitVec 32) :
     subtleSelectMaskU32 cond =
       (if cond == BitVec.ofNat 32 0 then BitVec.ofNat 32 0 else BitVec.ofNat 32 0xFFFFFFFF) := by
@@ -62,6 +124,20 @@ theorem subtleSelectMaskU32_spec (cond : BitVec 32) :
   bv_decide
 
 #print axioms subtleSelectMaskU32_spec
+
+theorem subtleSelectU8_spec (cond a b : BitVec 8) :
+    subtleSelectU8 cond a b = (if cond == BitVec.ofNat 8 0 then b else a) := by
+  simp only [subtleSelectU8]
+  bv_decide
+
+#print axioms subtleSelectU8_spec
+
+theorem subtleSelectU16_spec (cond a b : BitVec 16) :
+    subtleSelectU16 cond a b = (if cond == BitVec.ofNat 16 0 then b else a) := by
+  simp only [subtleSelectU16]
+  bv_decide
+
+#print axioms subtleSelectU16_spec
 
 theorem subtleSelectI16_spec (cond a b : BitVec 16) :
     subtleSelectI16 cond a b = (if cond == BitVec.ofNat 16 0 then b else a) := by
@@ -76,6 +152,46 @@ theorem subtleSelectI32_spec (cond a b : BitVec 32) :
   bv_decide
 
 #print axioms subtleSelectI32_spec
+
+theorem subtleEqMaskU8_spec (a b : BitVec 8) :
+    subtleEqMaskU8 a b =
+      (if a == b then BitVec.ofNat 8 0xFF else BitVec.ofNat 8 0) := by
+  simp only [subtleEqMaskU8]
+  bv_decide
+
+#print axioms subtleEqMaskU8_spec
+
+theorem subtleEqMaskU16_spec (a b : BitVec 16) :
+    subtleEqMaskU16 a b =
+      (if a == b then BitVec.ofNat 16 0xFFFF else BitVec.ofNat 16 0) := by
+  simp only [subtleEqMaskU16]
+  bv_decide
+
+#print axioms subtleEqMaskU16_spec
+
+theorem subtleToI16_spec (u : BitVec 16) :
+    let r := subtleToI16 u
+    r = u ∧
+    BitVec.sle (BitVec.ofInt 16 (-32768)) r = true ∧
+    BitVec.sle r (BitVec.ofNat 16 32767) = true ∧
+    r.signExtend 32 =
+      (if BitVec.ult u (BitVec.ofNat 16 0x8000) then u.zeroExtend 32 else u.zeroExtend 32 - BitVec.ofNat 32 65536) := by
+  simp only [subtleToI16]
+  bv_decide
+
+#print axioms subtleToI16_spec
+
+theorem subtleToI8_spec (u : BitVec 8) :
+    let r := subtleToI8 u
+    r = u ∧
+    BitVec.sle (BitVec.ofInt 8 (-128)) r = true ∧
+    BitVec.sle r (BitVec.ofNat 8 127) = true ∧
+    r.signExtend 16 =
+      (if BitVec.ult u (BitVec.ofNat 8 0x80) then u.zeroExtend 16 else u.zeroExtend 16 - BitVec.ofNat 16 256) := by
+  simp only [subtleToI8]
+  bv_decide
+
+#print axioms subtleToI8_spec
 
 -- =============================================================================
 -- 2. kem/mlkem bitpack scalar leaves (12 leaves)
@@ -497,14 +613,34 @@ private def containsSubstr (haystack needle : String) : Bool :=
 def checkBitopsRootBoundarySamples : Bool :=
   let s0 := subtleIsZeroU8 (BitVec.ofNat 8 0) == BitVec.ofNat 8 1
   let s1 := subtleIsZeroU8 (BitVec.ofNat 8 0x80) == BitVec.ofNat 8 0
-  let s2 := subtleIsNonZeroU32 (BitVec.ofNat 32 0) == BitVec.ofNat 8 0
-  let s3 := subtleIsNonZeroU32 (BitVec.ofNat 32 0x80000000) == BitVec.ofNat 8 1
-  let s4 := subtleSelectMaskU8 (BitVec.ofNat 8 0) == BitVec.ofNat 8 0
-  let s5 := subtleSelectMaskU8 (BitVec.ofNat 8 5) == BitVec.ofNat 8 0xFF
-  let s6 := subtleSelectMaskU32 (BitVec.ofNat 32 0) == BitVec.ofNat 32 0
-  let s7 := subtleSelectMaskU32 (BitVec.ofNat 32 7) == BitVec.ofNat 32 0xFFFFFFFF
-  let s8 := subtleSelectI16 (BitVec.ofNat 16 1) (BitVec.ofInt 16 (-1234)) (BitVec.ofInt 16 5678) == BitVec.ofInt 16 (-1234)
-  let s9 := subtleSelectI32 (BitVec.ofNat 32 0) (BitVec.ofInt 32 (-99)) (BitVec.ofInt 32 77) == BitVec.ofInt 32 77
+  let s2 := subtleIsNonZeroU8 (BitVec.ofNat 8 0) == BitVec.ofNat 8 0
+  let s3 := subtleIsNonZeroU8 (BitVec.ofNat 8 0x80) == BitVec.ofNat 8 1
+  let s4 := subtleIsNonZeroU32 (BitVec.ofNat 32 0) == BitVec.ofNat 8 0
+  let s5 := subtleIsNonZeroU32 (BitVec.ofNat 32 0x80000000) == BitVec.ofNat 8 1
+  let s6 := subtleIsNonZeroU64 (BitVec.ofNat 64 0) == BitVec.ofNat 8 0
+  let s7 := subtleIsNonZeroU64 (BitVec.ofNat 64 0x8000000000000000) == BitVec.ofNat 8 1
+  let s8 := subtleSelectMaskU8 (BitVec.ofNat 8 0) == BitVec.ofNat 8 0
+  let s9 := subtleSelectMaskU8 (BitVec.ofNat 8 5) == BitVec.ofNat 8 0xFF
+  let s10 := subtleSelectMaskU16 (BitVec.ofNat 16 0) == BitVec.ofNat 16 0
+  let s11 := subtleSelectMaskU16 (BitVec.ofNat 16 3) == BitVec.ofNat 16 0xFFFF
+  let s12 := subtleSelectMaskU32 (BitVec.ofNat 32 0) == BitVec.ofNat 32 0
+  let s13 := subtleSelectMaskU32 (BitVec.ofNat 32 7) == BitVec.ofNat 32 0xFFFFFFFF
+  let s14 := subtleSelectU8 (BitVec.ofNat 8 1) (BitVec.ofNat 8 0xA5) (BitVec.ofNat 8 0x5A) == BitVec.ofNat 8 0xA5
+  let s15 := subtleSelectU8 (BitVec.ofNat 8 0) (BitVec.ofNat 8 0xA5) (BitVec.ofNat 8 0x5A) == BitVec.ofNat 8 0x5A
+  let s16 := subtleSelectU16 (BitVec.ofNat 16 1) (BitVec.ofNat 16 0x1234) (BitVec.ofNat 16 0xABCD) == BitVec.ofNat 16 0x1234
+  let s17 := subtleSelectU16 (BitVec.ofNat 16 0) (BitVec.ofNat 16 0x1234) (BitVec.ofNat 16 0xABCD) == BitVec.ofNat 16 0xABCD
+  let s18 := subtleSelectI16 (BitVec.ofNat 16 1) (BitVec.ofInt 16 (-1234)) (BitVec.ofInt 16 5678) == BitVec.ofInt 16 (-1234)
+  let s19 := subtleSelectI32 (BitVec.ofNat 32 0) (BitVec.ofInt 32 (-99)) (BitVec.ofInt 32 77) == BitVec.ofInt 32 77
+  let s20 := subtleEqMaskU8 (BitVec.ofNat 8 0x42) (BitVec.ofNat 8 0x42) == BitVec.ofNat 8 0xFF
+  let s21 := subtleEqMaskU8 (BitVec.ofNat 8 0x42) (BitVec.ofNat 8 0x43) == BitVec.ofNat 8 0
+  let s22 := subtleEqMaskU16 (BitVec.ofNat 16 0xBEEF) (BitVec.ofNat 16 0xBEEF) == BitVec.ofNat 16 0xFFFF
+  let s23 := subtleEqMaskU16 (BitVec.ofNat 16 0xBEEF) (BitVec.ofNat 16 0xCAFE) == BitVec.ofNat 16 0
+  let s24 := subtleToI16 (BitVec.ofNat 16 0x7FFF) == BitVec.ofInt 16 32767
+  let s25 := subtleToI16 (BitVec.ofNat 16 0x8000) == BitVec.ofInt 16 (-32768)
+  let s26 := subtleToI16 (BitVec.ofNat 16 0xFFFF) == BitVec.ofInt 16 (-1)
+  let s27 := subtleToI8 (BitVec.ofNat 8 0x7F) == BitVec.ofInt 8 127
+  let s28 := subtleToI8 (BitVec.ofNat 8 0x80) == BitVec.ofInt 8 (-128)
+  let s29 := subtleToI8 (BitVec.ofNat 8 0xFF) == BitVec.ofInt 8 (-1)
   let k0 := mlkemExtractBit (BitVec.ofNat 8 0xA5) (BitVec.ofNat 8 7) == BitVec.ofNat 8 1
   let k1 := mlkemExtractBit (BitVec.ofNat 8 0xA5) (BitVec.ofNat 8 6) == BitVec.ofNat 8 0
   let k2 := mlkemUnpack4PairPacked (BitVec.ofNat 8 0xD7) == BitVec.ofNat 16 0x0D07
@@ -520,6 +656,8 @@ def checkBitopsRootBoundarySamples : Bool :=
   let d6 := mldsaUnpackZ18Lane0 (BitVec.ofNat 8 0xFF) (BitVec.ofNat 8 0xFF) (BitVec.ofNat 8 0xFF) == BitVec.ofNat 32 0x0003FFFF
   let d7 := mldsaUnpackZ20Lane0 (BitVec.ofNat 8 0xFF) (BitVec.ofNat 8 0xFF) (BitVec.ofNat 8 0xFF) == BitVec.ofNat 32 0x000FFFFF
   s0 && s1 && s2 && s3 && s4 && s5 && s6 && s7 && s8 && s9 &&
+    s10 && s11 && s12 && s13 && s14 && s15 && s16 && s17 && s18 && s19 &&
+    s20 && s21 && s22 && s23 && s24 && s25 && s26 && s27 && s28 && s29 &&
     k0 && k1 && k2 && k3 && k4 && k5 &&
     d0 && d1 && d2 && d3 && d4 && d5 && d6 && d7
 
@@ -527,16 +665,34 @@ def rootBitopsSMTLib : String :=
   "; Auto-generated from spec/lean4/Spec/ExportBitopsRoot.lean (Layer 0 -> Layer 2 bridge)\n" ++
   "(define-fun spec_subtle_is_zero_u8 ((v (_ BitVec 8))) (_ BitVec 8)\n" ++
   "  (ite (= v #x00) #x01 #x00))\n\n" ++
+  "(define-fun spec_subtle_is_nonzero_u8 ((v (_ BitVec 8))) (_ BitVec 8)\n" ++
+  "  (ite (= v #x00) #x00 #x01))\n\n" ++
   "(define-fun spec_subtle_is_nonzero_u32 ((v (_ BitVec 32))) (_ BitVec 8)\n" ++
   "  (ite (= v #x00000000) #x00 #x01))\n\n" ++
+  "(define-fun spec_subtle_is_nonzero_u64 ((v (_ BitVec 64))) (_ BitVec 8)\n" ++
+  "  (ite (= v #x0000000000000000) #x00 #x01))\n\n" ++
   "(define-fun spec_subtle_select_mask_u8 ((cond (_ BitVec 8))) (_ BitVec 8)\n" ++
   "  (ite (= cond #x00) #x00 #xff))\n\n" ++
+  "(define-fun spec_subtle_select_mask_u16 ((cond (_ BitVec 16))) (_ BitVec 16)\n" ++
+  "  (ite (= cond #x0000) #x0000 #xffff))\n\n" ++
   "(define-fun spec_subtle_select_mask_u32 ((cond (_ BitVec 32))) (_ BitVec 32)\n" ++
   "  (ite (= cond #x00000000) #x00000000 #xffffffff))\n\n" ++
+  "(define-fun spec_subtle_select_u8 ((cond (_ BitVec 8)) (a (_ BitVec 8)) (b (_ BitVec 8))) (_ BitVec 8)\n" ++
+  "  (ite (= cond #x00) b a))\n\n" ++
+  "(define-fun spec_subtle_select_u16 ((cond (_ BitVec 16)) (a (_ BitVec 16)) (b (_ BitVec 16))) (_ BitVec 16)\n" ++
+  "  (ite (= cond #x0000) b a))\n\n" ++
   "(define-fun spec_subtle_select_i16 ((cond (_ BitVec 16)) (a (_ BitVec 16)) (b (_ BitVec 16))) (_ BitVec 16)\n" ++
   "  (ite (= cond #x0000) b a))\n\n" ++
   "(define-fun spec_subtle_select_i32 ((cond (_ BitVec 32)) (a (_ BitVec 32)) (b (_ BitVec 32))) (_ BitVec 32)\n" ++
   "  (ite (= cond #x00000000) b a))\n\n" ++
+  "(define-fun spec_subtle_eq_mask_u8 ((a (_ BitVec 8)) (b (_ BitVec 8))) (_ BitVec 8)\n" ++
+  "  (ite (= a b) #xff #x00))\n\n" ++
+  "(define-fun spec_subtle_eq_mask_u16 ((a (_ BitVec 16)) (b (_ BitVec 16))) (_ BitVec 16)\n" ++
+  "  (ite (= a b) #xffff #x0000))\n\n" ++
+  "(define-fun spec_subtle_to_i16 ((u (_ BitVec 16))) (_ BitVec 16)\n" ++
+  "  u)\n\n" ++
+  "(define-fun spec_subtle_to_i8 ((u (_ BitVec 8))) (_ BitVec 8)\n" ++
+  "  u)\n\n" ++
   "(define-fun spec_mlkem_extract_bit ((b (_ BitVec 8)) (j (_ BitVec 8))) (_ BitVec 8)\n" ++
   "  (bvand (bvlshr b j) #x01))\n\n" ++
   "(define-fun spec_mlkem_unpack4_pair_packed ((b (_ BitVec 8))) (_ BitVec 16)\n" ++
@@ -653,11 +809,25 @@ def subtleextScalarGobraStubs : String :=
   "ensures (v == 0) ==> (res == 0)\n" ++
   "ensures (v != 0) ==> (res == 1)\n" ++
   "decreases\n" ++
+  "pure func IsNonZeroU8(v uint8) (res uint8)\n\n" ++
+  "ensures res == 0 || res == 1\n" ++
+  "ensures (v == 0) ==> (res == 0)\n" ++
+  "ensures (v != 0) ==> (res == 1)\n" ++
+  "decreases\n" ++
   "pure func IsNonZeroU32(v uint32) (res uint8)\n\n" ++
+  "ensures res == 0 || res == 1\n" ++
+  "ensures (v == 0) ==> (res == 0)\n" ++
+  "ensures (v != 0) ==> (res == 1)\n" ++
+  "decreases\n" ++
+  "pure func IsNonZeroU64(v uint64) (res uint8)\n\n" ++
   "ensures (cond == 0) ==> (res == 0)\n" ++
   "ensures (cond != 0) ==> (res == 255)\n" ++
   "decreases\n" ++
   "pure func SelectMaskU8(cond uint8) (res uint8)\n\n" ++
+  "ensures (cond == 0) ==> (res == 0)\n" ++
+  "ensures (cond != 0) ==> (res == 65535)\n" ++
+  "decreases\n" ++
+  "pure func SelectMaskU16(cond uint16) (res uint16)\n\n" ++
   "ensures (cond == 0) ==> (res == 0)\n" ++
   "ensures (cond != 0) ==> (res == 4294967295)\n" ++
   "decreases\n" ++
@@ -665,11 +835,37 @@ def subtleextScalarGobraStubs : String :=
   "ensures (cond == 0) ==> (res == b)\n" ++
   "ensures (cond != 0) ==> (res == a)\n" ++
   "decreases\n" ++
+  "pure func SelectU8(cond, a, b uint8) (res uint8)\n\n" ++
+  "ensures (cond == 0) ==> (res == b)\n" ++
+  "ensures (cond != 0) ==> (res == a)\n" ++
+  "decreases\n" ++
+  "pure func SelectU16(cond, a, b uint16) (res uint16)\n\n" ++
+  "ensures (cond == 0) ==> (res == b)\n" ++
+  "ensures (cond != 0) ==> (res == a)\n" ++
+  "decreases\n" ++
   "pure func SelectI16(cond uint16, a, b int16) (res int16)\n\n" ++
   "ensures (cond == 0) ==> (res == b)\n" ++
   "ensures (cond != 0) ==> (res == a)\n" ++
   "decreases\n" ++
-  "pure func SelectI32(cond uint32, a, b int32) (res int32)\n"
+  "pure func SelectI32(cond uint32, a, b int32) (res int32)\n\n" ++
+  "ensures (a == b) ==> (res == 255)\n" ++
+  "ensures (a != b) ==> (res == 0)\n" ++
+  "decreases\n" ++
+  "pure func EqMaskU8(a, b uint8) (res uint8)\n\n" ++
+  "ensures (a == b) ==> (res == 65535)\n" ++
+  "ensures (a != b) ==> (res == 0)\n" ++
+  "decreases\n" ++
+  "pure func EqMaskU16(a, b uint16) (res uint16)\n\n" ++
+  "ensures -32768 <= res && res <= 32767\n" ++
+  "ensures (u < 32768) ==> (int(res) == int(u))\n" ++
+  "ensures (u >= 32768) ==> (int(res) == int(u) - 65536)\n" ++
+  "decreases\n" ++
+  "pure func ToI16(u uint16) (res int16)\n\n" ++
+  "ensures -128 <= res && res <= 127\n" ++
+  "ensures (u < 128) ==> (int(res) == int(u))\n" ++
+  "ensures (u >= 128) ==> (int(res) == int(u) - 256)\n" ++
+  "decreases\n" ++
+  "pure func ToI8(u uint8) (res int8)\n"
 
 def mlkemBitpackGobraStubs : String :=
   "// Auto-generated from spec/lean4/Spec/ExportBitopsRoot.lean (Layer 0 -> Layer 1 bridge)\n" ++
@@ -796,9 +992,14 @@ def mldsaPackGobraStubs : String :=
 
 def checkBitopsRootExportConsistency : Bool :=
   let smtDefs : List String := [
-    "spec_subtle_is_zero_u8", "spec_subtle_is_nonzero_u32",
-    "spec_subtle_select_mask_u8", "spec_subtle_select_mask_u32",
-    "spec_subtle_select_i16", "spec_subtle_select_i32",
+    "spec_subtle_is_zero_u8", "spec_subtle_is_nonzero_u8",
+    "spec_subtle_is_nonzero_u32", "spec_subtle_is_nonzero_u64",
+    "spec_subtle_select_mask_u8", "spec_subtle_select_mask_u16",
+    "spec_subtle_select_mask_u32", "spec_subtle_select_u8",
+    "spec_subtle_select_u16", "spec_subtle_select_i16",
+    "spec_subtle_select_i32", "spec_subtle_eq_mask_u8",
+    "spec_subtle_eq_mask_u16", "spec_subtle_to_i16",
+    "spec_subtle_to_i8",
     "spec_mlkem_extract_bit", "spec_mlkem_unpack4_pair_packed",
     "spec_mlkem_unpack10_pair_lo", "spec_mlkem_unpack10_pair_hi",
     "spec_mlkem_unpack11_pair0", "spec_mlkem_unpack11_pair1",
@@ -816,7 +1017,10 @@ def checkBitopsRootExportConsistency : Bool :=
     "spec_mldsa_unpack_z20_lane0", "spec_mldsa_unpack_z20_lane1"
   ]
   let subtleStubs : List String := [
-    "IsZeroU8", "IsNonZeroU32", "SelectMaskU8", "SelectMaskU32", "SelectI16", "SelectI32"
+    "IsZeroU8", "IsNonZeroU8", "IsNonZeroU32", "IsNonZeroU64",
+    "SelectMaskU8", "SelectMaskU16", "SelectMaskU32",
+    "SelectU8", "SelectU16", "SelectI16", "SelectI32",
+    "EqMaskU8", "EqMaskU16", "ToI16", "ToI8"
   ]
   let mlkemStubs : List String := [
     "extractBitU32", "unpack4PairPacked", "unpack10PairLo", "unpack10PairHi",

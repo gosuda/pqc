@@ -6,10 +6,10 @@ import (
 	"crypto/subtle"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/curve/x448"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/kem/mlkem"
-	"gosuda.org/pqc/x448"
 )
 
 // Profile defines a validated 2-stage or 3-stage serial cascaded IES suite.

@@ -131,7 +131,7 @@ func MLDSAEd448DomainsGo(specDomains map[string]string) ([]byte, error) {
 	})
 }
 
-// AEGIS256DomainsGo emits internal/aegis256/domains_gen.go verbatim from spec/protocol/aead_commit.yml.
+// AEGIS256DomainsGo emits aead/aegis256/domains_gen.go verbatim from spec/protocol/aead_commit.yml.
 func AEGIS256DomainsGo(specDomains map[string]string) ([]byte, error) {
 	return emitDomainConstFile(domainConstFileSpec{
 		pkg:          "aegis256",

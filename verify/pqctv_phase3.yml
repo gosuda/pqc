@@ -75,7 +75,7 @@ kernels:
     preconds: ["0 <= zlo <= 18446744073709551615", "0 <= zhi <= 18446744073709551615", "0 <= alo <= 18446744073709551615", "0 <= ahi <= 18446744073709551615", "0 <= bit <= 1"]
     wrap_allowed_ops: ["sub:uint64"]
   - name: McElieceGFMul12
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: McElieceGFMul12
     c_symbol: p3_c_mceliece_gf_mul12
     smt_spec: spec_mceliece_gf_mul12
@@ -84,7 +84,7 @@ kernels:
     preconds: ["0 <= a <= 4095", "0 <= b <= 4095"]
     wrap_allowed_ops: ["sub:uint32"]
   - name: McElieceGFMul13
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: McElieceGFMul13
     c_symbol: p3_c_mceliece_gf_mul13
     smt_spec: spec_mceliece_gf_mul13
@@ -93,7 +93,7 @@ kernels:
     preconds: ["0 <= a <= 8191", "0 <= b <= 8191"]
     wrap_allowed_ops: ["sub:uint32"]
   - name: McElieceBenesSwapStep
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: McElieceBenesSwapStep
     c_symbol: p3_c_mceliece_benes_swap_step
     smt_spec: spec_mceliece_benes_swap_step
@@ -102,7 +102,7 @@ kernels:
     preconds: ["0 <= a <= 18446744073709551615", "0 <= b <= 18446744073709551615", "0 <= cond <= 1"]
     wrap_allowed_ops: ["sub:uint64"]
   - name: McElieceBMSelectMask
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: McElieceBMSelectMask
     c_symbol: p3_c_mceliece_bm_select_mask
     smt_spec: spec_mceliece_bm_select_mask
@@ -111,7 +111,7 @@ kernels:
     preconds: ["0 <= discrepancy <= 65535", "0 <= twoL <= 65535", "0 <= n <= 65535"]
     wrap_allowed_ops: ["sub:uint32"]
   - name: SNTRUPFqReduce64_4591
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPFqReduce64_4591
     c_symbol: p3_c_sntrup_fq_reduce64_4591
     smt_spec: spec_sntrup_fq_reduce64_4591
@@ -120,7 +120,7 @@ kernels:
     preconds: ["-38000000000 <= v <= 38000000000"]
     wrap_allowed_ops: ["mul:int64", "add:int64"]
   - name: SNTRUPFqReduce64_7177
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPFqReduce64_7177
     c_symbol: p3_c_sntrup_fq_reduce64_7177
     smt_spec: spec_sntrup_fq_reduce64_7177
@@ -129,7 +129,7 @@ kernels:
     preconds: ["-55000000000 <= v <= 55000000000"]
     wrap_allowed_ops: ["mul:int64", "add:int64"]
   - name: SNTRUPFqReduce64_7879
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPFqReduce64_7879
     c_symbol: p3_c_sntrup_fq_reduce64_7879
     smt_spec: spec_sntrup_fq_reduce64_7879
@@ -138,7 +138,7 @@ kernels:
     preconds: ["-60000000000 <= v <= 60000000000"]
     wrap_allowed_ops: ["mul:int64", "add:int64"]
   - name: SNTRUPNTTMontMul
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPNTTMontMul
     c_symbol: p3_c_sntrup_ntt_mont_mul
     smt_spec: spec_sntrup_ntt_mont_mul
@@ -147,7 +147,7 @@ kernels:
     preconds: ["0 <= a <= 18446744073709551615", "0 <= b <= 18446744073709551615"]
     wrap_allowed_ops: ["mul:uint64", "sub:uint64", "add:uint64"]
   - name: SNTRUPNTTReduce2P
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPNTTReduce2P
     c_symbol: p3_c_sntrup_ntt_reduce2p
     smt_spec: spec_sntrup_ntt_reduce2p
@@ -156,7 +156,7 @@ kernels:
     preconds: ["0 <= s <= 18446743764471906307"]
     wrap_allowed_ops: ["sub:uint64", "add:uint64"]
   - name: SNTRUPNTTSub2P
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPNTTSub2P
     c_symbol: p3_c_sntrup_ntt_sub2p
     smt_spec: spec_sntrup_ntt_sub2p
@@ -165,7 +165,7 @@ kernels:
     preconds: ["0 <= u <= 9223371882235953153", "0 <= v <= 9223371882235953153"]
     wrap_allowed_ops: ["sub:uint64", "add:uint64"]
   - name: SNTRUPNTTCanon
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPNTTCanon
     c_symbol: p3_c_sntrup_ntt_canon
     smt_spec: spec_sntrup_ntt_canon
@@ -174,7 +174,7 @@ kernels:
     preconds: ["0 <= v <= 9223371882235953153"]
     wrap_allowed_ops: ["sub:uint64", "add:uint64"]
   - name: SNTRUPNTTFromI16
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPNTTFromI16
     c_symbol: p3_c_sntrup_ntt_from_i16
     smt_spec: spec_sntrup_ntt_from_i16
@@ -183,7 +183,7 @@ kernels:
     preconds: ["-32768 <= v <= 32767"]
     wrap_allowed_ops: ["sub:uint64"]
   - name: SNTRUPNTTToI64
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPNTTToI64
     c_symbol: p3_c_sntrup_ntt_to_i64
     smt_spec: spec_sntrup_ntt_to_i64
@@ -192,7 +192,7 @@ kernels:
     preconds: ["0 <= x <= 9223371882235953153"]
     wrap_allowed_ops: ["sub:uint64", "add:uint64"]
   - name: SNTRUPR3LinCombPos
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPR3LinCombPos
     c_symbol: p3_c_sntrup_r3_lincomb_pos
     smt_spec: spec_sntrup_r3_lincomb_pos
@@ -201,7 +201,7 @@ kernels:
     preconds: ["0 <= gp <= 18446744073709551615", "0 <= gm <= 18446744073709551615", "0 <= fp <= 18446744073709551615", "0 <= fm <= 18446744073709551615", "0 <= fp0 <= 18446744073709551615", "0 <= fm0 <= 18446744073709551615", "0 <= gp0 <= 18446744073709551615", "0 <= gm0 <= 18446744073709551615"]
     wrap_allowed_ops: []
   - name: SNTRUPR3LinCombNeg
-    go_pkg: gosuda.org/pqc/conservative/internal/kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
     go_func: SNTRUPR3LinCombNeg
     c_symbol: p3_c_sntrup_r3_lincomb_neg
     smt_spec: spec_sntrup_r3_lincomb_neg

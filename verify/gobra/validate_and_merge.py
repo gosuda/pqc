@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SHARD_NAMES = ("root", "conservative", "exp")
+SHARD_NAMES = ("core", "stateful", "cascade_exp")
 VALID_PRECOND_KINDS = {
     "non_nil",
     "len_eq",
@@ -525,7 +525,7 @@ def build_merged_manifest(root: Path) -> dict[str, Any]:
 
 def validate_repo_invariants(root: Path) -> None:
     stubs = root / "verify" / "gobra" / "stubs"
-    for marker in ("go.mod", "conservative/go.mod", "exp/go.mod"):
+    for marker in ("go.mod",):
         if not (stubs / marker).is_file():
             raise SystemExit(f"missing Gobra module marker: verify/gobra/stubs/{marker}")
 
@@ -577,55 +577,36 @@ def validate_repo_invariants(root: Path) -> None:
             raise SystemExit(f"ExportGobra.lean / scalar.gobra missing bound {must_have!r}")
 
     export_p2 = (root / "spec/lean4/Spec/ExportPhase2.lean").read_text(encoding="utf-8")
-    cons_gobra = (stubs / "conservative/internal/kernels/scalar.gobra").read_text(
+    p2_gobra = (stubs / "internal/kernels/phase2_scalar.gobra").read_text(
         encoding="utf-8"
     )
     for must_have in (
         "ensures -1 <= r && r <= 1",
         "ensures  -2295 <= r && r <= 2295",
         "ensures  r < 17669",
-        "requires acc(dst) && acc(src) && dst != src",
     ):
-        if must_have not in export_p2 or must_have not in cons_gobra:
+        if must_have not in export_p2 or must_have not in p2_gobra:
             raise SystemExit(
-                f"ExportPhase2.lean / conservative scalar.gobra missing bound {must_have!r}"
+                f"ExportPhase2.lean / phase2_scalar.gobra missing bound {must_have!r}"
             )
 
-    # Check ExportBitopsRoot.lean and ExportBitopsCons.lean sync with generated SMT and Gobra stubs.
+    # Check ExportBitopsRoot.lean sync with generated SMT and Gobra stubs.
     export_br = (root / "spec/lean4/Spec/ExportBitopsRoot.lean").read_text(encoding="utf-8")
     for stub_rel, must_have in (
         ("spec/generated/root_bitops.smt2", "spec_subtle_is_zero_u8"),
+        ("spec/generated/root_bitops.smt2", "spec_subtle_to_i8"),
+        ("spec/generated/root_bitops.smt2", "spec_subtle_eq_mask_u16"),
         ("spec/generated/root_bitops.smt2", "spec_mlkem_unpack11_pair3"),
         ("spec/generated/root_bitops.smt2", "spec_mldsa_unpack_z20_lane1"),
         ("verify/gobra/stubs/internal/subtleext/scalar_leaves.gobra", "pure func SelectMaskU8(cond uint8) (res uint8)"),
+        ("verify/gobra/stubs/internal/subtleext/scalar_leaves.gobra", "pure func ToI8(u uint8) (res int8)"),
+        ("verify/gobra/stubs/internal/subtleext/scalar_leaves.gobra", "pure func EqMaskU16(a, b uint16) (res uint16)"),
         ("verify/gobra/stubs/kem/mlkem/bitpack_leaves.gobra", "pure func unpack11Pair3(b8, b9, b10 uint8) (packed uint32)"),
         ("verify/gobra/stubs/sign/mldsa/pack_leaves.gobra", "pure func unpackZ20Lane1(b2, b3, b4 uint8) (val uint32)"),
     ):
         stxt = (root / stub_rel).read_text(encoding="utf-8")
         if must_have not in export_br or must_have not in stxt:
             raise SystemExit(f"ExportBitopsRoot.lean / {stub_rel} missing synced decl {must_have!r}")
-
-    export_bc = (root / "spec/lean4/Spec/ExportBitopsCons.lean").read_text(encoding="utf-8")
-    for stub_rel, must_have in (
-        ("spec/generated/cons_bitops.smt2", "spec_cons_subtle_is_zero_u8"),
-        ("spec/generated/cons_bitops.smt2", "spec_cons_subtle_to_i8"),
-        ("verify/gobra/stubs/conservative/internal/subtleext/scalar_leaves.gobra", "pure func SelectMaskU8(cond uint8) (res uint8)"),
-        ("verify/gobra/stubs/conservative/internal/subtleext/scalar_leaves.gobra", "pure func ToI8(u uint8) (res int8)"),
-    ):
-        stxt = (root / stub_rel).read_text(encoding="utf-8")
-        if must_have not in export_bc or must_have not in stxt:
-            raise SystemExit(f"ExportBitopsCons.lean / {stub_rel} missing synced decl {must_have!r}")
-
-    export_be = (root / "spec/lean4/Spec/ExportBitopsExp.lean").read_text(encoding="utf-8")
-    for stub_rel, must_have in (
-        ("spec/generated/exp_bitops.smt2", "spec_exp_subtle_is_zero_u8"),
-        ("spec/generated/exp_bitops.smt2", "spec_exp_subtle_eq_mask_u16"),
-        ("verify/gobra/stubs/exp/internal/subtleext/scalar_leaves.gobra", "pure func SelectMaskU8(cond uint8) (res uint8)"),
-        ("verify/gobra/stubs/exp/internal/subtleext/scalar_leaves.gobra", "pure func EqMaskU16(a, b uint16) (res uint16)"),
-    ):
-        stxt = (root / stub_rel).read_text(encoding="utf-8")
-        if must_have not in export_be or must_have not in stxt:
-            raise SystemExit(f"ExportBitopsExp.lean / {stub_rel} missing synced decl {must_have!r}")
 
     # Check promoted ML-KEM and ML-DSA samplers/verifiers remain proved in real Go code.
     mlkem_sib = (stubs / "kem/mlkem/siblings.gobra").read_text(encoding="utf-8")
@@ -686,7 +667,7 @@ def validate_repo_invariants(root: Path) -> None:
             )
 
     res_txt = (
-        root / "conservative/sign/stateful/internal/statecore/reservation_core.go"
+        root / "sign/stateful/internal/statecore/reservation_core.go"
     ).read_text(encoding="utf-8")
     for must in (
         "next.NextIndex > st.NextIndex && next.NextIndex <= st.MaxIndex",
@@ -710,17 +691,9 @@ def validate_repo_invariants(root: Path) -> None:
     if "//@ invariant 0 <= r && r <= k" not in mlkem_txt:
         raise SystemExit("kem/mlkem/core_verified.go missing sampleMatrixA loop invariant")
 
-    prospective_paths = (
-        "internal/slicealias/prospective.go",
-        "conservative/internal/slicealias/prospective.go",
-        "exp/internal/slicealias/prospective.go",
-    )
-    prospective_ref = (root / prospective_paths[0]).read_bytes()
-    for rel in prospective_paths[1:]:
-        if (root / rel).read_bytes() != prospective_ref:
-            raise SystemExit(
-                f"slicealias prospective.go drift: {rel} differs from {prospective_paths[0]}"
-            )
+    prospective_path = root / "internal/slicealias/prospective.go"
+    if not prospective_path.is_file() or prospective_path.stat().st_size == 0:
+        raise SystemExit("missing or empty internal/slicealias/prospective.go")
     alias_stub = (stubs / "internal/slicealias/alias.gobra").read_text(encoding="utf-8")
     for must in ("acc(&x[i], 1/8)", "acc(&y[j], 1/8)", "&x[i] != &y[j]", "&x[0] == &y[0]"):
         if must not in alias_stub:

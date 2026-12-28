@@ -478,8 +478,6 @@ func (st *blockState) assumeTypeAssertOk(ta *ssa.TypeAssert) {
 
 func isSliceAliasAnyOverlap(sym string) bool {
 	return sym == "gosuda.org/pqc/internal/slicealias.AnyOverlap" ||
-		sym == "gosuda.org/pqc/conservative/internal/slicealias.AnyOverlap" ||
-		sym == "gosuda.org/pqc/exp/internal/slicealias.AnyOverlap" ||
 		lastDotSegment(sym) == "AnyOverlap"
 }
 

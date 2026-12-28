@@ -12,7 +12,7 @@ import (
 	circed448 "github.com/cloudflare/circl/sign/ed448"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/ed448"
+	"gosuda.org/pqc/curve/ed448"
 	"gosuda.org/pqc/x509key"
 )
 

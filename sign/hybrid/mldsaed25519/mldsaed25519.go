@@ -82,6 +82,25 @@ func resolveContext(opts crypto.SignerOpts) (string, error) {
 	}
 }
 
+// Security returns the security metadata for RFC 10073 composite ML-DSA-65+Ed25519.
+func Security() pqc.Security {
+	fipsMode := pqc.FIPSNone
+	if mldsa.MLDSA65().Security().IsFIPS() {
+		fipsMode = pqc.FIPSHybrid
+	}
+	return pqc.Security{
+		Category:      pqc.Category3,
+		IND:           pqc.INDNone,
+		Reject:        pqc.RejectExplicit,
+		ClassicalBits: 128,
+		ConstantTime:  true,
+		FIPS:          fipsMode,
+		Status:        pqc.StatusFinal,
+		Assumptions:   pqc.AssumptionECC | pqc.AssumptionStructuredLattice,
+		Attrs:         pqc.AttrEUFCMA | pqc.AttrSUFCMA | pqc.AttrBUFF,
+	}
+}
+
 // PublicKey is an immutable LAMPS composite ML-DSA-65+Ed25519 verification key.
 type PublicKey struct {
 	pq  *mldsa.PublicKey

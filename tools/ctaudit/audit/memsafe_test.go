@@ -35,11 +35,11 @@ func assertRepoCoverage(t *testing.T, stats memSafeStats) {
 		stats.SitesChecked,
 		stats.GobraBoundaryCalls,
 	)
-	if stats.Modules != 3 {
-		t.Fatalf("expected 3 audited modules (root, conservative, exp), got %d", stats.Modules)
+	if stats.Modules != 1 {
+		t.Fatalf("expected 1 audited module (root), got %d", stats.Modules)
 	}
-	if stats.Packages < 60 {
-		t.Fatalf("expected >= 60 audited production packages, got %d", stats.Packages)
+	if stats.Packages < 45 {
+		t.Fatalf("expected >= 45 audited production packages, got %d", stats.Packages)
 	}
 	if stats.GobraBoundaryCalls < 700 {
 		t.Fatalf("expected >= 700 checked Gobra boundary calls, got %d", stats.GobraBoundaryCalls)
@@ -111,7 +111,7 @@ func TestMemSafePositivePatterns(t *testing.T) {
 		"targets": [{
 			"id": "core",
 			"pkg": "example.com/msneg",
-			"shard": "root",
+			"shard": "core",
 			"module": "example.com/msneg",
 			"files": ["core.go"],
 			"entrypoints": [{
@@ -273,7 +273,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 	return []negMutationCase{
 		{
 			name:     "gobra_precond_non_nil",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreNeedPtr","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"non_nil"}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreNeedPtr","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"non_nil"}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreNeedPtr(p *[32]byte) byte { return p[0] }\n",
 				"wrap.go": "package msneg\nfunc CallBad(p *[32]byte) byte { return coreNeedPtr(p) }\n",
@@ -282,7 +282,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "gobra_precond_disjoint",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreDisj","self_validates_scalars":true,"caller_preconds":[{"params":[0,1],"kind":"disjoint"}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreDisj","self_validates_scalars":true,"caller_preconds":[{"params":[0,1],"kind":"disjoint"}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreDisj(a, b *[32]byte) { a[0] = b[0] }\n",
 				"wrap.go": "package msneg\nfunc CallAlias() { var x [32]byte; coreDisj(&x, &x) }\n",
@@ -291,7 +291,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "gobra_precond_len_eq",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreLen32","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"len_eq","len":32}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreLen32","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"len_eq","len":32}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreLen32(b []byte) byte { return b[0] }\n",
 				"wrap.go": "package msneg\nfunc CallShort(b []byte) byte { return coreLen32(b) }\n",
@@ -300,7 +300,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "gobra_precond_len_ge",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreLenGe","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"len_ge","min":16}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreLenGe","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"len_ge","min":16}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreLenGe(b []byte) byte { return b[0] }\n",
 				"wrap.go": "package msneg\nfunc CallTooShort(b []byte) byte { return coreLenGe(b) }\n",
@@ -309,7 +309,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "gobra_precond_len_le",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreLenLe","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"len_le","max":64}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreLenLe","self_validates_scalars":true,"caller_preconds":[{"param":0,"kind":"len_le","max":64}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreLenLe(b []byte) int { return len(b) }\n",
 				"wrap.go": "package msneg\nfunc CallTooLong(b []byte) int { return coreLenLe(b) }\n",
@@ -318,7 +318,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "gobra_precond_len_eq_param",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreSameLen","self_validates_scalars":true,"caller_preconds":[{"param":0,"other":1,"kind":"len_eq_param"}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreSameLen","self_validates_scalars":true,"caller_preconds":[{"param":0,"other":1,"kind":"len_eq_param"}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreSameLen(a, b []byte) int { return len(a) + len(b) }\n",
 				"wrap.go": "package msneg\nfunc CallMismatch(a, b []byte) int { return coreSameLen(a, b) }\n",
@@ -327,7 +327,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "gobra_precond_scalar_range",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreRange","self_validates_scalars":false,"caller_preconds":[{"param":0,"kind":"scalar_range","min":0,"max":255}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreRange","self_validates_scalars":false,"caller_preconds":[{"param":0,"kind":"scalar_range","min":0,"max":255}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreRange(n int) int { return n }\n",
 				"wrap.go": "package msneg\nfunc CallRange(n int) int { return coreRange(n) }\n",
@@ -336,7 +336,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "gobra_precond_scalar_enum",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreEnum","self_validates_scalars":false,"caller_preconds":[{"param":0,"kind":"scalar_enum","values":[2,3,4]}]}]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[{"symbol":"example.com/msneg.coreEnum","self_validates_scalars":false,"caller_preconds":[{"param":0,"kind":"scalar_enum","values":[2,3,4]}]}]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreEnum(k int) int { return k }\n",
 				"wrap.go": "package msneg\nfunc CallEnum() int { return coreEnum(5) }\n",
@@ -345,7 +345,7 @@ func gobraBoundaryMutationCases() []negMutationCase {
 		},
 		{
 			name:     "unrecorded_gobra_boundary_call",
-			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"root","module":"example.com/msneg","files":["core.go"],"entrypoints":[]}]}`,
+			manifest: `{"schema_version":1,"targets":[{"id":"core","pkg":"example.com/msneg","shard":"core","module":"example.com/msneg","files":["core.go"],"entrypoints":[]}]}`,
 			files: map[string]string{
 				"core.go": "package msneg\nfunc coreInternal(x int) int { return x }\n",
 				"wrap.go": "package msneg\nfunc CallHidden(x int) int { return coreInternal(x) }\n",

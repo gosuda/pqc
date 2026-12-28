@@ -3,21 +3,25 @@ package x509key_test
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/ed448"
+	"gosuda.org/pqc/curve/ed448"
+	"gosuda.org/pqc/curve/x448"
 	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sign/hybrid/mldsaed25519"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 	"gosuda.org/pqc/sign/mldsa"
 	"gosuda.org/pqc/sign/slhdsa"
-	"gosuda.org/pqc/x448"
 	"gosuda.org/pqc/x509key"
 )
 
@@ -105,10 +109,17 @@ func verifyX448RFC8410RoundTrip(t *testing.T) {
 
 func verifyExpandedOnlyChoices(t *testing.T, dsaExpBytes []byte) {
 	t.Helper()
-	kemSK, _ := mlkem.GenerateKey(mlkem.MLKEM768())
+	kemParams := mlkem.MLKEM768()
+	if fips140.Enabled() {
+		kemParams = mlkem.MLKEM512()
+	}
+	kemSK, _ := mlkem.GenerateKey(kemParams)
 	defer kemSK.Destroy()
-	kemExpBytes, _ := kemSK.ExpandedBytes()
-	kemExp, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), kemExpBytes)
+	kemExpBytes, err := kemSK.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("mlkem.ExpandedBytes(%s): %v", kemParams, err)
+	}
+	kemExp, err := mlkem.NewPrivateKeyFromExpanded(kemParams, kemExpBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +258,123 @@ func TestMLKEMRoundTripAndStrictDER(t *testing.T) {
 	for _, p := range []mlkem.Parameters{mlkem.MLKEM512(), mlkem.MLKEM768(), mlkem.MLKEM1024()} {
 		t.Run(p.String(), func(t *testing.T) {
 			verifyMLKEMKey(t, p)
+		})
+	}
+}
+
+type mlkemBothFixture struct {
+	Name string `json:"name"`
+	Seed string `json:"seed"`
+	DK   string `json:"dk"`
+}
+
+func mlkemParamsAndOIDByName(name string) (mlkem.Parameters, asn1.ObjectIdentifier, bool) {
+	switch name {
+	case "ML-KEM-768":
+		return mlkem.MLKEM768(), x509key.OIDMLKEM768(), true
+	case "ML-KEM-1024":
+		return mlkem.MLKEM1024(), x509key.OIDMLKEM1024(), true
+	default:
+		return mlkem.Parameters{}, nil, false
+	}
+}
+
+func marshalMLKEMBothPKCS8(t *testing.T, oid asn1.ObjectIdentifier, seed, expanded []byte) []byte {
+	t.Helper()
+	inner, err := asn1.Marshal(struct{ S, E []byte }{seed, expanded})
+	if err != nil {
+		t.Fatalf("marshal CHOICE both inner: %v", err)
+	}
+	pk8, err := asn1.Marshal(struct {
+		Ver  int
+		Algo pkix.AlgorithmIdentifier
+		Key  []byte
+	}{0, pkix.AlgorithmIdentifier{Algorithm: oid}, inner})
+	if err != nil {
+		t.Fatalf("marshal PKCS#8: %v", err)
+	}
+	return pk8
+}
+
+type mlkemBothCase struct {
+	params   mlkem.Parameters
+	oid      asn1.ObjectIdentifier
+	seed     []byte
+	expanded []byte
+}
+
+func verifyRFC9935MLKEMBothTampered(t *testing.T, tc mlkemBothCase) {
+	t.Helper()
+	// Tamper z tail (still valid expanded DK, must fail Equal consistency check).
+	badZ := append([]byte(nil), tc.expanded...)
+	badZ[len(badZ)-1] ^= 0x01
+	if _, err := x509key.ParsePKCS8PrivateKey(marshalMLKEMBothPKCS8(t, tc.oid, tc.seed, badZ)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("%s tampered-z CHOICE both err = %v, want ErrInvalidKey", tc.params, err)
+	}
+	// Tamper H(ek) (invalid expanded DK, must fail expanded parse).
+	badHash := append([]byte(nil), tc.expanded...)
+	badHash[len(badHash)-40] ^= 0x01
+	if _, err := x509key.ParsePKCS8PrivateKey(marshalMLKEMBothPKCS8(t, tc.oid, tc.seed, badHash)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("%s tampered-H(ek) CHOICE both err = %v, want ErrInvalidKey", tc.params, err)
+	}
+	// Truncated expanded key must fail.
+	if _, err := x509key.ParsePKCS8PrivateKey(marshalMLKEMBothPKCS8(t, tc.oid, tc.seed, tc.expanded[:len(tc.expanded)-1])); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("%s truncated CHOICE both err = %v, want ErrInvalidKey", tc.params, err)
+	}
+}
+
+func verifyRFC9935MLKEMBothCase(t *testing.T, tc mlkemBothCase) {
+	t.Helper()
+	wantSK, err := mlkem.NewPrivateKey(tc.params, tc.seed)
+	if err != nil {
+		t.Fatalf("NewPrivateKey(%s): %v", tc.params, err)
+	}
+	defer wantSK.Destroy()
+
+	bothPK8 := marshalMLKEMBothPKCS8(t, tc.oid, tc.seed, tc.expanded)
+	parsedAny, err := x509key.ParsePKCS8PrivateKey(bothPK8)
+	if err != nil {
+		t.Fatalf("ParsePKCS8PrivateKey(%s CHOICE both): %v", tc.params, err)
+	}
+	parsed := parsedAny.(*mlkem.PrivateKey)
+	defer parsed.Destroy()
+	if !parsed.Equal(wantSK) || !wantSK.Equal(parsed) {
+		t.Fatalf("%s CHOICE both parsed key != seed key", tc.params)
+	}
+	ss1, ct := parsed.PublicKey().Encapsulate()
+	if ss2, err := parsed.Decapsulate(ct); err != nil || !bytes.Equal(ss1, ss2) {
+		t.Fatalf("%s CHOICE both parsed key Decapsulate mismatch: err=%v", tc.params, err)
+	}
+	verifyRFC9935MLKEMBothTampered(t, tc)
+}
+
+func TestRFC9935MLKEMChoiceBoth(t *testing.T) {
+	raw, err := os.ReadFile("testdata/rfc9935_mlkem_both.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var fixtures []mlkemBothFixture
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	if len(fixtures) != 2 {
+		t.Fatalf("expected 2 ML-KEM CHOICE both fixtures, got %d", len(fixtures))
+	}
+	for _, f := range fixtures {
+		p, oid, ok := mlkemParamsAndOIDByName(f.Name)
+		if !ok {
+			t.Fatalf("unknown fixture %q", f.Name)
+		}
+		seed, err := hex.DecodeString(f.Seed)
+		if err != nil {
+			t.Fatalf("%s decode seed: %v", f.Name, err)
+		}
+		dk, err := hex.DecodeString(f.DK)
+		if err != nil {
+			t.Fatalf("%s decode dk: %v", f.Name, err)
+		}
+		t.Run(f.Name, func(t *testing.T) {
+			verifyRFC9935MLKEMBothCase(t, mlkemBothCase{params: p, oid: oid, seed: seed, expanded: dk})
 		})
 	}
 }
@@ -481,20 +609,37 @@ func TestNilZeroDestroyedAndExpandedOnlyKeys(t *testing.T) {
 	verifyDestroyedAndExpandedOnlyPKCS8(t)
 }
 
+func verifyExpandedOnlyMLKEMMarshal(t *testing.T, params mlkem.Parameters) {
+	t.Helper()
+	sk, err := mlkem.GenerateKey(params)
+	if err != nil {
+		t.Fatalf("mlkem.GenerateKey(%s): %v", params, err)
+	}
+	defer sk.Destroy()
+	exp, err := sk.ExpandedBytes()
+	if err != nil {
+		t.Fatalf("mlkem.ExpandedBytes(%s): %v", params, err)
+	}
+	kemExp, err := mlkem.NewPrivateKeyFromExpanded(params, exp)
+	if err != nil {
+		t.Fatalf("mlkem.NewPrivateKeyFromExpanded(%s): %v", params, err)
+	}
+	defer kemExp.Destroy()
+	if pk8, err := x509key.MarshalPKCS8PrivateKey(kemExp); err != nil || len(pk8) < params.ExpandedPrivateKeySize() {
+		t.Fatalf("expanded-only %s marshal failed: err=%v len=%d", params, err, len(pk8))
+	}
+}
+
 func verifyDestroyedAndExpandedMLKEM(t *testing.T) {
 	t.Helper()
 	kemSK, _ := mlkem.GenerateKey(mlkem.MLKEM768())
-	kemExpBytes, err := kemSK.ExpandedBytes()
-	if err != nil {
-		t.Fatalf("mlkem.ExpandedBytes: %v", err)
-	}
-	kemExp, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), kemExpBytes)
-	if err != nil {
-		t.Fatalf("mlkem.NewPrivateKeyFromExpanded: %v", err)
-	}
-	defer kemExp.Destroy()
-	if pk8, err := x509key.MarshalPKCS8PrivateKey(kemExp); err != nil || len(pk8) < mlkem.MLKEM768ExpandedKeySize {
-		t.Fatalf("expanded-only ML-KEM marshal failed: err=%v len=%d", err, len(pk8))
+	if fips140.Enabled() {
+		if _, err := kemSK.ExpandedBytes(); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("mlkem FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", err)
+		}
+		verifyExpandedOnlyMLKEMMarshal(t, mlkem.MLKEM512())
+	} else {
+		verifyExpandedOnlyMLKEMMarshal(t, mlkem.MLKEM768())
 	}
 	kemSK.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(kemSK); !errors.Is(err, pqc.ErrKeyDestroyed) {

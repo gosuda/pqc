@@ -250,23 +250,11 @@ for arch in amd64 arm64; do
     python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$ELF" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
     printf 'lifted linux/%s Tier C SIMD %s\t%s\n' "$arch" "$sym" "$CL_FILE" >> "$LIFTED_SIMD_JOBS"
   done
-  CONS_ELF="$TMP/cons_harness_${arch}"
-  CONS_OVERLAY="$TMP/cons_overlay_${arch}.json"
-  python3 - "$ROOT" "$CONS_OVERLAY" <<'PY'
-import json, sys
-from pathlib import Path
-root, dst = Path(sys.argv[1]), Path(sys.argv[2])
-virt = root / "conservative" / "internal" / "kernels" / "clharness" / "main.go"
-src = root / "verify" / "cryptoline" / "harness" / "conservative_main.go.src"
-dst.write_text(json.dumps({"Replace": {str(virt): str(src)}}), encoding="utf-8")
-PY
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -tags=cryptoline_harness -overlay "$CONS_OVERLAY" -o "$CONS_ELF" ./internal/kernels/clharness)
-  go tool objdump -s 'gosuda\.org/pqc/conservative/internal/kernels\.' "$CONS_ELF" > "$TMP/cons_dump_${arch}.txt"
   for entry in "${CONSERVATIVE_SCALAR_SPECS[@]}"; do
     spec="${entry%%:*}"
     sym="${entry##*:}"
     CL_FILE="$TMP/${spec}_${arch}.cl"
-    python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$CONS_ELF" --spec "$spec" "$TMP/cons_dump_${arch}.txt" "gosuda.org/pqc/conservative/internal/kernels.${sym}" "$arch" > "$CL_FILE"
+    python3 "$ROOT/verify/cryptoline/go_to_zdsl.py" --elf "$ELF" --spec "$spec" "$TMP/dump_${arch}.txt" "gosuda.org/pqc/internal/kernels.${sym}" "$arch" > "$CL_FILE"
     printf 'lifted linux/%s scalar %s\t%s\n' "$arch" "$spec" "$CL_FILE" >> "$LIFTED_SCALAR_JOBS"
   done
 done

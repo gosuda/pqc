@@ -13,6 +13,10 @@ import (
 
 const stdMLDSAAvailable = true
 
+func mldsaFIPSMode() pqc.FIPSMode {
+	return pqc.FIPSOnly
+}
+
 type stdPublicBackend struct {
 	pk *stdmldsa.PublicKey
 }

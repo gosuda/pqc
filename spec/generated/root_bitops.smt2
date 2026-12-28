@@ -2,20 +2,47 @@
 (define-fun spec_subtle_is_zero_u8 ((v (_ BitVec 8))) (_ BitVec 8)
   (ite (= v #x00) #x01 #x00))
 
+(define-fun spec_subtle_is_nonzero_u8 ((v (_ BitVec 8))) (_ BitVec 8)
+  (ite (= v #x00) #x00 #x01))
+
 (define-fun spec_subtle_is_nonzero_u32 ((v (_ BitVec 32))) (_ BitVec 8)
   (ite (= v #x00000000) #x00 #x01))
+
+(define-fun spec_subtle_is_nonzero_u64 ((v (_ BitVec 64))) (_ BitVec 8)
+  (ite (= v #x0000000000000000) #x00 #x01))
 
 (define-fun spec_subtle_select_mask_u8 ((cond (_ BitVec 8))) (_ BitVec 8)
   (ite (= cond #x00) #x00 #xff))
 
+(define-fun spec_subtle_select_mask_u16 ((cond (_ BitVec 16))) (_ BitVec 16)
+  (ite (= cond #x0000) #x0000 #xffff))
+
 (define-fun spec_subtle_select_mask_u32 ((cond (_ BitVec 32))) (_ BitVec 32)
   (ite (= cond #x00000000) #x00000000 #xffffffff))
+
+(define-fun spec_subtle_select_u8 ((cond (_ BitVec 8)) (a (_ BitVec 8)) (b (_ BitVec 8))) (_ BitVec 8)
+  (ite (= cond #x00) b a))
+
+(define-fun spec_subtle_select_u16 ((cond (_ BitVec 16)) (a (_ BitVec 16)) (b (_ BitVec 16))) (_ BitVec 16)
+  (ite (= cond #x0000) b a))
 
 (define-fun spec_subtle_select_i16 ((cond (_ BitVec 16)) (a (_ BitVec 16)) (b (_ BitVec 16))) (_ BitVec 16)
   (ite (= cond #x0000) b a))
 
 (define-fun spec_subtle_select_i32 ((cond (_ BitVec 32)) (a (_ BitVec 32)) (b (_ BitVec 32))) (_ BitVec 32)
   (ite (= cond #x00000000) b a))
+
+(define-fun spec_subtle_eq_mask_u8 ((a (_ BitVec 8)) (b (_ BitVec 8))) (_ BitVec 8)
+  (ite (= a b) #xff #x00))
+
+(define-fun spec_subtle_eq_mask_u16 ((a (_ BitVec 16)) (b (_ BitVec 16))) (_ BitVec 16)
+  (ite (= a b) #xffff #x0000))
+
+(define-fun spec_subtle_to_i16 ((u (_ BitVec 16))) (_ BitVec 16)
+  u)
+
+(define-fun spec_subtle_to_i8 ((u (_ BitVec 8))) (_ BitVec 8)
+  u)
 
 (define-fun spec_mlkem_extract_bit ((b (_ BitVec 8)) (j (_ BitVec 8))) (_ BitVec 8)
   (bvand (bvlshr b j) #x01))

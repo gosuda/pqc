@@ -5,15 +5,18 @@ package mlkem_test
 import (
 	"bytes"
 	"crypto"
+	"crypto/fips140"
 	stdmlkem "crypto/mlkem"
 	"crypto/mlkem/mlkemtest"
 	"crypto/sha256"
 	"crypto/sha3"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 
+	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/kem/mlkem"
 )
@@ -196,7 +199,20 @@ type stdlibEncapSample struct {
 
 func verifyStdlibEncapDecap(t *testing.T, p mlkem.Parameters, ourSK *mlkem.PrivateKey, s stdlibEncapSample) {
 	t.Helper()
+	ourSS, ourCT, err := kemtest.EncapsulateDeterministic(ourSK.PublicKey(), s.encSeed)
+	if err != nil || !bytes.Equal(s.stdSS, ourSS) || !bytes.Equal(s.stdCT, ourCT) {
+		t.Fatalf("%s EncapsulateDeterministic mismatch vs stdlib: %v", p, err)
+	}
 	exp, err := ourSK.ExpandedBytes()
+	if fips140.Enabled() {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", p, err)
+		}
+		if decSS, err := ourSK.Decapsulate(s.stdCT); err != nil || !bytes.Equal(decSS, s.stdSS) {
+			t.Fatalf("%s FIPS Decapsulate mismatch vs stdlib: %v", p, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,10 +221,6 @@ func verifyStdlibEncapDecap(t *testing.T, p mlkem.Parameters, ourSK *mlkem.Priva
 		t.Fatal(err)
 	}
 	defer cleanSK.Destroy()
-	ourSS, ourCT, err := kemtest.EncapsulateDeterministic(ourSK.PublicKey(), s.encSeed)
-	if err != nil || !bytes.Equal(s.stdSS, ourSS) || !bytes.Equal(s.stdCT, ourCT) {
-		t.Fatalf("%s EncapsulateDeterministic mismatch vs stdlib: %v", p, err)
-	}
 	if cleanSS, err := cleanSK.Decapsulate(s.stdCT); err != nil || !bytes.Equal(cleanSS, s.stdSS) {
 		t.Fatalf("%s cleanroom Decapsulate mismatch vs stdlib: %v", p, err)
 	}

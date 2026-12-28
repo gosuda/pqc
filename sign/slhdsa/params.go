@@ -105,3 +105,37 @@ func (p Parameters) SeedSize() int { s, _ := p.spec(); return 3 * s.n }
 
 // SignatureSize returns the fixed FIPS 205 signature length in bytes.
 func (p Parameters) SignatureSize() int { s, _ := p.spec(); return s.sigSize }
+
+// Security returns the security metadata for p, or a zero value for invalid parameters.
+func (p Parameters) Security() pqc.Security {
+	s, err := p.spec()
+	if err != nil {
+		return pqc.Security{}
+	}
+	var cat pqc.Category
+	var bits int
+	switch s.n {
+	case 16:
+		cat = pqc.Category1
+		bits = 128
+	case 24:
+		cat = pqc.Category3
+		bits = 192
+	case 32:
+		cat = pqc.Category5
+		bits = 256
+	default:
+		return pqc.Security{}
+	}
+	return pqc.Security{
+		Category:      cat,
+		IND:           pqc.INDNone,
+		Reject:        pqc.RejectExplicit,
+		ClassicalBits: bits,
+		ConstantTime:  true,
+		FIPS:          pqc.FIPSNone,
+		Status:        pqc.StatusFinal,
+		Assumptions:   pqc.AssumptionHash,
+		Attrs:         pqc.AttrEUFCMA | pqc.AttrSUFCMA | pqc.AttrBUFF,
+	}
+}

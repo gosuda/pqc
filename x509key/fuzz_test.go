@@ -3,8 +3,8 @@ package x509key_test
 import (
 	"testing"
 
+	"gosuda.org/pqc/curve/x448"
 	"gosuda.org/pqc/kem/mlkem"
-	"gosuda.org/pqc/x448"
 	"gosuda.org/pqc/x509key"
 )
 

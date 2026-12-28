@@ -121,14 +121,3 @@ uint64_t p2_c_x448_carry_step(uint64_t lo, uint64_t hi, uint64_t carryIn) {
     uint64_t sumHi = hi + c64;
     return (sumLo >> 56) | (sumHi << 8);
 }
-
-void p2_c_gf2_xor_block8(uint64_t dst[8], const uint64_t src[8]) {
-    dst[0] ^= src[0];
-    dst[1] ^= src[1];
-    dst[2] ^= src[2];
-    dst[3] ^= src[3];
-    dst[4] ^= src[4];
-    dst[5] ^= src[5];
-    dst[6] ^= src[6];
-    dst[7] ^= src[7];
-}

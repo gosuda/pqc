@@ -59,7 +59,7 @@ func fileHasAllowedPanic(fset *token.FileSet, file *ast.File, spec panicSiteSpec
 }
 
 func funcDeclAllowsPanic(fset *token.FileSet, cmap ast.CommentMap, fd *ast.FuncDecl, spec panicSiteSpec) bool {
-	if isAllowedStdlibEncapsulate(fd) {
+	if isAllowedStdlibEncapsulate(fd) || isAllowedStdlibAEADSeal(fd) {
 		return true
 	}
 	baseName := filepath.Base(spec.targetPos.Filename)

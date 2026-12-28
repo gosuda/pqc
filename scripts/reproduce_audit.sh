@@ -4,7 +4,7 @@ set -euo pipefail
 # Single-command external audit reproduction script for gosuda.org/pqc.
 # Reproduces Lean 4 proofs/artifacts, tools/pqctv, Gobra, CryptoLine, Binsec/Rel,
 # tools/ctaudit, and two-path deterministic reproducible builds across tools and
-# all three cryptographic library modules (root, conservative, exp).
+# the single root cryptographic library module (gosuda.org/pqc).
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REQUIRE_EXTERNAL=0
@@ -144,9 +144,7 @@ check_lean4() {
 		"$REPO_ROOT/spec/generated/simd_contracts.json" \
 		"$REPO_ROOT/spec/generated/aegis_asm.smt2" \
 		"$REPO_ROOT/spec/generated/keccak_rc.smt2" \
-		"$REPO_ROOT/spec/generated/root_bitops.smt2" \
-		"$REPO_ROOT/spec/generated/cons_bitops.smt2" \
-		"$REPO_ROOT/spec/generated/exp_bitops.smt2"; do
+		"$REPO_ROOT/spec/generated/root_bitops.smt2"; do
 		if [ ! -s "$req" ]; then
 			echo "reproduce_audit: missing or empty committed artifact: $req" >&2
 			return 1
@@ -280,13 +278,9 @@ read_gomod_ver() {
 write_pqc_repro_harness() {
 	local harness_dir="$1"
 	local src_dir="$2"
-	local xcrypto_ver xsys_ver pqc_ver
+	local xcrypto_ver xsys_ver
 	xcrypto_ver="$(read_gomod_ver "$src_dir/go.mod" "golang.org/x/crypto")"
 	xsys_ver="$(read_gomod_ver "$src_dir/go.mod" "golang.org/x/sys")"
-	pqc_ver="$(read_gomod_ver "$src_dir/conservative/go.mod" "gosuda.org/pqc")"
-	if [ -z "$pqc_ver" ]; then
-		pqc_ver="v0.0.0"
-	fi
 	if [ -z "$xcrypto_ver" ] || [ -z "$xsys_ver" ]; then
 		echo "reproduce_audit: failed to derive golang.org/x/crypto or golang.org/x/sys version from $src_dir/go.mod" >&2
 		return 1
@@ -297,24 +291,16 @@ module reproharness
 
 go 1.26.0
 
-require (
-	gosuda.org/pqc $pqc_ver
-	gosuda.org/pqc/conservative v0.0.0
-	gosuda.org/pqc/exp v0.0.0
-)
+require gosuda.org/pqc v0.0.0
 
 require (
 	golang.org/x/crypto $xcrypto_ver // indirect
 	golang.org/x/sys $xsys_ver // indirect
 )
 
-replace (
-	gosuda.org/pqc => ../src
-	gosuda.org/pqc/conservative => ../src/conservative
-	gosuda.org/pqc/exp => ../src/exp
-)
+replace gosuda.org/pqc => ../src
 EOF
-	cat "$src_dir/go.sum" "$src_dir/conservative/go.sum" "$src_dir/exp/go.sum" 2>/dev/null | LC_ALL=C sort -u > "$harness_dir/go.sum" || true
+	cp "$src_dir/go.sum" "$harness_dir/go.sum"
 	cat > "$harness_dir/main.go" <<'EOF'
 package main
 
@@ -322,17 +308,17 @@ import (
 	"fmt"
 
 	"gosuda.org/pqc/authbox"
-	"gosuda.org/pqc/conservative/suite"
-	"gosuda.org/pqc/exp/cascade"
-	"gosuda.org/pqc/exp/sign/fndsa"
-	"gosuda.org/pqc/x448"
+	"gosuda.org/pqc/cascade"
+	"gosuda.org/pqc/curve/x448"
+	"gosuda.org/pqc/sign/exp/fndsa"
+	"gosuda.org/pqc/suites"
 )
 
 func main() {
 	fmt.Println(
 		x448.PublicKeySize,
 		authbox.SuiteMLDSA87Ed448X448MLKEM1024().Spec().ID,
-		suite.SealBoxX448MLKEM1024HQC5().Spec().ID,
+		suites.SealBoxX448MLKEM1024HQC5().Spec().ID,
 		cascade.SuiteX448MLKEM1024AEGIS256().ID(),
 		fndsa.FNDSA512().PublicKeySize(),
 	)
@@ -359,14 +345,14 @@ check_reproducible_build() {
 	(cd "$dir_b/tools/pqctv" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqctv-b" .) || return 1
 	verify_reproducible_binary "tools/pqctv" "$WORK_TMP/pqctv-a" "$WORK_TMP/pqctv-b" || return 1
 
-	# 3. Multi-module PQC library binary linking root + conservative + exp packages
+	# 3. Single-module PQC library binary linking core, conservative, cascade, and experimental packages
 	local h_a="$WORK_TMP/path-alpha/harness"
 	local h_b="$WORK_TMP/path-beta-longer-dir/harness"
 	write_pqc_repro_harness "$h_a" "$dir_a" || return 1
 	write_pqc_repro_harness "$h_b" "$dir_b" || return 1
 	(cd "$h_a" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqc-app-a" .) || return 1
 	(cd "$h_b" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqc-app-b" .) || return 1
-	verify_reproducible_binary "pqc-all-modules" "$WORK_TMP/pqc-app-a" "$WORK_TMP/pqc-app-b" || return 1
+	verify_reproducible_binary "pqc-library" "$WORK_TMP/pqc-app-a" "$WORK_TMP/pqc-app-b" || return 1
 }
 
 layer_mode() {
@@ -452,7 +438,7 @@ if [ -n "$OUT_DIR" ]; then
 	cp "$RECEIPT_FILE" "$OUT_DIR/audit-receipt.json"
 	(
 		cd "$REPO_ROOT"
-		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name 'manifest.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort | while IFS= read -r f; do
+		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify verify/gobra/manifest.json verify/gobra/shards spec/generated/simd_contracts.json -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name 'manifest.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort -u | while IFS= read -r f; do
 			printf "%s  %s\n" "$(sha256_file "$f")" "$f"
 		done
 	) > "$OUT_DIR/artifacts.sha256"

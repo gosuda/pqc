@@ -10,6 +10,10 @@ import (
 
 const stdMLDSAAvailable = false
 
+func mldsaFIPSMode() pqc.FIPSMode {
+	return pqc.FIPSNone
+}
+
 type stdPublicBackend struct{}
 type stdPrivateBackend struct{}
 

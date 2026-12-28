@@ -222,13 +222,13 @@ func emitAllProtocolGoFiles(loaded loadedProtocolSet) ([]generatedFile, error) {
 		fn      func() ([]byte, error)
 	}{
 		{filepath.Join("internal", "cascade", "cascade_gen.go"), func() ([]byte, error) { return emit.CascadeIESGo(loaded.iesSpec.Domains) }},
-		{filepath.Join("exp", "cascade", "protocol_gen.go"), func() ([]byte, error) { return emit.CascadePQSGo(loaded.pqsSpec.Domains) }},
+		{filepath.Join("cascade", "protocol_gen.go"), func() ([]byte, error) { return emit.CascadePQSGo(loaded.pqsSpec.Domains) }},
 		{filepath.Join("hpke", "domains_gen.go"), func() ([]byte, error) { return emit.HPKEDomainsGo(loaded.hpkeSpec.Domains) }},
 		{filepath.Join("kem", "hybrid", "xwing", "domains_gen.go"), func() ([]byte, error) { return emit.XWingDomainsGo(loaded.hybridKEMSpec.Domains) }},
 		{filepath.Join("kem", "hybrid", "mlkemecdh", "domains_gen.go"), func() ([]byte, error) { return emit.MLKEMECDHDomainsGo(loaded.hybridKEMSpec.Domains) }},
 		{filepath.Join("sign", "hybrid", "mldsaed25519", "domains_gen.go"), func() ([]byte, error) { return emit.MLDSAEd25519DomainsGo(loaded.hybridSignSpec.Domains) }},
 		{filepath.Join("sign", "hybrid", "mldsaed448", "domains_gen.go"), func() ([]byte, error) { return emit.MLDSAEd448DomainsGo(loaded.hybridSignSpec.Domains) }},
-		{filepath.Join("internal", "aegis256", "domains_gen.go"), func() ([]byte, error) { return emit.AEGIS256DomainsGo(loaded.aeadCommitSpec.Domains) }},
+		{filepath.Join("aead", "aegis256", "domains_gen.go"), func() ([]byte, error) { return emit.AEGIS256DomainsGo(loaded.aeadCommitSpec.Domains) }},
 		{filepath.Join("internal", "boxaead", "domains_gen.go"), func() ([]byte, error) { return emit.BoxAEADDomainsGo(loaded.aeadCommitSpec.Domains) }},
 		{filepath.Join("authbox", "domains_gen.go"), func() ([]byte, error) { return emit.AuthBoxDomainsGo(loaded.authBoxStreamSpec.Domains) }},
 	}

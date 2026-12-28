@@ -3,9 +3,12 @@ package mlkem_test
 import (
 	"bytes"
 	"crypto"
+	"crypto/fips140"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"os"
 	"sync"
 	"testing"
 
@@ -42,7 +45,9 @@ func verifyMLKEMRoundTrip(t *testing.T, p mlkem.Parameters) {
 	}
 	sample := mlkemSample{params: p, sk: sk, ss: ss1, ct: ct}
 	skExp := verifyMLKEMExpanded(t, sample)
-	defer skExp.Destroy()
+	if skExp != nil {
+		defer skExp.Destroy()
+	}
 	verifyMLKEMReject(t, sample, skExp)
 }
 
@@ -56,9 +61,20 @@ type mlkemSample struct {
 func verifyMLKEMExpanded(t *testing.T, s mlkemSample) *mlkem.PrivateKey {
 	t.Helper()
 	exp, err := s.sk.ExpandedBytes()
+	if fips140.Enabled() && s.params != mlkem.MLKEM512() {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", s.params, err)
+		}
+		return nil
+	}
 	if err != nil {
 		t.Fatalf("ExpandedBytes: %v", err)
 	}
+	return loadAndCheckExpanded(t, s, exp)
+}
+
+func loadAndCheckExpanded(t *testing.T, s mlkemSample, exp []byte) *mlkem.PrivateKey {
+	t.Helper()
 	skExp, err := mlkem.NewPrivateKeyFromExpanded(s.params, exp)
 	if err != nil {
 		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
@@ -81,9 +97,14 @@ func verifyMLKEMReject(t *testing.T, s mlkemSample, skExp *mlkem.PrivateKey) {
 	badCT := append([]byte(nil), s.ct...)
 	badCT[0] ^= 0x01
 	rej1, err := s.sk.Decapsulate(badCT)
-	rej2, err2 := skExp.Decapsulate(badCT)
-	if err != nil || err2 != nil || !bytes.Equal(rej1, rej2) || bytes.Equal(rej1, s.ss) {
-		t.Fatal("implicit rejection mismatch between seed and expanded key")
+	if err != nil || bytes.Equal(rej1, s.ss) {
+		t.Fatalf("implicit rejection failed: err=%v", err)
+	}
+	if skExp != nil {
+		rej2, err2 := skExp.Decapsulate(badCT)
+		if err2 != nil || !bytes.Equal(rej1, rej2) {
+			t.Fatal("implicit rejection mismatch between seed and expanded key")
+		}
 	}
 	if _, err := s.sk.Decapsulate(s.ct[:len(s.ct)-1]); !errors.Is(err, pqc.ErrInvalidCiphertext) {
 		t.Fatalf("short ct err = %v, want ErrInvalidCiphertext", err)
@@ -132,6 +153,12 @@ func TestMLKEMNISTACVPFIPS203KeyGenVectors(t *testing.T) {
 				t.Fatalf("%s ACVP ek sha256 = %s, want %s", tc.params, got, tc.ekSHA256)
 			}
 			exp, err := sk.ExpandedBytes()
+			if fips140.Enabled() && tc.params != mlkem.MLKEM512() {
+				if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+					t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", tc.params, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,6 +167,31 @@ func TestMLKEMNISTACVPFIPS203KeyGenVectors(t *testing.T) {
 				t.Fatalf("%s ACVP dk sha256 = %s, want %s", tc.params, got, tc.dkSHA256)
 			}
 		})
+	}
+}
+
+func verifyNonCanonicalExpandedDK(t *testing.T, p mlkem.Parameters, sk *mlkem.PrivateKey) {
+	t.Helper()
+	badDK, err := sk.ExpandedBytes()
+	if fips140.Enabled() && p != mlkem.MLKEM512() {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", p, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	badDK[len(badDK)-40] ^= 0x01
+	if _, err := mlkem.NewPrivateKeyFromExpanded(p, badDK); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("%s accepted corrupted H(ek) expanded DK: %v", p, err)
+	}
+
+	badDKPKE, _ := sk.ExpandedBytes()
+	badDKPKE[0] = 0x01
+	badDKPKE[1] = (badDKPKE[1] & 0xF0) | 0x0D
+	if _, err := mlkem.NewPrivateKeyFromExpanded(p, badDKPKE); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("%s accepted non-canonical dkPKE coeff 3329: %v", p, err)
 	}
 }
 
@@ -155,22 +207,7 @@ func TestMLKEMNonCanonicalChecksAndEdgeCases(t *testing.T) {
 		if _, err := mlkem.NewPublicKey(p, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
 			t.Fatalf("%s accepted non-canonical PK coeff 3329: %v", p, err)
 		}
-
-		badDK, err := sk.ExpandedBytes()
-		if err != nil {
-			t.Fatal(err)
-		}
-		badDK[len(badDK)-40] ^= 0x01
-		if _, err := mlkem.NewPrivateKeyFromExpanded(p, badDK); !errors.Is(err, pqc.ErrInvalidKey) {
-			t.Fatalf("%s accepted corrupted H(ek) expanded DK: %v", p, err)
-		}
-
-		badDKPKE, _ := sk.ExpandedBytes()
-		badDKPKE[0] = 0x01
-		badDKPKE[1] = (badDKPKE[1] & 0xF0) | 0x0D
-		if _, err := mlkem.NewPrivateKeyFromExpanded(p, badDKPKE); !errors.Is(err, pqc.ErrInvalidKey) {
-			t.Fatalf("%s accepted non-canonical dkPKE coeff 3329: %v", p, err)
-		}
+		verifyNonCanonicalExpandedDK(t, p, sk)
 
 		// EncapsulateTo must reject overlapping sharedKey and ciphertext slices.
 		overlap := make([]byte, p.CiphertextSize())
@@ -249,6 +286,105 @@ func verifyMLKEMZeroAllocAndAlias(t *testing.T, sk1 *mlkem.PrivateKey) [mlkem.ML
 		t.Fatal("aliased DecapsulateTo produced wrong shared key")
 	}
 	return ctBuf
+}
+
+type acvpExpandedFixture struct {
+	Name   string `json:"name"`
+	Seed   string `json:"seed"`
+	DK     string `json:"dk"`
+	DKHash string `json:"dk_sha256"`
+}
+
+func mlkemParamsByName(name string) (mlkem.Parameters, bool) {
+	switch name {
+	case "ML-KEM-768":
+		return mlkem.MLKEM768(), true
+	case "ML-KEM-1024":
+		return mlkem.MLKEM1024(), true
+	default:
+		return mlkem.Parameters{}, false
+	}
+}
+
+func verifyExpandedDecapFIPS(t *testing.T, p mlkem.Parameters, skSeed, skExp *mlkem.PrivateKey) {
+	t.Helper()
+	ss1, ct := skExp.PublicKey().Encapsulate()
+	var ssBuf [mlkem.SharedKeySize]byte
+	if _, err := skExp.Decapsulate(ct); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("%s FIPS expanded-only Decapsulate err = %v, want ErrUnsupportedSuite", p, err)
+	}
+	if err := skExp.DecapsulateTo(ssBuf[:], ct); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("%s FIPS expanded-only DecapsulateTo err = %v, want ErrUnsupportedSuite", p, err)
+	}
+	if ssSeed, err := skSeed.Decapsulate(ct); err != nil || !bytes.Equal(ssSeed, ss1) {
+		t.Fatalf("%s FIPS seed Decapsulate mismatch: err=%v", p, err)
+	}
+}
+
+func verifyExpandedDecapBehavior(t *testing.T, p mlkem.Parameters, skSeed, skExp *mlkem.PrivateKey) {
+	t.Helper()
+	if fips140.Enabled() {
+		verifyExpandedDecapFIPS(t, p, skSeed, skExp)
+		return
+	}
+	ss1, ct := skExp.PublicKey().Encapsulate()
+	var ssBuf [mlkem.SharedKeySize]byte
+	if ssExp, err := skExp.Decapsulate(ct); err != nil || !bytes.Equal(ssExp, ss1) {
+		t.Fatalf("%s expanded Decapsulate mismatch: err=%v", p, err)
+	}
+	if err := skExp.DecapsulateTo(ssBuf[:], ct); err != nil || !bytes.Equal(ssBuf[:], ss1) {
+		t.Fatalf("%s expanded DecapsulateTo mismatch: err=%v", p, err)
+	}
+}
+
+func verifyExpandedOnlyFIPSBehavior(t *testing.T, p mlkem.Parameters, seed, dk []byte) {
+	t.Helper()
+	skSeed, err := mlkem.NewPrivateKey(p, seed)
+	if err != nil {
+		t.Fatalf("NewPrivateKey(%s): %v", p, err)
+	}
+	defer skSeed.Destroy()
+	skExp, err := mlkem.NewPrivateKeyFromExpanded(p, dk)
+	if err != nil {
+		t.Fatalf("NewPrivateKeyFromExpanded(%s): %v", p, err)
+	}
+	defer skExp.Destroy()
+	if !skSeed.Equal(skExp) || !skExp.Equal(skSeed) {
+		t.Fatalf("%s Equal(seed, expanded) returned false", p)
+	}
+	verifyExpandedDecapBehavior(t, p, skSeed, skExp)
+}
+
+func TestMLKEMExpandedOnlyFIPSRejection(t *testing.T) {
+	raw, err := os.ReadFile("testdata/acvp_mlkem_expanded.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var fixtures []acvpExpandedFixture
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	for _, f := range fixtures {
+		p, ok := mlkemParamsByName(f.Name)
+		if !ok {
+			t.Fatalf("unknown fixture %q", f.Name)
+		}
+		seed, err := hex.DecodeString(f.Seed)
+		if err != nil {
+			t.Fatalf("%s decode seed: %v", f.Name, err)
+		}
+		dk, err := hex.DecodeString(f.DK)
+		if err != nil {
+			t.Fatalf("%s decode dk: %v", f.Name, err)
+		}
+		dkSum := sha256.Sum256(dk)
+		if got := hex.EncodeToString(dkSum[:]); got != f.DKHash {
+			t.Fatalf("%s fixture dk sha256 = %s, want %s", f.Name, got, f.DKHash)
+		}
+		t.Run(f.Name, func(t *testing.T) {
+			verifyExpandedOnlyFIPSBehavior(t, p, seed, dk)
+		})
+	}
 }
 
 func TestMLKEMConcurrentDestroyEqualAndZeroAlloc(t *testing.T) {

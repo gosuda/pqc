@@ -14,6 +14,9 @@ func ClearBytes(b []byte) {
 //
 //go:noinline
 func Clear32(a *[32]byte) {
+	if a == nil {
+		return
+	}
 	clear(a[:])
 	runtime.KeepAlive(a)
 }
@@ -22,6 +25,9 @@ func Clear32(a *[32]byte) {
 //
 //go:noinline
 func Clear56(a *[56]byte) {
+	if a == nil {
+		return
+	}
 	clear(a[:])
 	runtime.KeepAlive(a)
 }
@@ -42,6 +48,14 @@ func ClearI8(b []int8) {
 	runtime.KeepAlive(b)
 }
 
+// ClearI16 overwrites a slice of int16 values with zeros.
+//
+//go:noinline
+func ClearI16(b []int16) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
 // ClearU16 overwrites a slice of uint16 values with zeros.
 //
 //go:noinline
@@ -54,6 +68,14 @@ func ClearU16(b []uint16) {
 //
 //go:noinline
 func ClearU32(b []uint32) {
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+// ClearI32 overwrites a slice of int32 values with zeros.
+//
+//go:noinline
+func ClearI32(b []int32) {
 	clear(b)
 	runtime.KeepAlive(b)
 }

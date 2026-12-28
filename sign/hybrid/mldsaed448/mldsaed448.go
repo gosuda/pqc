@@ -88,6 +88,25 @@ func resolveContext(opts crypto.SignerOpts) (string, error) {
 	}
 }
 
+// Security returns the security metadata for RFC 10073 composite ML-DSA-87+Ed448.
+func Security() pqc.Security {
+	fipsMode := pqc.FIPSNone
+	if mldsa.MLDSA87().Security().IsFIPS() {
+		fipsMode = pqc.FIPSHybrid
+	}
+	return pqc.Security{
+		Category:      pqc.Category5,
+		IND:           pqc.INDNone,
+		Reject:        pqc.RejectExplicit,
+		ClassicalBits: 224,
+		ConstantTime:  true,
+		FIPS:          fipsMode,
+		Status:        pqc.StatusFinal,
+		Assumptions:   pqc.AssumptionECC | pqc.AssumptionStructuredLattice,
+		Attrs:         pqc.AttrEUFCMA | pqc.AttrSUFCMA | pqc.AttrBUFF,
+	}
+}
+
 // PublicKey is an immutable LAMPS composite ML-DSA-87+Ed448 verification key.
 type PublicKey struct {
 	pq  *mldsa.PublicKey

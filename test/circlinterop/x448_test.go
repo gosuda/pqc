@@ -11,7 +11,7 @@ import (
 	circlx448 "github.com/cloudflare/circl/dh/x448"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/x448"
+	"gosuda.org/pqc/curve/x448"
 )
 
 func deterministicBytes(label string, index uint64, size int) []byte {

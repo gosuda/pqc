@@ -33,7 +33,7 @@ type moduleTarget struct {
 }
 
 // CheckMemSafe runs Layer 2 SSA memory-safety verification and Gobra boundary precondition
-// enforcement across 100% of non-test production packages in root, conservative, and exp modules.
+// enforcement across 100% of non-test production packages in the root module.
 func CheckMemSafe(ctx context.Context, repoRoot string) error {
 	report, err := runMemSafeAudit(ctx, repoRoot)
 	if err != nil {
@@ -58,7 +58,7 @@ func runMemSafeAudit(ctx context.Context, repoRoot string) (memSafeReport, error
 	if err != nil {
 		return memSafeReport{}, err
 	}
-	mods, err := discoverAuditModules(absRoot, gobra)
+	mods, err := discoverAuditModules(absRoot)
 	if err != nil {
 		return memSafeReport{}, err
 	}
@@ -86,20 +86,11 @@ type moduleAuditConfig struct {
 	report    *memSafeReport
 }
 
-func discoverAuditModules(absRoot string, gobra *gobraIndex) ([]moduleTarget, error) {
+func discoverAuditModules(absRoot string) ([]moduleTarget, error) {
 	if _, err := os.Stat(filepath.Join(absRoot, "go.mod")); err != nil {
 		return nil, fmt.Errorf("memsafe root go.mod: %w", err)
 	}
-	mods := []moduleTarget{{name: "root", dir: absRoot}}
-	for _, sub := range []string{"conservative", "exp"} {
-		subDir := filepath.Join(absRoot, sub)
-		if _, err := os.Stat(filepath.Join(subDir, "go.mod")); err == nil {
-			mods = append(mods, moduleTarget{name: sub, dir: subDir})
-		} else if gobra.shards[sub] {
-			return nil, fmt.Errorf("memsafe manifest references shard %q but %s/go.mod not found", sub, sub)
-		}
-	}
-	return mods, nil
+	return []moduleTarget{{name: "root", dir: absRoot}}, nil
 }
 
 func resolveGoWorkEnv(absRoot string) string {

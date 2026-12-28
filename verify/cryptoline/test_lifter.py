@@ -4,7 +4,7 @@ and Layer 0 exported spec/generated/scalar_mvp.cl.
 
 Compiles real linked Linux amd64 and arm64 ELFs (WITHOUT -tags=purego, linking real
 Tier C AVX2/NEON assembly leaves), lifts all 47 scalar specs (22 Phase 1 + 1 root Phase 2
-+ 24 conservative Phase 2/3 via -overlay) AND all 6 Tier C NTT/INTT/BaseMul/Pointwise
++ 24 Phase 2/3 scalar kernels from internal/kernels) AND all 6 Tier C NTT/INTT/BaseMul/Pointwise
 assembly leaves into strict CryptoLine (.cl) syntax, executes ALL 22 spec procs + 47x2
 lifted scalar procs + 6x2 lifted SIMD procs with:
   - @type declaration enforcement on first assignment
@@ -19,7 +19,6 @@ lifted scalar procs + 6x2 lifted SIMD procs with:
 from __future__ import annotations
 
 import ast
-import json
 import os
 import re
 import subprocess
@@ -1229,30 +1228,28 @@ def _phase2_conservative_oracles() -> dict[str, tuple[str, list[tuple[int, ...]]
 
 def _test_phase2_scalar_mutations(
     arch: str,
-    root_dump: str,
-    cons_dump: str,
+    dump: str,
     root_p2: dict[str, tuple[list[tuple[int, ...]], object]],
     cons_p2: dict[str, tuple[str, list[tuple[int, ...]], object]],
 ) -> None:
     """Negative mutation tests: dropping a single body instruction in Phase 2/3 scalar ELF leaves must FAIL."""
-    cases: list[tuple[str, str, str, list[tuple[int, ...]]]] = [
-        ("root", "X448CarryStep", "gosuda.org/pqc/internal/kernels.X448CarryStep", root_p2["X448CarryStep"][0]),
-        ("cons", "F3Freeze", "gosuda.org/pqc/conservative/internal/kernels.F3Freeze", cons_p2["F3Freeze"][1]),
-        ("cons", "FqFreeze4591", "gosuda.org/pqc/conservative/internal/kernels.FqFreeze4591", cons_p2["FqFreeze4591"][1]),
-        ("cons", "DivStepInner", "gosuda.org/pqc/conservative/internal/kernels.DivStepInner", cons_p2["DivStepInner"][1]),
-        ("cons", "HQCGFMul", "gosuda.org/pqc/conservative/internal/kernels.HQCGFMul", cons_p2["HQCGFMul"][1]),
-        ("cons", "HQCBarrettReduce17669", "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce17669", cons_p2["HQCBarrettReduce17669"][1]),
-        ("cons", "HQCRMHadamardStep", "gosuda.org/pqc/conservative/internal/kernels.HQCRMHadamardStep", cons_p2["HQCRMHadamardStep"][1]),
-        ("cons", "HQCCTDupCheckStep", "gosuda.org/pqc/conservative/internal/kernels.HQCCTDupCheckStep", cons_p2["HQCCTDupCheckStep"][1]),
-        ("cons", "FrodoMAC4x8Lane", "gosuda.org/pqc/conservative/internal/kernels.FrodoMAC4x8Lane", cons_p2["FrodoMAC4x8Lane"][1]),
-        ("cons", "SNTRUPFqReduce64_4591", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_4591", cons_p2["SNTRUPFqReduce64_4591"][1]),
-        ("cons", "SNTRUPNTTMontMul", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTMontMul", cons_p2["SNTRUPNTTMontMul"][1]),
-        ("cons", "SNTRUPNTTReduce2P", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTReduce2P", cons_p2["SNTRUPNTTReduce2P"][1]),
-        ("cons", "SNTRUPNTTToI64", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTToI64", cons_p2["SNTRUPNTTToI64"][1]),
-        ("cons", "SNTRUPR3LinCombPos", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombPos", cons_p2["SNTRUPR3LinCombPos"][1][:4]),
+    cases: list[tuple[str, str, list[tuple[int, ...]]]] = [
+        ("X448CarryStep", "gosuda.org/pqc/internal/kernels.X448CarryStep", root_p2["X448CarryStep"][0]),
+        ("F3Freeze", "gosuda.org/pqc/internal/kernels.F3Freeze", cons_p2["F3Freeze"][1]),
+        ("FqFreeze4591", "gosuda.org/pqc/internal/kernels.FqFreeze4591", cons_p2["FqFreeze4591"][1]),
+        ("DivStepInner", "gosuda.org/pqc/internal/kernels.DivStepInner", cons_p2["DivStepInner"][1]),
+        ("HQCGFMul", "gosuda.org/pqc/internal/kernels.HQCGFMul", cons_p2["HQCGFMul"][1]),
+        ("HQCBarrettReduce17669", "gosuda.org/pqc/internal/kernels.HQCBarrettReduce17669", cons_p2["HQCBarrettReduce17669"][1]),
+        ("HQCRMHadamardStep", "gosuda.org/pqc/internal/kernels.HQCRMHadamardStep", cons_p2["HQCRMHadamardStep"][1]),
+        ("HQCCTDupCheckStep", "gosuda.org/pqc/internal/kernels.HQCCTDupCheckStep", cons_p2["HQCCTDupCheckStep"][1]),
+        ("FrodoMAC4x8Lane", "gosuda.org/pqc/internal/kernels.FrodoMAC4x8Lane", cons_p2["FrodoMAC4x8Lane"][1]),
+        ("SNTRUPFqReduce64_4591", "gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_4591", cons_p2["SNTRUPFqReduce64_4591"][1]),
+        ("SNTRUPNTTMontMul", "gosuda.org/pqc/internal/kernels.SNTRUPNTTMontMul", cons_p2["SNTRUPNTTMontMul"][1]),
+        ("SNTRUPNTTReduce2P", "gosuda.org/pqc/internal/kernels.SNTRUPNTTReduce2P", cons_p2["SNTRUPNTTReduce2P"][1]),
+        ("SNTRUPNTTToI64", "gosuda.org/pqc/internal/kernels.SNTRUPNTTToI64", cons_p2["SNTRUPNTTToI64"][1]),
+        ("SNTRUPR3LinCombPos", "gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombPos", cons_p2["SNTRUPR3LinCombPos"][1][:4]),
     ]
-    for mod, spec_name, sym, vectors in cases:
-        dump = root_dump if mod == "root" else cons_dump
+    for spec_name, sym, vectors in cases:
         insns = lifter.parse_objdump_func(dump, sym)
         assert len(insns) >= 3, f"unexpected short insn list for {sym} ({arch})"
         # Drop the penultimate instruction (just before RET), which directly computes the final return value.
@@ -1448,24 +1445,23 @@ def _verify_simd_leaves(arch: str, elf: Path, dump: str) -> None:
                 pass
 
 
-def _test_tampered_scalar_epilogues(arch: str, root_dump: str, cons_dump: str) -> None:
+def _test_tampered_scalar_epilogues(arch: str, dump: str) -> None:
     """Prove that tampering with SMT-to-Singular cut/bridge epilogues fails the CryptoLine oracle."""
     cases = [
-        ("root", "BarrettReduce", "gosuda.org/pqc/internal/kernels.BarrettReduce", {"a": ("sint16", 3328)}, "3329", "3331"),
-        ("root", "MontgomeryReduce", "gosuda.org/pqc/internal/kernels.MontgomeryReduce", {"a": ("sint32", 3329 * 17)}, "3329", "3331"),
-        ("root", "MLDSADecompose95232Packed", "gosuda.org/pqc/internal/kernels.MLDSADecompose95232Packed", {"a": ("uint32", 190464)}, "190464", "190465"),
-        ("root", "X448CarryStep", "gosuda.org/pqc/internal/kernels.X448CarryStep", {"lo": ("uint64", 1 << 60), "hi": ("uint64", 3), "carryIn": ("uint64", 7)}, "shl post_hish@uint64 sumHi 8;", "shl post_hish@uint64 sumHi 7;"),
-        ("cons", "HQCGFMul", "gosuda.org/pqc/conservative/internal/kernels.HQCGFMul", {"a": ("uint8", 0x53), "b": ("uint8", 0xCA)}, "283@uint16", "285@uint16"),
-        ("cons", "SNTRUPNTTReduce2P", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTReduce2P", {"s": ("uint64", 1)}, "br_b = br_cy", "br_b = 0@bit"),
-        ("cons", "SNTRUPR3LinCombPos", "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombPos", {
+        ("BarrettReduce", "gosuda.org/pqc/internal/kernels.BarrettReduce", {"a": ("sint16", 3328)}, "3329", "3331"),
+        ("MontgomeryReduce", "gosuda.org/pqc/internal/kernels.MontgomeryReduce", {"a": ("sint32", 3329 * 17)}, "3329", "3331"),
+        ("MLDSADecompose95232Packed", "gosuda.org/pqc/internal/kernels.MLDSADecompose95232Packed", {"a": ("uint32", 190464)}, "190464", "190465"),
+        ("X448CarryStep", "gosuda.org/pqc/internal/kernels.X448CarryStep", {"lo": ("uint64", 1 << 60), "hi": ("uint64", 3), "carryIn": ("uint64", 7)}, "shl post_hish@uint64 sumHi 8;", "shl post_hish@uint64 sumHi 7;"),
+        ("HQCGFMul", "gosuda.org/pqc/internal/kernels.HQCGFMul", {"a": ("uint8", 0x53), "b": ("uint8", 0xCA)}, "283@uint16", "285@uint16"),
+        ("SNTRUPNTTReduce2P", "gosuda.org/pqc/internal/kernels.SNTRUPNTTReduce2P", {"s": ("uint64", 1)}, "br_b = br_cy", "br_b = 0@bit"),
+        ("SNTRUPR3LinCombPos", "gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombPos", {
             "gp": ("uint64", 1), "gmRaw": ("uint64", 0),
             "fp": ("uint64", 0), "fmRaw": ("uint64", 0),
             "fp0": ("uint64", 1), "fm0Raw": ("uint64", 0),
             "gp0": ("uint64", 0), "gm0Raw": ("uint64", 0),
         }, "post_ref_pos", "post_ref_neg"),
     ]
-    for mod, spec_name, sym, in_map, old_tok, new_tok in cases:
-        dump = root_dump if mod == "root" else cons_dump
+    for spec_name, sym, in_map, old_tok, new_tok in cases:
         insns = lifter.parse_objdump_func(dump, sym)
         cl = lifter.emit_zdsl(sym, arch, insns, spec_name=spec_name)
         assert old_tok in cl, f"expected epilogue token {old_tok!r} in lifted {spec_name} ({arch})"
@@ -1612,7 +1608,6 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         for arch in ("amd64", "arm64"):
             elf = Path(tmp) / f"harness_{arch}"
-            cons_elf = Path(tmp) / f"cons_harness_{arch}"
             env["GOARCH"] = arch
             subprocess.run(
                 [
@@ -1626,26 +1621,6 @@ def main() -> int:
                 cwd=str(ROOT), env=env, check=True, capture_output=True, text=True,
             ).stdout
 
-            cons_overlay = Path(tmp) / f"cons_overlay_{arch}.json"
-            cons_virt = ROOT / "conservative" / "internal" / "kernels" / "clharness" / "main.go"
-            cons_src = ROOT / "verify" / "cryptoline" / "harness" / "conservative_main.go.src"
-            cons_overlay.write_text(
-                json.dumps({"Replace": {str(cons_virt): str(cons_src)}}),
-                encoding="utf-8",
-            )
-            subprocess.run(
-                [
-                    "go", "build", "-tags=cryptoline_harness",
-                    "-overlay", str(cons_overlay),
-                    "-o", str(cons_elf), "./internal/kernels/clharness",
-                ],
-                cwd=str(ROOT / "conservative"), env=env, check=True,
-            )
-            cons_dump = subprocess.run(
-                ["go", "tool", "objdump", "-s", r"gosuda\.org/pqc/conservative/internal/kernels\.", str(cons_elf)],
-                cwd=str(ROOT / "conservative"), env=env, check=True, capture_output=True, text=True,
-            ).stdout
-
             for name, (vectors, oracle) in oracles.items():
                 _verify_lifted_scalar(arch, f"gosuda.org/pqc/internal/kernels.{name}", name, dump, vectors, oracle)
             for name, (vectors, oracle) in root_p2.items():
@@ -1653,15 +1628,15 @@ def main() -> int:
             for spec_name, (go_sym, vectors, oracle) in cons_p2.items():
                 _verify_lifted_scalar(
                     arch,
-                    f"gosuda.org/pqc/conservative/internal/kernels.{go_sym}",
+                    f"gosuda.org/pqc/internal/kernels.{go_sym}",
                     spec_name,
-                    cons_dump,
+                    dump,
                     vectors,
                     oracle,
                 )
 
-            _test_phase2_scalar_mutations(arch, dump, cons_dump, root_p2, cons_p2)
-            _test_tampered_scalar_epilogues(arch, dump, cons_dump)
+            _test_phase2_scalar_mutations(arch, dump, root_p2, cons_p2)
+            _test_tampered_scalar_epilogues(arch, dump)
             _verify_simd_leaves(arch, elf, dump)
             total_scalars = len(oracles) + len(root_p2) + len(cons_p2)
             print(

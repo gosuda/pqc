@@ -6,6 +6,7 @@ package x509key
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/subtle"
 	"crypto/x509/pkix"
@@ -13,14 +14,14 @@ import (
 	"errors"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/ed448"
+	"gosuda.org/pqc/curve/ed448"
+	"gosuda.org/pqc/curve/x448"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sign/hybrid/mldsaed25519"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 	"gosuda.org/pqc/sign/mldsa"
 	"gosuda.org/pqc/sign/slhdsa"
-	"gosuda.org/pqc/x448"
 )
 
 // Standard NIST CSOR (FIPS 203/204/205), RFC 8410 (X448/Ed448), and IETF LAMPS RFC 10073 Object Identifiers.
@@ -547,6 +548,7 @@ func parseBothChoiceSequence(seqBody []byte) (seed, expanded []byte, err error) 
 
 type rfcChoiceKey interface {
 	ExpandedBytes() ([]byte, error)
+	Equal(crypto.PrivateKey) bool
 	Destroy()
 }
 
@@ -555,16 +557,31 @@ type rfcChoiceCodec struct {
 	fromExpanded func([]byte) (rfcChoiceKey, error)
 }
 
+func verifyRFCChoiceBothByEqual(derived rfcChoiceKey, fromExpanded func([]byte) (rfcChoiceKey, error), expanded []byte) error {
+	if fromExpanded == nil {
+		return pqc.ErrInvalidKey
+	}
+	expKey, err := fromExpanded(expanded)
+	if err != nil || expKey == nil {
+		return pqc.ErrInvalidKey
+	}
+	defer expKey.Destroy()
+	if !derived.Equal(expKey) {
+		return pqc.ErrInvalidKey
+	}
+	return nil
+}
+
 //go:noinline
-func decodeRFCChoiceBoth(fromSeed func([]byte) (rfcChoiceKey, error), val []byte) (rfcChoiceKey, error) {
-	if fromSeed == nil {
+func decodeRFCChoiceBoth(codec rfcChoiceCodec, val []byte) (rfcChoiceKey, error) {
+	if codec.fromSeed == nil {
 		return nil, pqc.ErrInvalidKey
 	}
 	seed, expanded, err := parseBothChoiceSequence(val)
 	if err != nil {
 		return nil, err
 	}
-	derived, err := fromSeed(seed)
+	derived, err := codec.fromSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -572,6 +589,13 @@ func decodeRFCChoiceBoth(fromSeed func([]byte) (rfcChoiceKey, error), val []byte
 		return nil, pqc.ErrInvalidKey
 	}
 	derivedExp, err := derived.ExpandedBytes()
+	if errors.Is(err, pqc.ErrUnsupportedSuite) {
+		if eqErr := verifyRFCChoiceBothByEqual(derived, codec.fromExpanded, expanded); eqErr != nil {
+			derived.Destroy()
+			return nil, eqErr
+		}
+		return derived, nil
+	}
 	if err != nil {
 		derived.Destroy()
 		return nil, err
@@ -595,7 +619,7 @@ func decodeRFCChoice(codec rfcChoiceCodec, inner []byte) (rfcChoiceKey, error) {
 	case derTagOctetString:
 		return codec.fromExpanded(val)
 	case derTagSequence:
-		return decodeRFCChoiceBoth(codec.fromSeed, val)
+		return decodeRFCChoiceBoth(codec, val)
 	default:
 		return nil, pqc.ErrInvalidKey
 	}

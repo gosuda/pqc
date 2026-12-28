@@ -206,10 +206,10 @@ func isRawClearExempt(sym string) bool {
 		"/internal/keccak.(*Sponge).Zeroize",
 		"/internal/keccak.(*State4x).Zeroize",
 		"/internal/keccak.(*Sponge4x).Zeroize",
-		"/internal/aegis256.(*Cipher).Clear",
-		"/internal/aegis256.(*state).clear",
-		"/internal/aesgcmsiv.(*Cipher).Clear",
-		"/internal/aesgcmsiv.(*polyvalState).clear",
+		"/aead/aegis256.(*Cipher).Clear",
+		"/aead/aegis256.(*state).clear",
+		"/aead/aesgcmsiv.(*Cipher).Clear",
+		"/aead/aesgcmsiv.(*polyvalState).clear",
 		"/sign/slhdsa.(*wots4xState).clear",
 	}
 	for _, sub := range exempt {
@@ -356,6 +356,8 @@ func fieldRangeElemIsRefType(pkgAST *parsedPkgAST, structName, fieldName string)
 		return e.Len == nil
 	case *ast.Ident:
 		return e.Name == "any"
+	case *ast.SelectorExpr:
+		return e.Sel.Name == "KEMDecapsulator" || e.Sel.Name == "AEAD"
 	}
 	return false
 }
@@ -675,18 +677,14 @@ func auditStructSecretFields(pkgAST *parsedPkgAST, structName, sym string, scan 
 }
 
 var stdlibOpaquePtrTypes = map[string]bool{
-	"ecdh.PrivateKey":               true,
-	"stdmlkem.DecapsulationKey768":  true,
-	"stdmlkem.DecapsulationKey1024": true,
-	"stdmldsa.PrivateKey":           true,
-	"stdhpke.Sender":                true,
-	"stdhpke.Recipient":             true,
+	"ecdh.PrivateKey": true, "stdmlkem.DecapsulationKey768": true, "stdmlkem.DecapsulationKey1024": true,
+	"stdmldsa.PrivateKey": true, "stdhpke.Sender": true, "stdhpke.Recipient": true,
 }
 
 func isStdlibOpaqueKeyField(expr ast.Expr) bool {
 	if sel, ok := expr.(*ast.SelectorExpr); ok {
 		pkgID, ok := sel.X.(*ast.Ident)
-		return ok && pkgID.Name == "cipher" && sel.Sel.Name == "AEAD"
+		return ok && pkgID.Name == "cipher" && (sel.Sel.Name == "AEAD" || sel.Sel.Name == "Block")
 	}
 	star, ok := expr.(*ast.StarExpr)
 	if !ok {
@@ -748,7 +746,7 @@ func isSecretFieldType(expr ast.Expr) bool {
 		switch t.Sel.Name {
 		case "PrivateKey", "SigningKey", "RecipientPrivateKey", "Key", "DeterministicKey",
 			"State", "StreamState", "Cipher", "ChunkWriter", "ChunkReader", "PSK",
-			"Decapsulator", "Signer", "AEAD", "Sponge", "State4x", "Sponge4x":
+			"Decapsulator", "KEMDecapsulator", "Signer", "AEAD", "Sponge", "State4x", "Sponge4x":
 			return true
 		}
 	}
@@ -764,6 +762,8 @@ func isSecretElemType(elt ast.Expr) bool {
 		}
 	case *ast.ArrayType:
 		return isSecretElemType(e.Elt)
+	case *ast.SelectorExpr:
+		return e.Sel.Name == "KEMDecapsulator" || e.Sel.Name == "AEAD"
 	}
 	return false
 }

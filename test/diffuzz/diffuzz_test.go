@@ -4,19 +4,22 @@ package diffuzz_test
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"crypto/hpke"
 	stdmlkem "crypto/mlkem"
 	"crypto/mlkem/mlkemtest"
 	"crypto/sha3"
 	"crypto/subtle"
 	"encoding/binary"
+	"errors"
 	"math"
 	"os"
 	"strconv"
 	"testing"
 	"time"
 
-	"gosuda.org/pqc/internal/aegis256"
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/aead/aegis256"
 	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/kem/hybrid/mlkemecdh"
 	"gosuda.org/pqc/kem/hybrid/xwing"
@@ -100,6 +103,13 @@ func checkMLKEM768DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 	}
 	defer ourSK.Destroy()
 	exp, err := ourSK.ExpandedBytes()
+	if fips140.Enabled() {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("FIPS ML-KEM-768 ExpandedBytes err = %v, want ErrUnsupportedSuite", err)
+		}
+		checkMLKEM768RoundOutputs(t, mlkem768DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: ourSK, encSeed: encSeed})
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +166,13 @@ func checkMLKEM1024DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 	}
 	defer ourSK.Destroy()
 	exp, err := ourSK.ExpandedBytes()
+	if fips140.Enabled() {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("FIPS ML-KEM-1024 ExpandedBytes err = %v, want ErrUnsupportedSuite", err)
+		}
+		checkMLKEM1024RoundOutputs(t, mlkem1024DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: ourSK, encSeed: encSeed})
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,10 +507,13 @@ func dudectAEGIS256(t *testing.T, cfg dudectCfg) {
 	t.Helper()
 	var key [aegis256.KeySize]byte
 	var nonce [aegis256.NonceSize]byte
-	c := aegis256.New(&key)
+	c := aegis256.NewCipher(&key)
 	defer c.Clear()
 	pt := make([]byte, 256)
-	validCT := c.SealRaw256(nil, &nonce, pt, nil)
+	validCT, err := c.SealRaw256(nil, &nonce, pt, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	badCT := append([]byte(nil), validCT...)
 	badCT[len(badCT)-1] ^= 0x01
 	out := make([]byte, 0, len(pt))

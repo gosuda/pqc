@@ -12,52 +12,50 @@ import (
 )
 
 var (
-	tier1PublicPkgs = []string{
+	publicDocPkgs = []string{
 		".",
-		"./x448",
-		"./ed448",
+		"./curve/x448",
+		"./curve/ed448",
+		"./aead/aegis256",
+		"./aead/aesgcmsiv",
 		"./kem/mlkem",
 		"./kem/hybrid/xwing",
 		"./kem/hybrid/mlkemecdh",
+		"./kem/hybrid/openssh",
+		"./kem/sntrup",
+		"./kem/hqc",
+		"./kem/frodo",
+		"./kem/mceliece",
 		"./sign/mldsa",
 		"./sign/slhdsa",
 		"./sign/hybrid/mldsaed25519",
 		"./sign/hybrid/mldsaed448",
+		"./sign/stateful",
+		"./sign/stateful/lms",
+		"./sign/stateful/xmss",
 		"./hpke",
 		"./secretbox",
 		"./sealbox",
 		"./authbox",
 		"./authbox/psk",
+		"./suites",
 		"./x509key",
 		"./registry",
 	}
-	tier2PublicPkgs = []string{
-		".",
-		"./kem/sntrup",
-		"./kem/openssh",
-		"./kem/hqc",
-		"./kem/frodo",
-		"./kem/mceliece",
-		"./sign/stateful",
-		"./sign/stateful/lms",
-		"./sign/stateful/xmss",
-		"./suite",
-	}
-	tier3ExpHeaderPkgs = []string{
-		".",
+	headerOnlyDocPkgs = []string{
 		"./cascade",
-		"./sign/fndsa",
-		"./sign/faest",
-		"./sign/mayo",
-		"./sign/sdith",
-		"./sign/uov",
+		"./sign/exp/fndsa",
+		"./sign/exp/faest",
+		"./sign/exp/mayo",
+		"./sign/exp/sdith",
+		"./sign/exp/uov",
 	}
 	kemDocWarningPkgs = map[string]bool{
 		"./kem/mlkem":            true,
 		"./kem/hybrid/xwing":     true,
 		"./kem/hybrid/mlkemecdh": true,
+		"./kem/hybrid/openssh":   true,
 		"./kem/sntrup":           true,
-		"./kem/openssh":          true,
 		"./kem/hqc":              true,
 		"./kem/frodo":            true,
 		"./kem/mceliece":         true,
@@ -66,20 +64,18 @@ var (
 
 type docGroupCfg struct {
 	baseRoot     string
-	labelPrefix  string
 	pkgs         []string
 	checkSymbols bool
 	checkKEMWarn bool
 }
 
-// CheckDocs verifies 100% GoDoc coverage for all public Tier 1 and Tier 2 packages,
+// CheckDocs verifies 100% GoDoc coverage for all public core and conservative packages,
 // enforces KEM randomness-only and rejection-behavior warnings in KEM package docs,
-// and ensures every public exp package carries a package doc header.
+// and ensures every experimental/provisional header-only package carries a package doc header.
 func CheckDocs(_ context.Context, repoRoot string) error {
 	groups := []docGroupCfg{
-		{baseRoot: repoRoot, pkgs: tier1PublicPkgs, checkSymbols: true, checkKEMWarn: true},
-		{baseRoot: filepath.Join(repoRoot, "conservative"), labelPrefix: "conservative/", pkgs: tier2PublicPkgs, checkSymbols: true, checkKEMWarn: true},
-		{baseRoot: filepath.Join(repoRoot, "exp"), labelPrefix: "exp/", pkgs: tier3ExpHeaderPkgs},
+		{baseRoot: repoRoot, pkgs: publicDocPkgs, checkSymbols: true, checkKEMWarn: true},
+		{baseRoot: repoRoot, pkgs: headerOnlyDocPkgs},
 	}
 	for _, g := range groups {
 		if err := auditDocGroup(g); err != nil {
@@ -92,15 +88,11 @@ func CheckDocs(_ context.Context, repoRoot string) error {
 func auditDocGroup(g docGroupCfg) error {
 	for _, rel := range g.pkgs {
 		dir := filepath.Join(g.baseRoot, rel)
-		label := rel
-		if g.labelPrefix != "" {
-			label = g.labelPrefix + strings.TrimPrefix(rel, "./")
-		}
-		if err := auditPublicPkgDocs(dir, label, g.checkSymbols); err != nil {
+		if err := auditPublicPkgDocs(dir, rel, g.checkSymbols); err != nil {
 			return err
 		}
 		if g.checkKEMWarn && kemDocWarningPkgs[rel] {
-			if err := checkKEMDocWarning(dir, label); err != nil {
+			if err := checkKEMDocWarning(dir, rel); err != nil {
 				return err
 			}
 		}

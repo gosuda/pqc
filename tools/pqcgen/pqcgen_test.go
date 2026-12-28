@@ -190,8 +190,9 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 	unsafeSrc := mustEmit(t, "UnsafeLE", func() ([]byte, error) { return emit.UnsafeLE("kernels", kernels) })
 	fallbackSrc := mustEmit(t, "DispatchFallback", func() ([]byte, error) { return emit.DispatchFallback("kernels", kernels) })
 	x448Pure := mustEmit(t, "PureGo x448", func() ([]byte, error) { return emit.PureGo("kernels", buildRootX448Kernels()) })
-	p3Root := mustEmit(t, "PureGo phase3 root", func() ([]byte, error) { return emit.PureGo("kernels", buildPhase3RootKernels()) })
-	p3Cons := mustEmit(t, "PureGo phase3 conservative", func() ([]byte, error) { return emit.PureGo("kernels", buildPhase3ConservativeKernels()) })
+	p2Pure := mustEmit(t, "PureGo phase2", func() ([]byte, error) { return emit.PureGo("kernels", buildPhase2ConservativeKernels()) })
+	p3All := append(buildPhase3RootKernels(), buildPhase3ConservativeKernels()...)
+	p3Pure := mustEmit(t, "PureGo phase3", func() ([]byte, error) { return emit.PureGo("kernels", p3All) })
 
 	repoRoot := filepath.Join("..", "..")
 	checks := []struct {
@@ -202,16 +203,18 @@ func TestEmitterDeterminismAndFreshness(t *testing.T) {
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_unsafe_le_gen.go"), unsafeSrc},
 		{filepath.Join(repoRoot, "internal", "kernels", "mvp_fallback_gen.go"), fallbackSrc},
 		{filepath.Join(repoRoot, "internal", "kernels", "x448_purego_gen.go"), x448Pure},
-		{filepath.Join(repoRoot, "internal", "kernels", "phase3_gen.go"), p3Root},
-		{filepath.Join(repoRoot, "conservative", "internal", "kernels", "phase3_gen.go"), p3Cons},
+		{filepath.Join(repoRoot, "internal", "kernels", "phase2_purego_gen.go"), p2Pure},
+		{filepath.Join(repoRoot, "internal", "kernels", "phase3_gen.go"), p3Pure},
 		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_arm64_gen.s"), emit.KeccakARM64SHA3Asm()},
 		{filepath.Join(repoRoot, "internal", "keccak", "perm4x_amd64_gen.s"), emit.KeccakAMD64AVX2Asm()},
 		{filepath.Join(repoRoot, "internal", "kernels", "ntt_arm64_gen.s"), emit.NTTARM64NEONAsm()},
 		{filepath.Join(repoRoot, "internal", "kernels", "ntt_amd64_gen.s"), emit.NTTAMD64AVX2Asm()},
 		{filepath.Join(repoRoot, "internal", "kernels", "x448_arm64_gen.s"), emit.X448ARM64Asm()},
 		{filepath.Join(repoRoot, "internal", "kernels", "x448_amd64_gen.s"), emit.X448AMD64Asm()},
-		{filepath.Join(repoRoot, "conservative", "internal", "kernels", "phase2_arm64_gen.s"), emit.Phase2ARM64Asm()},
-		{filepath.Join(repoRoot, "conservative", "internal", "kernels", "phase2_amd64_gen.s"), emit.Phase2AMD64Asm()},
+		{filepath.Join(repoRoot, "internal", "kernels", "phase2_arm64_gen.s"), emit.Phase2ARM64Asm()},
+		{filepath.Join(repoRoot, "internal", "kernels", "phase2_amd64_gen.s"), emit.Phase2AMD64Asm()},
+		{filepath.Join(repoRoot, "aead", "aegis256", "aes_arm64_gen.s"), emit.AEGISARM64CryptoAsm()},
+		{filepath.Join(repoRoot, "aead", "aegis256", "aes_amd64_gen.s"), emit.AEGISAMD64AESNIAsm()},
 	}
 	for _, c := range checks {
 		assertFileMatches(t, c.path, c.want)

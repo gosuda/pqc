@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// AEGISAMD64AESNIAsm emits Tier C amd64 AES-NI assembly leaves for internal/aegis256:
+// AEGISAMD64AESNIAsm emits Tier C amd64 AES-NI assembly leaves for aead/aegis256:
 //   - aesRoundAsm(out, st, rk *[16]byte)
 //   - aegisUpdateAsm(s *[6][16]byte, m *[16]byte)
 //
@@ -67,7 +67,7 @@ func emitClearXMMAll(b *bytes.Buffer) {
 	}
 }
 
-// AEGISARM64CryptoAsm emits Tier C arm64 ARMv8 Crypto (AESE + AESMC) assembly leaves for internal/aegis256:
+// AEGISARM64CryptoAsm emits Tier C arm64 ARMv8 Crypto (AESE + AESMC) assembly leaves for aead/aegis256:
 //   - aesRoundAsm(out, st, rk *[16]byte)
 //   - aegisUpdateAsm(s *[6][16]byte, m *[16]byte)
 //

@@ -26,7 +26,8 @@ func (t noPanicTarget) env() []string {
 // calls across linux/amd64, linux/arm64, windows/amd64, darwin/arm64, and purego builds,
 // scanning both functions and package-level var initializers.
 // Allows only annotated crypto.Encapsulator.Encapsulate() methods
-// (// nopanic:allow-stdlib-encapsulator) and unexported sign/mldsa/pack.go BCE guards
+// (// nopanic:allow-stdlib-encapsulator), annotated cipher.AEAD.Seal() methods
+// (// nopanic:allow-stdlib-aead-seal), and unexported sign/mldsa/pack.go BCE guards
 // (// nopanic:allow-internal-bce).
 func CheckNoPanic(ctx context.Context, modDir string, pkgPatterns []string) error {
 	pubPatterns := filterPublicPatterns(pkgPatterns)
@@ -170,6 +171,7 @@ func (c noPanicFileCtx) scanFuncDecl(d *ast.FuncDecl) []string {
 		return nil
 	}
 	allowedEncap := isAllowedStdlibEncapsulate(d)
+	allowedAEADSeal := isAllowedStdlibAEADSeal(d)
 	inMLDSAPack := isMLDSAPackUnexported(c.importPath, c.baseName, d)
 	allowedPackBCE := inMLDSAPack && d.Doc != nil && strings.Contains(d.Doc.Text(), "nopanic:allow-internal-bce")
 	var violations []string
@@ -178,7 +180,7 @@ func (c noPanicFileCtx) scanFuncDecl(d *ast.FuncDecl) []string {
 		if call == nil {
 			return true
 		}
-		if allowedEncap || allowedPackBCE || (inMLDSAPack && hasAllowComment(c.cmap, call)) {
+		if allowedEncap || allowedAEADSeal || allowedPackBCE || (inMLDSAPack && hasAllowComment(c.cmap, call)) {
 			return true
 		}
 		pos := c.fset.Position(call.Pos())
@@ -222,6 +224,40 @@ func isAllowedStdlibEncapsulate(fn *ast.FuncDecl) bool {
 		return false
 	}
 	return fn.Doc != nil && strings.Contains(fn.Doc.Text(), "nopanic:allow-stdlib-encapsulator")
+}
+
+func isAllowedStdlibAEADSeal(fn *ast.FuncDecl) bool {
+	if fn.Name == nil || fn.Name.Name != "Seal" || !hasPtrReceiver(fn.Recv) {
+		return false
+	}
+	if !hasAEADSealSignature(fn.Type) {
+		return false
+	}
+	return fn.Doc != nil && strings.Contains(fn.Doc.Text(), "nopanic:allow-stdlib-aead-seal")
+}
+
+func hasAEADSealSignature(ft *ast.FuncType) bool {
+	if ft.Params == nil || ft.Params.NumFields() != 4 {
+		return false
+	}
+	for _, field := range ft.Params.List {
+		if !isByteSliceType(field.Type) {
+			return false
+		}
+	}
+	if ft.Results == nil || ft.Results.NumFields() != 1 || len(ft.Results.List) != 1 {
+		return false
+	}
+	return isByteSliceType(ft.Results.List[0].Type)
+}
+
+func isByteSliceType(expr ast.Expr) bool {
+	arr, ok := expr.(*ast.ArrayType)
+	if !ok || arr.Len != nil {
+		return false
+	}
+	id, ok := arr.Elt.(*ast.Ident)
+	return ok && id.Name == "byte"
 }
 
 func hasPtrReceiver(recv *ast.FieldList) bool {

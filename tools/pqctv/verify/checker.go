@@ -79,8 +79,6 @@ func VerifyRepo(ctx context.Context, repoRoot string, opts VerifyOptions) (Repor
 		{file: filepath.Join("verify", "pqctv_phase2.yml"), driver: phase2CHarnessDriverSrc, required: true},
 		{file: filepath.Join("verify", "pqctv_phase3.yml"), driver: phase3CHarnessDriverSrc, required: true},
 		{file: filepath.Join("verify", "pqctv_root_bitops.yml"), required: true},
-		{file: filepath.Join("verify", "pqctv_cons_bitops.yml"), required: true},
-		{file: filepath.Join("verify", "pqctv_exp_bitops.yml"), required: true},
 	}
 	var total Report
 	total.CheckedTargets = len(StandardTargets)
@@ -196,27 +194,27 @@ func (s *repoVerifySession) verifyTarget(ctx context.Context, tgt ArchTarget) er
 }
 
 func (s *repoVerifySession) loadTargetSSAPackageMap(ctx context.Context, tgt ArchTarget) (map[string]*ssa.Package, error) {
-	pkgMap, dirOrder, byDir := s.collectUncachedManifestPkgs(tgt)
-	for _, dir := range dirOrder {
-		pkgs, err := loadPackagesInDir(ctx, dir, byDir[dir], tgt)
-		if err != nil {
-			return nil, err
-		}
-		for path, sp := range buildSSAPackageMap(pkgs) {
-			pkgMap[path] = sp
-			if s.pkgCache != nil {
-				s.pkgCache[ssaPkgCacheKey{goarch: tgt.GOARCH, tags: tgt.Tags, pkgPath: path}] = sp
-			}
+	pkgMap, uncached := s.collectUncachedManifestPkgs(tgt)
+	if len(uncached) == 0 {
+		return pkgMap, nil
+	}
+	pkgs, err := loadPackagesInDir(ctx, s.repoRoot, uncached, tgt)
+	if err != nil {
+		return nil, err
+	}
+	for path, sp := range buildSSAPackageMap(pkgs) {
+		pkgMap[path] = sp
+		if s.pkgCache != nil {
+			s.pkgCache[ssaPkgCacheKey{goarch: tgt.GOARCH, tags: tgt.Tags, pkgPath: path}] = sp
 		}
 	}
 	return pkgMap, nil
 }
 
-func (s *repoVerifySession) collectUncachedManifestPkgs(tgt ArchTarget) (map[string]*ssa.Package, []string, map[string][]string) {
+func (s *repoVerifySession) collectUncachedManifestPkgs(tgt ArchTarget) (map[string]*ssa.Package, []string) {
 	pkgMap := make(map[string]*ssa.Package)
 	seen := make(map[string]bool)
-	byDir := make(map[string][]string)
-	var dirOrder []string
+	var uncached []string
 	for _, k := range s.manifest.Kernels {
 		if seen[k.GoPkg] {
 			continue
@@ -228,23 +226,9 @@ func (s *repoVerifySession) collectUncachedManifestPkgs(tgt ArchTarget) (map[str
 				continue
 			}
 		}
-		dir := pkgModuleDir(s.repoRoot, k.GoPkg)
-		if _, ok := byDir[dir]; !ok {
-			dirOrder = append(dirOrder, dir)
-		}
-		byDir[dir] = append(byDir[dir], k.GoPkg)
+		uncached = append(uncached, k.GoPkg)
 	}
-	return pkgMap, dirOrder, byDir
-}
-
-func pkgModuleDir(repoRoot, pkgPath string) string {
-	if pkgPath == "gosuda.org/pqc/exp" || strings.HasPrefix(pkgPath, "gosuda.org/pqc/exp/") {
-		return filepath.Join(repoRoot, "exp")
-	}
-	if pkgPath == "gosuda.org/pqc/conservative" || strings.HasPrefix(pkgPath, "gosuda.org/pqc/conservative/") {
-		return filepath.Join(repoRoot, "conservative")
-	}
-	return repoRoot
+	return pkgMap, uncached
 }
 
 func loadPackagesInDir(ctx context.Context, dir string, patterns []string, tgt ArchTarget) ([]*packages.Package, error) {

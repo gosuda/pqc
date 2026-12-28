@@ -317,7 +317,6 @@ func isReadOnlyCompareFunc(pkgPath, name string) bool {
 
 func isTrustedHashWrite(pkgPath string) bool {
 	return pkgPath == "gosuda.org/pqc/internal/keccak" ||
-		pkgPath == "gosuda.org/pqc/conservative/internal/keccak" ||
 		pkgPath == "io" || pkgPath == "hash" ||
 		strings.HasPrefix(pkgPath, "crypto/")
 }

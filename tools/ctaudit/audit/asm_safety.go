@@ -91,7 +91,7 @@ var (
 
 // CheckAsmSafety statically verifies memory bounds, ABI register preservation,
 // branch/division freedom, and secret register wiping across every Plan 9 .s assembly
-// file in the three production modules (root, conservative, exp), regardless of build tags.
+// file in the production module, regardless of build tags.
 func CheckAsmSafety(ctx context.Context, repoRoot string) error {
 	if err := ctx.Err(); err != nil {
 		return err

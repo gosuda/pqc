@@ -1,66 +1,67 @@
 package verify
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 var rootBitopsOracles = map[string]func(scalarEvalFunc) error{
-	"SubtleIsZeroU8":          checkSubtleIsZeroU8Oracle,
-	"SubtleIsNonZeroU32":      checkSubtleIsNonZeroU32Oracle,
-	"SubtleSelectMaskU8":      checkSubtleSelectMaskU8Oracle,
-	"SubtleSelectMaskU32":     checkSubtleSelectMaskU32Oracle,
-	"SubtleSelectI16":         checkSubtleSelectI16Oracle,
-	"SubtleSelectI32":         checkSubtleSelectI32Oracle,
-	"ConsSubtleIsZeroU8":      checkSubtleIsZeroU8Oracle,
-	"ConsSubtleIsNonZeroU32":  checkSubtleIsNonZeroU32Oracle,
-	"ConsSubtleIsNonZeroU64":  checkConsSubtleIsNonZeroU64Oracle,
-	"ConsSubtleSelectMaskU8":  checkSubtleSelectMaskU8Oracle,
-	"ConsSubtleSelectMaskU16": checkConsSubtleSelectMaskU16Oracle,
-	"ConsSubtleSelectMaskU32": checkSubtleSelectMaskU32Oracle,
-	"ConsSubtleSelectI16":     checkSubtleSelectI16Oracle,
-	"ConsSubtleSelectI32":     checkSubtleSelectI32Oracle,
-	"ConsSubtleToI16":         checkConsSubtleToI16Oracle,
-	"ConsSubtleToI8":          checkConsSubtleToI8Oracle,
-	"ExpSubtleIsZeroU8":       checkSubtleIsZeroU8Oracle,
-	"ExpSubtleIsNonZeroU8":    checkExpSubtleIsNonZeroU8Oracle,
-	"ExpSubtleIsNonZeroU32":   checkSubtleIsNonZeroU32Oracle,
-	"ExpSubtleSelectMaskU8":   checkSubtleSelectMaskU8Oracle,
-	"ExpSubtleSelectMaskU16":  checkConsSubtleSelectMaskU16Oracle,
-	"ExpSubtleSelectMaskU32":  checkSubtleSelectMaskU32Oracle,
-	"ExpSubtleSelectU8":       checkExpSubtleSelectU8Oracle,
-	"ExpSubtleSelectU16":      checkExpSubtleSelectU16Oracle,
-	"ExpSubtleSelectI16":      checkSubtleSelectI16Oracle,
-	"ExpSubtleSelectI32":      checkSubtleSelectI32Oracle,
-	"ExpSubtleEqMaskU8":       checkExpSubtleEqMaskU8Oracle,
-	"ExpSubtleEqMaskU16":      checkExpSubtleEqMaskU16Oracle,
-	"MLKEMExtractBitU32":      checkMLKEMExtractBitOracle,
-	"MLKEMUnpack4Pair":        checkUnpack4OrNibblesOracle,
-	"MLKEMUnpack10PairLo":     checkUnpack10PairLoOracle,
-	"MLKEMUnpack10PairHi":     checkUnpack10PairHiOracle,
-	"MLKEMUnpack11Pair0":      checkMLKEMUnpack11Pair0Oracle,
-	"MLKEMUnpack11Pair1":      checkMLKEMUnpack11Pair1Oracle,
-	"MLKEMUnpack11Pair2":      checkMLKEMUnpack11Pair2Oracle,
-	"MLKEMUnpack11Pair3":      checkMLKEMUnpack11Pair3Oracle,
-	"MLKEMUnpack5Pair0":       checkMLKEMUnpack5Pair0Oracle,
-	"MLKEMUnpack5Pair1":       checkMLKEMUnpack5Pair1Oracle,
-	"MLKEMUnpack5Pair2":       checkMLKEMUnpack5Pair2Oracle,
-	"MLKEMUnpack5Pair3":       checkMLKEMUnpack5Pair3Oracle,
-	"MLDSALowBitU64":          checkMLDSALowBitU64Oracle,
-	"MLDSAUnpackNibbles":      checkUnpack4OrNibblesOracle,
-	"MLDSAUnpackT1PairLo":     checkUnpack10PairLoOracle,
-	"MLDSAUnpackT1PairHi":     checkUnpack10PairHiOracle,
-	"MLDSAUnpack13Pair0":      checkMLDSAUnpack13Pair0Oracle,
-	"MLDSAUnpack13Pair1":      checkMLDSAUnpack13Pair1Oracle,
-	"MLDSAUnpack13Pair2":      checkMLDSAUnpack13Pair2Oracle,
-	"MLDSAUnpack13Pair3":      checkMLDSAUnpack13Pair3Oracle,
-	"MLDSAUnpackEta2Pair0":    checkMLDSAUnpackEta2Pair0Oracle,
-	"MLDSAUnpackEta2Pair1":    checkMLDSAUnpackEta2Pair1Oracle,
-	"MLDSAUnpackEta2Pair2":    checkMLDSAUnpackEta2Pair2Oracle,
-	"MLDSAUnpackEta2Pair3":    checkMLDSAUnpackEta2Pair3Oracle,
-	"MLDSAUnpackZ18Lane0":     checkMLDSAUnpackZ18Lane0Oracle,
-	"MLDSAUnpackZ18Lane1":     checkMLDSAUnpackZ18Lane1Oracle,
-	"MLDSAUnpackZ18Lane2":     checkMLDSAUnpackZ18Lane2Oracle,
-	"MLDSAUnpackZ18Lane3":     checkMLDSAUnpackZ18Lane3Oracle,
-	"MLDSAUnpackZ20Lane0":     checkMLDSAUnpackZ20Lane0Oracle,
-	"MLDSAUnpackZ20Lane1":     checkMLDSAUnpackZ20Lane1Oracle,
+	"SubtleIsZeroU8":           checkSubtleIsZeroU8Oracle,
+	"SubtleIsNonZeroU8":        checkSubtleIsNonZeroU8Oracle,
+	"SubtleIsNonZeroU32":       checkSubtleIsNonZeroU32Oracle,
+	"SubtleIsNonZeroU64":       checkSubtleIsNonZeroU64Oracle,
+	"SubtleSelectMaskU8":       checkSubtleSelectMaskU8Oracle,
+	"SubtleSelectMaskU16":      checkSubtleSelectMaskU16Oracle,
+	"SubtleSelectMaskU32":      checkSubtleSelectMaskU32Oracle,
+	"SubtleSelectU8":           checkSubtleSelectU8Oracle,
+	"SubtleSelectU16":          checkSubtleSelectU16Oracle,
+	"SubtleSelectI16":          checkSubtleSelectI16Oracle,
+	"SubtleSelectI32":          checkSubtleSelectI32Oracle,
+	"SubtleEqMaskU8":           checkSubtleEqMaskU8Oracle,
+	"SubtleEqMaskU16":          checkSubtleEqMaskU16Oracle,
+	"SubtleToI16":              checkSubtleToI16Oracle,
+	"SubtleToI8":               checkSubtleToI8Oracle,
+	"MLKEMExtractBitU32":       checkMLKEMExtractBitOracle,
+	"MLKEMUnpack4PairPacked":   checkUnpack4OrNibblesOracle,
+	"MLKEMUnpack10PairLo":      checkUnpack10PairLoOracle,
+	"MLKEMUnpack10PairHi":      checkUnpack10PairHiOracle,
+	"MLKEMUnpack11Pair0":       checkMLKEMUnpack11Pair0Oracle,
+	"MLKEMUnpack11Pair1":       checkMLKEMUnpack11Pair1Oracle,
+	"MLKEMUnpack11Pair2":       checkMLKEMUnpack11Pair2Oracle,
+	"MLKEMUnpack11Pair3":       checkMLKEMUnpack11Pair3Oracle,
+	"MLKEMUnpack5Pair0":        checkMLKEMUnpack5Pair0Oracle,
+	"MLKEMUnpack5Pair1":        checkMLKEMUnpack5Pair1Oracle,
+	"MLKEMUnpack5Pair2":        checkMLKEMUnpack5Pair2Oracle,
+	"MLKEMUnpack5Pair3":        checkMLKEMUnpack5Pair3Oracle,
+	"MLDSALowBitU64":           checkMLDSALowBitU64Oracle,
+	"MLDSAUnpackNibblesPacked": checkUnpack4OrNibblesOracle,
+	"MLDSAUnpackT1PairLo":      checkUnpack10PairLoOracle,
+	"MLDSAUnpackT1PairHi":      checkUnpack10PairHiOracle,
+	"MLDSAUnpack13Pair0":       checkMLDSAUnpack13Pair0Oracle,
+	"MLDSAUnpack13Pair1":       checkMLDSAUnpack13Pair1Oracle,
+	"MLDSAUnpack13Pair2":       checkMLDSAUnpack13Pair2Oracle,
+	"MLDSAUnpack13Pair3":       checkMLDSAUnpack13Pair3Oracle,
+	"MLDSAUnpackEta2Pair0":     checkMLDSAUnpackEta2Pair0Oracle,
+	"MLDSAUnpackEta2Pair1":     checkMLDSAUnpackEta2Pair1Oracle,
+	"MLDSAUnpackEta2Pair2":     checkMLDSAUnpackEta2Pair2Oracle,
+	"MLDSAUnpackEta2Pair3":     checkMLDSAUnpackEta2Pair3Oracle,
+	"MLDSAUnpackZ18Lane0":      checkMLDSAUnpackZ18Lane0Oracle,
+	"MLDSAUnpackZ18Lane1":      checkMLDSAUnpackZ18Lane1Oracle,
+	"MLDSAUnpackZ18Lane2":      checkMLDSAUnpackZ18Lane2Oracle,
+	"MLDSAUnpackZ18Lane3":      checkMLDSAUnpackZ18Lane3Oracle,
+	"MLDSAUnpackZ20Lane0":      checkMLDSAUnpackZ20Lane0Oracle,
+	"MLDSAUnpackZ20Lane1":      checkMLDSAUnpackZ20Lane1Oracle,
+}
+
+// RootBitopsOracleNames returns the sorted list of kernel names with registered
+// concrete bitops oracles in rootBitopsOracles.
+func RootBitopsOracleNames() []string {
+	names := make([]string, 0, len(rootBitopsOracles))
+	for k := range rootBitopsOracles {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func evalRootBitopsScalarOracle(name string, eval scalarEvalFunc) (bool, error) {
@@ -153,7 +154,7 @@ func checkSubtleSelectI32Oracle(eval scalarEvalFunc) error {
 	)
 }
 
-func checkConsSubtleIsNonZeroU64Oracle(eval scalarEvalFunc) error {
+func checkSubtleIsNonZeroU64Oracle(eval scalarEvalFunc) error {
 	for _, v := range []int64{0, 1, 2, 0x7FFFFFFF, -1, -9223372036854775808} {
 		want := int64(1)
 		if v == 0 {
@@ -164,13 +165,13 @@ func checkConsSubtleIsNonZeroU64Oracle(eval scalarEvalFunc) error {
 			return err
 		}
 		if got != want {
-			return fmt.Errorf("ConsSubtleIsNonZeroU64(%d) = %d, want %d", v, got, want)
+			return fmt.Errorf("SubtleIsNonZeroU64(%d) = %d, want %d", v, got, want)
 		}
 	}
 	return nil
 }
 
-func checkConsSubtleSelectMaskU16Oracle(eval scalarEvalFunc) error {
+func checkSubtleSelectMaskU16Oracle(eval scalarEvalFunc) error {
 	for _, v := range []int64{0, 1, 2, 0x7FFF, 0x8000, 0xFFFF} {
 		want := int64(0xFFFF)
 		if v == 0 {
@@ -181,13 +182,13 @@ func checkConsSubtleSelectMaskU16Oracle(eval scalarEvalFunc) error {
 			return err
 		}
 		if got != want {
-			return fmt.Errorf("ConsSubtleSelectMaskU16(%#x) = %#x, want %#x", v, got, want)
+			return fmt.Errorf("SubtleSelectMaskU16(%#x) = %#x, want %#x", v, got, want)
 		}
 	}
 	return nil
 }
 
-func checkConsSubtleToI16Oracle(eval scalarEvalFunc) error {
+func checkSubtleToI16Oracle(eval scalarEvalFunc) error {
 	for _, u := range []int64{0, 1, 0x7FFF, 0x8000, 0xFFFF} {
 		want := int64(int16(uint16(u))) //nolint:gosec // exact two's complement cast
 		got, err := eval(u)
@@ -195,13 +196,13 @@ func checkConsSubtleToI16Oracle(eval scalarEvalFunc) error {
 			return err
 		}
 		if got != want {
-			return fmt.Errorf("ConsSubtleToI16(%#x) = %d, want %d", u, got, want)
+			return fmt.Errorf("SubtleToI16(%#x) = %d, want %d", u, got, want)
 		}
 	}
 	return nil
 }
 
-func checkConsSubtleToI8Oracle(eval scalarEvalFunc) error {
+func checkSubtleToI8Oracle(eval scalarEvalFunc) error {
 	for u := range int64(256) {
 		want := int64(int8(uint8(u)))
 		got, err := eval(u)
@@ -209,13 +210,13 @@ func checkConsSubtleToI8Oracle(eval scalarEvalFunc) error {
 			return err
 		}
 		if got != want {
-			return fmt.Errorf("ConsSubtleToI8(%#x) = %d, want %d", u, got, want)
+			return fmt.Errorf("SubtleToI8(%#x) = %d, want %d", u, got, want)
 		}
 	}
 	return nil
 }
 
-func checkExpSubtleIsNonZeroU8Oracle(eval scalarEvalFunc) error {
+func checkSubtleIsNonZeroU8Oracle(eval scalarEvalFunc) error {
 	for v := range int64(256) {
 		want := int64(1)
 		if v == 0 {
@@ -226,33 +227,33 @@ func checkExpSubtleIsNonZeroU8Oracle(eval scalarEvalFunc) error {
 			return err
 		}
 		if got != want {
-			return fmt.Errorf("ExpSubtleIsNonZeroU8(%d) = %d, want %d", v, got, want)
+			return fmt.Errorf("SubtleIsNonZeroU8(%d) = %d, want %d", v, got, want)
 		}
 	}
 	return nil
 }
 
-func checkExpSubtleSelectU8Oracle(eval scalarEvalFunc) error {
-	return checkSelectScalarOracle(eval, "ExpSubtleSelectU8",
+func checkSubtleSelectU8Oracle(eval scalarEvalFunc) error {
+	return checkSelectScalarOracle(eval, "SubtleSelectU8",
 		[]int64{0, 1, 2, 0x80, 0xFF},
 		[][2]int64{{0, 0xFF}, {0xA5, 0x5A}, {1, 2}},
 	)
 }
 
-func checkExpSubtleSelectU16Oracle(eval scalarEvalFunc) error {
-	return checkSelectScalarOracle(eval, "ExpSubtleSelectU16",
+func checkSubtleSelectU16Oracle(eval scalarEvalFunc) error {
+	return checkSelectScalarOracle(eval, "SubtleSelectU16",
 		[]int64{0, 1, 2, 0x8000, 0xFFFF},
 		[][2]int64{{0, 0xFFFF}, {0x1234, 0xABCD}, {1, 2}},
 	)
 }
 
-func checkExpSubtleEqMaskU8Oracle(eval scalarEvalFunc) error {
-	return checkEqMaskScalarOracle(eval, "ExpSubtleEqMaskU8", 0xFF,
+func checkSubtleEqMaskU8Oracle(eval scalarEvalFunc) error {
+	return checkEqMaskScalarOracle(eval, "SubtleEqMaskU8", 0xFF,
 		[]int64{0, 1, 2, 0x7F, 0x80, 0xA5, 0xFF})
 }
 
-func checkExpSubtleEqMaskU16Oracle(eval scalarEvalFunc) error {
-	return checkEqMaskScalarOracle(eval, "ExpSubtleEqMaskU16", 0xFFFF,
+func checkSubtleEqMaskU16Oracle(eval scalarEvalFunc) error {
+	return checkEqMaskScalarOracle(eval, "SubtleEqMaskU16", 0xFFFF,
 		[]int64{0, 1, 2, 0x00FF, 0x0100, 0x7FFF, 0x8000, 0xBEEF, 0xFFFF})
 }
 

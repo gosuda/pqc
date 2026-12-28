@@ -2,8 +2,6 @@ go 1.26.0
 
 use (
 	.
-	./conservative
-	./exp
 	./test/diffuzz
 	./tools/ctaudit
 	./tools/pqcgen

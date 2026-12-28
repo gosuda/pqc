@@ -123,6 +123,38 @@ func (p Parameters) SharedKeySize() int {
 // EncapsulationSeedSize returns the deterministic encapsulation seed length (32B ML-KEM || curveSeedSize).
 func (p Parameters) EncapsulationSeedSize() int { s, _ := p.spec(); return s.encSeedSize }
 
+// Security returns the security metadata for p, or a zero value for invalid parameters.
+func (p Parameters) Security() pqc.Security {
+	switch p.id {
+	case param768P256:
+		return pqc.Security{
+			Category:      pqc.Category3,
+			IND:           pqc.INDCCA2,
+			Reject:        pqc.RejectMixed,
+			ClassicalBits: 128,
+			ConstantTime:  true,
+			FIPS:          pqc.FIPSDelegated,
+			Status:        pqc.StatusFinal,
+			Assumptions:   pqc.AssumptionECC | pqc.AssumptionStructuredLattice,
+			Attrs:         pqc.AttrHonBindKCT | pqc.AttrHonBindKPK | pqc.AttrMalBindKCT,
+		}
+	case param1024P384:
+		return pqc.Security{
+			Category:      pqc.Category5,
+			IND:           pqc.INDCCA2,
+			Reject:        pqc.RejectMixed,
+			ClassicalBits: 192,
+			ConstantTime:  true,
+			FIPS:          pqc.FIPSDelegated,
+			Status:        pqc.StatusFinal,
+			Assumptions:   pqc.AssumptionECC | pqc.AssumptionStructuredLattice,
+			Attrs:         pqc.AttrHonBindKCT | pqc.AttrHonBindKPK | pqc.AttrMalBindKCT,
+		}
+	default:
+		return pqc.Security{}
+	}
+}
+
 func (s paramSpec) combineSharedSecret(id paramID, args hybridCombinerArgs) ([SharedKeySize]byte, bool) {
 	var inBuf [hybridCoreMaxCombinerLen]byte
 	n, ok := buildHybridCombinerInputCore(&inBuf, uint8(id), args)
@@ -624,6 +656,8 @@ func (sk *PrivateKey) decapsLocked(spec paramSpec, sharedKey, ciphertext []byte)
 }
 
 // Destroy wipes private key material and marks sk unusable. Repeated calls are idempotent.
+//
+//go:noinline
 func (sk *PrivateKey) Destroy() {
 	if sk == nil {
 		return

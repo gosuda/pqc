@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Direct QF_BV / QF_UFBV SMT equivalence verifier for non-algebraic assembly files:
-  - internal/aegis256/aes_amd64_gen.s   (aesRoundAsm, aegisUpdateAsm)
-  - internal/aegis256/aes_arm64_gen.s   (aesRoundAsm, aegisUpdateAsm)
+  - aead/aegis256/aes_amd64_gen.s   (aesRoundAsm, aegisUpdateAsm)
+  - aead/aegis256/aes_arm64_gen.s   (aesRoundAsm, aegisUpdateAsm)
   - internal/keccak/perm4x_amd64_gen.s  (keccakF1600RoundX4AVX2)
   - internal/keccak/perm4x_arm64_gen.s  (keccakF1600x1SHA3_24, keccakF1600x1SHA3_12, keccakF1600x2SHA3_24)
 
@@ -706,10 +706,10 @@ def verify_aes_suite(
     offline_mutations = 0
     for arch in ("amd64", "arm64"):
         elf, dump = compile_and_disassemble(
-            "./internal/aegis256", arch, "aesRoundAsm|aegisUpdateAsm", tmpdir
+            "./aead/aegis256", arch, "aesRoundAsm|aegisUpdateAsm", tmpdir
         )
         for fn in ("aesRoundAsm", "aegisUpdateAsm"):
-            sym = f"gosuda.org/pqc/internal/aegis256.{fn}"
+            sym = f"gosuda.org/pqc/aead/aegis256.{fn}"
             insns = extract_insns(dump, sym, arch)
             verify_raw_elf_bytes(elf.read_bytes, insns, arch, sym)
             verify_abi_bounds(insns, arch, abi_specs[fn], sym)

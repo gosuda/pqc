@@ -81,19 +81,16 @@ DEFAULT_ASM_KERNELS=(
 DEFAULT_ROOT_PTR_KERNELS=(
   "gosuda.org/pqc/internal/kernels.GF2XorBlock8|S:64,S:64"
 )
-DEFAULT_CONS_PTR_KERNELS=(
-  "gosuda.org/pqc/conservative/internal/kernels.GF2XorBlock8|S:64,S:64"
-)
 
 # Bounded single-step CT leaf targets across AEAD, Ed448, X448, HQC, Frodo, and McEliece.
 # Hash-based signatures (SLH-DSA, LMS, XMSS) are excluded because WOTS+ chain counts are
 # public message-derived values with no secret-dependent chain-masking branch.
 AEGIS_TARGETS=(
-  "gosuda.org/pqc/internal/aegis256.binsecAegisUpdate|S:96,S:16"
-  "gosuda.org/pqc/internal/aegis256.binsecAegisTagVerify|S:32,S:32"
+  "gosuda.org/pqc/aead/aegis256.binsecAegisUpdate|S:96,S:16"
+  "gosuda.org/pqc/aead/aegis256.binsecAegisTagVerify|S:32,S:32"
 )
 GCMSIV_TARGETS=(
-  "gosuda.org/pqc/internal/aesgcmsiv.binsecPolyvalMulHalf|P:16,S:16,S:16,S:8"
+  "gosuda.org/pqc/aead/aesgcmsiv.binsecPolyvalMulHalf|P:16,S:16,S:16,S:8"
 )
 ED448_TARGETS=(
   "gosuda.org/pqc/internal/ed448.binsecEd448FeCMov|S:64,S:64,S:1"
@@ -103,61 +100,57 @@ ED448_TARGETS=(
   "gosuda.org/pqc/internal/ed448.binsecEd448RecodeMLSB|P:64,S:56"
 )
 X448_TARGETS=(
-  "gosuda.org/pqc/x448.binsecX448CSwap|S:1,S:64,S:64"
-  "gosuda.org/pqc/x448.binsecX448LadderStep|S:328"
+  "gosuda.org/pqc/curve/x448.binsecX448CSwap|S:1,S:64,S:64"
+  "gosuda.org/pqc/curve/x448.binsecX448LadderStep|S:328"
 )
 HQC_TARGETS=(
-  "gosuda.org/pqc/conservative/kem/hqc.binsecHQCRMDecodeStep|S:256"
-  "gosuda.org/pqc/conservative/kem/hqc.binsecHQCFOSelect|P:32,S:32,S:32,S:1"
+  "gosuda.org/pqc/kem/hqc.binsecHQCRMDecodeStep|S:256"
+  "gosuda.org/pqc/kem/hqc.binsecHQCFOSelect|P:32,S:32,S:32,S:1"
 )
 FRODO_TARGETS=(
-  "gosuda.org/pqc/conservative/kem/frodo.binsecFrodoFOSelect|P:32,S:32,S:32,S:1"
+  "gosuda.org/pqc/kem/frodo.binsecFrodoFOSelect|P:32,S:32,S:32,S:1"
 )
 MCELIECE_TARGETS=(
-  "gosuda.org/pqc/conservative/kem/mceliece.binsecMcElieceBenesSwap|S:2,S:2,S:1"
-  "gosuda.org/pqc/conservative/kem/mceliece.binsecMcElieceBMStep|S:2,S:2,S:4,S:4"
+  "gosuda.org/pqc/kem/mceliece.binsecMcElieceBenesSwap|S:2,S:2,S:1"
+  "gosuda.org/pqc/kem/mceliece.binsecMcElieceBMStep|S:2,S:2,S:4,S:4"
 )
 
-# Phase 2 conservative scalar kernels with explicit per-symbol ABIInternal register taint specs
+# Phase 2 scalar kernels with explicit per-symbol ABIInternal register taint specs
 # ("S" = secret register, "P" = public register) and sntrup_recip_check (relational DeclassifyBool).
 PHASE2_SCALAR_KERNELS=(
-  "gosuda.org/pqc/conservative/internal/kernels.F3Freeze|S"
-  "gosuda.org/pqc/conservative/internal/kernels.FqFreeze4591|S"
-  "gosuda.org/pqc/conservative/internal/kernels.FqFreeze7177|S"
-  "gosuda.org/pqc/conservative/internal/kernels.FqFreeze7879|S"
-  "gosuda.org/pqc/conservative/internal/kernels.DivStepInner|S,S"
-  "gosuda.org/pqc/conservative/internal/kernels.HQCGFMul|S,S"
-  "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce17669|S"
-  "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce35851|S"
-  "gosuda.org/pqc/conservative/internal/kernels.HQCBarrettReduce57637|S"
-  "gosuda.org/pqc/conservative/internal/kernels.HQCRMHadamardStep|S,S"
-  "gosuda.org/pqc/conservative/internal/kernels.HQCCTDupCheckStep|S,S,S"
-  "gosuda.org/pqc/conservative/internal/kernels.FrodoMAC4x8Lane|S,P,S,P,S,P,S,P,S"
-)
-
-PHASE2_PTR_KERNELS=(
-  "gosuda.org/pqc/conservative/internal/kernels.GF2XorBlock8|S:64,S:64"
+  "gosuda.org/pqc/internal/kernels.F3Freeze|S"
+  "gosuda.org/pqc/internal/kernels.FqFreeze4591|S"
+  "gosuda.org/pqc/internal/kernels.FqFreeze7177|S"
+  "gosuda.org/pqc/internal/kernels.FqFreeze7879|S"
+  "gosuda.org/pqc/internal/kernels.DivStepInner|S,S"
+  "gosuda.org/pqc/internal/kernels.HQCGFMul|S,S"
+  "gosuda.org/pqc/internal/kernels.HQCBarrettReduce17669|S"
+  "gosuda.org/pqc/internal/kernels.HQCBarrettReduce35851|S"
+  "gosuda.org/pqc/internal/kernels.HQCBarrettReduce57637|S"
+  "gosuda.org/pqc/internal/kernels.HQCRMHadamardStep|S,S"
+  "gosuda.org/pqc/internal/kernels.HQCCTDupCheckStep|S,S,S"
+  "gosuda.org/pqc/internal/kernels.FrodoMAC4x8Lane|S,P,S,P,S,P,S,P,S"
 )
 
 PHASE3_SNTRUP_SCALAR_KERNELS=(
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_4591|S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_7177|S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPFqReduce64_7879|S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTMontMul|S,S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTReduce2P|S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTSub2P|S,S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTCanon|S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTFromI16|S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPNTTToI64|S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombPos|S,S,S,S,S,S,S,S"
-  "gosuda.org/pqc/conservative/internal/kernels.SNTRUPR3LinCombNeg|S,S,S,S,S,S,S,S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_4591|S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_7177|S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_7879|S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPNTTMontMul|S,S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPNTTReduce2P|S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPNTTSub2P|S,S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPNTTCanon|S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPNTTFromI16|S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPNTTToI64|S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombPos|S,S,S,S,S,S,S,S"
+  "gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombNeg|S,S,S,S,S,S,S,S"
 )
 
 SNTRUP_TARGETS=(
-  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPRecipCheck|S:4"
-  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPJumpDivStep|S:1928,S:4"
-  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPNTTButterfly|S:8,S:8,P:8"
-  "gosuda.org/pqc/conservative/kem/sntrup.binsecSNTRUPR3DivStepBit|S:1280,S:4"
+  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPRecipCheck|S:4"
+  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPJumpDivStep|S:1928,S:4"
+  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPNTTButterfly|S:8,S:8,P:8"
+  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPR3DivStepBit|S:1280,S:4"
 )
 
 HAS_BINSEC=0
@@ -239,16 +232,10 @@ Path(sys.argv[2]).write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
 
   local declass_addr=""
-  if [ "$pkg" = "./sign/mldsa" ]; then
+  if [ "$pkg" = "./sign/mldsa" ] || [ "$pkg" = "./kem/sntrup" ]; then
     declass_addr="$(awk '$3 == "gosuda.org/pqc/internal/subtleext.DeclassifyBool" { print "0x"$1; exit }' "$nm_out")"
     if [ -z "$declass_addr" ]; then
       echo "binsec FAIL: gosuda.org/pqc/internal/subtleext.DeclassifyBool symbol missing in $elf ($arch)" >&2
-      exit 1
-    fi
-  elif [ "$pkg" = "./conservative/kem/sntrup" ]; then
-    declass_addr="$(awk '$3 == "gosuda.org/pqc/conservative/internal/subtleext.DeclassifyBool" { print "0x"$1; exit }' "$nm_out")"
-    if [ -z "$declass_addr" ]; then
-      echo "binsec FAIL: gosuda.org/pqc/conservative/internal/subtleext.DeclassifyBool symbol missing in $elf ($arch)" >&2
       exit 1
     fi
   fi
@@ -352,7 +339,7 @@ else:
             off += 1
 
 hook_lines = []
-if pkg in ("./sign/mldsa", "./conservative/kem/sntrup"):
+if pkg in ("./sign/mldsa", "./kem/sntrup"):
     if not declass_addr:
         raise SystemExit(f"binsec FAIL: missing DeclassifyBool address for {pkg}")
     # Model each DeclassifyBool invocation with relational declassification: draw an independent
@@ -421,47 +408,41 @@ for arch in amd64 arm64; do
   ELF_SIV="$TMP/aesgcmsiv_${arch}.test"
   ELF_ED448="$TMP/ed448_${arch}.test"
   ELF_X448="$TMP/x448_${arch}.test"
-  ELF_CK="$TMP/cons_kernels_${arch}.test"
-  ELF_CK_DEF="$TMP/cons_kernels_def_${arch}.test"
-  ELF_SNT="$TMP/cons_sntrup_${arch}.test"
-  ELF_HQC="$TMP/cons_hqc_${arch}.test"
-  ELF_FRODO="$TMP/cons_frodo_${arch}.test"
-  ELF_MCEL="$TMP/cons_mceliece_${arch}.test"
+  ELF_SNT="$TMP/sntrup_${arch}.test"
+  ELF_HQC="$TMP/hqc_${arch}.test"
+  ELF_FRODO="$TMP/frodo_${arch}.test"
+  ELF_MCEL="$TMP/mceliece_${arch}.test"
   # Build production scalar ELFs with -tags=purego and default-build ELFs (non-purego) for
   # ABI0 scalar assembly (x448FeMulAsm/x448FeSqrAsm) and Tier B unsafe GF2XorBlock8.
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_K" ./internal/kernels)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$ELF_K_DEF" ./internal/kernels)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_KEM" ./kem/mlkem)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_DSA" ./sign/mldsa)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_AEGIS" ./internal/aegis256)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SIV" ./internal/aesgcmsiv)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_AEGIS" ./aead/aegis256)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SIV" ./aead/aesgcmsiv)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_ED448" ./internal/ed448)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_X448" ./x448)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_CK" ./internal/kernels)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$ELF_CK_DEF" ./internal/kernels)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SNT" ./kem/sntrup)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_HQC" ./kem/hqc)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_FRODO" ./kem/frodo)
-  (cd "$ROOT/conservative" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_MCEL" ./kem/mceliece)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_X448" ./curve/x448)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SNT" ./kem/sntrup)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_HQC" ./kem/hqc)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_FRODO" ./kem/frodo)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_MCEL" ./kem/mceliece)
 
   run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_K" "${SCALAR_KERNELS[@]}"
+  run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_K" "${PHASE2_SCALAR_KERNELS[@]}"
+  run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_SNT" "${PHASE3_SNTRUP_SCALAR_KERNELS[@]}"
   run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K" "${PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./internal/kernels" "abi0_ptr" "$ELF_K_DEF" "${DEFAULT_ASM_KERNELS[@]}"
   run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K_DEF" "${DEFAULT_ROOT_PTR_KERNELS[@]}"
   run_pkg_targets "$arch" "./kem/mlkem" "ptr" "$ELF_KEM" "${MLKEM_TARGETS[@]}"
   run_pkg_targets "$arch" "./sign/mldsa" "ptr" "$ELF_DSA" "${MLDSA_TARGETS[@]}"
-  run_pkg_targets "$arch" "./internal/aegis256" "ptr" "$ELF_AEGIS" "${AEGIS_TARGETS[@]}"
-  run_pkg_targets "$arch" "./internal/aesgcmsiv" "ptr" "$ELF_SIV" "${GCMSIV_TARGETS[@]}"
+  run_pkg_targets "$arch" "./aead/aegis256" "ptr" "$ELF_AEGIS" "${AEGIS_TARGETS[@]}"
+  run_pkg_targets "$arch" "./aead/aesgcmsiv" "ptr" "$ELF_SIV" "${GCMSIV_TARGETS[@]}"
   run_pkg_targets "$arch" "./internal/ed448" "ptr" "$ELF_ED448" "${ED448_TARGETS[@]}"
-  run_pkg_targets "$arch" "./x448" "ptr" "$ELF_X448" "${X448_TARGETS[@]}"
-  run_pkg_targets "$arch" "./conservative/internal/kernels" "scalar" "$ELF_CK" "${PHASE2_SCALAR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./conservative/internal/kernels" "scalar" "$ELF_SNT" "${PHASE3_SNTRUP_SCALAR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK" "${PHASE2_PTR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./conservative/internal/kernels" "ptr" "$ELF_CK_DEF" "${DEFAULT_CONS_PTR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./conservative/kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"
-  run_pkg_targets "$arch" "./conservative/kem/hqc" "ptr" "$ELF_HQC" "${HQC_TARGETS[@]}"
-  run_pkg_targets "$arch" "./conservative/kem/frodo" "ptr" "$ELF_FRODO" "${FRODO_TARGETS[@]}"
-  run_pkg_targets "$arch" "./conservative/kem/mceliece" "ptr" "$ELF_MCEL" "${MCELIECE_TARGETS[@]}"
+  run_pkg_targets "$arch" "./curve/x448" "ptr" "$ELF_X448" "${X448_TARGETS[@]}"
+  run_pkg_targets "$arch" "./kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"
+  run_pkg_targets "$arch" "./kem/hqc" "ptr" "$ELF_HQC" "${HQC_TARGETS[@]}"
+  run_pkg_targets "$arch" "./kem/frodo" "ptr" "$ELF_FRODO" "${FRODO_TARGETS[@]}"
+  run_pkg_targets "$arch" "./kem/mceliece" "ptr" "$ELF_MCEL" "${MCELIECE_TARGETS[@]}"
 done
 
 if [ "$HAS_BINSEC" -eq 1 ]; then

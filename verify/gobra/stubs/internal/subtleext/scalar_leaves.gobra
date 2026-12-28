@@ -12,7 +12,19 @@ ensures res == 0 || res == 1
 ensures (v == 0) ==> (res == 0)
 ensures (v != 0) ==> (res == 1)
 decreases
+pure func IsNonZeroU8(v uint8) (res uint8)
+
+ensures res == 0 || res == 1
+ensures (v == 0) ==> (res == 0)
+ensures (v != 0) ==> (res == 1)
+decreases
 pure func IsNonZeroU32(v uint32) (res uint8)
+
+ensures res == 0 || res == 1
+ensures (v == 0) ==> (res == 0)
+ensures (v != 0) ==> (res == 1)
+decreases
+pure func IsNonZeroU64(v uint64) (res uint8)
 
 ensures (cond == 0) ==> (res == 0)
 ensures (cond != 0) ==> (res == 255)
@@ -20,9 +32,24 @@ decreases
 pure func SelectMaskU8(cond uint8) (res uint8)
 
 ensures (cond == 0) ==> (res == 0)
+ensures (cond != 0) ==> (res == 65535)
+decreases
+pure func SelectMaskU16(cond uint16) (res uint16)
+
+ensures (cond == 0) ==> (res == 0)
 ensures (cond != 0) ==> (res == 4294967295)
 decreases
 pure func SelectMaskU32(cond uint32) (res uint32)
+
+ensures (cond == 0) ==> (res == b)
+ensures (cond != 0) ==> (res == a)
+decreases
+pure func SelectU8(cond, a, b uint8) (res uint8)
+
+ensures (cond == 0) ==> (res == b)
+ensures (cond != 0) ==> (res == a)
+decreases
+pure func SelectU16(cond, a, b uint16) (res uint16)
 
 ensures (cond == 0) ==> (res == b)
 ensures (cond != 0) ==> (res == a)
@@ -33,3 +60,25 @@ ensures (cond == 0) ==> (res == b)
 ensures (cond != 0) ==> (res == a)
 decreases
 pure func SelectI32(cond uint32, a, b int32) (res int32)
+
+ensures (a == b) ==> (res == 255)
+ensures (a != b) ==> (res == 0)
+decreases
+pure func EqMaskU8(a, b uint8) (res uint8)
+
+ensures (a == b) ==> (res == 65535)
+ensures (a != b) ==> (res == 0)
+decreases
+pure func EqMaskU16(a, b uint16) (res uint16)
+
+ensures -32768 <= res && res <= 32767
+ensures (u < 32768) ==> (int(res) == int(u))
+ensures (u >= 32768) ==> (int(res) == int(u) - 65536)
+decreases
+pure func ToI16(u uint16) (res int16)
+
+ensures -128 <= res && res <= 127
+ensures (u < 128) ==> (int(res) == int(u))
+ensures (u >= 128) ==> (int(res) == int(u) - 256)
+decreases
+pure func ToI8(u uint8) (res int8)

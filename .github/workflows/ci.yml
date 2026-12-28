@@ -28,8 +28,6 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
             test/diffuzz/go.sum
             test/circlinterop/go.sum
             tools/pqcgen/go.mod
@@ -63,10 +61,10 @@ jobs:
           export PATH="$HOME/.local/pqc-linters:$PATH"
           sloplint check .
 
-      - name: Run strict gglint across all 8 modules
+      - name: Run strict gglint across all 6 modules
         run: |
           export PATH="$HOME/.local/pqc-linters:$PATH"
-          for d in . conservative exp test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit; do
+          for d in . test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit; do
             echo "=== gglint $d ==="
             (cd "$d" && gglint run -mode strict ./...)
           done
@@ -99,6 +97,72 @@ jobs:
           print("HYGIENE PASS: 0 em-dashes, 0 local paths")
           PY
 
+      - name: Verify ci.yml hashFiles globs match tracked files
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+
+          ci_text = open(".github/workflows/ci.yml", encoding="utf-8").read()
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+
+          def glob_to_regex(pat):
+              pat = pat.strip()
+              while pat.startswith("./"):
+                  pat = pat[2:]
+              pat = pat.lstrip("/")
+              while "/**/**" in pat:
+                  pat = pat.replace("/**/**", "/**")
+              out = []
+              i = 0
+              n = len(pat)
+              while i < n:
+                  if pat[i:i+4] == "/**/":
+                      out.append("/(?:.*/)?")
+                      i += 4
+                  elif pat[i:i+3] == "**/":
+                      out.append("(?:.*/)?")
+                      i += 3
+                  elif pat[i:i+3] == "/**":
+                      out.append("/.+")
+                      i += 3
+                  elif pat[i:i+2] == "**":
+                      out.append(".+")
+                      i += 2
+                  elif pat[i] == "*":
+                      out.append("[^/]*")
+                      i += 1
+                  elif pat[i] == "?":
+                      out.append("[^/]")
+                      i += 1
+                  else:
+                      out.append(re.escape(pat[i]))
+                      i += 1
+              return re.compile("^" + "".join(out) + "$")
+
+          call_re = re.compile(r"hash" + r"Files\(([^)]+)\)")
+          arg_re = re.compile(r"'((?:''|[^'])*)'|\"((?:\\.|[^\"])*)\"")
+          globs = []
+          for expr in re.findall(r"\$\{\{(.*?)\}\}", ci_text, re.S):
+              for body in call_re.findall(expr):
+                  for m in arg_re.finditer(body):
+                      raw = m.group(1).replace("''", "'") if m.group(1) is not None else m.group(2)
+                      if raw.startswith("!"):
+                          continue
+                      globs.append(raw)
+          if not globs:
+              print("CI GLOB HYGIENE FAIL: extracted 0 globs from .github/workflows/ci.yml", file=sys.stderr)
+              sys.exit(1)
+          zero = []
+          for g in sorted(set(globs)):
+              rx = glob_to_regex(g)
+              if not any(rx.match(p) for p in tracked):
+                  zero.append(g)
+          if zero:
+              print("CI GLOB HYGIENE FAIL: globs matched 0 tracked files:", zero, file=sys.stderr)
+              sys.exit(1)
+          print(f"CI GLOB HYGIENE PASS: all {len(set(globs))} unique globs match tracked files")
+          PY
+
   test-linux-amd64:
     name: Test Linux amd64 (Go ${{ matrix.go-version }})
     runs-on: depot-ubuntu-24.04-8
@@ -116,8 +180,6 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
             test/diffuzz/go.sum
             test/circlinterop/go.sum
             tools/pqcgen/go.mod
@@ -135,7 +197,6 @@ jobs:
           make test
           make test-purego
           CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ ./...
-          (cd conservative && CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ ./...)
 
       - name: C23/UBSan differential harness tests
         run: |
@@ -152,11 +213,17 @@ jobs:
         run: |
           GODEBUG=fips140=on CGO_ENABLED=0 go test ./...
 
+      - name: FIPS 140 strict-only backend tests
+        run: |
+          GODEBUG=fips140=only CGO_ENABLED=0 go test ./kem/mlkem
+          if [ "${{ matrix.go-version }}" = "1.27.x" ]; then
+            GODEBUG=fips140=only CGO_ENABLED=0 go test ./sign/mldsa/stdinterop
+          fi
+
       - name: Linux amd64 runtimesecret and GOEXPERIMENT=simd (Go 1.27)
         if: matrix.go-version == '1.27.x'
         run: |
           GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short ./...
-          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short ./...)
           GOEXPERIMENT=simd CGO_ENABLED=0 go test -short ./...
 
   test-linux-amd64-race:
@@ -172,18 +239,16 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
 
       - name: Race detector tests across crypto and tool modules
         run: |
-          for d in . conservative exp tools/pqcgen tools/pqctv; do
+          for d in . tools/pqcgen tools/pqctv; do
             echo "=== race -short $d ==="
             (cd "$d" && go test -race -short ./...)
           done
-          (cd exp && PQC_CASCADE_FUZZ_ITERS=8192 go test -race -count=1 -run TestConcurrentRaceFuzz ./cascade)
+          PQC_CASCADE_FUZZ_ITERS=8192 go test -race -count=1 -run TestConcurrentRaceFuzz ./cascade
 
   fuzz-parsers:
     name: Parser Fuzzing (Corpus Replay + Bounded Fuzz)
@@ -198,10 +263,8 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
 
-      - name: Run deterministic parser corpus replay and bounded fuzzing across all 3 modules
+      - name: Run deterministic parser corpus replay and bounded fuzzing
         run: |
           ./scripts/fuzz_parsers.sh --fuzztime=2s
 
@@ -218,8 +281,6 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
             test/diffuzz/go.sum
             test/circlinterop/go.sum
             tools/pqcgen/go.mod
@@ -232,7 +293,6 @@ jobs:
           make test
           make test-purego
           GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test ./...
-          (cd conservative && GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test ./...)
 
   test-windows-amd64:
     name: Test Windows amd64
@@ -247,25 +307,13 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
 
-      - name: Build and test root, conservative, and exp on Windows
+      - name: Build and test root module on Windows
         shell: pwsh
         run: |
           $env:CGO_ENABLED = "0"
           go test ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location conservative
-          go test ./...
-          $rc = $LASTEXITCODE
-          Pop-Location
-          if ($rc -ne 0) { exit $rc }
-          Push-Location exp
-          go test ./...
-          $rc = $LASTEXITCODE
-          Pop-Location
-          if ($rc -ne 0) { exit $rc }
 
   cross-compile-and-docs:
     name: 10-Target Cross-Compile & README Verification
@@ -280,10 +328,8 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
 
-      - name: Cross-compile root, conservative, and exp across 10 targets
+      - name: Cross-compile root module across 10 targets
         run: |
           for target in \
             linux/amd64 linux/arm64 linux/386 linux/riscv64 linux/s390x linux/ppc64 \
@@ -292,8 +338,6 @@ jobs:
             arch="${target#*/}"
             echo "=== cross-build $target ==="
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build ./...
-            (cd conservative && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build ./...)
-            (cd exp && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build ./...)
           done
 
       - name: Verify README links and compile/run all Go snippets
@@ -314,8 +358,8 @@ jobs:
               with open(os.path.join(tmp, "go.mod"), "w") as f:
                   f.write(
                       f"module readmecheck\n\ngo 1.26.0\n\n"
-                      f"require (\n\tgosuda.org/pqc v0.0.0\n\tgosuda.org/pqc/conservative v0.0.0\n)\n\n"
-                      f"replace (\n\tgosuda.org/pqc => {root}\n\tgosuda.org/pqc/conservative => {root}/conservative\n)\n"
+                      f"require gosuda.org/pqc v0.0.0\n\n"
+                      f"replace gosuda.org/pqc => {root}\n"
                   )
               for idx, blk in enumerate(blocks):
                   code = blk if "package main" in blk else 'package main\n\nimport "gosuda.org/pqc/secretbox"\n\nfunc main() {\n' + blk + '\n\t_ = pt\n}\n'
@@ -343,8 +387,6 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
-            exp/go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
@@ -383,7 +425,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'exp/go.mod', 'exp/go.sum', 'Makefile', 'verify/pqctv*.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'verify/cryptoline/elf_abi_check.py', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'conservative/internal/subtleext/**', 'exp/internal/subtleext/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/pqctv*.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'verify/cryptoline/elf_abi_check.py', 'spec/generated/*.smt2', 'internal/kernels/**', 'aead/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'kem/mlkem/**', 'sign/mldsa/**', 'tools/pqctv/**') }}
 
       - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -529,7 +571,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-proverif-verified
-          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'exp/cascade/protocol_gen.go') }}
+          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}
 
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
@@ -538,8 +580,8 @@ jobs:
           proverif -help | head -n 5
           proverif -help 2>&1 | grep -q "2\.05"
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
-          git diff --exit-code internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/
-          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go exp/cascade/protocol_gen.go verify/proverif/generated/)"
+          git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/
+          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/)"
           if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
             echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             cat "$HOME/.cache/pqc-proverif-verified/report.txt"
@@ -562,8 +604,8 @@ jobs:
           path: receipts/audit-receipt-proverif.json
           retention-days: 7
 
-  formal-gobra-root:
-    name: Formal Verification (Gobra Root Shard)
+  formal-gobra-core:
+    name: Formal Verification (Gobra Core Shard)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 40
     env:
@@ -582,45 +624,45 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
-      - name: Cache Gobra root verification results
-        id: cache-gobra-root-proofs
+      - name: Cache Gobra core verification results
+        id: cache-gobra-core-proofs
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pqc-gobra-root
-          key: gobra-root-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'internal/keccak/**', 'internal/wire/**', 'internal/subtleext/**', 'internal/cascade/**', 'internal/slicealias/**', 'internal/ed448/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/boxaead/**', 'kem/mlkem/**', 'kem/hybrid/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'sign/hybrid/**', 'x448/**', 'hpke/**', 'authbox/**', 'x509key/**') }}
+          path: ~/.cache/pqc-gobra-core
+          key: gobra-core-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'internal/keccak/**', 'internal/wire/**', 'internal/subtleext/**', 'internal/cascade/**', 'internal/slicealias/**', 'internal/ed448/**', 'internal/boxaead/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'curve/x448/**', 'kem/mlkem/**', 'kem/hybrid/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'sign/hybrid/**', 'hpke/**', 'authbox/**', 'x509key/**') }}
           restore-keys: |
-            gobra-root-v26.09-5e96431b-linux-x86_64-
+            gobra-core-v26.09-5e96431b-linux-x86_64-
 
-      - name: Run live Layer 1 Gobra root shard verifier
+      - name: Run live Layer 1 Gobra core shard verifier
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-gobra:$PATH"
           gobra --version || gobra --help | head -n 10
-          python3 verify/gobra/validate_and_merge.py --root . --shard root
-          if [ "${{ steps.cache-gobra-root-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-root/report.txt" ]; then
-            echo "Gobra root cache hit: verified files and stubs unchanged; reusing verified proof report"
-            cat "$HOME/.cache/pqc-gobra-root/report.txt"
+          python3 verify/gobra/validate_and_merge.py --root . --shard core
+          if [ "${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-core/report.txt" ]; then
+            echo "Gobra core cache hit: verified files and stubs unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-gobra-core/report.txt"
           else
             TMP_REPORT="$(mktemp)"
             trap 'rm -f "$TMP_REPORT"' EXIT
-            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-root/targets" make gobra-root-ci | tee "$TMP_REPORT"
-            mkdir -p "$HOME/.cache/pqc-gobra-root"
-            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-root/report.txt"
+            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-core/targets" make gobra-core-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-gobra-core"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-core/report.txt"
           fi
           mkdir -p receipts
-          cat > receipts/audit-receipt-gobra-root.json <<EOF
-          {"layer":"gobra-root","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-root-proofs.outputs.cache-hit }}"}
+          cat > receipts/audit-receipt-gobra-core.json <<EOF
+          {"layer":"gobra-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}"}
           EOF
 
-      - name: Upload gobra-root proof receipt
+      - name: Upload gobra-core proof receipt
         uses: actions/upload-artifact@v4
         with:
-          name: audit-receipt-gobra-root
-          path: receipts/audit-receipt-gobra-root.json
+          name: audit-receipt-gobra-core
+          path: receipts/audit-receipt-gobra-core.json
           retention-days: 7
 
-  formal-gobra-conservative:
-    name: Formal Verification (Gobra Conservative Shard)
+  formal-gobra-stateful:
+    name: Formal Verification (Gobra Stateful Shard)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 35
     env:
@@ -639,45 +681,45 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
-      - name: Cache Gobra conservative verification results
-        id: cache-gobra-conservative-proofs
+      - name: Cache Gobra stateful verification results
+        id: cache-gobra-stateful-proofs
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pqc-gobra-conservative
-          key: gobra-conservative-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportPhase2.lean', 'spec/lean4/Spec/ExportBitopsCons.lean', 'conservative/internal/**', 'conservative/kem/**', 'conservative/sign/**', 'conservative/suite/**') }}
+          path: ~/.cache/pqc-gobra-stateful
+          key: gobra-stateful-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportPhase2.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'sign/stateful/**', 'suites/**', 'kem/sntrup/**', 'kem/hybrid/openssh/**', 'kem/hqc/**', 'kem/frodo/**', 'kem/mceliece/**') }}
           restore-keys: |
-            gobra-conservative-v26.09-5e96431b-linux-x86_64-
+            gobra-stateful-v26.09-5e96431b-linux-x86_64-
 
-      - name: Run live Layer 1 Gobra conservative shard verifier
+      - name: Run live Layer 1 Gobra stateful shard verifier
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-gobra:$PATH"
           gobra --version || gobra --help | head -n 10
-          python3 verify/gobra/validate_and_merge.py --root . --shard conservative
-          if [ "${{ steps.cache-gobra-conservative-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-conservative/report.txt" ]; then
-            echo "Gobra conservative cache hit: verified files and stubs unchanged; reusing verified proof report"
-            cat "$HOME/.cache/pqc-gobra-conservative/report.txt"
+          python3 verify/gobra/validate_and_merge.py --root . --shard stateful
+          if [ "${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-stateful/report.txt" ]; then
+            echo "Gobra stateful cache hit: verified files and stubs unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-gobra-stateful/report.txt"
           else
             TMP_REPORT="$(mktemp)"
             trap 'rm -f "$TMP_REPORT"' EXIT
-            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-conservative/targets" make gobra-conservative-ci | tee "$TMP_REPORT"
-            mkdir -p "$HOME/.cache/pqc-gobra-conservative"
-            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-conservative/report.txt"
+            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-stateful/targets" make gobra-stateful-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-gobra-stateful"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-stateful/report.txt"
           fi
           mkdir -p receipts
-          cat > receipts/audit-receipt-gobra-conservative.json <<EOF
-          {"layer":"gobra-conservative","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-conservative-proofs.outputs.cache-hit }}"}
+          cat > receipts/audit-receipt-gobra-stateful.json <<EOF
+          {"layer":"gobra-stateful","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}"}
           EOF
 
-      - name: Upload gobra-conservative proof receipt
+      - name: Upload gobra-stateful proof receipt
         uses: actions/upload-artifact@v4
         with:
-          name: audit-receipt-gobra-conservative
-          path: receipts/audit-receipt-gobra-conservative.json
+          name: audit-receipt-gobra-stateful
+          path: receipts/audit-receipt-gobra-stateful.json
           retention-days: 7
 
-  formal-gobra-exp:
-    name: Formal Verification (Gobra Exp Shard)
+  formal-gobra-cascade-exp:
+    name: Formal Verification (Gobra Cascade & Exp Shard)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 35
     env:
@@ -696,41 +738,41 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
-      - name: Cache Gobra exp verification results
-        id: cache-gobra-exp-proofs
+      - name: Cache Gobra cascade-exp verification results
+        id: cache-gobra-cascade-exp-proofs
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pqc-gobra-exp
-          key: gobra-exp-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'exp/go.mod', 'exp/go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportBitopsExp.lean', 'exp/internal/**', 'exp/cascade/**', 'exp/sign/**') }}
+          path: ~/.cache/pqc-gobra-cascade-exp
+          key: gobra-cascade-exp-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'cascade/**', 'sign/exp/**') }}
           restore-keys: |
-            gobra-exp-v26.09-5e96431b-linux-x86_64-
+            gobra-cascade-exp-v26.09-5e96431b-linux-x86_64-
 
-      - name: Run live Layer 1 Gobra exp shard verifier
+      - name: Run live Layer 1 Gobra cascade-exp shard verifier
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-gobra:$PATH"
           gobra --version || gobra --help | head -n 10
-          python3 verify/gobra/validate_and_merge.py --root . --shard exp
-          if [ "${{ steps.cache-gobra-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-exp/report.txt" ]; then
-            echo "Gobra exp cache hit: verified files and stubs unchanged; reusing verified proof report"
-            cat "$HOME/.cache/pqc-gobra-exp/report.txt"
+          python3 verify/gobra/validate_and_merge.py --root . --shard cascade_exp
+          if [ "${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-cascade-exp/report.txt" ]; then
+            echo "Gobra cascade-exp cache hit: verified files and stubs unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-gobra-cascade-exp/report.txt"
           else
             TMP_REPORT="$(mktemp)"
             trap 'rm -f "$TMP_REPORT"' EXIT
-            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-exp/targets" make gobra-exp-ci | tee "$TMP_REPORT"
-            mkdir -p "$HOME/.cache/pqc-gobra-exp"
-            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-exp/report.txt"
+            GOBRA_JOBS=2 GOBRA_CACHE_DIR="$HOME/.cache/pqc-gobra-cascade-exp/targets" make gobra-cascade-exp-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-gobra-cascade-exp"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-gobra-cascade-exp/report.txt"
           fi
           mkdir -p receipts
-          cat > receipts/audit-receipt-gobra-exp.json <<EOF
-          {"layer":"gobra-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-exp-proofs.outputs.cache-hit }}"}
+          cat > receipts/audit-receipt-gobra-cascade-exp.json <<EOF
+          {"layer":"gobra-cascade-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}"}
           EOF
 
-      - name: Upload gobra-exp proof receipt
+      - name: Upload gobra-cascade-exp proof receipt
         uses: actions/upload-artifact@v4
         with:
-          name: audit-receipt-gobra-exp
-          path: receipts/audit-receipt-gobra-exp.json
+          name: audit-receipt-gobra-cascade-exp
+          path: receipts/audit-receipt-gobra-cascade-exp.json
           retention-days: 7
 
   formal-cryptoline:
@@ -749,7 +791,6 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
 
       - name: Install Singular, Z3, and shared runtime libraries
         run: |
@@ -800,7 +841,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoline-verified
-          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'spec/generated/simd_contracts.json', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
+          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'spec/generated/simd_contracts.json', 'internal/kernels/**', 'internal/cpu/**') }}
 
       - name: Run live Layer 3 CryptoLine verifier (cryptoline-ci)
         run: |
@@ -849,7 +890,6 @@ jobs:
           cache: true
           cache-dependency-path: |
             go.sum
-            conservative/go.sum
 
       - name: Pull pinned Binsec container image and install CLI shim
         run: |
@@ -867,7 +907,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-verified
-          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'ed448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/slicealias/**', 'conservative/internal/kemtest/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/**') }}
+          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/ed448/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'curve/x448/**', 'curve/ed448/**', 'kem/mlkem/**', 'kem/sntrup/**', 'kem/hqc/**', 'kem/frodo/**', 'kem/mceliece/**', 'sign/mldsa/**', 'sign/stateful/**') }}
 
       - name: Run live Binsec/Rel verifier (binsec-ci)
         run: |
@@ -902,9 +942,9 @@ jobs:
     timeout-minutes: 5
     needs:
       - formal-lean4
-      - formal-gobra-root
-      - formal-gobra-conservative
-      - formal-gobra-exp
+      - formal-gobra-core
+      - formal-gobra-stateful
+      - formal-gobra-cascade-exp
       - formal-pqctv-and-audit
       - formal-cryptoline
       - formal-binsec
@@ -926,9 +966,9 @@ jobs:
           want_sha = sys.argv[1]
           required = (
               "lean4",
-              "gobra-root",
-              "gobra-conservative",
-              "gobra-exp",
+              "gobra-core",
+              "gobra-stateful",
+              "gobra-cascade-exp",
               "pqctv",
               "cryptoline",
               "binsec",

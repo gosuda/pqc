@@ -10,63 +10,129 @@ import (
 )
 
 // CheckModuleIsolation verifies:
-//  1. Root module packages never import conservative or exp modules.
-//  2. Conservative module packages never import root internal/* or exp modules.
-//  3. Non-test production packages never import test-helper packages (kemtest, statefultest).
-//  4. A standalone binary importing only gosuda.org/pqc/kem/hybrid/xwing contains
-//     zero conservative symbols (no sntrup/hqc/frodo/mceliece/lms/xmss bloat).
+//  1. Core packages (every package in gosuda.org/pqc except sign/exp/...), test/diffuzz,
+//     tools/pqcgen, tools/pqctv, and tools/ctaudit never import gosuda.org/pqc/sign/exp/...
+//  2. Non-test production packages never depend on test-helper packages
+//     (internal/kemtest, sign/stateful/statefultest, sign/exp/internal/sigtest).
+//  3. Baseline packages (sealbox, authbox, cascade, secretbox, kem/hybrid/xwing, registry)
+//     never transitively depend on conservative KEMs or stateful hash signature packages,
+//     and kem/hybrid/xwing never depends on sign/mldsa or sign/slhdsa.
+//  4. Root direct requires and runtime dependency modules remain restricted to
+//     gosuda.org/pqc, golang.org/x/sys, and golang.org/x/crypto (chacha20poly1305 only).
+//  5. Standalone binaries for xwing, sealbox, authbox, cascade, and registry link zero heavy
+//     conservative, stateful, or experimental symbols (and xwing links zero mldsa/slhdsa symbols).
 func CheckModuleIsolation(ctx context.Context, repoRoot string) error {
-	consDir := filepath.Join(repoRoot, "conservative")
-	expDir := filepath.Join(repoRoot, "exp")
-	if err := checkCrossModuleRules(ctx, repoRoot, consDir, expDir); err != nil {
+	if err := checkPackageIsolationRules(ctx, repoRoot); err != nil {
 		return err
 	}
 	if err := checkRootRuntimeModules(ctx, repoRoot); err != nil {
 		return err
 	}
-	return checkXWingBinaryIsolation(ctx, repoRoot)
+	return checkBinaryIsolation(ctx, repoRoot)
 }
 
-func checkCrossModuleRules(ctx context.Context, repoRoot, consDir, expDir string) error {
-	// Include both transitive runtime deps and test imports for cross-module boundaries.
-	strictModChecks := [][2]string{
-		{repoRoot, "gosuda.org/pqc/conservative"},
-		{repoRoot, "gosuda.org/pqc/exp"},
-		{consDir, "gosuda.org/pqc/exp"},
-		{expDir, "gosuda.org/pqc/conservative"},
-		{filepath.Join(repoRoot, "test", "diffuzz"), "gosuda.org/pqc/exp"},
-		{filepath.Join(repoRoot, "tools", "pqcgen"), "gosuda.org/pqc/exp"},
-		{filepath.Join(repoRoot, "tools", "pqctv"), "gosuda.org/pqc/exp"},
-		{filepath.Join(repoRoot, "tools", "ctaudit"), "gosuda.org/pqc/exp"},
+type pkgIsolationCheck struct {
+	modDir          string
+	tmpl            string
+	forbiddenPrefix string
+	skipPrefix      string
+}
+
+func checkPackageIsolationRules(ctx context.Context, repoRoot string) error {
+	const (
+		allDepsTmpl  = `{{.ImportPath}}|{{join .Deps ","}},{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`
+		prodDepsTmpl = `{{.ImportPath}}|{{join .Deps ","}}`
+		expPrefix    = "gosuda.org/pqc/sign/exp"
+	)
+	checks := []pkgIsolationCheck{
+		{modDir: repoRoot, tmpl: allDepsTmpl, forbiddenPrefix: expPrefix, skipPrefix: expPrefix},
+		{modDir: filepath.Join(repoRoot, "test", "diffuzz"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
+		{modDir: filepath.Join(repoRoot, "tools", "pqcgen"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
+		{modDir: filepath.Join(repoRoot, "tools", "pqctv"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
+		{modDir: filepath.Join(repoRoot, "tools", "ctaudit"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
+		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/internal/kemtest", skipPrefix: "gosuda.org/pqc/internal/kemtest"},
+		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/sign/stateful/statefultest", skipPrefix: "gosuda.org/pqc/sign/stateful/statefultest"},
+		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/sign/exp/internal/sigtest", skipPrefix: "gosuda.org/pqc/sign/exp/internal/sigtest"},
 	}
-	for _, c := range strictModChecks {
-		if err := checkListFieldPrefix(ctx, c[0], `{{.ImportPath}}|{{join .Deps ","}},{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`, c[1]); err != nil {
+	for _, c := range checks {
+		if err := checkListFieldPrefix(ctx, c); err != nil {
 			return err
 		}
 	}
-	// Direct imports (runtime + test) must never cross into another module's internal/ tree.
-	directInternalChecks := [][2]string{
-		{consDir, "gosuda.org/pqc/internal/"},
-		{expDir, "gosuda.org/pqc/internal/"},
+	return checkBaselinePackageDeps(ctx, repoRoot)
+}
+
+type baselineDepRule struct {
+	pkgPrefixes       []string
+	forbiddenPrefixes []string
+}
+
+func checkBaselinePackageDeps(ctx context.Context, repoRoot string) error {
+	cmd := exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Deps ","}}`, "./...")
+	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("isolation baseline deps in %s: %w\n%s", repoRoot, err, string(out))
 	}
-	for _, c := range directInternalChecks {
-		if err := checkListFieldPrefix(ctx, c[0], `{{.ImportPath}}|{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`, c[1]); err != nil {
+	conservativeAndStateful := []string{
+		"gosuda.org/pqc/kem/sntrup",
+		"gosuda.org/pqc/kem/hqc",
+		"gosuda.org/pqc/kem/frodo",
+		"gosuda.org/pqc/kem/mceliece",
+		"gosuda.org/pqc/sign/stateful/lms",
+		"gosuda.org/pqc/sign/stateful/xmss",
+	}
+	rules := []baselineDepRule{
+		{
+			pkgPrefixes: []string{
+				"gosuda.org/pqc/sealbox",
+				"gosuda.org/pqc/authbox",
+				"gosuda.org/pqc/cascade",
+				"gosuda.org/pqc/secretbox",
+				"gosuda.org/pqc/kem/hybrid/xwing",
+				"gosuda.org/pqc/registry",
+			},
+			forbiddenPrefixes: conservativeAndStateful,
+		},
+		{
+			pkgPrefixes: []string{"gosuda.org/pqc/kem/hybrid/xwing"},
+			forbiddenPrefixes: []string{
+				"gosuda.org/pqc/sign/mldsa",
+				"gosuda.org/pqc/sign/slhdsa",
+			},
+		},
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		pkg, depsStr, ok := strings.Cut(line, "|")
+		if !ok || depsStr == "" {
+			continue
+		}
+		if err := checkBaselineDepsLine(pkg, depsStr, rules); err != nil {
 			return err
 		}
 	}
-	// Production packages must never depend on test-helper packages (tests may import them).
-	prodHelperChecks := [][2]string{
-		{repoRoot, "gosuda.org/pqc/internal/kemtest"},
-		{consDir, "gosuda.org/pqc/internal/kemtest"},
-		{consDir, "gosuda.org/pqc/conservative/internal/kemtest"},
-		{consDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
-		{expDir, "gosuda.org/pqc/internal/kemtest"},
-		{expDir, "gosuda.org/pqc/conservative/sign/stateful/statefultest"},
-		{expDir, "gosuda.org/pqc/exp/internal/sigtest"},
+	return nil
+}
+
+func matchesAnyPkgPrefix(pkg string, prefixes []string) bool {
+	for _, p := range prefixes {
+		if matchesPkgPrefix(pkg, p) {
+			return true
+		}
 	}
-	for _, c := range prodHelperChecks {
-		if err := checkListFieldPrefix(ctx, c[0], `{{.ImportPath}}|{{join .Deps ","}}`, c[1]); err != nil {
-			return err
+	return false
+}
+
+func checkBaselineDepsLine(pkg, depsStr string, rules []baselineDepRule) error {
+	for _, r := range rules {
+		if !matchesAnyPkgPrefix(pkg, r.pkgPrefixes) {
+			continue
+		}
+		for dep := range strings.SplitSeq(depsStr, ",") {
+			if matchesAnyPkgPrefix(dep, r.forbiddenPrefixes) {
+				return fmt.Errorf("isolation violation: baseline package %s depends on forbidden %s", pkg, dep)
+			}
 		}
 	}
 	return nil
@@ -144,20 +210,24 @@ func checkRootXCryptoImports(ctx context.Context, repoRoot string) error {
 	return nil
 }
 
-func checkListFieldPrefix(ctx context.Context, modDir, tmpl, forbiddenPrefix string) error {
-	cmd := exec.CommandContext(ctx, "go", "list", "-f", tmpl, "./...") //nolint:gosec // fixed internal go list template
-	cmd.Dir = modDir
+func matchesPkgPrefix(pkg, prefix string) bool {
+	return prefix != "" && (pkg == prefix || strings.HasPrefix(pkg, prefix+"/"))
+}
+
+func checkListFieldPrefix(ctx context.Context, c pkgIsolationCheck) error {
+	cmd := exec.CommandContext(ctx, "go", "list", "-f", c.tmpl, "./...") //nolint:gosec // fixed internal go list template
+	cmd.Dir = c.modDir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("isolation go list in %s: %w\n%s", modDir, err, string(out))
+		return fmt.Errorf("isolation go list in %s: %w\n%s", c.modDir, err, string(out))
 	}
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		pkg, depsStr, ok := strings.Cut(line, "|")
-		if !ok || depsStr == "" || pkg == forbiddenPrefix {
+		if !ok || depsStr == "" || matchesPkgPrefix(pkg, c.skipPrefix) {
 			continue
 		}
 		for dep := range strings.SplitSeq(depsStr, ",") {
-			if strings.HasPrefix(dep, forbiddenPrefix) {
+			if matchesPkgPrefix(dep, c.forbiddenPrefix) {
 				return fmt.Errorf("isolation violation: %s depends on forbidden %s", pkg, dep)
 			}
 		}
@@ -214,18 +284,14 @@ func parseRequireDirective(fields []string, modPath string, inBlock *bool) (stri
 	return "", false
 }
 
-func writeXWingIsoProject(tmpDir, absRoot string) error {
-	rootGoMod := filepath.Join(absRoot, "go.mod")
-	xCryptoVer, err := readGoModVersion(rootGoMod, "golang.org/x/crypto")
-	if err != nil {
-		return err
-	}
-	xSysVer, err := readGoModVersion(rootGoMod, "golang.org/x/sys")
-	if err != nil {
-		return err
-	}
-	goMod := fmt.Sprintf("module iso\ngo 1.26.0\nrequire (\n\tgolang.org/x/crypto %s\n\tgolang.org/x/sys %s\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", xCryptoVer, xSysVer, filepath.ToSlash(absRoot))
-	const mainGo = `package main
+type binaryProbeSpec struct {
+	name      string
+	mainGo    string
+	forbidden []string
+}
+
+const (
+	xwingProbeMainGo = `package main
 import (
 	"fmt"
 	"gosuda.org/pqc/kem/hybrid/xwing"
@@ -237,18 +303,145 @@ func main() {
 	fmt.Println(len(ct), len(ss))
 }
 `
+	sealboxProbeMainGo = `package main
+import (
+	"fmt"
+	"os"
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/sealbox"
+)
+func main() {
+	s := sealbox.SuiteX448MLKEM1024AEGIS256()
+	if opt, err := sealbox.SuiteByID(pqc.SuiteID(len(os.Args))); err == nil {
+		s = opt
+	}
+	sk, err := sealbox.GenerateKey(s)
+	if err != nil { panic(err) }
+	defer sk.Destroy()
+	ct, err := sealbox.Seal(sk.PublicKey(), []byte("probe"), nil)
+	if err != nil { panic(err) }
+	fmt.Println(len(ct))
+}
+`
+	authboxProbeMainGo = `package main
+import (
+	"fmt"
+	"os"
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/authbox"
+)
+func main() {
+	s := authbox.SuiteMLDSA87Ed448X448MLKEM1024()
+	if opt, err := authbox.SuiteByID(pqc.SuiteID(len(os.Args))); err == nil {
+		s = opt
+	}
+	sender, err := authbox.GenerateSigningKey(s)
+	if err != nil { panic(err) }
+	defer sender.Destroy()
+	recip, err := authbox.GenerateRecipientKey(s)
+	if err != nil { panic(err) }
+	defer recip.Destroy()
+	ct, err := authbox.Seal(sender, recip.PublicKey(), []byte("probe"), nil)
+	if err != nil { panic(err) }
+	fmt.Println(len(ct))
+}
+`
+	cascadeProbeMainGo = `package main
+import (
+	"fmt"
+	"gosuda.org/pqc/cascade"
+)
+func main() {
+	s := cascade.SuiteX448MLKEM1024AEGIS256()
+	kp, err := cascade.GenerateStaticKeyPair(s)
+	if err != nil { panic(err) }
+	defer kp.Destroy()
+	hs, err := cascade.NewInitiatorCXX(s, kp)
+	if err != nil { panic(err) }
+	defer hs.Destroy()
+	f1, err := hs.WriteMessage(nil)
+	if err != nil { panic(err) }
+	fmt.Println(len(f1))
+}
+`
+	registryProbeMainGo = `package main
+import (
+	"fmt"
+	"os"
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/registry"
+)
+func main() {
+	reg := registry.NewTier1()
+	e, ok := reg.Lookup(pqc.SuiteID(len(os.Args)))
+	fmt.Println(len(reg.List()), ok, e.Name)
+}
+`
+)
+
+func binaryIsolationProbes() []binaryProbeSpec {
+	baseForbidden := []string{
+		"/sntrup.", "/hqc.", "/frodo.", "/mceliece.",
+		"/lms.", "/xmss.", "/sign/exp/",
+	}
+	return []binaryProbeSpec{
+		{name: "xwing", forbidden: append([]string{"/mldsa.", "/slhdsa."}, baseForbidden...), mainGo: xwingProbeMainGo},
+		{name: "sealbox", forbidden: baseForbidden, mainGo: sealboxProbeMainGo},
+		{name: "authbox", forbidden: baseForbidden, mainGo: authboxProbeMainGo},
+		{name: "cascade", forbidden: baseForbidden, mainGo: cascadeProbeMainGo},
+		{name: "registry", forbidden: baseForbidden, mainGo: registryProbeMainGo},
+	}
+}
+
+func writeIsoModuleBase(tmpDir, absRoot string) error {
+	rootGoMod := filepath.Join(absRoot, "go.mod")
+	xCryptoVer, err := readGoModVersion(rootGoMod, "golang.org/x/crypto")
+	if err != nil {
+		return err
+	}
+	xSysVer, err := readGoModVersion(rootGoMod, "golang.org/x/sys")
+	if err != nil {
+		return err
+	}
+	goMod := fmt.Sprintf("module iso\ngo 1.26.0\nrequire (\n\tgolang.org/x/crypto %s\n\tgolang.org/x/sys %s\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", xCryptoVer, xSysVer, filepath.ToSlash(absRoot))
 	if sumBytes, err := os.ReadFile(filepath.Join(absRoot, "go.sum")); err == nil { //nolint:gosec // repo root go.sum
 		if err := os.WriteFile(filepath.Join(tmpDir, "go.sum"), sumBytes, 0o600); err != nil { //nolint:gosec // temp isolation dir
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte(goMod), 0o600); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte(mainGo), 0o600)
+	return os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte(goMod), 0o600)
 }
 
-func checkXWingBinaryIsolation(ctx context.Context, repoRoot string) error {
+func checkSingleBinaryProbe(ctx context.Context, tmpDir string, probe binaryProbeSpec) error {
+	probeDir := filepath.Join(tmpDir, probe.name)
+	if err := os.MkdirAll(probeDir, 0o750); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(probeDir, "main.go"), []byte(probe.mainGo), 0o600); err != nil {
+		return err
+	}
+	binPath := filepath.Join(tmpDir, probe.name+"_iso")
+	buildCmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", binPath, "./"+probe.name) //nolint:gosec // temp isolation binary
+	buildCmd.Dir = tmpDir
+	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("isolation build %s binary: %w\n%s", probe.name, err, string(out))
+	}
+	nmCmd := exec.CommandContext(ctx, "go", "tool", "nm", binPath) //nolint:gosec // temp isolation binary
+	nmOut, err := nmCmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("isolation nm %s binary: %w\n%s", probe.name, err, string(nmOut))
+	}
+	symbols := string(nmOut)
+	for _, forbidden := range probe.forbidden {
+		if strings.Contains(symbols, forbidden) {
+			return fmt.Errorf("isolation violation: %s binary links forbidden symbol %q", probe.name, forbidden)
+		}
+	}
+	return nil
+}
+
+func checkBinaryIsolation(ctx context.Context, repoRoot string) error {
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return err
@@ -259,24 +452,12 @@ func checkXWingBinaryIsolation(ctx context.Context, repoRoot string) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	if err := writeXWingIsoProject(tmpDir, absRoot); err != nil {
+	if err := writeIsoModuleBase(tmpDir, absRoot); err != nil {
 		return err
 	}
-	binPath := filepath.Join(tmpDir, "xwing_iso")
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", binPath, ".") //nolint:gosec // temp isolation binary
-	buildCmd.Dir = tmpDir
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("isolation build xwing binary: %w\n%s", err, string(out))
-	}
-	nmCmd := exec.CommandContext(ctx, "go", "tool", "nm", binPath) //nolint:gosec // temp isolation binary
-	nmOut, err := nmCmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("isolation nm xwing binary: %w\n%s", err, string(nmOut))
-	}
-	for _, forbidden := range []string{"gosuda.org/pqc/conservative", "gosuda.org/pqc/exp", "/mldsa.", "/slhdsa.", "/sntrup.", "/hqc.", "/frodo.", "/mceliece.", "/lms.", "/xmss."} {
-		if strings.Contains(string(nmOut), forbidden) {
-			return fmt.Errorf("isolation violation: xwing-only binary links forbidden symbol %q", forbidden)
+	for _, probe := range binaryIsolationProbes() {
+		if err := checkSingleBinaryProbe(ctx, tmpDir, probe); err != nil {
+			return err
 		}
 	}
 	return nil
