@@ -412,15 +412,15 @@ func TestCICacheFutureShardedBinsec(t *testing.T) {
       - id: cache-binsec-root-proofs
         uses: actions/cache@v4
         with:
-          key: binsec-root-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'kem/mlkem/**', 'sign/mldsa/**') }}
+          key: binsec-root-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.mod', 'go.sum', '*.go', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'kem/mlkem/**', 'sign/mldsa/**') }}
       - id: cache-binsec-conservative-proofs
         uses: actions/cache@v4
         with:
-          key: binsec-cons-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'verify/binsec/**', 'internal/subtleext/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/slicealias/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**') }}
+          key: binsec-cons-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'verify/binsec/**', 'internal/subtleext/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/slicealias/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**') }}
       - id: cache-binsec-exp-proofs
         uses: actions/cache@v4
         with:
-          key: binsec-exp-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.work.sum', 'exp/go.mod', 'exp/go.sum', 'verify/binsec/**', 'exp/**') }}
+          key: binsec-exp-2a51e455-${{ hashFiles('Makefile', 'go.work', 'exp/go.mod', 'exp/go.sum', 'verify/binsec/**', 'exp/**') }}
 `
 	if err := checkCICacheWithYAML(root, withoutMono+shardedBinsec); err != nil {
 		t.Fatalf("valid sharded binsec layout failed: %v", err)

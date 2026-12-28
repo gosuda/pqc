@@ -383,7 +383,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'exp/go.mod', 'exp/go.sum', 'Makefile', 'verify/pqctv*.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'verify/cryptoline/elf_abi_check.py', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'conservative/internal/subtleext/**', 'exp/internal/subtleext/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'exp/go.mod', 'exp/go.sum', 'Makefile', 'verify/pqctv*.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'verify/cryptoline/elf_abi_check.py', 'spec/generated/*.smt2', 'internal/kernels/**', 'internal/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**', 'conservative/internal/subtleext/**', 'exp/internal/subtleext/**', 'tools/pqctv/**') }}
 
       - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -587,7 +587,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-root
-          key: gobra-root-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'internal/keccak/**', 'internal/wire/**', 'internal/subtleext/**', 'internal/cascade/**', 'internal/slicealias/**', 'internal/ed448/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/boxaead/**', 'kem/mlkem/**', 'kem/hybrid/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'sign/hybrid/**', 'x448/**', 'hpke/**', 'authbox/**', 'x509key/**') }}
+          key: gobra-root-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'internal/keccak/**', 'internal/wire/**', 'internal/subtleext/**', 'internal/cascade/**', 'internal/slicealias/**', 'internal/ed448/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/boxaead/**', 'kem/mlkem/**', 'kem/hybrid/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'sign/hybrid/**', 'x448/**', 'hpke/**', 'authbox/**', 'x509key/**') }}
           restore-keys: |
             gobra-root-v26.09-5e96431b-linux-x86_64-
 
@@ -644,7 +644,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-conservative
-          key: gobra-conservative-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportPhase2.lean', 'spec/lean4/Spec/ExportBitopsCons.lean', 'conservative/internal/**', 'conservative/kem/**', 'conservative/sign/**', 'conservative/suite/**') }}
+          key: gobra-conservative-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportPhase2.lean', 'spec/lean4/Spec/ExportBitopsCons.lean', 'conservative/internal/**', 'conservative/kem/**', 'conservative/sign/**', 'conservative/suite/**') }}
           restore-keys: |
             gobra-conservative-v26.09-5e96431b-linux-x86_64-
 
@@ -701,7 +701,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-exp
-          key: gobra-exp-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'exp/go.mod', 'exp/go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportBitopsExp.lean', 'exp/internal/**', 'exp/cascade/**', 'exp/sign/**') }}
+          key: gobra-exp-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'exp/go.mod', 'exp/go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportBitopsExp.lean', 'exp/internal/**', 'exp/cascade/**', 'exp/sign/**') }}
           restore-keys: |
             gobra-exp-v26.09-5e96431b-linux-x86_64-
 
@@ -800,7 +800,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoline-verified
-          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'spec/generated/simd_contracts.json', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
+          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'spec/generated/simd_contracts.json', 'internal/kernels/**', 'internal/cpu/**', 'conservative/internal/kernels/**', 'conservative/internal/cpu/**') }}
 
       - name: Run live Layer 3 CryptoLine verifier (cryptoline-ci)
         run: |
@@ -867,7 +867,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-verified
-          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.work.sum', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'ed448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/slicealias/**', 'conservative/internal/kemtest/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/**') }}
+          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'conservative/go.mod', 'conservative/go.sum', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/aegis256/**', 'internal/aesgcmsiv/**', 'internal/ed448/**', 'x448/**', 'ed448/**', 'kem/mlkem/**', 'sign/mldsa/**', 'conservative/internal/kernels/**', 'conservative/internal/subtleext/**', 'conservative/internal/keccak/**', 'conservative/internal/cpu/**', 'conservative/internal/secretmem/**', 'conservative/internal/slicealias/**', 'conservative/internal/kemtest/**', 'conservative/kem/sntrup/**', 'conservative/kem/hqc/**', 'conservative/kem/frodo/**', 'conservative/kem/mceliece/**', 'conservative/sign/stateful/**') }}
 
       - name: Run live Binsec/Rel verifier (binsec-ci)
         run: |

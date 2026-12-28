@@ -246,7 +246,12 @@ func aegisWriteBlock(dst []byte, src *[aegisBlockSize]byte, count int) (ok bool)
 	if count < 0 || count > aegisBlockSize || count > len(dst) {
 		return false
 	}
-	copy(dst[:count], src[:count] /*@, perm(1/4) @*/)
+	//@ invariant 0 <= i && i <= count && count <= aegisBlockSize && count <= len(dst) && acc(src, 1/4)
+	//@ invariant forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
+	for i := 0; i < count; {
+		dst[i] = src[i]
+		i++
+	}
 	return true
 }
 

@@ -354,16 +354,16 @@ ensures  !ok ==> (ptLen == 0 && wireTotal == 0)
 
 func validateWriteFrameCore(st streamCoreState, frameType uint8, payloadLen int) (ptLen uint32, wireTotal int, ok bool) {
 	if !streamActiveCore(st) {
-		return 0, 0, false
+		return uint32(0), 0, false
 	}
 	if frameType == coreFrameRekey && st.LastWasRekey {
-		return 0, 0, false
+		return uint32(0), 0, false
 	}
 	if payloadLen < 0 || payloadLen > int(st.MaxFramePayload) {
-		return 0, 0, false
+		return uint32(0), 0, false
 	}
 	if !frameLenAllowedCore(frameType, payloadLen, true) {
-		return 0, 0, false
+		return uint32(0), 0, false
 	}
 	return uint32(payloadLen), coreFrameHeaderSize + payloadLen + st.TagSize, true //nolint:gosec // bounded by st.MaxFramePayload <= MaxInt32
 }

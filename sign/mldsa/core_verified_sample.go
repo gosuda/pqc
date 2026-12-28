@@ -354,6 +354,75 @@ func expandMaskPoly(rhopp *[64]byte, nonce uint16, spec paramSpec) (res poly) {
 	return out
 }
 
+type mask4xBufs struct {
+	z0 []byte
+	z1 []byte
+	z2 []byte
+	z3 []byte
+}
+
+/*@
+requires acc(rhopp, 1/8)
+requires (len(bufs.z0) == 576 && len(bufs.z1) == 576 && len(bufs.z2) == 576 && len(bufs.z3) == 576) || (len(bufs.z0) == 640 && len(bufs.z1) == 640 && len(bufs.z2) == 640 && len(bufs.z3) == 640)
+requires forall k int :: 0 <= k && k < len(bufs.z0) ==> acc(&bufs.z0[k])
+requires forall k int :: 0 <= k && k < len(bufs.z1) ==> acc(&bufs.z1[k])
+requires forall k int :: 0 <= k && k < len(bufs.z2) ==> acc(&bufs.z2[k])
+requires forall k int :: 0 <= k && k < len(bufs.z3) ==> acc(&bufs.z3[k])
+ensures  acc(rhopp, 1/8)
+ensures  forall k int :: 0 <= k && k < len(bufs.z0) ==> acc(&bufs.z0[k])
+ensures  forall k int :: 0 <= k && k < len(bufs.z1) ==> acc(&bufs.z1[k])
+ensures  forall k int :: 0 <= k && k < len(bufs.z2) ==> acc(&bufs.z2[k])
+ensures  forall k int :: 0 <= k && k < len(bufs.z3) ==> acc(&bufs.z3[k])
+@*/
+
+func shake256Mask4x(rhopp *[64]byte, nonces [4]uint16, bufs mask4xBufs) {
+	var seed0 /*@ @ @*/ [66]byte
+	var seed1 /*@ @ @*/ [66]byte
+	var seed2 /*@ @ @*/ [66]byte
+	var seed3 /*@ @ @*/ [66]byte
+	initNonceSeed66(&seed0, rhopp, nonces[0])
+	initNonceSeed66(&seed1, rhopp, nonces[1])
+	initNonceSeed66(&seed2, rhopp, nonces[2])
+	initNonceSeed66(&seed3, rhopp, nonces[3])
+
+	var xof /*@ @ @*/ keccak.Sponge4x
+	xof.InitSHAKE256x4(seed0[:], seed1[:], seed2[:], seed3[:])
+	xof.ReadExact(bufs.z0, bufs.z1, bufs.z2, bufs.z3)
+	xof.Zeroize()
+	subtleext.ClearBytes(seed0[:])
+	subtleext.ClearBytes(seed1[:])
+	subtleext.ClearBytes(seed2[:])
+	subtleext.ClearBytes(seed3[:])
+}
+
+/*@
+requires (gamma1 == 131072 && len(bufs.z0) == 576 && len(bufs.z1) == 576 && len(bufs.z2) == 576 && len(bufs.z3) == 576) || (gamma1 == 524288 && len(bufs.z0) == 640 && len(bufs.z1) == 640 && len(bufs.z2) == 640 && len(bufs.z3) == 640)
+requires acc(out)
+requires forall k int :: 0 <= k && k < len(bufs.z0) ==> acc(&bufs.z0[k], 1/8)
+requires forall k int :: 0 <= k && k < len(bufs.z1) ==> acc(&bufs.z1[k], 1/8)
+requires forall k int :: 0 <= k && k < len(bufs.z2) ==> acc(&bufs.z2[k], 1/8)
+requires forall k int :: 0 <= k && k < len(bufs.z3) ==> acc(&bufs.z3[k], 1/8)
+ensures  acc(out)
+ensures  forall k int :: 0 <= k && k < len(bufs.z0) ==> acc(&bufs.z0[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(bufs.z1) ==> acc(&bufs.z1[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(bufs.z2) ==> acc(&bufs.z2[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(bufs.z3) ==> acc(&bufs.z3[k], 1/8)
+ensures  forall lane int, n int :: 0 <= lane && lane < 4 && 0 <= n && n < 256 ==> -gamma1 < out[lane][n] && out[lane][n] <= gamma1
+@*/
+
+func unpackMask4x(bufs mask4xBufs, gamma1 int32, out *[4]poly) {
+	var p /*@ @ @*/ poly
+	unpackZ(&p, bufs.z0, gamma1)
+	out[0] = p
+	unpackZ(&p, bufs.z1, gamma1)
+	out[1] = p
+	unpackZ(&p, bufs.z2, gamma1)
+	out[2] = p
+	unpackZ(&p, bufs.z3, gamma1)
+	out[3] = p
+	clearPoly(&p)
+}
+
 /*@
 requires acc(rhopp, 1/8) && acc(out)
 requires (spec.gamma1 == 131072 && spec.polyZBytes == 576) || (spec.gamma1 == 524288 && spec.polyZBytes == 640)
@@ -366,53 +435,22 @@ func expandMask4x(rhopp *[64]byte, nonces [4]uint16, spec paramSpec, out *[4]pol
 	if zLen < 0 || zLen > 640 {
 		return
 	}
-	var seed0 /*@ @ @*/ [66]byte
-	var seed1 /*@ @ @*/ [66]byte
-	var seed2 /*@ @ @*/ [66]byte
-	var seed3 /*@ @ @*/ [66]byte
-	initNonceSeed66(&seed0, rhopp, nonces[0])
-	initNonceSeed66(&seed1, rhopp, nonces[1])
-	initNonceSeed66(&seed2, rhopp, nonces[2])
-	initNonceSeed66(&seed3, rhopp, nonces[3])
-
-	var xof /*@ @ @*/ keccak.Sponge4x
-	xof.InitSHAKE256x4(seed0[:], seed1[:], seed2[:], seed3[:])
 	var buf0 /*@ @ @*/ [640]byte
 	var buf1 /*@ @ @*/ [640]byte
 	var buf2 /*@ @ @*/ [640]byte
 	var buf3 /*@ @ @*/ [640]byte
-	z0 := sliceRange(buf0[:], 0, zLen)
-	z1 := sliceRange(buf1[:], 0, zLen)
-	z2 := sliceRange(buf2[:], 0, zLen)
-	z3 := sliceRange(buf3[:], 0, zLen)
-	xof.ReadExact(z0, z1, z2, z3)
-	xof.Zeroize()
-
-	var p0 /*@ @ @*/ poly
-	var p1 /*@ @ @*/ poly
-	var p2 /*@ @ @*/ poly
-	var p3 /*@ @ @*/ poly
-	unpackZ(&p0, z0, spec.gamma1)
-	unpackZ(&p1, z1, spec.gamma1)
-	unpackZ(&p2, z2, spec.gamma1)
-	unpackZ(&p3, z3, spec.gamma1)
-	out[0] = p0
-	out[1] = p1
-	out[2] = p2
-	out[3] = p3
-
-	clearPoly(&p0)
-	clearPoly(&p1)
-	clearPoly(&p2)
-	clearPoly(&p3)
-	subtleext.ClearBytes(seed0[:])
-	subtleext.ClearBytes(seed1[:])
-	subtleext.ClearBytes(seed2[:])
-	subtleext.ClearBytes(seed3[:])
-	subtleext.ClearBytes(z0)
-	subtleext.ClearBytes(z1)
-	subtleext.ClearBytes(z2)
-	subtleext.ClearBytes(z3)
+	bufs := mask4xBufs{
+		z0: sliceRange(buf0[:], 0, zLen),
+		z1: sliceRange(buf1[:], 0, zLen),
+		z2: sliceRange(buf2[:], 0, zLen),
+		z3: sliceRange(buf3[:], 0, zLen),
+	}
+	shake256Mask4x(rhopp, nonces, bufs)
+	unpackMask4x(bufs, spec.gamma1, out)
+	subtleext.ClearBytes(bufs.z0)
+	subtleext.ClearBytes(bufs.z1)
+	subtleext.ClearBytes(bufs.z2)
+	subtleext.ClearBytes(bufs.z3)
 }
 
 /*@

@@ -105,6 +105,7 @@ func validDERLongValCore(val int, avail int) bool {
 /*@
 requires forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
 ensures  forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(src) ==> src[k] == old(src[k])
 ensures  ok ==> (validDERLongHeaderCore(lenStart, numBytes, end, len(src)) && src[lenStart] != 0 && 128 <= valLen && valLen <= end - (lenStart + numBytes))
 ensures  !ok ==> valLen == 0
 @*/
@@ -116,6 +117,7 @@ func parseDERLongLengthAtCore(src []byte, lenStart int, numBytes int, end int) (
 	total := 0
 	//@ invariant 0 <= i && i <= numBytes && 0 <= total && total <= derCoreMaxLen
 	//@ invariant forall k int :: 0 <= k && k < len(src) ==> acc(&src[k], 1/8)
+	//@ invariant forall k int :: 0 <= k && k < len(src) ==> src[k] == old(src[k])
 	//@ invariant src[lenStart] != 0
 	for i := 0; i < numBytes; {
 		if total > derCoreMaxBeforeMul256 {

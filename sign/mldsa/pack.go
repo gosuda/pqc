@@ -298,7 +298,7 @@ ensures  acc(a, 1/8) && forall k int :: 0 <= k && k < len(dst) ==> acc(&dst[k])
 @*/
 
 func packZ(dst []byte, a *poly, gamma1 int32) {
-	if gamma1 == 1<<17 {
+	if gamma1 == 131072 {
 		packZ18(dst, a)
 		return
 	}
@@ -369,7 +369,7 @@ ensures  forall i int :: 0 <= i && i < 256 ==> -gamma1 < dst[i] && dst[i] <= gam
 @*/
 
 func unpackZ(dst *poly, src []byte, gamma1 int32) {
-	if gamma1 == 1<<17 {
+	if gamma1 == 131072 {
 		unpackZ18(dst, src)
 		return
 	}

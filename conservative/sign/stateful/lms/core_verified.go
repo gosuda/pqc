@@ -485,6 +485,7 @@ func lmsHSSLevelBoundsCore(d lmsParamDims, level int) (sigLo, sigHi, pkLo, pkHi 
 /*@
 requires forall k int :: 0 <= k && k < len(b) ==> acc(&b[k], 1/8)
 ensures  forall k int :: 0 <= k && k < len(b) ==> acc(&b[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(b) ==> b[k] == old(b[k])
 ensures  ok == (0 <= idx && idx < len(b))
 ensures  ok ==> v == b[idx]
 ensures  !ok ==> v == 0

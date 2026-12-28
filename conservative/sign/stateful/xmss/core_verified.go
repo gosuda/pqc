@@ -237,7 +237,7 @@ func xmssStepTreeCoordCore(curTreeIdx uint64, treeH int) (leafIdx uint32, nextTr
 	nextTreeIdx = curTreeIdx
 	bit := uint32(1)
 	//@ invariant 0 <= i && i <= treeH && 1 <= bit && bit <= xmssMaxLeaves
-	//@ invariant leafIdx < bit && nextTreeIdx <= curTreeIdx
+	//@ invariant leafIdx < bit && 0 <= nextTreeIdx && nextTreeIdx <= curTreeIdx
 	for i := 0; i < treeH; {
 		if bit > xmssMaxLeaves/2 {
 			return uint32(0), uint64(0), false

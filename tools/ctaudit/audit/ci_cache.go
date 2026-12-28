@@ -108,7 +108,7 @@ func checkCICacheWithYAML(repoRoot, ciYAML string) error {
 		err = verifyCacheInputs(root, steps["cache-proverif-proofs"], cacheInputs{files: []string{"Makefile", "internal/cascade/cascade_gen.go", "exp/cascade/protocol_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/proverif"}})
 	}
 	if err == nil {
-		err = verifyCacheInputs(root, steps["cache-cryptoline-proofs"], cacheInputs{files: []string{"Makefile", "go.work", "go.work.sum", "go.mod", "go.sum", "conservative/go.mod", "conservative/go.sum", "spec/generated/simd_contracts.json"}, globs: []string{"spec/generated/*.cl"}, dirs: []string{"verify/cryptoline"}, pkgDirs: []string{"internal/kernels", "conservative/internal/kernels"}, envVar: "CRYPTOLINE_COMMIT"})
+		err = verifyCacheInputs(root, steps["cache-cryptoline-proofs"], cacheInputs{files: []string{"Makefile", "go.work", "go.mod", "go.sum", "conservative/go.mod", "conservative/go.sum", "spec/generated/simd_contracts.json"}, globs: []string{"spec/generated/*.cl"}, dirs: []string{"verify/cryptoline"}, pkgDirs: []string{"internal/kernels", "conservative/internal/kernels"}, envVar: "CRYPTOLINE_COMMIT"})
 	}
 	if err != nil {
 		return fmt.Errorf("ctaudit ci-cache: %w", err)
@@ -611,7 +611,7 @@ func verifyPQCTVCache(repoRoot string, steps map[string]formalCacheStep) error {
 	if err != nil {
 		return err
 	}
-	return verifyCacheInputs(repoRoot, steps["cache-pqctv-proofs"], cacheInputs{files: slices.Concat([]string{"Makefile", "go.work", "go.work.sum", "go.mod", "go.sum", "conservative/go.mod", "conservative/go.sum", "exp/go.mod", "exp/go.sum", "verify/cryptoline/elf_abi_check.py"}, cfgs, extra), globs: []string{"spec/generated/*.smt2"}, dirs: []string{"verify/c_harness", "verify/smt_asm", "tools/pqctv"}, pkgDirs: pkgDirs})
+	return verifyCacheInputs(repoRoot, steps["cache-pqctv-proofs"], cacheInputs{files: slices.Concat([]string{"Makefile", "go.work", "go.mod", "go.sum", "conservative/go.mod", "conservative/go.sum", "exp/go.mod", "exp/go.sum", "verify/cryptoline/elf_abi_check.py"}, cfgs, extra), globs: []string{"spec/generated/*.smt2"}, dirs: []string{"verify/c_harness", "verify/smt_asm", "tools/pqctv"}, pkgDirs: pkgDirs})
 }
 
 func discoverPQCTVTargets(repoRoot string, configFiles []string) ([]string, []string, error) {
@@ -693,7 +693,7 @@ func collectGobraShardFiles(repoRoot, shard string) ([]string, error) {
 	if len(m.Targets) == 0 {
 		return nil, fmt.Errorf("%s contains 0 targets", shardRel)
 	}
-	files := slices.Concat([]string{"verify/gobra/run_gobra.sh", "verify/gobra/validate_and_merge.py", "verify/gobra/manifest.json", "Makefile", "go.work", "go.work.sum", shardRel}, shardGoMeta[shard], map[string][]string{"root": {"spec/lean4/Spec/ExportGobra.lean", "spec/lean4/Spec/ExportBitopsRoot.lean"}, "conservative": {"spec/lean4/Spec/ExportPhase2.lean", "spec/lean4/Spec/ExportBitopsCons.lean"}, "exp": {"spec/lean4/Spec/ExportBitopsExp.lean"}}[shard])
+	files := slices.Concat([]string{"verify/gobra/run_gobra.sh", "verify/gobra/validate_and_merge.py", "verify/gobra/manifest.json", "Makefile", "go.work", shardRel}, shardGoMeta[shard], map[string][]string{"root": {"spec/lean4/Spec/ExportGobra.lean", "spec/lean4/Spec/ExportBitopsRoot.lean"}, "conservative": {"spec/lean4/Spec/ExportPhase2.lean", "spec/lean4/Spec/ExportBitopsCons.lean"}, "exp": {"spec/lean4/Spec/ExportBitopsExp.lean"}}[shard])
 	for _, t := range m.Targets {
 		if len(t.Files) == 0 {
 			return nil, fmt.Errorf("%s target %q has 0 files", shardRel, t.ID)
@@ -728,7 +728,7 @@ func verifyOneBinsecStep(repoRoot string, step formalCacheStep, forcedShard stri
 	if err != nil {
 		return err
 	}
-	files := slices.Concat([]string{"Makefile", "go.work", "go.work.sum"}, shardGoMeta[forcedShard], pkgFiles)
+	files := slices.Concat([]string{"Makefile", "go.work"}, shardGoMeta[forcedShard], pkgFiles)
 	for _, pkgDir := range allPkgs {
 		files = append(files, shardGoMeta[packageShard(pkgDir)]...)
 	}

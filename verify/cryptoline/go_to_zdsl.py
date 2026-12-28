@@ -1716,8 +1716,8 @@ def emit_zdsl(
 
     if elf_path is not None:
         elf = simd_lifter.Elf64Image(elf_path)
-        raw_tuples = [(ins.pc, ins.raw_hex, ins.op, ins.ops) for ins in insns]
-        elf_abi_check.verify_raw_elf_bytes(elf.read_vaddr, raw_tuples, arch, symbol)
+        raw_tuples = simd_lifter._to_abi_tuples(insns)
+        elf_abi_check.verify_raw_elf_bytes(elf.read_bytes, raw_tuples, arch, symbol)
 
     spec = KERNEL_SPECS.get(short)
     if spec is None:

@@ -113,8 +113,8 @@ pure
 decreases
 @*/
 
-func fndsaValidCompRange(sign byte, low, hi int) bool {
-	return (sign == 0 || sign == 1) && 0 <= low && low < 128 && 0 <= hi && hi <= fndsaMaxUnaryHi
+func fndsaValidCompRange(sign byte, loVal, hi int) bool {
+	return (sign == 0 || sign == 1) && 0 <= loVal && loVal < 128 && 0 <= hi && hi <= fndsaMaxUnaryHi
 }
 
 /*@
@@ -299,18 +299,18 @@ func fndsaUnpackPK14BitVerified(encoded []byte, logn uint8, dst []uint16) (ok bo
 
 /*@
 requires true
-ensures  ok ==> fndsaValidCompRange(sign, low, hi)
+ensures  ok ==> fndsaValidCompRange(sign, loVal, hi)
 ensures  ok ==> -fndsaMaxCompMag <= val && val <= fndsaMaxCompMag
 ensures  ok && sign == 1 ==> val < 0
 ensures  ok && sign == 0 ==> val >= 0
 ensures  !ok ==> val == 0
 @*/
 
-func fndsaValidCompCoeff(sign byte, low, hi int) (val int16, ok bool) {
-	if !fndsaValidCompRange(sign, low, hi) {
+func fndsaValidCompCoeff(sign byte, loVal, hi int) (val int16, ok bool) {
+	if !fndsaValidCompRange(sign, loVal, hi) {
 		return int16(0), false
 	}
-	mag := hi*128 + low
+	mag := hi*128 + loVal
 	if (sign == 1 && mag == 0) || mag > fndsaMaxCompMag {
 		return int16(0), false
 	}

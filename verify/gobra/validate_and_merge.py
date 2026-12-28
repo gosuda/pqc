@@ -27,10 +27,10 @@ MULTI_RET_PURE_RE = re.compile(
     r"^\s*pure\s+func\s+[^(\n]+\([^)]*\)\s*\([^)]*,[^)]*\)", re.M
 )
 RESERVED_IDENT_RE = re.compile(
-    r"(?:\bvar\s+(?:[A-Za-z0-9_]+\s*,\s*)*(?:acc|in|seq|set|mset|dict)\b"
-    r"|(?:\(|,\s*)(?:acc|in|seq|set|mset|dict)(?:\s*,|\s+(?:\*|\[|\w))"
-    r"|\b(?:acc|in|seq|set|mset|dict)\s*(?:,\s*[A-Za-z0-9_]+\s*)*:="
-    r"|^\s*(?:acc|in|seq|set|mset|dict)(?:\s*,|\s+(?:\*|\[|\w)))"
+    r"(?:\bvar\s+(?:[A-Za-z0-9_]+\s*,\s*)*(?:acc|in|seq|set|mset|dict|low)\b"
+    r"|(?:\(|,\s*)(?:acc|in|seq|set|mset|dict|low)(?:\s*,|\s+(?:\*|\[|\w))"
+    r"|\b(?:acc|in|seq|set|mset|dict|low)\s*(?:,\s*[A-Za-z0-9_]+\s*)*:="
+    r"|^\s*(?:acc|in|seq|set|mset|dict|low)(?:\s*,|\s+(?:\*|\[|\w)))"
 )
 LOCAL_CONST_RE = re.compile(r"^[ \t]+const\b", re.M)
 FUNC_RE = re.compile(r"^func\s+(?:\([^)]+\)\s+)?([A-Za-z0-9_]+)\(")

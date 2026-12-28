@@ -142,17 +142,13 @@ ensures  errCode != wireErrOK ==> (payloadOff == 0 && (errCode == wireErrInvalid
 @*/
 
 func validateKeyHeaderCore(b []byte, expectedVersion, expectedKind uint8, expectedSuite uint16) (payloadOff int, errCode uint8) {
-	keyMagic := [4]byte{magicKey0, magicKey1, magicKey2, magicKey3}
-	if len(b) < KeyHeaderSize || !hasMagicBytes(b, keyMagic) || b[4] != byte(expectedVersion) {
+	if len(b) < KeyHeaderSize || b[0] != magicKey0 || b[1] != magicKey1 || b[2] != magicKey2 || b[3] != magicKey3 || b[4] != byte(expectedVersion) {
 		return 0, wireErrInvalidKey
 	}
 	if b[5] != byte(expectedKind) {
 		return 0, wireErrInvalidKey
 	}
-	gotSuite, ok := decodeU16BE(b, 6)
-	if !ok {
-		return 0, wireErrInvalidKey
-	}
+	gotSuite := uint16(b[6])*256 + uint16(b[7])
 	if gotSuite != expectedSuite {
 		return 0, wireErrSuiteMismatch
 	}

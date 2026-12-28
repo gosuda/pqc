@@ -357,6 +357,131 @@ func packHybridCiphertextCore(dst []byte, id uint8, ctPQ []byte, ctT []byte) (n 
 
 /*@
 requires acc(dst)
+ensures  acc(dst) && dst[194] == 0x4D && dst[206] == 0x36
+ensures  forall k int :: 0 <= k && k < 194 ==> dst[k] == old(dst[k])
+@*/
+
+func writeHybrid768LabelCore(dst *[hybridCoreMaxCombinerLen]byte) {
+	// "MLKEM768-P256"
+	dst[194] = 0x4D
+	dst[195] = 0x4C
+	dst[196] = 0x4B
+	dst[197] = 0x45
+	dst[198] = 0x4D
+	dst[199] = 0x37
+	dst[200] = 0x36
+	dst[201] = 0x38
+	dst[202] = 0x2D
+	dst[203] = 0x50
+	dst[204] = 0x32
+	dst[205] = 0x35
+	dst[206] = 0x36
+}
+
+/*@
+requires acc(dst)
+ensures  acc(dst) && dst[274] == 0x4D && dst[287] == 0x34
+ensures  forall k int :: 0 <= k && k < 274 ==> dst[k] == old(dst[k])
+@*/
+
+func writeHybrid1024LabelCore(dst *[hybridCoreMaxCombinerLen]byte) {
+	// "MLKEM1024-P384"
+	dst[274] = 0x4D
+	dst[275] = 0x4C
+	dst[276] = 0x4B
+	dst[277] = 0x45
+	dst[278] = 0x4D
+	dst[279] = 0x31
+	dst[280] = 0x30
+	dst[281] = 0x32
+	dst[282] = 0x34
+	dst[283] = 0x2D
+	dst[284] = 0x50
+	dst[285] = 0x33
+	dst[286] = 0x38
+	dst[287] = 0x34
+}
+
+/*@
+requires acc(dst)
+requires sstLen == 32 || sstLen == 48
+requires len(args.SSPQ) == 32 && len(args.SST) == sstLen
+requires forall k int :: 0 <= k && k < len(args.SSPQ) ==> acc(&args.SSPQ[k], 1/8)
+requires forall k int :: 0 <= k && k < len(args.SST) ==> acc(&args.SST[k], 1/8)
+ensures  acc(dst)
+ensures  forall k int :: 0 <= k && k < len(args.SSPQ) ==> acc(&args.SSPQ[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(args.SST) ==> acc(&args.SST[k], 1/8)
+ensures  forall k int :: 0 <= k && k < 32 ==> dst[k] == args.SSPQ[k]
+ensures  forall k int :: 0 <= k && k < sstLen ==> dst[32+k] == args.SST[k]
+@*/
+
+func copyHybridSecretsCore(dst *[hybridCoreMaxCombinerLen]byte, args hybridCombinerArgs, sstLen int) {
+	ssPQ := args.SSPQ
+	ssT := args.SST
+	if sstLen < 0 || sstLen > 48 || len(ssPQ) < 32 || len(ssT) < sstLen {
+		return
+	}
+	//@ invariant 0 <= i && i <= 32 && acc(dst)
+	//@ invariant forall k int :: 0 <= k && k < len(ssPQ) ==> acc(&ssPQ[k], 1/8)
+	//@ invariant forall k int :: 0 <= k && k < i ==> dst[k] == ssPQ[k]
+	for i := 0; i < 32; {
+		dst[i] = ssPQ[i]
+		i++
+	}
+	//@ invariant 0 <= j && j <= sstLen && acc(dst)
+	//@ invariant forall k int :: 0 <= k && k < len(ssPQ) ==> acc(&ssPQ[k], 1/8)
+	//@ invariant forall k int :: 0 <= k && k < len(ssT) ==> acc(&ssT[k], 1/8)
+	//@ invariant forall k int :: 0 <= k && k < 32 ==> dst[k] == ssPQ[k]
+	//@ invariant forall k int :: 0 <= k && k < j ==> dst[32+k] == ssT[k]
+	for j := 0; j < sstLen; {
+		dst[32+j] = ssT[j]
+		j++
+	}
+}
+
+/*@
+requires acc(dst)
+requires (ctOff == 64 && ptLen == 65) || (ctOff == 80 && ptLen == 97)
+requires len(args.CTT) == ptLen && len(args.PKT) == ptLen
+requires forall k int :: 0 <= k && k < len(args.CTT) ==> acc(&args.CTT[k], 1/8)
+requires forall k int :: 0 <= k && k < len(args.PKT) ==> acc(&args.PKT[k], 1/8)
+ensures  acc(dst)
+ensures  forall k int :: 0 <= k && k < len(args.CTT) ==> acc(&args.CTT[k], 1/8)
+ensures  forall k int :: 0 <= k && k < len(args.PKT) ==> acc(&args.PKT[k], 1/8)
+ensures  forall k int :: 0 <= k && k < ctOff ==> dst[k] == old(dst[k])
+ensures  forall k int :: 0 <= k && k < ptLen ==> dst[ctOff+k] == args.CTT[k]
+ensures  forall k int :: 0 <= k && k < ptLen ==> dst[ctOff+ptLen+k] == args.PKT[k]
+@*/
+
+func copyHybridPointsCore(dst *[hybridCoreMaxCombinerLen]byte, args hybridCombinerArgs, ctOff int, ptLen int) {
+	ctT := args.CTT
+	pkT := args.PKT
+	if ctOff < 0 || ctOff > 80 || ptLen < 0 || ptLen > 97 || len(ctT) < ptLen || len(pkT) < ptLen {
+		return
+	}
+	//@ invariant 0 <= m && m <= ptLen && acc(dst)
+	//@ invariant forall k int :: 0 <= k && k < len(ctT) ==> acc(&ctT[k], 1/8)
+	//@ invariant forall k int :: 0 <= k && k < ctOff ==> dst[k] == old(dst[k])
+	//@ invariant forall k int :: 0 <= k && k < m ==> dst[ctOff+k] == ctT[k]
+	for m := 0; m < ptLen; {
+		dst[ctOff+m] = ctT[m]
+		m++
+	}
+	pkOff := ctOff + ptLen
+	//@ invariant 0 <= p && p <= ptLen && pkOff == ctOff + ptLen && acc(dst)
+	//@ invariant forall k int :: 0 <= k && k < len(ctT) ==> acc(&ctT[k], 1/8)
+	//@ invariant forall k int :: 0 <= k && k < len(pkT) ==> acc(&pkT[k], 1/8)
+	//@ invariant forall k int :: 0 <= k && k < ctOff ==> dst[k] == old(dst[k])
+	//@ invariant forall k int :: 0 <= k && k < ptLen ==> dst[ctOff+k] == ctT[k]
+	//@ invariant forall k int :: 0 <= k && k < p ==> dst[pkOff+k] == pkT[k]
+	for p := 0; p < ptLen; {
+		dst[pkOff+p] = pkT[p]
+		p++
+	}
+}
+
+/*@
+requires acc(dst)
 requires forall k int :: 0 <= k && k < len(args.SSPQ) ==> acc(&args.SSPQ[k], 1/8)
 requires forall k int :: 0 <= k && k < len(args.SST) ==> acc(&args.SST[k], 1/8)
 requires forall k int :: 0 <= k && k < len(args.CTT) ==> acc(&args.CTT[k], 1/8)
@@ -374,50 +499,12 @@ ensures  !ok ==> n == 0
 @*/
 
 func buildHybrid768CombinerCore(dst *[hybridCoreMaxCombinerLen]byte, args hybridCombinerArgs) (n int, ok bool) {
-	ssPQ := args.SSPQ
-	ssT := args.SST
-	ctT := args.CTT
-	pkT := args.PKT
-	if len(ssPQ) != 32 || len(ssT) != 32 || len(ctT) != 65 || len(pkT) != 65 {
+	if len(args.SSPQ) != 32 || len(args.SST) != 32 || len(args.CTT) != 65 || len(args.PKT) != 65 {
 		return 0, false
 	}
-	//@ invariant 0 <= i && i <= 32 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(ssPQ) ==> acc(&ssPQ[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ssT) ==> acc(&ssT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ctT) ==> acc(&ctT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(pkT) ==> acc(&pkT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < i ==> (dst[k] == ssPQ[k] && dst[32+k] == ssT[k])
-	for i := 0; i < 32; {
-		dst[i] = ssPQ[i]
-		dst[32+i] = ssT[i]
-		i++
-	}
-	//@ invariant 0 <= j && j <= 65 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(ssPQ) ==> acc(&ssPQ[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ssT) ==> acc(&ssT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ctT) ==> acc(&ctT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(pkT) ==> acc(&pkT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < 32 ==> (dst[k] == ssPQ[k] && dst[32+k] == ssT[k])
-	//@ invariant forall k int :: 0 <= k && k < j ==> (dst[64+k] == ctT[k] && dst[129+k] == pkT[k])
-	for j := 0; j < 65; {
-		dst[64+j] = ctT[j]
-		dst[129+j] = pkT[j]
-		j++
-	}
-	// "MLKEM768-P256"
-	dst[194] = 0x4D
-	dst[195] = 0x4C
-	dst[196] = 0x4B
-	dst[197] = 0x45
-	dst[198] = 0x4D
-	dst[199] = 0x37
-	dst[200] = 0x36
-	dst[201] = 0x38
-	dst[202] = 0x2D
-	dst[203] = 0x50
-	dst[204] = 0x32
-	dst[205] = 0x35
-	dst[206] = 0x36
+	copyHybridSecretsCore(dst, args, 32)
+	copyHybridPointsCore(dst, args, 64, 65)
+	writeHybrid768LabelCore(dst)
 	return hybridCore768CombinerLen, true
 }
 
@@ -441,62 +528,12 @@ ensures  !ok ==> n == 0
 @*/
 
 func buildHybrid1024CombinerCore(dst *[hybridCoreMaxCombinerLen]byte, args hybridCombinerArgs) (n int, ok bool) {
-	ssPQ := args.SSPQ
-	ssT := args.SST
-	ctT := args.CTT
-	pkT := args.PKT
-	if len(ssPQ) != 32 || len(ssT) != 48 || len(ctT) != 97 || len(pkT) != 97 {
+	if len(args.SSPQ) != 32 || len(args.SST) != 48 || len(args.CTT) != 97 || len(args.PKT) != 97 {
 		return 0, false
 	}
-	//@ invariant 0 <= i && i <= 32 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(ssPQ) ==> acc(&ssPQ[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ssT) ==> acc(&ssT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ctT) ==> acc(&ctT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(pkT) ==> acc(&pkT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < i ==> dst[k] == ssPQ[k]
-	for i := 0; i < 32; {
-		dst[i] = ssPQ[i]
-		i++
-	}
-	//@ invariant 0 <= j && j <= 48 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(ssPQ) ==> acc(&ssPQ[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ssT) ==> acc(&ssT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ctT) ==> acc(&ctT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(pkT) ==> acc(&pkT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < 32 ==> dst[k] == ssPQ[k]
-	//@ invariant forall k int :: 0 <= k && k < j ==> dst[32+k] == ssT[k]
-	for j := 0; j < 48; {
-		dst[32+j] = ssT[j]
-		j++
-	}
-	//@ invariant 0 <= m && m <= 97 && acc(dst)
-	//@ invariant forall k int :: 0 <= k && k < len(ssPQ) ==> acc(&ssPQ[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ssT) ==> acc(&ssT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(ctT) ==> acc(&ctT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < len(pkT) ==> acc(&pkT[k], 1/8)
-	//@ invariant forall k int :: 0 <= k && k < 32 ==> dst[k] == ssPQ[k]
-	//@ invariant forall k int :: 0 <= k && k < 48 ==> dst[32+k] == ssT[k]
-	//@ invariant forall k int :: 0 <= k && k < m ==> (dst[80+k] == ctT[k] && dst[177+k] == pkT[k])
-	for m := 0; m < 97; {
-		dst[80+m] = ctT[m]
-		dst[177+m] = pkT[m]
-		m++
-	}
-	// "MLKEM1024-P384"
-	dst[274] = 0x4D
-	dst[275] = 0x4C
-	dst[276] = 0x4B
-	dst[277] = 0x45
-	dst[278] = 0x4D
-	dst[279] = 0x31
-	dst[280] = 0x30
-	dst[281] = 0x32
-	dst[282] = 0x34
-	dst[283] = 0x2D
-	dst[284] = 0x50
-	dst[285] = 0x33
-	dst[286] = 0x38
-	dst[287] = 0x34
+	copyHybridSecretsCore(dst, args, 48)
+	copyHybridPointsCore(dst, args, 80, 97)
+	writeHybrid1024LabelCore(dst)
 	return hybridCore1024CombinerLen, true
 }
 
