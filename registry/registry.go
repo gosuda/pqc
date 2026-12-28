@@ -9,11 +9,12 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
+	"gosuda.org/pqc/cascade"
 	"gosuda.org/pqc/sealbox"
 	"gosuda.org/pqc/secretbox"
 )
 
-// Entry represents a registered box suite binding in a Registry.
+// Entry represents a registered suite binding in a Registry.
 type Entry struct {
 	SuiteID   pqc.SuiteID
 	Name      string
@@ -21,6 +22,7 @@ type Entry struct {
 	SecretBox secretbox.Suite
 	SealBox   sealbox.Suite
 	AuthBox   authbox.Suite
+	Cascade   cascade.Suite
 }
 
 // FromSecretBox creates a Registry Entry for a secretbox Suite.
@@ -53,6 +55,16 @@ func FromAuthBox(s authbox.Suite) Entry {
 	}
 }
 
+// FromCascade creates a Registry Entry for a cascade Suite.
+func FromCascade(s cascade.Suite) Entry {
+	return Entry{
+		SuiteID: s.ID(),
+		Name:    s.Name(),
+		Family:  pqc.FamilyCascade,
+		Cascade: s,
+	}
+}
+
 // Registry is an explicit, concurrency-safe dynamic suite directory.
 // Callers opt into non-baseline suites by calling reg.Add(suites.All()...).
 type Registry struct {
@@ -68,13 +80,15 @@ func New() *Registry {
 	}
 }
 
-// NewDefault returns a Registry pre-populated with all baseline box suites.
+// NewDefault returns a Registry pre-populated with all baseline box and cascade suites.
 func NewDefault() *Registry {
 	r := New()
 	entries := []Entry{
 		FromSecretBox(secretbox.Default()),
 		FromSecretBox(secretbox.FIPS()),
 		FromSecretBox(secretbox.XChaCha()),
+		FromCascade(cascade.Default()),
+		FromCascade(cascade.FIPS()),
 		FromSealBox(sealbox.Default()),
 		FromSealBox(sealbox.FIPS()),
 		FromAuthBox(authbox.Default()),
@@ -151,6 +165,10 @@ func extractBoundSuite(e Entry) (id pqc.SuiteID, family pqc.Family, count int) {
 		id, family = e.AuthBox.ID(), pqc.FamilyAuthBox
 		count++
 	}
+	if e.Cascade.ID() != 0 {
+		id, family = e.Cascade.ID(), pqc.FamilyCascade
+		count++
+	}
 	return id, family, count
 }
 
@@ -193,6 +211,15 @@ func (r *Registry) LookupAuthBox(id pqc.SuiteID) (authbox.Suite, bool) {
 		return authbox.Suite{}, false
 	}
 	return e.AuthBox, true
+}
+
+// LookupCascade returns the registered cascade.Suite for id.
+func (r *Registry) LookupCascade(id pqc.SuiteID) (cascade.Suite, bool) {
+	e, ok := r.Lookup(id)
+	if !ok || e.Cascade.ID() == 0 {
+		return cascade.Suite{}, false
+	}
+	return e.Cascade, true
 }
 
 // List returns a deterministic snapshot of all registered suite entries sorted by SuiteID.

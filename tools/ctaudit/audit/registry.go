@@ -47,7 +47,7 @@ var (
 		"./sign/stateful/lms", "./sign/stateful/xmss",
 		"./sign/exp/internal/voleith",
 		"./sign/exp/fndsa", "./sign/exp/faest", "./sign/exp/mayo", "./sign/exp/sdith", "./sign/exp/uov",
-		"./hpke", "./secretbox", "./sealbox", "./authbox", "./cascade", "./x509key",
+		"./hpke", "./secretbox", "./sealbox", "./authbox", "./cascade", "./cascade/cookie", "./cascade/netconn", "./x509key",
 	}
 	defaultAllPkgs = []string{
 		".",
@@ -62,7 +62,7 @@ var (
 		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./sign/stateful/statefultest",
 		"./sign/exp/internal/fndsaint", "./sign/exp/internal/voleith", "./sign/exp/internal/sigtest",
 		"./sign/exp/fndsa", "./sign/exp/faest", "./sign/exp/mayo", "./sign/exp/sdith", "./sign/exp/uov",
-		"./hpke", "./secretbox", "./sealbox", "./authbox", "./cascade", "./suites", "./x509key", "./registry",
+		"./hpke", "./secretbox", "./sealbox", "./authbox", "./cascade", "./cascade/cookie", "./cascade/netconn", "./suites", "./x509key", "./registry",
 	}
 )
 

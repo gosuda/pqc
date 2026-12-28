@@ -1,13 +1,13 @@
 package cascade
 
 const (
-	// DefaultReplayWindow is the 128-packet sliding anti-replay window size.
+	// DefaultReplayWindow is the default 128-packet sliding anti-replay window size.
 	DefaultReplayWindow = 128
 	// MaxReplayWindow is the maximum supported sliding anti-replay window size.
 	MaxReplayWindow = 128
 )
 
-// replayWindow implements a constant-memory 128-packet sliding anti-replay window.
+// replayWindow implements a constant-memory sliding anti-replay window up to 128 packets.
 // Callers MUST invoke check before AEAD Open and mark ONLY after AEAD Open succeeds.
 type replayWindow struct {
 	size        uint64
@@ -31,10 +31,7 @@ func (w *replayWindow) reset() {
 }
 
 func (w *replayWindow) check(counter uint64) bool {
-	if !w.initialized {
-		return true
-	}
-	if counter > w.highest {
+	if !w.initialized || counter > w.highest {
 		return true
 	}
 	diff := w.highest - counter

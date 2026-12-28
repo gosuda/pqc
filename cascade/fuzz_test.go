@@ -2,161 +2,102 @@ package cascade
 
 import (
 	"bytes"
-	"encoding/binary"
 	"testing"
 )
 
 const maxFuzzInput = 65536
 
-type cascadeSeedArtifacts struct {
-	suite      Suite
-	respKP     *StaticKeyPair
-	cikF1      []byte
-	cxxF1      []byte
-	validFrame []byte
-	i2rKey     [32]byte
-	r2iKey     [32]byte
-}
-
-func mustOK(f *testing.F, label string, err error) {
+func buildFuzzSeedIdentity(f *testing.F, s Suite, salt byte) *Identity {
 	f.Helper()
+	var seed [32]byte
+	for i := range seed {
+		seed[i] = byte(i) ^ salt
+	}
+	id, err := s.ParseIdentitySeed(seed[:])
 	if err != nil {
-		f.Fatalf("%s: %v", label, err)
+		f.Fatalf("ParseIdentitySeed: %v", err)
 	}
-}
-
-func newDeterministicStaticKeyPair(f *testing.F, suite Suite, salt byte) *StaticKeyPair {
-	f.Helper()
-	raw := make([]byte, StaticPrivateKeySize)
-	copy(raw[:4], "GPCS")
-	raw[4] = WireVersion
-	raw[5] = 0x01
-	binary.BigEndian.PutUint16(raw[6:8], uint16(suite.ID()))
-	for i := 8; i < len(raw); i++ {
-		raw[i] = byte(i) ^ salt
-	}
-	kp, err := ParseStaticKeyPair(suite, raw)
-	mustOK(f, "ParseStaticKeyPair", err)
-	return kp
-}
-
-func fixedFuzzSessionKeys() (i2r, r2i [32]byte) {
-	for i := range i2r {
-		i2r[i] = byte(0x41 + i)
-		r2i[i] = byte(0x81 + i)
-	}
-	return i2r, r2i
-}
-
-func buildCIKSeed(f *testing.F, suite Suite, initKP, respKP *StaticKeyPair) []byte {
-	f.Helper()
-	hsI, err := NewInitiatorCIK(suite, initKP, respKP.PublicKey())
-	mustOK(f, "NewInitiatorCIK", err)
-	defer hsI.Destroy()
-	hsR, err := NewResponderCIK(suite, respKP)
-	mustOK(f, "NewResponderCIK", err)
-	defer hsR.Destroy()
-
-	cikF1, err := hsI.WriteMessage([]byte("f1"))
-	mustOK(f, "WriteMessage(F1)", err)
-	_, err = hsR.ReadMessage(cikF1)
-	mustOK(f, "ReadMessage(F1)", err)
-	return cikF1
-}
-
-func buildCascadeSeeds(f *testing.F, suite Suite, aad []byte) (*StaticKeyPair, cascadeSeedArtifacts) {
-	f.Helper()
-	initKP := newDeterministicStaticKeyPair(f, suite, 0x11)
-	respKP := newDeterministicStaticKeyPair(f, suite, 0x22)
-	cikF1 := buildCIKSeed(f, suite, initKP, respKP)
-
-	i2rKey, r2iKey := fixedFuzzSessionKeys()
-	initSess := newSession(sessionInit{suite: suite, initiator: true, i2r: i2rKey, r2i: r2iKey})
-	defer initSess.Destroy()
-
-	seedPT := []byte("transport-seed")
-	validFrame, err := initSess.Seal(seedPT, aad)
-	mustOK(f, "initSess.Seal", err)
-
-	checkResp := newSession(sessionInit{suite: suite, initiator: false, i2r: i2rKey, r2i: r2iKey})
-	gotPT, err := checkResp.Open(validFrame, aad)
-	checkResp.Destroy()
-	mustOK(f, "checkResp.Open", err)
-	if !bytes.Equal(gotPT, seedPT) {
-		f.Fatalf("seed transport frame plaintext mismatch: got %q, want %q", gotPT, seedPT)
-	}
-
-	hsCXX, err := NewInitiatorCXX(suite, initKP)
-	mustOK(f, "NewInitiatorCXX", err)
-	defer hsCXX.Destroy()
-	cxxF1, err := hsCXX.WriteMessage(nil)
-	mustOK(f, "CXX WriteMessage(F1)", err)
-
-	return initKP, cascadeSeedArtifacts{
-		suite:      suite,
-		respKP:     respKP,
-		cikF1:      cikF1,
-		cxxF1:      cxxF1,
-		validFrame: validFrame,
-		i2rKey:     i2rKey,
-		r2iKey:     r2iKey,
-	}
-}
-
-func seedCascadeCorpus(f *testing.F, art cascadeSeedArtifacts) {
-	f.Helper()
-	f.Add([]byte(nil))
-	f.Add([]byte{})
-	// Truncated GPCP handshake header.
-	f.Add([]byte("GPCP\x01\x01"))
-	// Invalid magic and suite ID.
-	f.Add([]byte("XXXX\x01\x01\xff\xff\x01\x00"))
-	// Oversized GPCT ctLen header.
-	oversized := make([]byte, TransportHeaderSize)
-	copy(oversized[:4], "GPCT")
-	oversized[4] = WireVersion
-	binary.BigEndian.PutUint16(oversized[5:7], uint16(art.suite.ID()))
-	oversized[7] = FrameData
-	binary.BigEndian.PutUint32(oversized[26:30], 0xffffffff)
-	f.Add(oversized)
-
-	if pubBytes, err := art.respKP.PublicKey().MarshalBinary(); err == nil {
-		f.Add(pubBytes)
-	}
-	if privBytes, err := art.respKP.MarshalBinary(); err == nil {
-		f.Add(privBytes)
-	}
-	f.Add(art.cikF1)
-	f.Add(art.cxxF1)
-	f.Add(art.validFrame)
+	return id
 }
 
 func FuzzCascadeParsers(f *testing.F) {
-	suite := SuiteX448MLKEM1024AEGIS256()
-	aad := []byte("cascade-fuzz-aad")
-	initKP, art := buildCascadeSeeds(f, suite, aad)
-	defer initKP.Destroy()
-	defer art.respKP.Destroy()
-	seedCascadeCorpus(f, art)
+	s := Default()
+	alice := buildFuzzSeedIdentity(f, s, 0x11)
+	bob := buildFuzzSeedIdentity(f, s, 0x22)
+	defer alice.Destroy()
+	defer bob.Destroy()
+
+	cliXX, _ := NewClient(&Config{Suite: s, LocalIdentity: alice})
+	xxF1, _ := cliXX.WriteFlight(nil, nil)
+	cliXX.Destroy()
+
+	cliIK, _ := NewClient(&Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: true})
+	srvIK, _ := NewServer(&Config{Suite: s, LocalIdentity: bob, HeaderMask: true})
+	ikF1, _ := cliIK.WriteFlight(nil, nil)
+	_, _ = srvIK.ReadFlight(ikF1)
+	ikF2, _ := srvIK.WriteFlight(nil, nil)
+	_, _ = cliIK.ReadFlight(ikF2)
+	iSess, _, _ := cliIK.Finish()
+	rSess, _, _ := srvIK.Finish()
+	validPkt, _ := iSess.Seal([]byte("fuzz-seed"), []byte("aad"))
+	iSess.Destroy()
+	rSess.Destroy()
+
+	f.Add([]byte(nil))
+	f.Add([]byte{0x20, 0x21})
+	f.Add([]byte{0x21, 0x21})
+	if idBin, err := bob.MarshalBinary(); err == nil {
+		f.Add(idBin)
+	}
+	if pkBin, err := bob.PublicKey().MarshalBinary(); err == nil {
+		f.Add(pkBin)
+	}
+	f.Add(xxF1)
+	f.Add(ikF1)
+	f.Add(validPkt)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = ParseStaticPublicKey(suite, data)
-		if kp, err := ParseStaticKeyPair(suite, data); err == nil {
-			kp.Destroy()
+		_, _ = s.UnmarshalStaticPublicKey(data)
+		if id, err := s.UnmarshalIdentity(data); err == nil {
+			id.Destroy()
 		}
-		if hs, err := NewResponderCIK(suite, art.respKP); err == nil {
-			_, _ = hs.ReadMessage(data)
-			hs.Destroy()
+		if srv, err := NewServer(&Config{Suite: s, LocalIdentity: bob}); err == nil {
+			_, _ = srv.ReadFlight(data)
+			srv.Destroy()
 		}
-		if hs, err := NewResponderCXX(suite, art.respKP); err == nil {
-			_, _ = hs.ReadMessage(data)
-			hs.Destroy()
-		}
-		respSess := newSession(sessionInit{suite: suite, initiator: false, i2r: art.i2rKey, r2i: art.r2iKey})
-		_, _ = respSess.Open(data, aad)
-		respSess.Destroy()
+		fuzzDatagramAndStream(s, alice, bob, data)
 	})
+}
+
+func fuzzDatagramAndStream(s Suite, alice, bob *Identity, data []byte) {
+	var sk splitKeys
+	for i := range sk.cI2R {
+		sk.cI2R[i] = byte(i + 1)
+		sk.cR2I[i] = byte(i + 65)
+	}
+	sessDG, err := newSession(sessionInitParams{
+		suite: s, initiator: false, headerMask: true, replayWindow: DefaultReplayWindow,
+		localStaticRaw: bob.PublicKey().raw, peerStaticRaw: alice.PublicKey().raw,
+		keys: &sk, core: pqsSessionCoreState{Mode: modeCoreUnbound},
+	})
+	if err == nil {
+		_, _, _ = sessDG.Open(data, []byte("aad"))
+		sessDG.Destroy()
+	}
+	sessSt, err := newSession(sessionInitParams{
+		suite: s, initiator: false, replayWindow: DefaultReplayWindow,
+		localStaticRaw: bob.PublicKey().raw, peerStaticRaw: alice.PublicKey().raw,
+		keys: &sk, core: pqsSessionCoreState{Mode: modeCoreUnbound},
+	})
+	if err == nil {
+		if sr, err := sessSt.NewReader(bytes.NewReader(data), []byte("aad")); err == nil {
+			var out [64]byte
+			_, _ = sr.Read(out[:])
+			sr.Destroy()
+		}
+		sessSt.Destroy()
+	}
 }

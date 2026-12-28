@@ -295,20 +295,29 @@ theorem decafWide112_headroom :
     match Nat.lt_or_ge (decafWideSpace / decafOrderL) (2 ^ 450) with
     | Or.inr h => exact h
     | Or.inl hlt =>
-      have hq : decafWideSpace / decafOrderL + 1 ≤ 2 ^ 450 := by omega
+      have hq : decafWideSpace / decafOrderL + 1 ≤ 2 ^ 450 := Nat.succ_le_of_lt hlt
       have hstep1 : decafOrderL * (decafWideSpace / decafOrderL) + decafOrderL =
           decafOrderL * (decafWideSpace / decafOrderL + 1) := (Nat.mul_succ decafOrderL _).symm
       have hstep2 : decafOrderL * (decafWideSpace / decafOrderL + 1) ≤ decafOrderL * 2 ^ 450 :=
         Nat.mul_le_mul_left decafOrderL hq
       have hstep3 : decafOrderL * 2 ^ 450 ≤ 2 ^ 446 * 2 ^ 450 :=
         Nat.mul_le_mul_right (2 ^ 450) (Nat.le_of_lt hLlt)
-      have hpow : 2 ^ 446 * 2 ^ 450 = decafWideSpace := by
-        unfold decafWideSpace
-        rw [← Nat.pow_add]
-      omega
+      have hpow : 2 ^ 446 * 2 ^ 450 = decafWideSpace := (Nat.pow_add 2 446 450).symm
+      have hlt1 : decafOrderL * (decafWideSpace / decafOrderL) + decafWideSpace % decafOrderL <
+          decafOrderL * (decafWideSpace / decafOrderL) + decafOrderL :=
+        Nat.add_lt_add_left hmod _
+      rw [hdm, hstep1] at hlt1
+      have hle1 : decafOrderL * (decafWideSpace / decafOrderL + 1) ≤ decafWideSpace := by
+        rw [← hpow]
+        exact Nat.le_trans hstep2 hstep3
+      exact absurd (Nat.lt_of_lt_of_le hlt1 hle1) (Nat.lt_irrefl _)
   have hpow450 : 2 ^ 450 = 2 ^ 449 * 2 := Nat.pow_succ 2 449
   have hpos449 : 0 < 2 ^ 449 := Nat.pow_pos (by decide)
-  omega
+  have hlt449 : 2 ^ 449 < 2 ^ 450 := by
+    have h : 2 ^ 449 + 0 < 2 ^ 449 + 2 ^ 449 := Nat.add_lt_add_left hpos449 (2 ^ 449)
+    rw [hpow450, Nat.mul_two]
+    exact h
+  exact ⟨Nat.lt_of_lt_of_le hlt449 hge, hge⟩
 
 #print axioms decafWide112_headroom
 
@@ -365,7 +374,6 @@ theorem decafWide112_bias_lt_neg449 :
     Nat.mul_le_mul_left (2 ^ 449) hbias
   have h451 : 2 ^ 451 = 2 ^ 449 * 4 := by
     rw [show (451 : Nat) = 449 + 2 from rfl, Nat.pow_add]
-    rfl
   have hLHS : 2 ^ 451 * ((decafWideSpace % decafOrderL) * (decafOrderL - decafWideSpace % decafOrderL)) =
       2 ^ 449 * (4 * ((decafWideSpace % decafOrderL) * (decafOrderL - decafWideSpace % decafOrderL))) := by
     rw [h451, Nat.mul_assoc]
@@ -393,14 +401,19 @@ theorem decafWide112_bias_lt_neg449 :
     Nat.mul_le_mul_right (2 ^ 895) hLpos
   have hL895pos : 0 < decafOrderL * 2 ^ 895 := by
     rw [Nat.one_mul] at hL895
-    omega
+    exact Nat.lt_of_lt_of_le h895pos hL895
+  have hltDouble : decafOrderL * 2 ^ 895 < decafOrderL * decafWideSpace := by
+    have h := Nat.add_lt_add_left hL895pos (decafOrderL * 2 ^ 895)
+    rw [hdouble, Nat.mul_two]
+    exact h
   have h451lt : 2 ^ 451 * ((decafWideSpace % decafOrderL) * (decafOrderL - decafWideSpace % decafOrderL)) <
-      decafOrderL * decafWideSpace := by
-    omega
-  have h449pos : 0 < 2 ^ 449 := Nat.pow_pos (by decide)
+      decafOrderL * decafWideSpace :=
+    Nat.lt_of_le_of_lt h6 hltDouble
   have hlePow : 2 ^ 449 ≤ 2 ^ 451 := by
     rw [h451]
-    omega
+    have h : 2 ^ 449 * 1 ≤ 2 ^ 449 * 4 := Nat.mul_le_mul_left (2 ^ 449) (by decide)
+    rw [Nat.mul_one] at h
+    exact h
   have hleProd : 2 ^ 449 * ((decafWideSpace % decafOrderL) * (decafOrderL - decafWideSpace % decafOrderL)) ≤
       2 ^ 451 * ((decafWideSpace % decafOrderL) * (decafOrderL - decafWideSpace % decafOrderL)) :=
     Nat.mul_le_mul_right _ hlePow

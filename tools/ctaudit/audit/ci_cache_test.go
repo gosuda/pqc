@@ -175,6 +175,20 @@ func TestCICacheNegativeMutations(t *testing.T) {
 			wantContains: []string{"cache-proverif-proofs", "authbox/domains_gen.go"},
 		},
 		{
+			name: "remove_cryptoverif_generated_go",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'cascade/protocol_gen.go'", ""})
+			},
+			wantContains: []string{"cache-cryptoverif-proofs", "cascade/protocol_gen.go"},
+		},
+		{
+			name: "remove_cryptoverif_dir",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'verify/cryptoverif/**'", ""})
+			},
+			wantContains: []string{"cache-cryptoverif-proofs", "verify/cryptoverif/"},
+		},
+		{
 			name: "remove_lean4_ci_script",
 			mutate: func(t *testing.T, y string) string {
 				return replaceInYAMLStep(t, y, stepReplacement{"cache-lean4-build", ", 'scripts/lean4_ci.sh'", ""})
@@ -251,6 +265,13 @@ func TestCICacheNegativeMutations(t *testing.T) {
 				return removeYAMLStepByID(t, y, "cache-proverif-proofs")
 			},
 			wantContains: []string{"missing required formal cache step", "cache-proverif-proofs"},
+		},
+		{
+			name: "remove_entire_cryptoverif_cache_step",
+			mutate: func(t *testing.T, y string) string {
+				return removeYAMLStepByID(t, y, "cache-cryptoverif-proofs")
+			},
+			wantContains: []string{"missing required formal cache step", "cache-cryptoverif-proofs"},
 		},
 		{
 			name: "remove_entire_gobra_core_cache_step",

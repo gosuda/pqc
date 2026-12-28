@@ -4,245 +4,438 @@
 package cascade
 
 import (
+	"crypto/hkdf"
 	"crypto/sha3"
+	"crypto/sha512"
 	"encoding/binary"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/subtleext"
 )
 
 const (
-	domainPQSInitH        = "gosuda.org/pqc/cascadepqs/hinit/v1"
-	domainPQSInitCK       = "gosuda.org/pqc/cascadepqs/ckinit/v1"
-	domainPQSMixH         = "gosuda.org/pqc/cascadepqs/mixh/v1"
-	domainPQSStep         = "gosuda.org/pqc/cascadepqs/step/v1"
-	domainPQSSplit        = "gosuda.org/pqc/cascadepqs/split/v1"
-	domainPQSKeygen       = "gosuda.org/pqc/cascadepqs/keygen/v1"
-	domainPQSNonce        = "gosuda.org/pqc/cascadepqs/nonce/v1"
-	domainPQSRekey        = "gosuda.org/pqc/cascadepqs/rekey/v1"
-	domainPQSRatchet      = "gosuda.org/pqc/cascadepqs/ratchet/v1"
-	domainPQSRatchetStep  = "gosuda.org/pqc/cascadepqs/ratchet-step/v1"
-	domainPQSRatchetSplit = "gosuda.org/pqc/cascadepqs/ratchet-split/v1"
+	domainPQSCTXHandshake   = "gosuda.pqc.ctx.cascade.hs.v2"
+	domainPQSH              = "cascade.v2.h"
+	domainPQSK              = "cascade.v2.k"
+	domainPQSConfirm        = "cascade.v2.confirm"
+	domainPQSPSKSalt        = "cascade.v2.psk.salt"
+	domainPQSCPace          = "cascade.v2.cpace"
+	domainPQSSym            = "cascade.v2.sym"
+	domainPQSCPaceCI        = "cascade.v2.cpace.ci"
+	domainPQSCPaceAD        = "cascade.v2.cpace.ad"
+	domainPQSH0             = "cascade.v2.h0"
+	domainPQSCK0            = "cascade.v2.ck0"
+	domainPQSIdentity       = "cascade.v2.id"
+	domainPQSTransportI2R   = "cascade.v2.tr.i2r"
+	domainPQSTransportR2I   = "cascade.v2.tr.r2i"
+	domainPQSHPI2R          = "cascade.v2.hp.i2r"
+	domainPQSHPR2I          = "cascade.v2.hp.r2i"
+	domainPQSRatchet0       = "cascade.v2.ratchet.0"
+	domainPQSNextPSK        = "cascade.v2.psk.next"
+	domainPQSNextPSKID      = "cascade.v2.psk.id"
+	domainPQSSegK           = "cascade.v2.seg.k"
+	domainPQSSegIV          = "cascade.v2.seg.iv"
+	domainPQSSegNext        = "cascade.v2.seg.nxt"
+	domainPQSRatchetH       = "cascade.v2.ratchet.h"
+	domainPQSRatchetConfirm = "cascade.v2.ratchet.confirm"
+	domainPQSRatchetCI2R    = "cascade.v2.r.c.i2r"
+	domainPQSRatchetCR2I    = "cascade.v2.r.c.r2i"
+	domainPQSRatchetHPI2R   = "cascade.v2.r.hp.i2r"
+	domainPQSRatchetHPR2I   = "cascade.v2.r.hp.r2i"
+	domainPQSRatchetRoot    = "cascade.v2.r.root"
 )
 
 type transcriptState struct {
-	ck      [32]byte
-	h       [32]byte
-	pattern uint8
-	suiteID uint16
-	ok      bool
+	ck [64]byte
+	h  [64]byte
+	ok bool
 }
 
-func writeLP(xof *sha3.SHAKE, p []byte) {
+type splitKeys struct {
+	cI2R      [64]byte
+	cR2I      [64]byte
+	kHPI2R    [32]byte
+	kHPR2I    [32]byte
+	rRoot     [64]byte
+	nextPSK   [32]byte
+	nextPSKID [8]byte
+}
+
+func (sk *splitKeys) clear() {
+	if sk == nil {
+		return
+	}
+	subtleext.ClearBytes(sk.cI2R[:])
+	subtleext.ClearBytes(sk.cR2I[:])
+	subtleext.Clear32(&sk.kHPI2R)
+	subtleext.Clear32(&sk.kHPR2I)
+	subtleext.ClearBytes(sk.rRoot[:])
+	subtleext.Clear32(&sk.nextPSK)
+	subtleext.ClearBytes(sk.nextPSKID[:])
+}
+
+type identitySeedParams struct {
+	StageLabel string
+	SuiteID    uint16
+	MasterSeed *[32]byte
+	Counter    uint32
+}
+
+type ratchetKeyInput struct {
+	RatchetID uint32
+	NewEpoch  uint32
+	ER        []byte
+	EKR       []byte
+	ER2       []byte
+	CTR       []byte
+	DHRaw     []byte
+	PQSS      [][]byte
+}
+
+type ratchetStepKeys struct {
+	confirmTag [32]byte
+	cI2R       [64]byte
+	cR2I       [64]byte
+	kHPI2R     [32]byte
+	kHPR2I     [32]byte
+	rRootNext  [64]byte
+}
+
+func (rk *ratchetStepKeys) clear() {
+	if rk == nil {
+		return
+	}
+	subtleext.Clear32(&rk.confirmTag)
+	subtleext.ClearBytes(rk.cI2R[:])
+	subtleext.ClearBytes(rk.cR2I[:])
+	subtleext.Clear32(&rk.kHPI2R)
+	subtleext.Clear32(&rk.kHPR2I)
+	subtleext.ClearBytes(rk.rRootNext[:])
+}
+
+type hkdfOutput struct {
+	domain string
+	dst    []byte
+}
+
+func appendLP8(dst []byte, s string) []byte {
+	n := len(s)
+	if n > 255 {
+		n = 255
+	}
+	dst = append(dst, byte(n))
+	return append(dst, s[:n]...)
+}
+
+func appendLP64(dst, b []byte) []byte {
 	var lp [8]byte
-	binary.BigEndian.PutUint64(lp[:], uint64(len(p)))
-	_, _ = xof.Write(lp[:])
-	_, _ = xof.Write(p)
+	binary.BigEndian.PutUint64(lp[:], uint64(len(b)))
+	dst = append(dst, lp[:]...)
+	return append(dst, b...)
 }
 
-func initTranscript(pattern uint8, suiteID uint16, stageNames []string, preHashPKs ...[]byte) transcriptState {
-	xofH := sha3.NewSHAKE256()
-	_, _ = xofH.Write([]byte(domainPQSInitH))
-	var pat [1]byte
-	pat[0] = pattern
-	_, _ = xofH.Write(pat[:])
-	var sid [2]byte
-	binary.BigEndian.PutUint16(sid[:], suiteID)
-	_, _ = xofH.Write(sid[:])
-	for _, name := range stageNames {
-		writeLP(xofH, []byte(name))
+func hkdfExtractInto(ikm, salt []byte, dst *[64]byte) error {
+	var err error
+	secretmem.Do(func() {
+		var out []byte
+		out, err = hkdf.Extract(sha512.New, ikm, salt)
+		if err == nil {
+			copy(dst[:], out)
+		}
+		subtleext.ClearBytes(out)
+	})
+	return err
+}
+
+func hkdfExpandInto(prk, info, dst []byte) error {
+	if len(dst) == 0 {
+		return nil
 	}
-	for _, pk := range preHashPKs {
-		writeLP(xofH, pk)
+	var err error
+	secretmem.Do(func() {
+		var out []byte
+		out, err = hkdf.Expand(sha512.New, prk, string(info), len(dst))
+		if err == nil {
+			copy(dst, out)
+		}
+		subtleext.ClearBytes(out)
+	})
+	return err
+}
+
+func hkdfExpandDomains(prk, suffix []byte, outputs []hkdfOutput) error {
+	for _, out := range outputs {
+		info := make([]byte, 0, len(out.domain)+len(suffix))
+		info = append(info, out.domain...)
+		info = append(info, suffix...)
+		if err := hkdfExpandInto(prk, info, out.dst); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func initTranscript(startHeader [2]byte, context, ikResponderStaticRaw []byte) (transcriptState, error) {
 	var st transcriptState
-	st.pattern = pattern
-	st.suiteID = suiteID
+	h := sha512.New()
+	_, _ = h.Write([]byte(domainPQSH0))
+	_, _ = h.Write(startHeader[:])
+	var lp [8]byte
+	binary.BigEndian.PutUint64(lp[:], uint64(len(context)))
+	_, _ = h.Write(lp[:])
+	_, _ = h.Write(context)
+	if len(ikResponderStaticRaw) > 0 {
+		_, _ = h.Write(ikResponderStaticRaw)
+	}
+	h.Sum(st.h[:0])
+	if err := hkdfExtractInto(st.h[:], []byte(domainPQSCK0), &st.ck); err != nil {
+		st.destroy()
+		return transcriptState{}, err
+	}
 	st.ok = true
-	_, _ = xofH.Read(st.h[:])
-
-	xofCK := sha3.NewSHAKE256()
-	_, _ = xofCK.Write([]byte(domainPQSInitCK))
-	_, _ = xofCK.Write(st.h[:])
-	_, _ = xofCK.Read(st.ck[:])
-	return st
+	return st, nil
 }
 
-func (st *transcriptState) mixHash(data []byte) {
+func (st *transcriptState) mixHash(label string, data []byte) {
 	if st == nil || !st.ok {
 		return
 	}
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSMixH))
-	_, _ = xof.Write(st.h[:])
-	_, _ = xof.Write(data)
-	_, _ = xof.Read(st.h[:])
+	h := sha512.New()
+	_, _ = h.Write([]byte(domainPQSH))
+	var lbBuf [256]byte
+	_, _ = h.Write(appendLP8(lbBuf[:0], label))
+	_, _ = h.Write(st.h[:])
+	var lp [8]byte
+	binary.BigEndian.PutUint64(lp[:], uint64(len(data)))
+	_, _ = h.Write(lp[:])
+	_, _ = h.Write(data)
+	var next [64]byte
+	h.Sum(next[:0])
+	st.h = next
 }
 
-func (st *transcriptState) advanceStage(stageAlgName string, flight, dir uint8, ss []byte, nonceLen int) (key [32]byte, nonce []byte) {
+func (st *transcriptState) mixKey(ikm []byte) error {
 	if st == nil || !st.ok {
-		return key, nil
+		return pqc.ErrKeyDestroyed
 	}
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSStep))
-	var meta [3]byte
-	meta[0] = st.pattern
-	binary.BigEndian.PutUint16(meta[1:3], st.suiteID)
-	_, _ = xof.Write(meta[:])
-	writeLP(xof, []byte(stageAlgName))
-	var fd [2]byte
-	fd[0] = flight
-	fd[1] = dir
-	_, _ = xof.Write(fd[:])
-	_, _ = xof.Write(st.ck[:])
-	_, _ = xof.Write(st.h[:])
-	_, _ = xof.Write(ss)
-	var out [96]byte
-	total := 64 + nonceLen
-	if total > len(out) {
-		total = len(out)
-	}
-	_, _ = xof.Read(out[:total])
-	copy(st.ck[:], out[:32])
-	copy(key[:], out[32:64])
-	nonce = make([]byte, nonceLen)
-	copy(nonce, out[64:64+nonceLen])
-	pqc.ClearBytes(out[:])
-	return key, nonce
+	return hkdfExtractInto(ikm, st.ck[:], &st.ck)
 }
 
-func (st *transcriptState) splitTransport() (i2r [32]byte, r2i [32]byte) {
+func (st *transcriptState) mixDH(rawDH []byte) error {
 	if st == nil || !st.ok {
-		return i2r, r2i
+		return pqc.ErrKeyDestroyed
 	}
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSSplit))
-	_, _ = xof.Write(st.ck[:])
-	_, _ = xof.Write(st.h[:])
-	var out [64]byte
-	_, _ = xof.Read(out[:])
-	copy(i2r[:], out[:32])
-	copy(r2i[:], out[32:64])
-	pqc.ClearBytes(out[:])
-	return i2r, r2i
+	var err error
+	secretmem.Do(func() {
+		d := sha512.Sum512(rawDH)
+		err = st.mixKey(d[:])
+		subtleext.ClearBytes(d[:])
+	})
+	return err
+}
+
+func (st *transcriptState) deriveKeyIV(label string, ivLen int) (key [32]byte, iv []byte, err error) {
+	if st == nil || !st.ok {
+		return key, nil, pqc.ErrKeyDestroyed
+	}
+	if ivLen < 0 || ivLen > 32 {
+		return key, nil, pqc.ErrInvalidInput
+	}
+	info := make([]byte, 0, len(domainPQSK)+1+len(label)+len(st.h))
+	info = append(info, domainPQSK...)
+	info = appendLP8(info, label)
+	info = append(info, st.h[:]...)
+	var buf [64]byte
+	if err = hkdfExpandInto(st.ck[:], info, buf[:32+ivLen]); err != nil {
+		subtleext.ClearBytes(buf[:])
+		return key, nil, err
+	}
+	copy(key[:], buf[:32])
+	iv = make([]byte, ivLen)
+	copy(iv, buf[32:32+ivLen])
+	subtleext.ClearBytes(buf[:])
+	return key, iv, nil
+}
+
+func (st *transcriptState) confirmTag(role string) ([32]byte, error) {
+	var tag [32]byte
+	if st == nil || !st.ok {
+		return tag, pqc.ErrKeyDestroyed
+	}
+	info := make([]byte, 0, len(domainPQSConfirm)+1+len(role)+len(st.h))
+	info = append(info, domainPQSConfirm...)
+	info = appendLP8(info, role)
+	info = append(info, st.h[:]...)
+	if err := hkdfExpandInto(st.ck[:], info, tag[:]); err != nil {
+		subtleext.Clear32(&tag)
+		return tag, err
+	}
+	return tag, nil
+}
+
+func (st *transcriptState) splitTransportKeys() (splitKeys, error) {
+	var sk splitKeys
+	if st == nil || !st.ok {
+		return sk, pqc.ErrKeyDestroyed
+	}
+	outputs := []hkdfOutput{
+		{domainPQSTransportI2R, sk.cI2R[:]},
+		{domainPQSTransportR2I, sk.cR2I[:]},
+		{domainPQSHPI2R, sk.kHPI2R[:]},
+		{domainPQSHPR2I, sk.kHPR2I[:]},
+		{domainPQSRatchet0, sk.rRoot[:]},
+		{domainPQSNextPSK, sk.nextPSK[:]},
+		{domainPQSNextPSKID, sk.nextPSKID[:]},
+	}
+	if err := hkdfExpandDomains(st.ck[:], st.h[:], outputs); err != nil {
+		sk.clear()
+		return splitKeys{}, err
+	}
+	return sk, nil
 }
 
 func (st *transcriptState) destroy() {
 	if st == nil {
 		return
 	}
-	pqc.ClearBytes(st.ck[:])
-	pqc.ClearBytes(st.h[:])
+	subtleext.ClearBytes(st.ck[:])
+	subtleext.ClearBytes(st.h[:])
 	st.ok = false
 }
 
-func deriveStaticStageSeed(suiteID uint16, stageIdx uint8, stageAlgName string, masterSeed []byte, outLen int) []byte {
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSKeygen))
-	var sid [2]byte
-	binary.BigEndian.PutUint16(sid[:], suiteID)
-	_, _ = xof.Write(sid[:])
-	var idx [1]byte
-	idx[0] = stageIdx
-	_, _ = xof.Write(idx[:])
-	writeLP(xof, []byte(stageAlgName))
-	_, _ = xof.Write(masterSeed)
-	out := make([]byte, outLen)
-	_, _ = xof.Read(out)
-	return out
-}
-
-func deriveFrameNonce(dir uint8, dirKey *[32]byte, epoch uint32, seq uint64, nonceLen int) []byte {
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSNonce))
-	var d [1]byte
-	d[0] = dir
-	_, _ = xof.Write(d[:])
-	_, _ = xof.Write(dirKey[:])
-	var ctr [12]byte
-	binary.BigEndian.PutUint32(ctr[0:4], epoch)
-	binary.BigEndian.PutUint64(ctr[4:12], seq)
-	_, _ = xof.Write(ctr[:])
-	out := make([]byte, nonceLen)
-	_, _ = xof.Read(out)
-	return out
-}
-
-func deriveSymRekey(dir uint8, dirKey *[32]byte, epoch uint32) [32]byte {
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSRekey))
-	var d [1]byte
-	d[0] = dir
-	_, _ = xof.Write(d[:])
-	_, _ = xof.Write(dirKey[:])
-	var ep [4]byte
-	binary.BigEndian.PutUint32(ep[:], epoch)
-	_, _ = xof.Write(ep[:])
-	var next [32]byte
-	_, _ = xof.Read(next[:])
-	return next
-}
-
-func initRatchetState(i2r, r2i *[32]byte, ratchetEpoch, ratchetID uint32, initBody, re0, ss0 []byte, nonceLen int) (ck [32]byte, k0 [32]byte, n0 []byte) {
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSRatchet))
-	_, _ = xof.Write(i2r[:])
-	_, _ = xof.Write(r2i[:])
-	var meta [8]byte
-	binary.BigEndian.PutUint32(meta[0:4], ratchetEpoch)
-	binary.BigEndian.PutUint32(meta[4:8], ratchetID)
-	_, _ = xof.Write(meta[:])
-	writeLP(xof, initBody)
-	writeLP(xof, re0)
-	writeLP(xof, ss0)
-	var out [96]byte
-	total := 64 + nonceLen
-	if total > len(out) {
-		total = len(out)
+func derivePSKMaterial(pskBytes []byte) (kPake, kSym [64]byte, err error) {
+	var zero [32]byte
+	in := pskBytes
+	if len(in) == 0 {
+		in = zero[:]
 	}
-	_, _ = xof.Read(out[:total])
-	copy(ck[:], out[:32])
-	copy(k0[:], out[32:64])
-	n0 = make([]byte, nonceLen)
-	copy(n0, out[64:64+nonceLen])
-	pqc.ClearBytes(out[:])
-	return ck, k0, n0
-}
-
-func advanceRatchetStage(ck *[32]byte, stageIdx uint8, ct, ss []byte, nonceLen int) (key [32]byte, nonce []byte) {
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSRatchetStep))
-	var idx [1]byte
-	idx[0] = stageIdx
-	_, _ = xof.Write(idx[:])
-	_, _ = xof.Write(ck[:])
-	_, _ = xof.Write(ct)
-	_, _ = xof.Write(ss)
-	var out [96]byte
-	total := 64 + nonceLen
-	if total > len(out) {
-		total = len(out)
+	var prk [64]byte
+	defer subtleext.ClearBytes(prk[:])
+	if err = hkdfExtractInto(in, []byte(domainPQSPSKSalt), &prk); err != nil {
+		return kPake, kSym, err
 	}
-	_, _ = xof.Read(out[:total])
-	copy(ck[:], out[:32])
-	copy(key[:], out[32:64])
-	nonce = make([]byte, nonceLen)
-	copy(nonce, out[64:64+nonceLen])
-	pqc.ClearBytes(out[:])
-	return key, nonce
+	outputs := []hkdfOutput{
+		{domainPQSCPace, kPake[:]},
+		{domainPQSSym, kSym[:]},
+	}
+	if err = hkdfExpandDomains(prk[:], nil, outputs); err != nil {
+		subtleext.ClearBytes(kPake[:])
+		subtleext.ClearBytes(kSym[:])
+		return [64]byte{}, [64]byte{}, err
+	}
+	return kPake, kSym, nil
 }
 
-func splitRatchetKeys(ck *[32]byte, epoch, ratchetID uint32) (i2r, r2i [32]byte) {
-	xof := sha3.NewSHAKE256()
-	_, _ = xof.Write([]byte(domainPQSRatchetSplit))
-	_, _ = xof.Write(ck[:])
+func deriveIdentitySeed(p identitySeedParams, out []byte) {
+	if p.MasterSeed == nil || len(out) == 0 {
+		return
+	}
+	secretmem.Do(func() {
+		xof := sha3.NewSHAKE256()
+		_, _ = xof.Write([]byte(domainPQSIdentity))
+		var lbBuf [256]byte
+		_, _ = xof.Write(appendLP8(lbBuf[:0], p.StageLabel))
+		var sid [2]byte
+		binary.BigEndian.PutUint16(sid[:], p.SuiteID)
+		_, _ = xof.Write(sid[:])
+		_, _ = xof.Write(p.MasterSeed[:])
+		var ctr [4]byte
+		binary.BigEndian.PutUint32(ctr[:], p.Counter)
+		_, _ = xof.Write(ctr[:])
+		_, _ = xof.Read(out)
+		xof.Reset()
+	})
+}
+
+func deriveSegmentMaterial(chain *[64]byte, seg uint64, ivLen int) (segKey, baseIV [32]byte, nextChain [64]byte, err error) {
+	if chain == nil || ivLen < 0 || ivLen > 32 {
+		return segKey, baseIV, nextChain, pqc.ErrInvalidInput
+	}
+	var segBuf [8]byte
+	binary.BigEndian.PutUint64(segBuf[:], seg)
+	outputs := []hkdfOutput{
+		{domainPQSSegK, segKey[:]},
+		{domainPQSSegIV, baseIV[:ivLen]},
+		{domainPQSSegNext, nextChain[:]},
+	}
+	if err = hkdfExpandDomains(chain[:], segBuf[:], outputs); err != nil {
+		subtleext.Clear32(&segKey)
+		subtleext.Clear32(&baseIV)
+		subtleext.ClearBytes(nextChain[:])
+		return [32]byte{}, [32]byte{}, [64]byte{}, err
+	}
+	return segKey, baseIV, nextChain, nil
+}
+
+func computeRatchetHash(in ratchetKeyInput) [64]byte {
+	h := sha512.New()
+	_, _ = h.Write([]byte(domainPQSRatchetH))
 	var meta [8]byte
-	binary.BigEndian.PutUint32(meta[0:4], epoch)
-	binary.BigEndian.PutUint32(meta[4:8], ratchetID)
-	_, _ = xof.Write(meta[:])
+	binary.BigEndian.PutUint32(meta[0:4], in.RatchetID)
+	binary.BigEndian.PutUint32(meta[4:8], in.NewEpoch)
+	_, _ = h.Write(meta[:])
+	_, _ = h.Write(in.ER)
+	_, _ = h.Write(in.EKR)
+	_, _ = h.Write(in.ER2)
+	_, _ = h.Write(in.CTR)
 	var out [64]byte
-	_, _ = xof.Read(out[:])
-	copy(i2r[:], out[:32])
-	copy(r2i[:], out[32:64])
-	pqc.ClearBytes(out[:])
-	return i2r, r2i
+	h.Sum(out[:0])
+	return out
+}
+
+func deriveRatchetRK(rRoot *[64]byte, dhRaw []byte, pqss [][]byte) ([64]byte, error) {
+	var rk [64]byte
+	var dhHash [64]byte
+	defer subtleext.ClearBytes(dhHash[:])
+	secretmem.Do(func() {
+		dhHash = sha512.Sum512(dhRaw)
+	})
+	if err := hkdfExtractInto(dhHash[:], rRoot[:], &rk); err != nil {
+		subtleext.ClearBytes(rk[:])
+		return [64]byte{}, err
+	}
+	for _, ss := range pqss {
+		if err := hkdfExtractInto(ss, rk[:], &rk); err != nil {
+			subtleext.ClearBytes(rk[:])
+			return [64]byte{}, err
+		}
+	}
+	return rk, nil
+}
+
+func computeRatchetKeys(rRoot *[64]byte, in ratchetKeyInput) (ratchetStepKeys, error) {
+	var out ratchetStepKeys
+	if rRoot == nil {
+		return out, pqc.ErrInvalidInput
+	}
+	hr := computeRatchetHash(in)
+	defer subtleext.ClearBytes(hr[:])
+	rk, err := deriveRatchetRK(rRoot, in.DHRaw, in.PQSS)
+	if err != nil {
+		return out, err
+	}
+	defer subtleext.ClearBytes(rk[:])
+
+	secretmem.Do(func() {
+		cf := sha512.New512_256()
+		_, _ = cf.Write([]byte(domainPQSRatchetConfirm))
+		_, _ = cf.Write(rk[:])
+		_, _ = cf.Write(hr[:])
+		cf.Sum(out.confirmTag[:0])
+		cf.Reset()
+	})
+
+	outputs := []hkdfOutput{
+		{domainPQSRatchetCI2R, out.cI2R[:]},
+		{domainPQSRatchetCR2I, out.cR2I[:]},
+		{domainPQSRatchetHPI2R, out.kHPI2R[:]},
+		{domainPQSRatchetHPR2I, out.kHPR2I[:]},
+		{domainPQSRatchetRoot, out.rRootNext[:]},
+	}
+	if err := hkdfExpandDomains(rk[:], hr[:], outputs); err != nil {
+		out.clear()
+		return ratchetStepKeys{}, err
+	}
+	return out, nil
 }

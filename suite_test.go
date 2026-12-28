@@ -264,13 +264,25 @@ func verifyInspectKeyRejections(t *testing.T) {
 }
 
 func TestClassicalKEMIDMetadata(t *testing.T) {
-	var zero pqc.ClassicalKEMID
-	if zero.String() != "classical-kem-invalid" || zero.PublicKeySize() != 0 || zero.SeedSize() != 0 {
-		t.Fatalf("zero ClassicalKEMID unexpected: %q %d %d", zero.String(), zero.PublicKeySize(), zero.SeedSize())
+	for _, invalid := range []pqc.ClassicalKEMID{0, 2, 99} {
+		if invalid.String() != "classical-kem-invalid" || invalid.PublicKeySize() != 0 || invalid.SeedSize() != 0 {
+			t.Fatalf("invalid ClassicalKEMID(%d) unexpected: %q %d %d", invalid, invalid.String(), invalid.PublicKeySize(), invalid.SeedSize())
+		}
 	}
-	if pqc.ClassicalKEMDecaf448.String() != "decaf448" || pqc.ClassicalKEMDecaf448.PublicKeySize() != 56 || pqc.ClassicalKEMDecaf448.SeedSize() != 112 {
-		t.Fatalf("ClassicalKEMDecaf448 unexpected: %q %d %d",
-			pqc.ClassicalKEMDecaf448.String(), pqc.ClassicalKEMDecaf448.PublicKeySize(), pqc.ClassicalKEMDecaf448.SeedSize())
+	cases := []struct {
+		id     pqc.ClassicalKEMID
+		name   string
+		pkSize int
+		sdSize int
+	}{
+		{pqc.ClassicalKEMX448, "X448", 56, 56},
+		{pqc.ClassicalKEMP521, "P-521", 133, 66},
+		{pqc.ClassicalKEMDecaf448, "decaf448", 56, 112},
+	}
+	for _, tc := range cases {
+		if tc.id.String() != tc.name || tc.id.PublicKeySize() != tc.pkSize || tc.id.SeedSize() != tc.sdSize {
+			t.Fatalf("%v unexpected: %q %d %d", tc.id, tc.id.String(), tc.id.PublicKeySize(), tc.id.SeedSize())
+		}
 	}
 }
 

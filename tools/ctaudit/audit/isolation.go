@@ -380,19 +380,51 @@ func main() {
 	cascadeProbeMainGo = `package main
 import (
 	"fmt"
+	"os"
+	"gosuda.org/pqc"
 	"gosuda.org/pqc/cascade"
 )
 func main() {
-	s := cascade.SuiteX448MLKEM1024AEGIS256()
-	kp, err := cascade.GenerateStaticKeyPair(s)
+	s := cascade.Default()
+	if opt, err := cascade.SuiteByID(pqc.SuiteID(len(os.Args))); err == nil {
+		s = opt
+	}
+	cliID, err := s.GenerateIdentity()
 	if err != nil { panic(err) }
-	defer kp.Destroy()
-	hs, err := cascade.NewInitiatorCXX(s, kp)
+	defer cliID.Destroy()
+	srvID, err := s.GenerateIdentity()
 	if err != nil { panic(err) }
-	defer hs.Destroy()
-	f1, err := hs.WriteMessage(nil)
+	defer srvID.Destroy()
+	cli, err := cascade.NewClient(&cascade.Config{
+		Suite:         s,
+		LocalIdentity: cliID,
+		RemoteStatic:  srvID.PublicKey(),
+	})
 	if err != nil { panic(err) }
-	fmt.Println(len(f1))
+	defer cli.Destroy()
+	srv, err := cascade.NewServer(&cascade.Config{
+		Suite:         s,
+		LocalIdentity: srvID,
+	})
+	if err != nil { panic(err) }
+	defer srv.Destroy()
+	f1, err := cli.WriteFlight(nil, nil)
+	if err != nil { panic(err) }
+	if _, err := srv.ReadFlight(f1); err != nil { panic(err) }
+	f2, err := srv.WriteFlight(nil, nil)
+	if err != nil { panic(err) }
+	if _, err := cli.ReadFlight(f2); err != nil { panic(err) }
+	cliSess, _, err := cli.Finish()
+	if err != nil { panic(err) }
+	defer cliSess.Destroy()
+	srvSess, _, err := srv.Finish()
+	if err != nil { panic(err) }
+	defer srvSess.Destroy()
+	pkt, err := cliSess.Seal([]byte("probe"), nil)
+	if err != nil { panic(err) }
+	_, pt, err := srvSess.Open(pkt, nil)
+	if err != nil { panic(err) }
+	fmt.Println(len(f1), len(f2), len(pt))
 }
 `
 	registryProbeMainGo = `package main

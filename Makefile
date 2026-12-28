@@ -1,6 +1,6 @@
 GO_BUILD_FLAGS ?=
 
-.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci gobra gobra-ci gobra-core-ci gobra-stateful-ci gobra-cascade-exp-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci audit-reproduce
+.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci gobra gobra-ci gobra-core-ci gobra-stateful-ci gobra-cascade-exp-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci cryptoverif cryptoverif-ci audit-reproduce
 
 build:
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) ./...
@@ -82,6 +82,12 @@ proverif:
 
 proverif-ci:
 	./verify/proverif/run_proverif.sh --require-tools
+
+cryptoverif:
+	./verify/cryptoverif/run_cryptoverif.sh
+
+cryptoverif-ci:
+	./verify/cryptoverif/run_cryptoverif.sh --require-tools
 
 lean4:
 	@bash -euo pipefail -c ' \

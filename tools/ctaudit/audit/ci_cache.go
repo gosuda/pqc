@@ -33,13 +33,17 @@ var (
 	binsecScriptRe   = regexp.MustCompile(`gosuda\.org/pqc/([A-Za-z0-9_/-]+)\.|run_pkg_targets\s+\S+\s+"?\./([A-Za-z0-9_/-]+)"?|cd\s+"\$ROOT"\s+&&[^\n]*?\bgo\s+test\b[^\n]*?\s\./([A-Za-z0-9_/-]+)`)
 	smtAsmPkgRe      = regexp.MustCompile(`gosuda\.org/pqc/([A-Za-z0-9_/-]+)`)
 	globMetaReplacer = strings.NewReplacer(`/\*\*/`, `/(?:.*/)?`, `\*\*/`, `(?:.*/)?`, `/\*\*`, `/.+`, `\*\*`, `.+`, `\*`, `[^/]*`, `\?`, `[^/]`)
-	shardGoMeta      = map[string][]string{"core": {"go.mod", "go.sum"}, "stateful": {"go.mod", "go.sum"}, "cascade_exp": {"go.mod", "go.sum"}}
 	skippedWalkDirs  = map[string]bool{".git": true, ".lake": true, "__pycache__": true, ".mypy_cache": true, ".pytest_cache": true}
-	requiredFixedIDs = []string{"cache-pqctv-proofs", "cache-proverif-proofs", "cache-cryptoline-proofs", "cache-gobra-core-proofs", "cache-gobra-stateful-proofs", "cache-gobra-cascade-exp-proofs"}
+	requiredFixedIDs = []string{"cache-pqctv-proofs", "cache-proverif-proofs", "cache-cryptoverif-proofs", "cache-cryptoline-proofs", "cache-gobra-core-proofs", "cache-gobra-stateful-proofs", "cache-gobra-cascade-exp-proofs"}
 	gobraShardSpecs  = []gobraShardCacheSpec{
 		{"core", "cache-gobra-core-proofs", []string{"spec/lean4/Spec/ExportGobra.lean", "spec/lean4/Spec/ExportBitopsRoot.lean"}},
 		{"stateful", "cache-gobra-stateful-proofs", []string{"spec/lean4/Spec/ExportPhase2.lean", "spec/lean4/Spec/ExportBitopsRoot.lean"}},
 		{"cascade_exp", "cache-gobra-cascade-exp-proofs", []string{"spec/lean4/Spec/ExportBitopsRoot.lean"}},
+	}
+	fixedCacheInputs = map[string]cacheInputs{
+		"cache-proverif-proofs":    {files: []string{"Makefile", "internal/cascade/cascade_gen.go", "cascade/protocol_gen.go", "hpke/domains_gen.go", "kem/hybrid/xwing/domains_gen.go", "kem/hybrid/mlkemecdh/domains_gen.go", "sign/hybrid/mldsaed25519/domains_gen.go", "sign/hybrid/mldsaed448/domains_gen.go", "aead/aegis256/domains_gen.go", "aead/xaes256gcm/domains_gen.go", "aead/aesgcmsiv/domains_gen.go", "internal/boxaead/domains_gen.go", "authbox/domains_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/proverif"}},
+		"cache-cryptoverif-proofs": {files: []string{"go.work", "go.mod", "go.sum", "Makefile", "cascade/protocol_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/cryptoverif"}},
+		"cache-cryptoline-proofs":  {files: []string{"Makefile", "go.work", "go.mod", "go.sum", "spec/generated/simd_contracts.json"}, globs: []string{"spec/generated/*.cl"}, dirs: []string{"verify/cryptoline"}, pkgDirs: []string{"internal/kernels"}, envVar: "CRYPTOLINE_COMMIT"},
 	}
 	statefulBinsecPkgs = map[string]bool{"kem/sntrup": true, "kem/hqc": true, "kem/frodo": true, "kem/mceliece": true, "kem/hybrid/openssh": true}
 )
@@ -114,11 +118,10 @@ func checkCICacheWithYAML(repoRoot, ciYAML string) error {
 			err = fn(root, steps)
 		}
 	}
-	if err == nil {
-		err = verifyCacheInputs(root, steps["cache-proverif-proofs"], cacheInputs{files: []string{"Makefile", "internal/cascade/cascade_gen.go", "cascade/protocol_gen.go", "hpke/domains_gen.go", "kem/hybrid/xwing/domains_gen.go", "kem/hybrid/mlkemecdh/domains_gen.go", "sign/hybrid/mldsaed25519/domains_gen.go", "sign/hybrid/mldsaed448/domains_gen.go", "aead/aegis256/domains_gen.go", "internal/boxaead/domains_gen.go", "authbox/domains_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/proverif"}})
-	}
-	if err == nil {
-		err = verifyCacheInputs(root, steps["cache-cryptoline-proofs"], cacheInputs{files: []string{"Makefile", "go.work", "go.mod", "go.sum", "spec/generated/simd_contracts.json"}, globs: []string{"spec/generated/*.cl"}, dirs: []string{"verify/cryptoline"}, pkgDirs: []string{"internal/kernels"}, envVar: "CRYPTOLINE_COMMIT"})
+	for _, id := range []string{"cache-proverif-proofs", "cache-cryptoverif-proofs", "cache-cryptoline-proofs"} {
+		if err == nil {
+			err = verifyCacheInputs(root, steps[id], fixedCacheInputs[id])
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("ctaudit ci-cache: %w", err)
@@ -703,7 +706,7 @@ func collectGobraShardFiles(repoRoot string, spec gobraShardCacheSpec) ([]string
 	if len(m.Targets) == 0 {
 		return nil, fmt.Errorf("%s contains 0 targets", shardRel)
 	}
-	files := slices.Concat([]string{"verify/gobra/run_gobra.sh", "verify/gobra/validate_and_merge.py", "verify/gobra/manifest.json", "Makefile", "go.work", shardRel}, shardGoMeta[spec.shard], spec.leanFiles)
+	files := slices.Concat([]string{"verify/gobra/run_gobra.sh", "verify/gobra/validate_and_merge.py", "verify/gobra/manifest.json", "Makefile", "go.work", "go.mod", "go.sum", shardRel}, spec.leanFiles)
 	for _, t := range m.Targets {
 		if len(t.Files) == 0 {
 			return nil, fmt.Errorf("%s target %q has 0 files", shardRel, t.ID)
@@ -727,18 +730,13 @@ func verifyBinsecCaches(repoRoot string, steps map[string]formalCacheStep) error
 			id, pkgs = "cache-binsec-"+strings.ReplaceAll(shard, "_", "-")+"-proofs", byShard[shard]
 		}
 		if step, ok := steps[id]; ok && err == nil {
-			err = verifyOneBinsecStep(repoRoot, step, dedupSortedPaths(pkgs))
+			var pkgFiles []string
+			if pkgFiles, err = resolveTransitivePkgFiles(repoRoot, dedupSortedPaths(pkgs)); err == nil {
+				err = verifyCacheInputs(repoRoot, step, cacheInputs{files: slices.Concat([]string{"Makefile", "go.work", "go.mod", "go.sum"}, pkgFiles), dirs: []string{"verify/binsec"}, envVar: "BINSEC_IMAGE", isImg: true})
+			}
 		}
 	}
 	return err
-}
-
-func verifyOneBinsecStep(repoRoot string, step formalCacheStep, pkgDirs []string) error {
-	pkgFiles, err := resolveTransitivePkgFiles(repoRoot, pkgDirs)
-	if err != nil {
-		return err
-	}
-	return verifyCacheInputs(repoRoot, step, cacheInputs{files: slices.Concat([]string{"Makefile", "go.work", "go.mod", "go.sum"}, pkgFiles), dirs: []string{"verify/binsec"}, envVar: "BINSEC_IMAGE", isImg: true})
 }
 
 func packageShard(pkgDir string) string {

@@ -96,11 +96,9 @@ const (
 	AEADNone                 AEADID = 0x0000
 	AEADAEGIS256CMT          AEADID = 0x0001
 	AEADXChaCha20Poly1305CTX AEADID = 0x0002
-	// AEADAES256GCMCTX is retained temporarily for v1 cascade until Phase 4 replaces cascade in-place.
-	AEADAES256GCMCTX       AEADID = 0x0003
-	AEADAES256GCMSIVDetCTX AEADID = 0x0005
-	AEADXAES256GCMCTX      AEADID = 0x0006
-	AEADAES256GCM          AEADID = 0x0007
+	AEADAES256GCMSIVDetCTX   AEADID = 0x0005
+	AEADXAES256GCMCTX        AEADID = 0x0006
+	AEADAES256GCM            AEADID = 0x0007
 )
 
 // ClassicalKEMID identifies the Stage 0 classical ECDH/DH/CPace group in a cascaded suite.
@@ -108,10 +106,8 @@ type ClassicalKEMID uint8
 
 // Stage 0 classical KEM identifiers for cascaded suites.
 const (
-	ClassicalKEMNone ClassicalKEMID = 0
-	ClassicalKEMX448 ClassicalKEMID = 1
-	// ClassicalKEMP384 is retained temporarily for v1 cascade until Phase 4 replaces cascade in-place.
-	ClassicalKEMP384     ClassicalKEMID = 2
+	ClassicalKEMNone     ClassicalKEMID = 0
+	ClassicalKEMX448     ClassicalKEMID = 1
 	ClassicalKEMP521     ClassicalKEMID = 3
 	ClassicalKEMDecaf448 ClassicalKEMID = 4
 )
@@ -121,8 +117,6 @@ func (c ClassicalKEMID) String() string {
 	switch c {
 	case ClassicalKEMX448:
 		return "X448"
-	case ClassicalKEMP384:
-		return "P-384"
 	case ClassicalKEMP521:
 		return "P-521"
 	case ClassicalKEMDecaf448:
@@ -137,8 +131,6 @@ func (c ClassicalKEMID) PublicKeySize() int {
 	switch c {
 	case ClassicalKEMX448, ClassicalKEMDecaf448:
 		return 56
-	case ClassicalKEMP384:
-		return 97
 	case ClassicalKEMP521:
 		return 133
 	default:
@@ -151,8 +143,6 @@ func (c ClassicalKEMID) SeedSize() int {
 	switch c {
 	case ClassicalKEMX448:
 		return 56
-	case ClassicalKEMP384:
-		return 48
 	case ClassicalKEMP521:
 		return 66
 	case ClassicalKEMDecaf448:

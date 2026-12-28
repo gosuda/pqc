@@ -1,790 +1,539 @@
 package cascade
 
 import (
+	"bytes"
+	"crypto/cipher"
 	"encoding/binary"
-	"math"
 	"sync"
+	"sync/atomic"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/slicealias"
+	"gosuda.org/pqc/internal/subtleext"
 )
 
-type pendingRatchet struct {
-	active    bool
-	ratchetID uint32
-	initBody  []byte
-	eph0      classicalEph
-	ephPQ     []any // zeroize:callback-destroy
+// EventKind identifies the type of authenticated inbound datagram frame returned by Session.Open.
+type EventKind uint8
+
+// Inbound datagram event kinds.
+const (
+	// EventData carries encrypted application payload bytes.
+	EventData EventKind = iota + 1
+	// EventAppControl carries encrypted upper-layer control bytes (such as ACK/window/FEC metadata).
+	EventAppControl
+	// EventKEMRatchetInit signals an authenticated peer PQ KEM ratchet initiation requiring AppendKEMRatchetResp.
+	EventKEMRatchetInit
+	// EventKEMRatchetComplete signals that an outbound PQ KEM ratchet response verified and advanced sendEpoch.
+	EventKEMRatchetComplete
+	// EventClose signals graceful peer shutdown.
+	EventClose
+	// EventPadding signals discarded padding bytes (or an ignored lower-priority simultaneous ratchet init).
+	EventPadding
+)
+
+// Event describes an authenticated inbound datagram frame returned by Session.Open or Session.AppendOpen.
+type Event struct {
+	Kind              EventKind
+	Epoch             uint32
+	Seq               uint64
+	PeerJustConfirmed bool   // true on R's exact first authenticated inbound transport frame
+	RatchetInit       []byte // raw payload (ratchetID || E_r || ek_r) on EventKEMRatchetInit
 }
 
-func (pr *pendingRatchet) clear(stages []StageKEM) {
-	pqc.ClearBytes(pr.initBody)
-	pr.initBody = nil
-	pr.eph0.destroy()
-	for i, sk := range pr.ephPQ {
-		if sk != nil && i < len(stages) {
-			stages[i].DestroyKey(sk) // zeroize:callback-destroy
-		}
-		pr.ephPQ[i] = nil
-	}
-	pr.ephPQ, pr.active, pr.ratchetID = nil, false, 0
+// SessionInfo captures immutable handshake metadata returned by Handshake.Finish.
+type SessionInfo struct {
+	Suite          Suite
+	Pattern        Pattern
+	PeerStatic     *StaticPublicKey
+	PeerConfirmed  bool // snapshot at Finish (true on I, false on R; check Session.PeerConfirmed() live)
+	UsedPSK        bool
+	TranscriptHash [64]byte
 }
 
-// Session carries directional CascadePQS transport keys, 128-packet anti-replay state,
-// unilateral symmetric rekeying, and cascaded KEM ratcheting.
+// Session represents an authenticated CascadePQS v2 transport session supporting
+// either full-duplex datagram mode or OAE2 stream mode under an irreversible mode lock.
 type Session struct {
-	mu sync.Mutex
-	// +checklocks:mu
-	initialized, destroyed, initiator bool
-	// +checklocks:mu
-	suite Suite
-	// +checklocks:mu
-	i2r, r2i [32]byte
-	// +checklocks:mu
-	core pqsTransportState
-	// +checklocks:mu
-	replay replayWindow
-	// +checklocks:mu
-	nextRatchetID uint32
-	// +checklocks:mu
-	pending pendingRatchet
-}
+	initialized    bool
+	suite          Suite
+	usedPSK        bool
+	headerMask     bool
+	localStaticRaw []byte // zeroize:public
+	peerStaticRaw  []byte // zeroize:public
 
-type sessionInit struct {
-	suite     Suite
+	modeAtomic      atomic.Uint32
+	destroyedAtomic atomic.Bool
+
+	// Lock ordering: recvMu -> sendMu -> metaMu.
+	recvMu sync.Mutex
+	// +checklocks:recvMu
 	initiator bool
-	i2r, r2i  [32]byte
-	core      pqsTransportState
+	// +checklocks:recvMu
+	replayWindow uint64
+	// +checklocks:recvMu
+	localStaticLower bool
+	// +checklocks:recvMu
+	recv recvState
+
+	sendMu sync.Mutex
+	// +checklocks:sendMu
+	send sendState
+
+	metaMu sync.RWMutex
+	// +checklocks:metaMu
+	destroyed bool
+	// +checklocks:metaMu
+	mode uint8
+	// +checklocks:metaMu
+	peerConfirmed bool
+	// +checklocks:metaMu
+	nextPSK [32]byte
+	// +checklocks:metaMu
+	nextPSKID [8]byte
 }
 
-func newSession(cfg sessionInit) *Session {
+type sessionInitParams struct {
+	suite          Suite
+	initiator      bool
+	usedPSK        bool
+	headerMask     bool
+	replayWindow   uint64
+	localStaticRaw []byte
+	peerStaticRaw  []byte
+	keys           *splitKeys
+	core           pqsSessionCoreState
+}
+
+func newSession(p sessionInitParams) (*Session, error) {
+	cmp := bytes.Compare(p.localStaticRaw, p.peerStaticRaw)
+	localLower := cmp < 0 || (cmp == 0 && p.initiator)
+	sendChain, recvChain := &p.keys.cI2R, &p.keys.cR2I
+	sendHP, recvHP := &p.keys.kHPI2R, &p.keys.kHPR2I
+	if !p.initiator {
+		sendChain, recvChain = &p.keys.cR2I, &p.keys.cI2R
+		sendHP, recvHP = &p.keys.kHPR2I, &p.keys.kHPI2R
+	}
+	var sSend sendState
+	if err := sSend.initEpoch(sendEpochInit{
+		suite: p.suite, epoch: 0, chain0: sendChain, hpKey: sendHP, headerMask: p.headerMask,
+	}); err != nil {
+		return nil, err
+	}
+	var sRecv recvState
+	sRecv.core = p.core
+	sRecv.rRoot = p.keys.rRoot
+	sRecv.nextRatchetID = 1
+	sRecv.streamCore = pqsStreamCoreState{PeerConfirmed: p.core.PeerConfirmed}
+	if err := sRecv.curSlot.init(epochSlotInit{
+		suite: p.suite, epoch: 0, chain0: recvChain, hpKey: recvHP,
+		headerMask: p.headerMask, replayWin: p.replayWindow,
+	}); err != nil {
+		sSend.destroy()
+		sRecv.destroy()
+		return nil, err
+	}
 	return &Session{
-		initialized: true, suite: cfg.suite.clone(), initiator: cfg.initiator,
-		i2r: cfg.i2r, r2i: cfg.r2i, core: cfg.core,
-		replay: newReplayWindow(DefaultReplayWindow), nextRatchetID: 1,
-	}
+		initialized:      true,
+		suite:            p.suite.clone(),
+		initiator:        p.initiator,
+		usedPSK:          p.usedPSK,
+		headerMask:       p.headerMask,
+		replayWindow:     p.replayWindow,
+		localStaticLower: localLower,
+		localStaticRaw:   append([]byte(nil), p.localStaticRaw...),
+		peerStaticRaw:    append([]byte(nil), p.peerStaticRaw...),
+		recv:             sRecv,
+		send:             sSend,
+		mode:             modeCoreUnbound,
+		peerConfirmed:    p.core.PeerConfirmed,
+		nextPSK:          p.keys.nextPSK,
+		nextPSKID:        p.keys.nextPSKID,
+	}, nil
 }
 
-// Suite returns the Suite bound to s.
-func (s *Session) Suite() Suite {
-	if s == nil {
-		return Suite{}
+// PeerConfirmed reports whether the peer's static key has been cryptographically confirmed.
+// It starts true on the initiator and false on the responder, flipping to true on the
+// responder's first authenticated inbound transport frame.
+func (s *Session) PeerConfirmed() bool {
+	if s == nil || !s.initialized {
+		return false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.suite
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return !s.destroyed && s.peerConfirmed
 }
 
-// SendEpoch returns the current outbound epoch.
-func (s *Session) SendEpoch() uint32 {
-	if s == nil {
-		return 0
+// NextPSK exports the 32-byte resumption PSK and 8-byte identifier bound to this session.
+// On a responder, NextPSK returns ErrNotConfirmed until PeerConfirmed() is true.
+func (s *Session) NextPSK() (psk [32]byte, id [8]byte, err error) {
+	if s == nil || !s.initialized {
+		return psk, id, pqc.ErrInvalidKey
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.core.SendEpoch
+	s.metaMu.RLock()
+	destroyed := s.destroyed
+	confirmed := s.peerConfirmed
+	if !destroyed && confirmed {
+		psk = s.nextPSK
+		id = s.nextPSKID
+	}
+	s.metaMu.RUnlock()
+	if destroyed {
+		return psk, id, pqc.ErrKeyDestroyed
+	}
+	if !confirmed {
+		return psk, id, ErrNotConfirmed
+	}
+	return psk, id, nil
 }
 
-// RecvEpoch returns the current inbound epoch.
-func (s *Session) RecvEpoch() uint32 {
-	if s == nil {
-		return 0
+// Security returns the live security metadata for s, dynamically adjusting AttrINDDollar,
+// AttrPAKE, and AttrPCS according to the negotiated PSK mode, HeaderMask, and locked mode.
+func (s *Session) Security() pqc.Security {
+	if s == nil || !s.initialized || !s.suite.valid() {
+		return pqc.Security{}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.core.RecvEpoch
+	sec := s.suite.Security()
+	if !s.usedPSK {
+		sec.Attrs &^= pqc.AttrPAKE
+	}
+	s.metaMu.RLock()
+	mode := s.mode
+	s.metaMu.RUnlock()
+
+	if mode == modeCoreDatagram && s.headerMask {
+		sec.Attrs |= pqc.AttrINDDollar
+	}
+	if mode == modeCoreStream {
+		sec.Attrs &^= pqc.AttrPCS
+	}
+	return sec
 }
 
-// RatchetEpoch returns the bilateral KEM ratchet epoch (independent of unilateral SymRekey epochs).
-func (s *Session) RatchetEpoch() uint32 {
-	if s == nil {
-		return 0
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.core.RatchetEpoch
-}
-
-// Destroy wipes all directional transport keys and pending ratchet keys.
+// Destroy wipes all send, receive, ratchet, header-masking, and NextPSK secrets from s.
+// Repeated calls are idempotent.
+//
+//go:noinline
 func (s *Session) Destroy() {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.destroyLocked()
+	s.recvMu.Lock()
+	s.sendMu.Lock()
+	s.metaMu.Lock()
+	s.destroyAllLocked()
+	s.metaMu.Unlock()
+	s.sendMu.Unlock()
+	s.recvMu.Unlock()
 }
 
-// +checklocks:s.mu
-func (s *Session) destroyLocked() {
+// +checklocks:s.recvMu
+// +checklocks:s.sendMu
+// +checklocks:s.metaMu
+func (s *Session) destroyAllLocked() {
 	if s.destroyed {
 		return
 	}
-	pqc.ClearBytes(s.i2r[:])
-	pqc.ClearBytes(s.r2i[:])
-	s.pending.clear(s.suite.stages)
-	s.core.RatchetPending, s.core.PendingRatchetID, s.core.Failed, s.destroyed = false, 0, true, true
+	s.destroyedAtomic.Store(true)
+	s.destroyed = true
+	subtleext.Clear32(&s.nextPSK)
+	subtleext.ClearBytes(s.nextPSKID[:])
+	s.send.destroy()
+	s.recv.destroy()
 }
 
-// +checklocks:s.mu
-func (s *Session) checkAliveLocked() error {
-	if !s.initialized || !s.suite.valid() {
+func (s *Session) ensureDatagramMode() error {
+	if s == nil || !s.initialized {
 		return pqc.ErrInvalidKey
 	}
-	if s.destroyed || s.core.Failed {
+	if s.destroyedAtomic.Load() {
 		return pqc.ErrKeyDestroyed
 	}
+	switch s.modeAtomic.Load() {
+	case uint32(modeCoreDatagram):
+		return nil
+	case uint32(modeCoreStream):
+		return pqc.ErrInvalidInput
+	}
+	s.recvMu.Lock()
+	s.sendMu.Lock()
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	defer s.sendMu.Unlock()
+	defer s.recvMu.Unlock()
+	if s.destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	step := stepAcquireDatagramModeCore(s.recv.core)
+	if !step.Accepted {
+		return pqc.ErrInvalidInput
+	}
+	s.recv.core = step.Next
+	s.mode = modeCoreDatagram
+	s.modeAtomic.Store(uint32(modeCoreDatagram))
 	return nil
 }
 
-// +checklocks:s.mu
-func (s *Session) sendDirAndKeyLocked() (uint8, *[32]byte) {
-	if s.initiator {
-		return 0, &s.i2r
+func (s *Session) markPeerConfirmed() {
+	s.metaMu.Lock()
+	if !s.destroyed {
+		s.peerConfirmed = true
 	}
-	return 1, &s.r2i
+	s.metaMu.Unlock()
 }
 
-// +checklocks:s.mu
-func (s *Session) recvDirAndKeyLocked() (uint8, *[32]byte) {
-	if s.initiator {
-		return 1, &s.r2i
-	}
-	return 0, &s.i2r
-}
-
-type gpctHeader struct {
-	suiteID                 pqc.SuiteID
-	frameType               uint8
-	epoch, ratchetID, ctLen uint32
-	seq                     uint64
-}
-
-func (h gpctHeader) encode() [TransportHeaderSize]byte {
-	var out [TransportHeaderSize]byte
-	out[0], out[1], out[2], out[3], out[4] = 'G', 'P', 'C', 'T', WireVersion
-	binary.BigEndian.PutUint16(out[5:7], uint16(h.suiteID))
-	out[7] = h.frameType
-	binary.BigEndian.PutUint32(out[8:12], h.epoch)
-	binary.BigEndian.PutUint64(out[12:20], h.seq)
-	binary.BigEndian.PutUint32(out[22:26], h.ratchetID)
-	binary.BigEndian.PutUint32(out[26:30], h.ctLen)
-	return out
-}
-
-func parseGPCTHeader(frame []byte, wantSuite pqc.SuiteID) (gpctHeader, error) {
-	if len(frame) < TransportHeaderSize || string(frame[:4]) != "GPCT" {
-		return gpctHeader{}, pqc.ErrOpenFailed
-	}
-	if frame[4] != WireVersion {
-		return gpctHeader{}, pqc.ErrUnsupportedSuite
-	}
-	gotSuite := pqc.SuiteID(binary.BigEndian.Uint16(frame[5:7]))
-	if gotSuite != wantSuite {
-		return gpctHeader{}, pqc.ErrSuiteMismatch
-	}
-	if binary.BigEndian.Uint16(frame[20:22]) != 0 {
-		return gpctHeader{}, pqc.ErrOpenFailed
-	}
-	return gpctHeader{
-		suiteID: gotSuite, frameType: frame[7], epoch: binary.BigEndian.Uint32(frame[8:12]),
-		seq: binary.BigEndian.Uint64(frame[12:20]), ratchetID: binary.BigEndian.Uint32(frame[22:26]),
-		ctLen: binary.BigEndian.Uint32(frame[26:30]),
-	}, nil
-}
-
-func buildFrameAAD(hdr30 *[TransportHeaderSize]byte, userAAD []byte) []byte {
-	var lp [8]byte
-	binary.BigEndian.PutUint64(lp[:], uint64(len(userAAD)))
-	out := make([]byte, 0, TransportHeaderSize+8+len(userAAD))
-	out = append(out, hdr30[:]...)
-	out = append(out, lp[:]...)
-	return append(out, userAAD...)
-}
-
-type frameSpec struct {
-	frameType uint8
-	ratchetID uint32
-}
-
-// Seal encrypts and frames plaintext as a GPCT FrameData packet.
+// Seal encrypts plaintext as a datagram FrameData packet bound to aad.
 func (s *Session) Seal(plaintext, aad []byte) ([]byte, error) {
 	return s.AppendSeal(nil, plaintext, aad)
 }
 
-// AppendSeal encrypts and appends a GPCT FrameData packet to dst.
+// AppendSeal encrypts plaintext as a datagram FrameData packet and appends it to dst.
 func (s *Session) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
-	if s == nil {
+	return s.appendDatagramFrame(dst, frameCoreData, plaintext, aad)
+}
+
+// SealControl encrypts ctrl as a datagram FrameAppControl packet bound to aad.
+func (s *Session) SealControl(ctrl, aad []byte) ([]byte, error) {
+	return s.AppendSealControl(nil, ctrl, aad)
+}
+
+// AppendSealControl encrypts ctrl as a datagram FrameAppControl packet and appends it to dst.
+func (s *Session) AppendSealControl(dst, ctrl, aad []byte) ([]byte, error) {
+	return s.appendDatagramFrame(dst, frameCoreAppControl, ctrl, aad)
+}
+
+// AppendClose emits an encrypted datagram FrameClose packet and appends it to dst.
+func (s *Session) AppendClose(dst, aad []byte) ([]byte, error) {
+	return s.appendDatagramFrame(dst, frameCoreClose, nil, aad)
+}
+
+// AppendPadding emits an encrypted datagram FramePadding packet of n bytes and appends it to dst.
+func (s *Session) AppendPadding(dst []byte, n int, aad []byte) ([]byte, error) {
+	if n < 0 {
+		return nil, pqc.ErrInvalidInput
+	}
+	if s == nil || !s.initialized {
 		return nil, pqc.ErrInvalidKey
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.appendSealFrameLocked(dst, frameSpec{frameType: FrameData}, plaintext, aad)
+	if n > s.suite.maxDatagramPlaintext() {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	pad := make([]byte, n)
+	return s.appendDatagramFrame(dst, frameCorePadding, pad, aad)
 }
 
-func checkSealBounds(dst, plaintext, aad []byte, overhead int) (int, error) {
-	if len(plaintext) > math.MaxInt-overhead {
-		return 0, pqc.ErrMessageTooLarge
-	}
-	needed := overhead + len(plaintext)
-	if len(dst) > math.MaxInt-needed {
-		return 0, pqc.ErrMessageTooLarge
-	}
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, needed); willReuse {
-		if slicealias.AnyOverlap(outRegion, plaintext) || slicealias.AnyOverlap(outRegion, aad) {
-			return 0, pqc.ErrInvalidInput
-		}
-	}
-	return needed, nil
-}
-
-// +checklocks:s.mu
-func (s *Session) failStepLocked(res pqsTransportStep, fallback error) error {
-	if res.ZeroizeSecrets && res.Next.Failed {
-		s.destroyLocked()
-	}
-	if fallback != nil {
-		return fallback
-	}
-	if res.ErrCode == errPQSOverflow {
-		return pqc.ErrMessageTooLarge
-	}
-	return pqc.ErrOpenFailed
-}
-
-// +checklocks:s.mu
-func (s *Session) prepareSealLocked(dst, plaintext, aad []byte) (nonceLen, tagSz, needed int, err error) {
-	if err = s.checkAliveLocked(); err != nil {
-		return 0, 0, 0, err
-	}
-	if s.core.SendSeq == maxTransportSeq {
-		res := stepTransportSealCore(s.core, false)
-		s.core = res.Next
-		return 0, 0, 0, s.failStepLocked(res, pqc.ErrMessageTooLarge)
-	}
-	var maxPT uint64
-	nonceLen, tagSz, maxPT, err = aeadSizes(s.suite.aead)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	if uint64(len(plaintext)) > maxPT {
-		return 0, 0, 0, pqc.ErrMessageTooLarge
-	}
-	needed, err = checkSealBounds(dst, plaintext, aad, TransportHeaderSize+tagSz)
-	return nonceLen, tagSz, needed, err
-}
-
-// +checklocks:s.mu
-func (s *Session) appendSealFrameLocked(dst []byte, spec frameSpec, plaintext, aad []byte) ([]byte, error) {
-	nonceLen, tagSz, needed, err := s.prepareSealLocked(dst, plaintext, aad)
-	if err != nil {
+func (s *Session) appendDatagramFrame(dst []byte, frameType uint8, payload, aad []byte) ([]byte, error) {
+	if err := s.ensureDatagramMode(); err != nil {
 		return nil, err
 	}
+	if len(payload) > s.suite.maxDatagramPlaintext() {
+		return nil, pqc.ErrMessageTooLarge
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	return s.sealDatagramLocked(dst, frameType, payload, aad)
+}
+
+// +checklocks:s.sendMu
+func (s *Session) sealDatagramLocked(dst []byte, frameType uint8, payload, userAAD []byte) ([]byte, error) {
+	if s.destroyedAtomic.Load() || s.send.failed {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	if s.send.seq >= maxTransportSeq {
+		s.send.destroy()
+		return nil, pqc.ErrMessageTooLarge
+	}
+	totalOut := datagramHeaderSize + 1 + len(payload) + s.suite.trTagSize()
+	if err := checkAppendAlias(dst, totalOut, payload, userAAD); err != nil {
+		return nil, err
+	}
+	pktSeq := s.send.seq
+	pktSeg := pktSeq / segSizeCore
+	if err := s.send.ensureSegment(s.suite, pktSeg); err != nil {
+		s.send.destroy()
+		return nil, err
+	}
+
+	var plainHdr [datagramHeaderSize]byte
+	plainHdr[0] = byte(s.send.epoch&0x03) << 6
+	binary.BigEndian.PutUint64(plainHdr[1:datagramHeaderSize], pktSeq)
+	aad := buildDatagramAAD(s.send.epoch, &plainHdr, userAAD)
+
+	inner := make([]byte, 1+len(payload))
+	inner[0] = frameType
+	copy(inner[1:], payload)
+	defer subtleext.ClearBytes(inner)
+
 	origLen := len(dst)
-	hdr := gpctHeader{
-		suiteID: s.suite.id, frameType: spec.frameType, epoch: s.core.SendEpoch,
-		seq: s.core.SendSeq, ratchetID: spec.ratchetID, ctLen: uint32(len(plaintext) + tagSz), //nolint:gosec // bounded above by maxPT
-	}.encode()
-	dir, key := s.sendDirAndKeyLocked()
-	nonce := deriveFrameNonce(dir, key, s.core.SendEpoch, s.core.SendSeq, nonceLen)
-	defer pqc.ClearBytes(nonce)
-
-	if cap(dst)-origLen < needed {
-		grown := make([]byte, origLen, origLen+needed)
-		copy(grown, dst)
-		dst = grown
-	}
-	dst = append(dst, hdr[:]...)
-	sealed, err := aeadCtx{id: s.suite.aead, key: key, nonce: nonce}.seal(dst, plaintext, buildFrameAAD(&hdr, aad))
-	res := stepTransportSealCore(s.core, err == nil)
-	s.core = res.Next
-	if !res.Accepted {
-		if res.ZeroizeSecrets {
-			pqc.ClearBytes(dst[origLen:])
-		}
-		return nil, s.failStepLocked(res, err)
-	}
-	return sealed, nil
-}
-
-// Open verifies and decrypts a GPCT FrameData (or FrameSymRekey) packet.
-func (s *Session) Open(frame, aad []byte) ([]byte, error) {
-	return s.AppendOpen(nil, frame, aad)
-}
-
-type frameExpect struct {
-	allowDataOrRekey, checkRatchetID bool
-	exactType                        uint8
-	wantRatchetID                    uint32
-	exactPTLen, minPTLen             int // exactPTLen >= 0 exact; minPTLen > 0 minimum
-}
-
-func validateDataOrRekeyFrame(hdr gpctHeader, ptLen int) error {
-	if hdr.frameType != FrameData && hdr.frameType != FrameSymRekey {
-		return pqc.ErrOpenFailed
-	}
-	if hdr.ratchetID != 0 || (hdr.frameType == FrameSymRekey && ptLen != 0) {
-		return pqc.ErrOpenFailed
-	}
-	return nil
-}
-
-func validateExactFrame(hdr gpctHeader, ptLen int, exp frameExpect) error {
-	if hdr.frameType != exp.exactType {
-		return pqc.ErrOpenFailed
-	}
-	if exp.checkRatchetID && hdr.ratchetID != exp.wantRatchetID {
-		return pqc.ErrOpenFailed
-	}
-	if (exp.exactPTLen >= 0 && ptLen != exp.exactPTLen) || (exp.minPTLen > 0 && ptLen < exp.minPTLen) {
-		return pqc.ErrOpenFailed
-	}
-	return nil
-}
-
-func validateFrameExpect(hdr gpctHeader, ptLen int, exp frameExpect) error {
-	if exp.allowDataOrRekey {
-		return validateDataOrRekeyFrame(hdr, ptLen)
-	}
-	return validateExactFrame(hdr, ptLen, exp)
-}
-
-func checkOpenAlias(dst, frame, aad []byte, ptLen int) error {
-	if len(dst) > math.MaxInt-ptLen {
-		return pqc.ErrMessageTooLarge
-	}
-	if outRegion, willReuse := slicealias.ProspectiveAppend(dst, ptLen); willReuse {
-		if slicealias.AnyOverlap(outRegion, frame) || slicealias.AnyOverlap(outRegion, aad) {
-			return pqc.ErrInvalidInput
-		}
-	}
-	return nil
-}
-
-func rotateSymKey(dir uint8, key *[32]byte, epoch uint32, zeroize bool) {
-	next := deriveSymRekey(dir, key, epoch)
-	if zeroize {
-		pqc.ClearBytes(key[:])
-	}
-	*key = next
-	pqc.ClearBytes(next[:])
-}
-
-// AppendOpen verifies and decrypts a GPCT FrameData (or FrameSymRekey) packet, appending plaintext to dst.
-func (s *Session) AppendOpen(dst, frame, aad []byte) ([]byte, error) {
-	if s == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ft, _, out, err := s.appendOpenFrameLocked(dst, frame, aad, frameExpect{allowDataOrRekey: true, exactPTLen: -1})
+	dst = growAppendBuf(dst, totalOut)
+	dst = append(dst, plainHdr[:]...)
+	ctStart := len(dst)
+	out, err := s.send.seg.seal(dst, inner, aad, pktSeq%segSizeCore)
 	if err != nil {
+		subtleext.ClearBytes(dst[origLen:])
+		s.send.destroy()
 		return nil, err
 	}
-	if ft == FrameSymRekey {
-		oldEpoch := s.core.RecvEpoch
-		rk := stepSymRekeyRecvCore(s.core)
-		s.core = rk.Next
-		if !rk.Accepted {
-			return nil, s.failStepLocked(rk, pqc.ErrMessageTooLarge)
-		}
-		dir, key := s.recvDirAndKeyLocked()
-		rotateSymKey(dir, key, oldEpoch, rk.ZeroizeSecrets)
-		s.replay.reset()
+	if s.headerMask {
+		ctAndTag := out[ctStart:]
+		maskDatagramHeader(out[origLen:origLen+datagramHeaderSize], ctAndTag[len(ctAndTag)-16:], s.send.hpBlock)
 	}
+	s.send.seq = pktSeq + 1
 	return out, nil
 }
 
-// +checklocks:s.mu
-func (s *Session) validateOpenHeaderLocked(frame []byte, exp frameExpect) (gpctHeader, int, int, bool, error) {
-	hdr, err := parseGPCTHeader(frame, s.suite.id)
-	if err != nil {
-		return gpctHeader{}, 0, 0, false, err
+func maskDatagramHeader(hdr, sample []byte, hpBlock cipher.Block) {
+	var mask [datagramHeaderSize]byte
+	var zero [datagramHeaderSize]byte
+	cipher.NewCTR(hpBlock, sample).XORKeyStream(mask[:], zero[:])
+	for i := range datagramHeaderSize {
+		hdr[i] ^= mask[i]
 	}
-	nonceLen, tagSz, _, err := aeadSizes(s.suite.aead)
-	if err != nil {
-		return gpctHeader{}, 0, 0, false, pqc.ErrOpenFailed
-	}
-	if int(hdr.ctLen) < tagSz || len(frame) != TransportHeaderSize+int(hdr.ctLen) {
-		return gpctHeader{}, 0, 0, false, pqc.ErrOpenFailed
-	}
-	ptLen := int(hdr.ctLen) - tagSz
-	if err := validateFrameExpect(hdr, ptLen, exp); err != nil {
-		return gpctHeader{}, 0, 0, false, err
-	}
-	alreadySeen := !s.replay.check(hdr.seq)
-	if hdr.epoch != s.core.RecvEpoch || isReplayWindowRejected(s.core.ReplayInitialized, s.core.ReplayHighest, hdr.seq, alreadySeen) {
-		res := stepTransportOpenCore(s.core, pqsOpenInput{Epoch: hdr.epoch, Seq: hdr.seq, AlreadySeen: alreadySeen, AEADOK: false})
-		s.core = res.Next
-		return gpctHeader{}, 0, 0, false, pqc.ErrOpenFailed
-	}
-	return hdr, nonceLen, ptLen, alreadySeen, nil
+	subtleext.ClearBytes(mask[:])
 }
 
-// +checklocks:s.mu
-func (s *Session) appendOpenFrameLocked(dst, frame, aad []byte, exp frameExpect) (frameType uint8, ratchetID uint32, out []byte, err error) {
-	if err := s.checkAliveLocked(); err != nil {
-		return 0, 0, nil, err
-	}
-	hdr, nonceLen, ptLen, alreadySeen, err := s.validateOpenHeaderLocked(frame, exp)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	if err := checkOpenAlias(dst, frame, aad, ptLen); err != nil {
-		return 0, 0, nil, err
-	}
-	var hdrBytes [TransportHeaderSize]byte
-	copy(hdrBytes[:], frame[:TransportHeaderSize])
-	dir, key := s.recvDirAndKeyLocked()
-	nonce := deriveFrameNonce(dir, key, hdr.epoch, hdr.seq, nonceLen)
-	defer pqc.ClearBytes(nonce)
+func buildDatagramAAD(epoch uint32, plainHdr *[datagramHeaderSize]byte, userAAD []byte) []byte {
+	aad := make([]byte, 0, 4+datagramHeaderSize+8+len(userAAD))
+	var epBuf [4]byte
+	binary.BigEndian.PutUint32(epBuf[:], epoch)
+	aad = append(aad, epBuf[:]...)
+	aad = append(aad, plainHdr[:]...)
+	return appendLP64(aad, userAAD)
+}
 
-	origLen := len(dst)
-	out, err = aeadCtx{id: s.suite.aead, key: key, nonce: nonce}.open(dst, frame[TransportHeaderSize:], buildFrameAAD(&hdrBytes, aad))
-	res := stepTransportOpenCore(s.core, pqsOpenInput{Epoch: hdr.epoch, Seq: hdr.seq, AlreadySeen: alreadySeen, AEADOK: err == nil})
-	s.core = res.Next
-	if !res.Accepted {
-		if res.ZeroizeSecrets && cap(dst)-origLen >= ptLen {
-			pqc.ClearBytes(dst[origLen : origLen+ptLen])
+// Open authenticates and decrypts an incoming datagram packet bound to aad.
+func (s *Session) Open(packet, aad []byte) (Event, []byte, error) {
+	return s.AppendOpen(nil, packet, aad)
+}
+
+// AppendOpen authenticates and decrypts an incoming datagram packet bound to aad,
+// appending any application or control payload to dst.
+func (s *Session) AppendOpen(dst, packet, aad []byte) (Event, []byte, error) {
+	if err := s.ensureDatagramMode(); err != nil {
+		return Event{}, nil, err
+	}
+	minLen := datagramHeaderSize + 1 + s.suite.trTagSize()
+	if len(packet) < minLen {
+		return Event{}, nil, pqc.ErrOpenFailed
+	}
+	payloadLen := len(packet) - minLen
+	if payloadLen > s.suite.maxDatagramPlaintext() {
+		return Event{}, nil, pqc.ErrMessageTooLarge
+	}
+	if err := checkAppendAlias(dst, payloadLen, packet, aad); err != nil {
+		return Event{}, nil, err
+	}
+
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	if s.destroyedAtomic.Load() || s.recv.core.Failed {
+		return Event{}, nil, pqc.ErrKeyDestroyed
+	}
+	return s.openDatagramLocked(dst, packet, aad)
+}
+
+type slotKind uint8
+
+const (
+	slotKindPending slotKind = 1
+	slotKindCur     slotKind = 2
+	slotKindPrev    slotKind = 3
+)
+
+type matchedPacket struct {
+	kind   slotKind
+	slot   *epochSlot
+	epoch  uint32
+	pktSeq uint64
+	pt     []byte
+}
+
+// +checklocks:s.recvMu
+func (s *Session) tryMatchSlotLocked(packet, aad []byte) (matchedPacket, bool) {
+	if s.recv.core.HasPendingRecvEpoch {
+		if pt, seq, ok := s.recv.pendingSlot.tryOpenPacket(s.suite, packet, aad, s.headerMask); ok {
+			return matchedPacket{kind: slotKindPending, slot: &s.recv.pendingSlot, epoch: s.recv.pendingSlot.core.Epoch, pktSeq: seq, pt: pt}, true
 		}
-		return 0, 0, nil, pqc.ErrOpenFailed
 	}
-	s.replay.mark(hdr.seq)
-	return hdr.frameType, hdr.ratchetID, out, nil
-}
-
-// SymRekey emits an authenticated FrameSymRekey packet and unilaterally rotates the outbound key.
-func (s *Session) SymRekey(aad []byte) ([]byte, error) {
-	if s == nil {
-		return nil, pqc.ErrInvalidKey
+	if pt, seq, ok := s.recv.curSlot.tryOpenPacket(s.suite, packet, aad, s.headerMask); ok {
+		return matchedPacket{kind: slotKindCur, slot: &s.recv.curSlot, epoch: s.recv.curSlot.core.Epoch, pktSeq: seq, pt: pt}, true
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.checkAliveLocked(); err != nil {
-		return nil, err
-	}
-	if s.core.SendEpoch == maxTransportEpoch {
-		res := stepSymRekeySendCore(s.core, false)
-		s.core = res.Next
-		return nil, s.failStepLocked(res, pqc.ErrMessageTooLarge)
-	}
-	frame, err := s.appendSealFrameLocked(nil, frameSpec{frameType: FrameSymRekey}, nil, aad)
-	oldEpoch := s.core.SendEpoch
-	res := stepSymRekeySendCore(s.core, err == nil)
-	s.core = res.Next
-	if !res.Accepted {
-		return nil, s.failStepLocked(res, err)
-	}
-	dir, key := s.sendDirAndKeyLocked()
-	rotateSymKey(dir, key, oldEpoch, res.ZeroizeSecrets)
-	return frame, nil
-}
-
-func generateRatchetEphemerals(suite Suite) (classicalEph, []any, []byte, error) {
-	eph0, err := generateClassicalEph(suite.classical)
-	if err != nil {
-		return classicalEph{}, nil, nil, err
-	}
-	ephPQ := make([]any, len(suite.stages))
-	body := make([]byte, 0, suite.publicKeyRawSize())
-	body = append(body, eph0.pk...)
-	for i, st := range suite.stages {
-		pk, sk, err := st.GenerateKey()
-		if err != nil {
-			eph0.destroy()
-			for j := range i {
-				suite.stages[j].DestroyKey(ephPQ[j])
-			}
-			pqc.ClearBytes(body)
-			return classicalEph{}, nil, nil, err
+	if s.recv.core.HasPrevEpoch {
+		if pt, seq, ok := s.recv.prevSlot.tryOpenPacket(s.suite, packet, aad, s.headerMask); ok {
+			return matchedPacket{kind: slotKindPrev, slot: &s.recv.prevSlot, epoch: s.recv.prevSlot.core.Epoch, pktSeq: seq, pt: pt}, true
 		}
-		ephPQ[i] = sk
-		body = append(body, pk...)
 	}
-	return eph0, ephPQ, body, nil
+	return matchedPacket{}, false
 }
 
-// +checklocks:s.mu
-func (s *Session) checkRatchetReadyLocked() error {
-	if err := s.checkAliveLocked(); err != nil {
-		return err
+// +checklocks:s.recvMu
+func (s *Session) openDatagramLocked(dst, packet, aad []byte) (Event, []byte, error) {
+	m, ok := s.tryMatchSlotLocked(packet, aad)
+	if !ok {
+		return Event{}, nil, pqc.ErrOpenFailed
 	}
-	if s.core.SendEpoch == maxTransportEpoch || s.core.RecvEpoch == maxTransportEpoch || s.core.RatchetEpoch == maxTransportEpoch {
-		return pqc.ErrMessageTooLarge
+	defer subtleext.ClearBytes(m.pt)
+	if len(m.pt) < 1 {
+		return Event{}, nil, pqc.ErrOpenFailed
 	}
-	return nil
+	frameType := m.pt[0]
+	payload := m.pt[1:]
+	if !isValidDatagramFrame(frameType, payload) {
+		return Event{}, nil, pqc.ErrOpenFailed
+	}
+	return s.dispatchAuthenticatedFrameLocked(dst, m, frameType, payload)
 }
 
-// +checklocks:s.mu
-func (s *Session) clearPendingLocked() {
-	s.pending.clear(s.suite.stages)
-	s.core.RatchetPending, s.core.PendingRatchetID = false, 0
+func isValidDatagramFrame(frameType uint8, payload []byte) bool {
+	switch frameType {
+	case frameCoreData, frameCoreAppControl, frameCorePadding, frameCoreKEMRatchetInit, frameCoreKEMRatchetResp:
+		return true
+	case frameCoreClose:
+		return len(payload) == 0
+	default:
+		return false
+	}
 }
 
-// InitiateKEMRatchet generates fresh ephemeral stage keypairs and emits a FrameKEMRatchetInit frame.
-func (s *Session) InitiateKEMRatchet(aad []byte) ([]byte, error) {
-	if s == nil {
-		return nil, pqc.ErrInvalidKey
+// +checklocks:s.recvMu
+func (s *Session) commitSlotMatchLocked(m matchedPacket) (bool, error) {
+	m.slot.commitAuthenticated(m.pktSeq, s.replayWindow)
+	if m.kind == slotKindPending {
+		return s.promotePendingRecvLocked()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.checkRatchetReadyLocked(); err != nil {
-		return nil, err
+	step := stepDatagramEpochAuthCore(s.recv.core, m.kind == slotKindPrev)
+	s.recv.core = step.Next
+	if step.EvictPrevEpoch {
+		s.recv.prevSlot.destroy()
 	}
-	if s.nextRatchetID == math.MaxUint32 || s.nextRatchetID == 0 {
-		return nil, pqc.ErrMessageTooLarge
+	if step.PeerJustConfirmed {
+		s.markPeerConfirmed()
 	}
-
-	s.clearPendingLocked()
-	eph0, ephPQ, body, err := generateRatchetEphemerals(s.suite)
-	if err != nil {
-		return nil, err
-	}
-	rid := s.nextRatchetID
-	s.nextRatchetID++
-	pending := pendingRatchet{active: true, ratchetID: rid, initBody: body, eph0: eph0, ephPQ: ephPQ}
-	frame, err := s.appendSealFrameLocked(nil, frameSpec{frameType: FrameKEMRatchetInit, ratchetID: rid}, body, aad)
-	if err != nil {
-		pending.clear(s.suite.stages)
-		return nil, err
-	}
-	initRes := stepKEMRatchetInitCore(s.core, rid)
-	if !initRes.Accepted {
-		pending.clear(s.suite.stages)
-		return nil, pqc.ErrMessageTooLarge
-	}
-	s.core, s.pending = initRes.Next, pending
-	return frame, nil
+	return step.PeerJustConfirmed, nil
 }
 
-func splitPeerRatchetPKs(suite Suite, body []byte) ([]byte, [][]byte) {
-	pk0Len := suite.classical.PublicKeySize()
-	peerPK0 := body[:pk0Len]
-	peerStagePKs := make([][]byte, len(suite.stages))
-	off := pk0Len
-	for i, st := range suite.stages {
-		peerStagePKs[i] = body[off : off+st.PublicKeySize]
-		off += st.PublicKeySize
+// +checklocks:s.recvMu
+func (s *Session) dispatchAuthenticatedFrameLocked(dst []byte, m matchedPacket, frameType uint8, payload []byte) (Event, []byte, error) {
+	switch frameType {
+	case frameCoreKEMRatchetInit:
+		return s.handleRatchetInitLocked(dst, m, payload)
+	case frameCoreKEMRatchetResp:
+		return s.handleRatchetRespLocked(dst, m, payload)
 	}
-	return peerPK0, peerStagePKs
-}
-
-type ratchetEncapState struct {
-	ck, k0    *[32]byte
-	n0, re0PK []byte
-	nonceLen  int
-}
-
-// +checklocks:s.mu
-func (s *Session) sealRatchetEnvelopeLocked(st ratchetEncapState, peerStagePKs [][]byte) ([]byte, error) {
-	ss1, ct1, err := s.suite.stages[0].Encapsulate(peerStagePKs[0])
+	justConfirmed, err := s.commitSlotMatchLocked(m)
 	if err != nil {
-		return nil, err
+		return Event{}, nil, err
 	}
-	defer pqc.ClearBytes(ss1)
-	k1, n1 := advanceRatchetStage(st.ck, 1, ct1, ss1, st.nonceLen)
-	defer pqc.ClearBytes(k1[:])
-	defer pqc.ClearBytes(n1)
-
-	if len(s.suite.stages) == 1 {
-		return aeadCtx{id: s.suite.aead, key: st.k0, nonce: st.n0}.seal(nil, ct1, st.re0PK)
+	ev := Event{Epoch: m.epoch, Seq: m.pktSeq, PeerJustConfirmed: justConfirmed}
+	switch frameType {
+	case frameCoreData:
+		ev.Kind = EventData
+		return ev, append(dst, payload...), nil
+	case frameCoreAppControl:
+		ev.Kind = EventAppControl
+		return ev, append(dst, payload...), nil
+	case frameCoreClose:
+		ev.Kind = EventClose
+		return ev, dst, nil
+	default:
+		ev.Kind = EventPadding
+		return ev, dst, nil
 	}
-	ss2, ct2, err := s.suite.stages[1].Encapsulate(peerStagePKs[1])
-	if err != nil {
-		return nil, err
-	}
-	defer pqc.ClearBytes(ss2)
-	k2, n2 := advanceRatchetStage(st.ck, 2, ct2, ss2, st.nonceLen)
-	pqc.ClearBytes(k2[:])
-	pqc.ClearBytes(n2)
-
-	env1, err := aeadCtx{id: s.suite.aead, key: &k1, nonce: n1}.seal(nil, ct2, ct1)
-	if err != nil {
-		return nil, err
-	}
-	inner0 := append(append([]byte(nil), ct1...), env1...)
-	defer pqc.ClearBytes(inner0)
-	return aeadCtx{id: s.suite.aead, key: st.k0, nonce: st.n0}.seal(nil, inner0, st.re0PK)
-}
-
-// +checklocks:s.mu
-func (s *Session) commitRatchetLocked(ck *[32]byte, rid uint32, kemOK, aeadOK bool) error {
-	oldRatchetEpoch := s.core.RatchetEpoch
-	res := stepKEMRatchetCommitCore(s.core, rid, kemOK, aeadOK)
-	s.core = res.Next
-	if !res.Accepted {
-		return s.failStepLocked(res, nil)
-	}
-	nextI2R, nextR2I := splitRatchetKeys(ck, oldRatchetEpoch, rid)
-	if res.ZeroizeSecrets {
-		pqc.ClearBytes(s.i2r[:])
-		pqc.ClearBytes(s.r2i[:])
-	}
-	s.i2r, s.r2i = nextI2R, nextR2I
-	pqc.ClearBytes(nextI2R[:])
-	pqc.ClearBytes(nextR2I[:])
-	s.pending.clear(s.suite.stages)
-	s.replay.reset()
-	return nil
-}
-
-// +checklocks:s.mu
-func (s *Session) respondKEMRatchetBodyLocked(rid uint32, body, aad []byte) ([]byte, error) {
-	nonceLen, err := aeadNonceSize(s.suite.aead)
-	if err != nil {
-		return nil, err
-	}
-	peerPK0, peerStagePKs := splitPeerRatchetPKs(s.suite, body)
-	re0, err := generateClassicalEph(s.suite.classical)
-	if err != nil {
-		return nil, err
-	}
-	defer re0.destroy()
-	ss0, err := re0.dh(s.suite.classical, peerPK0)
-	if err != nil {
-		return nil, s.commitRatchetLocked(nil, rid, false, true)
-	}
-	defer pqc.ClearBytes(ss0)
-
-	ck, k0, n0 := initRatchetState(&s.i2r, &s.r2i, s.core.RatchetEpoch, rid, body, re0.pk, ss0, nonceLen)
-	defer func() { pqc.ClearBytes(ck[:]); pqc.ClearBytes(k0[:]); pqc.ClearBytes(n0) }()
-
-	env0, err := s.sealRatchetEnvelopeLocked(ratchetEncapState{ck: &ck, k0: &k0, n0: n0, re0PK: re0.pk, nonceLen: nonceLen}, peerStagePKs)
-	if err != nil {
-		return nil, s.commitRatchetLocked(nil, rid, false, false)
-	}
-	respBody := append(append([]byte(nil), re0.pk...), env0...)
-	defer pqc.ClearBytes(respBody)
-	respFrame, err := s.appendSealFrameLocked(nil, frameSpec{frameType: FrameKEMRatchetResp, ratchetID: rid}, respBody, aad)
-	if err != nil {
-		return nil, err
-	}
-	s.clearPendingLocked()
-	if err := s.commitRatchetLocked(&ck, rid, true, true); err != nil {
-		return nil, err
-	}
-	return respFrame, nil
-}
-
-// RespondKEMRatchet authenticates a FrameKEMRatchetInit, performs a cascaded KEM ratchet encapsulation,
-// emits FrameKEMRatchetResp, and advances both directional keys to the next epoch.
-func (s *Session) RespondKEMRatchet(initFrame, aad []byte) ([]byte, error) {
-	if s == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.checkRatchetReadyLocked(); err != nil {
-		return nil, err
-	}
-	_, rid, body, err := s.appendOpenFrameLocked(nil, initFrame, aad, frameExpect{
-		exactType: FrameKEMRatchetInit, exactPTLen: s.suite.publicKeyRawSize(),
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer pqc.ClearBytes(body)
-	return s.respondKEMRatchetBodyLocked(rid, body, aad)
-}
-
-// +checklocks:s.mu
-func (s *Session) decapRatchetStageLocked(ck *[32]byte, stageIdx int, ct []byte, nonceLen int) ([32]byte, []byte, error) {
-	ss, err := s.suite.stages[stageIdx].Decapsulate(s.pending.ephPQ[stageIdx], ct)
-	if err != nil {
-		return [32]byte{}, nil, pqc.ErrOpenFailed
-	}
-	defer pqc.ClearBytes(ss)
-	k, n := advanceRatchetStage(ck, uint8(stageIdx+1), ct, ss, nonceLen) //nolint:gosec // stageIdx is 0 or 1
-	return k, n, nil
-}
-
-// +checklocks:s.mu
-func (s *Session) openRatchetStagesLocked(ck *[32]byte, inner0 []byte, nonceLen, tagSz int) error {
-	ct1Len := s.suite.stages[0].CiphertextSize
-	if len(s.suite.stages) == 1 {
-		if len(inner0) != ct1Len {
-			return pqc.ErrOpenFailed
-		}
-		k1, n1, err := s.decapRatchetStageLocked(ck, 0, inner0, nonceLen)
-		pqc.ClearBytes(k1[:])
-		pqc.ClearBytes(n1)
-		return err
-	}
-	ct2Len := s.suite.stages[1].CiphertextSize
-	if len(inner0) != ct1Len+ct2Len+tagSz {
-		return pqc.ErrOpenFailed
-	}
-	ct1, env1 := inner0[:ct1Len], inner0[ct1Len:]
-	k1, n1, err := s.decapRatchetStageLocked(ck, 0, ct1, nonceLen)
-	if err != nil {
-		return err
-	}
-	defer pqc.ClearBytes(k1[:])
-	defer pqc.ClearBytes(n1)
-
-	ct2, err := aeadCtx{id: s.suite.aead, key: &k1, nonce: n1}.open(nil, env1, ct1)
-	if err != nil || len(ct2) != ct2Len {
-		pqc.ClearBytes(ct2)
-		return pqc.ErrOpenFailed
-	}
-	defer pqc.ClearBytes(ct2)
-	k2, n2, err := s.decapRatchetStageLocked(ck, 1, ct2, nonceLen)
-	pqc.ClearBytes(k2[:])
-	pqc.ClearBytes(n2)
-	return err
-}
-
-// +checklocks:s.mu
-func (s *Session) finalizeKEMRatchetBodyLocked(rid uint32, body []byte, nonceLen, tagSz int) error {
-	pk0Len := s.suite.classical.PublicKeySize()
-	re0, env0 := body[:pk0Len], body[pk0Len:]
-	ss0, err := s.pending.eph0.dh(s.suite.classical, re0)
-	if err != nil {
-		return s.commitRatchetLocked(nil, rid, false, true)
-	}
-	defer pqc.ClearBytes(ss0)
-
-	ck, k0, n0 := initRatchetState(&s.i2r, &s.r2i, s.core.RatchetEpoch, rid, s.pending.initBody, re0, ss0, nonceLen)
-	defer func() { pqc.ClearBytes(ck[:]); pqc.ClearBytes(k0[:]); pqc.ClearBytes(n0) }()
-
-	inner0, err := aeadCtx{id: s.suite.aead, key: &k0, nonce: n0}.open(nil, env0, re0)
-	if err != nil {
-		return s.commitRatchetLocked(nil, rid, true, false)
-	}
-	defer pqc.ClearBytes(inner0)
-
-	if err := s.openRatchetStagesLocked(&ck, inner0, nonceLen, tagSz); err != nil {
-		return s.commitRatchetLocked(nil, rid, false, false)
-	}
-	return s.commitRatchetLocked(&ck, rid, true, true)
-}
-
-// FinalizeKEMRatchet opens a FrameKEMRatchetResp against the pending ratchet keys and advances
-// both directional transport keys to the next epoch.
-func (s *Session) FinalizeKEMRatchet(respFrame, aad []byte) error {
-	if s == nil {
-		return pqc.ErrInvalidKey
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.checkRatchetReadyLocked(); err != nil {
-		return err
-	}
-	if !s.pending.active || !s.core.RatchetPending {
-		return pqc.ErrOpenFailed
-	}
-	nonceLen, tagSz, _, err := aeadSizes(s.suite.aead)
-	if err != nil {
-		return pqc.ErrOpenFailed
-	}
-	pk0Len := s.suite.classical.PublicKeySize()
-	_, rid, body, err := s.appendOpenFrameLocked(nil, respFrame, aad, frameExpect{
-		exactType: FrameKEMRatchetResp, checkRatchetID: true, wantRatchetID: s.pending.ratchetID,
-		exactPTLen: -1, minPTLen: pk0Len + s.suite.stages[0].CiphertextSize + tagSz,
-	})
-	if err != nil {
-		return err
-	}
-	defer pqc.ClearBytes(body)
-	return s.finalizeKEMRatchetBodyLocked(rid, body, nonceLen, tagSz)
 }

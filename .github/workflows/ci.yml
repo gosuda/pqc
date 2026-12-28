@@ -249,6 +249,7 @@ jobs:
             (cd "$d" && go test -race -short ./...)
           done
           PQC_CASCADE_FUZZ_ITERS=8192 go test -race -count=1 -run TestConcurrentRaceFuzz ./cascade
+          go test -race -count=1 ./cascade/cookie ./cascade/netconn
 
   fuzz-parsers:
     name: Parser Fuzzing (Corpus Replay + Bounded Fuzz)
@@ -448,7 +449,7 @@ jobs:
       - name: Run full audit reproduction bundle
         run: |
           export PATH="$HOME/.local/pqc-solvers:$PATH"
-          ./scripts/reproduce_audit.sh --skip-pqctv --skip-smt-asm --out audit-bundle
+          ./scripts/reproduce_audit.sh --skip-pqctv --skip-smt-asm --skip-cryptoverif --out audit-bundle
           cat audit-bundle/audit-summary.txt
 
       - name: Emit pqctv LIVE_PROVED receipt
@@ -580,8 +581,8 @@ jobs:
           proverif -help | head -n 5
           proverif -help 2>&1 | grep -q "2\.05"
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
-          git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/
-          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/)"
+          git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/
+          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/)"
           if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
             echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             cat "$HOME/.cache/pqc-proverif-verified/report.txt"
@@ -602,6 +603,84 @@ jobs:
         with:
           name: audit-receipt-proverif
           path: receipts/audit-receipt-proverif.json
+          retention-days: 7
+
+  formal-cryptoverif:
+    name: Formal Verification (CryptoVerif Live Computational Proofs)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Cache CryptoVerif 2.09
+        id: cache-cryptoverif
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/pqc-cryptoverif
+          key: pqc-cryptoverif-2.09-linux-x86_64-ubuntu24.04-v1
+          save-always: true
+
+      - name: Install CryptoVerif 2.09
+        if: steps.cache-cryptoverif.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/pqc-cryptoverif"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ocaml-nox ocaml-findlib libcryptokit-ocaml-dev curl
+          TMPD="$(mktemp -d)"
+          trap 'rm -rf "$TMPD"' EXIT
+          curl -fsSL -o "$TMPD/cryptoverif2.09.tar.gz" \
+            https://bblanche.gitlabpages.inria.fr/CryptoVerif/cryptoverif2.09.tar.gz
+          printf "14994f6604d467ee87ce11bf07474e8952230efa029c5eb283613d52b892a23c  %s/cryptoverif2.09.tar.gz\n" "$TMPD" | sha256sum -c -
+          tar -xzf "$TMPD/cryptoverif2.09.tar.gz" -C "$TMPD"
+          (cd "$TMPD/cryptoverif2.09" && ./build)
+          install -m 0755 "$TMPD/cryptoverif2.09/cryptoverif" "$HOME/.local/pqc-cryptoverif/cryptoverif"
+          for lib in default.ocvl default.cvl pq.ocvl pq.cvl; do
+            install -m 0644 "$TMPD/cryptoverif2.09/$lib" "$HOME/.local/pqc-cryptoverif/$lib"
+          done
+
+      - name: Cache CryptoVerif verification results
+        id: cache-cryptoverif-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-cryptoverif
+          key: cryptoverif-proofs-2.09-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/cryptoverif/**', 'cascade/protocol_gen.go') }}
+
+      - name: Verify protocol codegen parity and run fail-closed CryptoVerif suite
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-cryptoverif:$PATH"
+          cryptoverif -help | head -n 5
+          cryptoverif -help 2>&1 | grep -q "2\.09"
+          (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
+          git diff --exit-code -- cascade/protocol_gen.go verify/cryptoverif/generated/
+          test -z "$(git status --porcelain -- cascade/protocol_gen.go verify/cryptoverif/generated/)"
+          if [ "${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoverif/report.txt" ]; then
+            echo "CryptoVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-cryptoverif/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            make cryptoverif-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-cryptoverif"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-cryptoverif/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-cryptoverif.json <<EOF
+          {"layer":"cryptoverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"cryptoverif-2.09","cache_hit":"${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload cryptoverif proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-cryptoverif
+          path: receipts/audit-receipt-cryptoverif.json
           retention-days: 7
 
   formal-gobra-core:
@@ -937,7 +1016,7 @@ jobs:
           retention-days: 7
 
   audit-gate:
-    name: Formal Audit Gate (All 6 Layers LIVE_PROVED)
+    name: Formal Audit Gate (All 7 Layers LIVE_PROVED)
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 5
     needs:
@@ -949,6 +1028,7 @@ jobs:
       - formal-cryptoline
       - formal-binsec
       - formal-proverif
+      - formal-cryptoverif
     steps:
       - name: Download all formal layer proof receipts
         uses: actions/download-artifact@v4
@@ -957,7 +1037,7 @@ jobs:
           path: receipts
           merge-multiple: true
 
-      - name: Validate all 6 formal layers reported LIVE_PROVED for this commit
+      - name: Validate all 7 formal layers reported LIVE_PROVED for this commit
         run: |
           python3 - "${{ github.sha }}" <<'PY'
           import json, sys
@@ -973,6 +1053,7 @@ jobs:
               "cryptoline",
               "binsec",
               "proverif",
+              "cryptoverif",
           )
           base = Path("receipts")
           summary = []
@@ -988,7 +1069,7 @@ jobs:
               if data.get("commit_sha") != want_sha:
                   raise SystemExit(f"audit-gate FAIL: commit_sha mismatch in {p}: {data.get('commit_sha')} != {want_sha}")
               summary.append(data)
-          print("AUDIT-GATE PASS: all 6 formal layers LIVE_PROVED:")
+          print("AUDIT-GATE PASS: all 7 formal layers (9 receipts) LIVE_PROVED:")
           for item in summary:
               print(f"  - {item['layer']}: {item['status']} ({item['tool']}, cache_hit={item.get('cache_hit')})")
           PY

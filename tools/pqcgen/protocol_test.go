@@ -60,8 +60,9 @@ func stripPVConstsAndComments(content []byte) string {
 	return pvConstLineRe.ReplaceAllString(noComments, "")
 }
 
-func isNonCascadeProVerifFile(filename string) bool {
-	return strings.HasPrefix(filename, "hpke_") ||
+func shouldAuditDeadProVerifConsts(filename string) bool {
+	return strings.HasPrefix(filename, "cascade_v2_") ||
+		strings.HasPrefix(filename, "hpke_") ||
 		strings.HasPrefix(filename, "hybrid_kem_") ||
 		strings.HasPrefix(filename, "hybrid_sign_") ||
 		strings.HasPrefix(filename, "aead_cmt4_") ||
@@ -83,7 +84,7 @@ func (a pvConstAudit) checkName(t *testing.T, name string) {
 		t.Fatalf("%s declares duplicate ProVerif constant %q", a.filename, name)
 	}
 	a.seen[name] = true
-	if !isNonCascadeProVerifFile(a.filename) {
+	if !shouldAuditDeadProVerifConsts(a.filename) {
 		return
 	}
 	useRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
@@ -614,6 +615,11 @@ func assertProtocolMetadataFailClosed(t *testing.T, specDir string, base loadedP
 	if err := extraIESKey.validateComplete(specDir); err == nil {
 		t.Fatal("validateComplete unexpectedly accepted unknown extra domain key in cascade_ies.yml")
 	}
+	extraPQSKey := cloneProtocolSet(base)
+	extraPQSKey.pqsSpec.Domains["unknown_pqs_key"] = "bogus"
+	if err := extraPQSKey.validateComplete(specDir); err == nil {
+		t.Fatal("validateComplete unexpectedly accepted unknown extra domain key in cascade_pqs.yml")
+	}
 	var badSet loadedProtocolSet
 	badSpec := base.hpkeSpec
 	badSpec.Family = "hybrid_kem"
@@ -710,4 +716,167 @@ func TestProtocolEmitterDeterminism(t *testing.T) {
 		t.Fatalf("ProVerifModels #2: %v", err)
 	}
 	assertEqualProVerifArtifacts(t, pv1, pv2)
+
+	cv1, err := emit.CryptoVerifModels(loaded.pqsSpec.Domains)
+	if err != nil {
+		t.Fatalf("CryptoVerifModels #1: %v", err)
+	}
+	cv2, err := emit.CryptoVerifModels(loaded.pqsSpec.Domains)
+	if err != nil {
+		t.Fatalf("CryptoVerifModels #2: %v", err)
+	}
+	assertEqualCryptoVerifArtifacts(t, cv1, cv2)
+	if !bytes.Equal(emit.CryptoVerifManifest(cv1), emit.CryptoVerifManifest(cv2)) {
+		t.Fatal("CryptoVerifManifest is non-deterministic")
+	}
+}
+
+func assertEqualCryptoVerifArtifacts(t *testing.T, a, b []emit.CryptoVerifArtifact) {
+	t.Helper()
+	if len(a) != len(b) {
+		t.Fatalf("CryptoVerif count non-deterministic: %d vs %d", len(a), len(b))
+	}
+	for i := range a {
+		if a[i].Filename != b[i].Filename || a[i].Lib != b[i].Lib || a[i].ExpectedProved != b[i].ExpectedProved || !bytes.Equal(a[i].Content, b[i].Content) {
+			t.Fatalf("CryptoVerif emission non-deterministic for %s", a[i].Filename)
+		}
+	}
+}
+
+func pqsPropagationCase(base loadedProtocolSet, key string, pvFiles ...string) propagationCase {
+	return propagationCase{
+		name:    "cascade_pqs/" + key,
+		orig:    base.pqsSpec.Domains[key],
+		mutate:  func(s *loadedProtocolSet, v string) { s.pqsSpec.Domains[key] = v },
+		goPaths: []string{"cascade/protocol_gen.go"},
+		pvFiles: pvFiles,
+	}
+}
+
+func buildCascadePQSPropagationCases(base loadedProtocolSet) []propagationCase {
+	return []propagationCase{
+		pqsPropagationCase(base, "ctx_handshake", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "h", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "k", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "confirm", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "psk_salt", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_downgrade.pv"),
+		pqsPropagationCase(base, "cpace", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv"),
+		pqsPropagationCase(base, "sym", "cascade_v2_xx_weakpsk.pv", "cascade_v2_downgrade.pv", "cascade_v2_xx_to_ik_resume.pv"),
+		pqsPropagationCase(base, "cpace_ci", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv"),
+		pqsPropagationCase(base, "cpace_ad", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv"),
+		pqsPropagationCase(base, "h0", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
+		pqsPropagationCase(base, "ck0", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
+		pqsPropagationCase(base, "id", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
+		pqsPropagationCase(base, "tr_i2r", "cascade_v2_xx_normal_fs.pv", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "tr_r2i", "cascade_v2_xx_normal_fs.pv", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "hp_i2r", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "hp_r2i", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_0", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "psk_next", "cascade_v2_xx_to_ik_resume.pv"),
+		pqsPropagationCase(base, "psk_id", "cascade_v2_xx_to_ik_resume.pv"),
+		pqsPropagationCase(base, "seg_k", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "seg_iv", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "seg_nxt", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_h", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_confirm", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_c_i2r", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_c_r2i", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_hp_i2r", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_hp_r2i", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_root", "cascade_v2_pcs_2epoch.pv"),
+	}
+}
+
+func TestCascadePQSV2PropagationAndScenarios(t *testing.T) {
+	base := loadPropagationBaseline(t)
+	cases := buildCascadePQSPropagationCases(base.specs)
+	if len(cases) != 29 || len(base.specs.pqsSpec.Domains) != 29 {
+		t.Fatalf("expected 29 CascadePQS v2 domains, got spec=%d cases=%d", len(base.specs.pqsSpec.Domains), len(cases))
+	}
+	if len(base.pvMap) != 36 {
+		t.Fatalf("expected 36 total ProVerif models, got %d", len(base.pvMap))
+	}
+	for name := range base.pvMap {
+		if strings.HasPrefix(name, "cascade_pqs_") {
+			t.Fatalf("legacy v1 ProVerif model still emitted: %s", name)
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			verifySingleSourceCase(t, base, tc)
+			missing := cloneProtocolSet(base.specs)
+			tc.mutate(&missing, "")
+			if _, err := emitAllProtocolGoFiles(missing); err == nil {
+				t.Fatalf("emitAllProtocolGoFiles succeeded with empty %s", tc.name)
+			}
+			if _, err := emit.ProVerifModels(missing.scenarios, missing.domainSet()); err == nil {
+				t.Fatalf("ProVerifModels succeeded with empty %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestCryptoVerifModelsAndManifest(t *testing.T) {
+	specDir := filepath.Join("..", "..", "spec", "protocol")
+	loaded, err := loadAllProtocolSpecs(specDir)
+	if err != nil {
+		t.Fatalf("loadAllProtocolSpecs: %v", err)
+	}
+	arts, err := emit.CryptoVerifModels(loaded.pqsSpec.Domains)
+	if err != nil {
+		t.Fatalf("CryptoVerifModels: %v", err)
+	}
+	if len(arts) != 5 {
+		t.Fatalf("expected 5 CryptoVerif models, got %d", len(arts))
+	}
+	assertValidCryptoVerifArtifacts(t, arts)
+	assertValidCryptoVerifManifest(t, emit.CryptoVerifManifest(arts), len(arts))
+
+	missing := maps.Clone(loaded.pqsSpec.Domains)
+	missing["ctx_handshake"] = ""
+	if _, err := emit.CryptoVerifModels(missing); err == nil {
+		t.Fatal("CryptoVerifModels succeeded with empty ctx_handshake domain")
+	}
+}
+
+func assertValidCryptoVerifArtifacts(t *testing.T, arts []emit.CryptoVerifArtifact) {
+	t.Helper()
+	for _, a := range arts {
+		if !strings.HasSuffix(a.Filename, ".ocv") {
+			t.Fatalf("unexpected CryptoVerif filename %q", a.Filename)
+		}
+		if a.Lib != "default" && a.Lib != "pq" {
+			t.Fatalf("%s has invalid CryptoVerif lib %q", a.Filename, a.Lib)
+		}
+		if a.ExpectedProved < 1 {
+			t.Fatalf("%s expects %d queries, want >= 1", a.Filename, a.ExpectedProved)
+		}
+		text := string(a.Content)
+		if !strings.Contains(text, "proof {") || !strings.Contains(text, "query ") {
+			t.Fatalf("%s missing proof script or query", a.Filename)
+		}
+	}
+}
+
+func assertValidCryptoVerifManifest(t *testing.T, manifest []byte, wantCount int) {
+	t.Helper()
+	entries := 0
+	for line := range strings.SplitSeq(string(manifest), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			t.Fatalf("CryptoVerif manifest line %q does not have 3 columns", line)
+		}
+		n, err := strconv.Atoi(fields[2])
+		if err != nil || n < 1 {
+			t.Fatalf("CryptoVerif manifest line %q has invalid expected count", line)
+		}
+		entries++
+	}
+	if entries != wantCount {
+		t.Fatalf("CryptoVerif manifest entries = %d, want %d", entries, wantCount)
+	}
 }

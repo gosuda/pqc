@@ -32,8 +32,8 @@ while IFS= read -r line; do
   COUNT=$((COUNT + 1))
 done < "$MANIFEST"
 
-if [ "$COUNT" -lt 33 ]; then
-  echo "proverif FAIL: expected >= 33 generated models, found $COUNT" >&2
+if [ "$COUNT" -lt 36 ]; then
+  echo "proverif FAIL: expected >= 36 generated models, found $COUNT" >&2
   exit 1
 fi
 
@@ -112,13 +112,16 @@ ev_re = re.compile(
     r"^event\s+([A-Za-z0-9_]*(?:Accepted|Verified|Opened|Confirmed|Done|Recv)[A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\.",
     re.MULTILINE,
 )
-matches = ev_re.findall(text)
+# Strip (* ... *) comments before extracting acceptance events or stripping security queries
+# so commented text or weaksecret/noninterf directives cannot break reachability checks.
+no_comments = re.sub(r"(?s)\(\*.*?\*\)", "", text)
+matches = ev_re.findall(no_comments)
 if not matches:
     print(0)
     raise SystemExit(0)
 
-# Strip original security queries and insert reachability queries for each acceptance event.
-stripped = re.sub(r"(?ms)^query\b.*?\.\s*$", "", text)
+# Strip original security queries (query, weaksecret, noninterf) and insert reachability queries.
+stripped = re.sub(r"(?ms)^(?:query|weaksecret|noninterf)\b.*?\.\s*$", "", no_comments)
 queries = []
 for ev_name, raw_types in matches:
     types = [t.strip() for t in raw_types.split(",") if t.strip()]

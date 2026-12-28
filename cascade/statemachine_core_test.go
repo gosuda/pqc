@@ -2,197 +2,211 @@ package cascade
 
 import "testing"
 
-func assertHSFail(t *testing.T, label string, res pqsHandshakeStep, wantErr uint8) {
+func assertCoreBool(t *testing.T, label string, cond bool) {
 	t.Helper()
-	if res.ErrCode != wantErr || !res.ZeroizeSecrets || !res.Next.Failed || res.CanSplit {
-		t.Fatalf("%s did not fail closed (want err=%d): %+v", label, wantErr, res)
+	if !cond {
+		t.Fatalf("assertion failed: %s", label)
 	}
 }
 
-type hsRejectExpect struct {
-	before  pqsHandshakeState
-	errCode uint8
-	zeroize bool
+func TestHandshakeCoreXXF1F2(t *testing.T) {
+	iSt := initHandshakeCore(patternCoreXX, true).Next
+	rSt := initHandshakeCore(patternCoreXX, false).Next
+
+	badPat := initHandshakeCore(99, true)
+	assertCoreBool(t, "invalid pattern fails", badPat.Next.Failed)
+	assertCoreBool(t, "invalid pattern zeroizes", badPat.ZeroizeSecrets)
+	assertCoreBool(t, "invalid pattern err", badPat.ErrCode == errPQSInvalidState)
+
+	rF1Fail := stepHandshakeReadF1Core(rSt, false)
+	assertCoreBool(t, "F1 err", rF1Fail.ErrCode == errPQSCryptoFailed)
+	assertCoreBool(t, "F1 atomic", rF1Fail.Next == rSt)
+	assertCoreBool(t, "F1 not failed", !rF1Fail.Next.Failed)
+
+	iSt = stepHandshakeWriteCore(iSt, true).Next
+	rSt = stepHandshakeReadF1Core(rSt, true).Next
+	iF2Fail := stepHandshakeConsumeEphemeralF2Core(iSt, false)
+	assertCoreBool(t, "F2 fatal", iF2Fail.Next.Failed)
+	assertCoreBool(t, "F2 consumes ephemeral", iF2Fail.Next.EphemeralSKConsumed)
+	assertCoreBool(t, "F2 zeroizes", iF2Fail.ZeroizeSecrets)
+	assertCoreBool(t, "double ephemeral rejected", stepHandshakeConsumeEphemeralF2Core(iF2Fail.Next, true).ErrCode == errPQSInvalidState)
+
+	_ = stepHandshakeWriteCore(rSt, true)
+	iF2OK := stepHandshakeConsumeEphemeralF2Core(iSt, true)
+	assertCoreBool(t, "XX F2 consumes ephemeral", iF2OK.Next.EphemeralSKConsumed)
+	assertCoreBool(t, "XX F2 not finished", !iF2OK.Next.Finished)
 }
 
-func assertHSRejectNonFatal(t *testing.T, label string, res pqsHandshakeStep, want hsRejectExpect) {
-	t.Helper()
-	if res.ErrCode != want.errCode || res.ZeroizeSecrets != want.zeroize || res.Next != want.before || res.CanSplit {
-		t.Fatalf("%s non-fatal rejection mismatch (want err=%d zeroize=%v): %+v", label, want.errCode, want.zeroize, res)
-	}
+func TestHandshakeCoreXXBlock3AF4AndSplit(t *testing.T) {
+	iSt := stepHandshakeConsumeEphemeralF2Core(stepHandshakeWriteCore(initHandshakeCore(patternCoreXX, true).Next, true).Next, true).Next
+	rSt := stepHandshakeWriteCore(stepHandshakeReadF1Core(initHandshakeCore(patternCoreXX, false).Next, true).Next, true).Next
+
+	assertCoreBool(t, "static decaps gated", !canDecapsXXStaticCore(rSt))
+	assertCoreBool(t, "Block3B rejected before Block3A", stepHandshakeXXF3BCore(rSt, true).ErrCode == errPQSInvalidState)
+
+	rFail1 := stepHandshakeXXF3ACore(rSt, false)
+	rFail2 := stepHandshakeXXF3ACore(rFail1.Next, false)
+	rFail3 := stepHandshakeXXF3ACore(rFail2.Next, false)
+	assertCoreBool(t, "Block3A fail 1 atomic", !rFail1.Next.Failed)
+	assertCoreBool(t, "Block3A fail 2 atomic", !rFail2.Next.Failed)
+	assertCoreBool(t, "Block3A fail 2 count", rFail2.Next.Block3AFailures == 2)
+	assertCoreBool(t, "Block3A fail 3 fatal", rFail3.Next.Failed)
+	assertCoreBool(t, "Block3A fail 3 count", rFail3.Next.Block3AFailures == 3)
+	assertCoreBool(t, "Block3A fail 3 zeroizes", rFail3.ZeroizeSecrets)
+
+	r3A := stepHandshakeXXF3ACore(rFail2.Next, true)
+	assertCoreBool(t, "Block3A authed", r3A.Next.Block3AAuthed)
+	assertCoreBool(t, "Block3A unlocks decaps", canDecapsXXStaticCore(r3A.Next))
+	assertCoreBool(t, "Block3B failure fatal", stepHandshakeXXF3BCore(r3A.Next, false).Next.Failed)
+
+	iSt = stepHandshakeWriteCore(iSt, true).Next
+	rF4 := stepHandshakeWriteCore(stepHandshakeXXF3BCore(r3A.Next, true).Next, true)
+	assertCoreBool(t, "F4 failure fatal", stepHandshakeXXF4Core(iSt, false).Next.Failed)
+	iF4 := stepHandshakeXXF4Core(iSt, true)
+	assertCoreBool(t, "R can split", rF4.CanSplit)
+	assertCoreBool(t, "I can split", iF4.CanSplit)
+
+	iSplit, iSess := stepHandshakeSplitCore(iF4.Next)
+	rSplit, rSess := stepHandshakeSplitCore(rF4.Next)
+	assertCoreBool(t, "I can export NextPSK", canExportNextPSKCore(iSess))
+	assertCoreBool(t, "R blocked before confirm", !canExportNextPSKCore(rSess))
+	assertCoreBool(t, "I split ok", iSplit.ErrCode == errPQSOK)
+	assertCoreBool(t, "R split ok", rSplit.ErrCode == errPQSOK)
+	dup, dupSess := stepHandshakeSplitCore(iSplit.Next)
+	assertCoreBool(t, "double split err", dup.ErrCode == errPQSInvalidState)
+	assertCoreBool(t, "double split failed", dupSess.Failed)
 }
 
-func assertTrReject(t *testing.T, label string, res pqsTransportStep, wantErr uint8) {
-	t.Helper()
-	if res.Accepted || !res.ZeroizeSecrets || res.ErrCode != wantErr {
-		t.Fatalf("%s did not reject (want err=%d): %+v", label, wantErr, res)
-	}
+func TestHandshakeCoreIKAndModeLock(t *testing.T) {
+	iSt := initHandshakeCore(patternCoreIK, true).Next
+	rSt := initHandshakeCore(patternCoreIK, false).Next
+	sp, badSess := stepHandshakeSplitCore(iSt)
+	assertCoreBool(t, "premature split err", sp.ErrCode == errPQSNotFinished)
+	assertCoreBool(t, "premature split failed", badSess.Failed)
+
+	iSt = stepHandshakeWriteCore(iSt, true).Next
+	rSt = stepHandshakeReadF1Core(rSt, true).Next
+	r2 := stepHandshakeWriteCore(rSt, true)
+	i2 := stepHandshakeConsumeEphemeralF2Core(iSt, true)
+	assertCoreBool(t, "IK R finishes at F2", r2.Next.Finished)
+	assertCoreBool(t, "IK I finishes at F2", i2.Next.Finished)
+	_, sess := stepHandshakeSplitCore(r2.Next)
+
+	dg := stepAcquireDatagramModeCore(sess)
+	assertCoreBool(t, "datagram acquired", dg.Accepted)
+	assertCoreBool(t, "datagram blocks stream", !stepAcquireStreamRoleCore(dg.Next, true).Accepted)
+
+	sw := stepAcquireStreamRoleCore(sess, true)
+	assertCoreBool(t, "stream writer acquired", sw.Accepted)
+	assertCoreBool(t, "2nd writer blocked", !stepAcquireStreamRoleCore(sw.Next, true).Accepted)
+	sr := stepAcquireStreamRoleCore(sw.Next, false)
+	assertCoreBool(t, "stream reader acquired", sr.Accepted)
+	assertCoreBool(t, "2nd reader blocked", !stepAcquireStreamRoleCore(sr.Next, false).Accepted)
+	assertCoreBool(t, "stream blocks datagram", !stepAcquireDatagramModeCore(sr.Next).Accepted)
 }
 
-func assertFlightOK(t *testing.T, label string, res pqsHandshakeStep, wantFlight uint8) pqsHandshakeState {
-	t.Helper()
-	if res.ErrCode != errPQSOK || res.ZeroizeSecrets || res.Next.Flight != wantFlight {
-		t.Fatalf("%s failed (want flight=%d): %+v", label, wantFlight, res)
-	}
-	return res.Next
-}
+func TestEpochSpeculativeProbeAndGraceCore(t *testing.T) {
+	ep := pqsEpochRecvState{Active: true, Epoch: 0, CurSeg: 0}
+	const win uint64 = 4
 
-func TestPQSHandshakeCoreCIK(t *testing.T) {
-	initSt := assertFlightOK(t, "init", initHandshakeCore(patternCoreCIK, true), 0)
-	respSt := assertFlightOK(t, "resp", initHandshakeCore(patternCoreCIK, false), 0)
+	probe := stepEpochRecvOpenCore(ep, pqsEpochOpenInput{PktSeq: segSizeCore, ReplayWindow: win, AEADOK: false})
+	assertCoreBool(t, "probe rejected", !probe.Accepted)
+	assertCoreBool(t, "probe immutable", probe.Next == ep)
+	assertCoreBool(t, "probe no promote", !probe.PromoteNextSeg)
 
-	badSplit, badTr := stepHandshakeSplitCore(initSt)
-	assertHSRejectNonFatal(t, "premature_split", badSplit, hsRejectExpect{before: initSt, errCode: errPQSNotFinished})
-	if !badTr.Failed {
-		t.Fatal("premature split transport state must be Failed")
-	}
-	assertHSRejectNonFatal(t, "wrong_dir", stepHandshakeFlightCore(initSt, false, true), hsRejectExpect{before: initSt, errCode: errPQSFlightOrder})
-	assertHSRejectNonFatal(t, "atomic_read_fail", stepHandshakeFlightCore(respSt, false, false), hsRejectExpect{before: respSt, errCode: errPQSCryptoFailed, zeroize: true})
+	prom := stepEpochRecvOpenCore(ep, pqsEpochOpenInput{PktSeq: segSizeCore, ReplayWindow: win, AEADOK: true})
+	assertCoreBool(t, "auth promotes", prom.Accepted)
+	assertCoreBool(t, "promote flag", prom.PromoteNextSeg)
+	assertCoreBool(t, "curSeg=1", prom.Next.CurSeg == 1)
+	assertCoreBool(t, "prevSeg grace", prom.Next.PrevSegGraceLeft == win)
 
-	i1 := assertFlightOK(t, "iF1", stepHandshakeFlightCore(initSt, true, true), 1)
-	r1 := assertFlightOK(t, "rF1", stepHandshakeFlightCore(respSt, false, true), 1)
-	r2 := stepHandshakeFlightCore(r1, true, true)
-	i2 := stepHandshakeFlightCore(i1, false, true)
-	if !i2.CanSplit || !r2.CanSplit {
-		t.Fatalf("F2 did not become splittable: %+v / %+v", i2, r2)
-	}
+	tooFar := stepEpochRecvOpenCore(prom.Next, pqsEpochOpenInput{PktSeq: 3 * segSizeCore, ReplayWindow: win, AEADOK: true})
+	assertCoreBool(t, "curSeg+2 rejected", !tooFar.Accepted)
+	assertCoreBool(t, "curSeg+2 replay err", tooFar.ErrCode == errPQSReplayReject)
 
-	isplit, itr := stepHandshakeSplitCore(i2.Next)
-	if isplit.ErrCode != errPQSOK || !isplit.ZeroizeSecrets || itr.Failed {
-		t.Fatalf("split failed: %+v / %+v", isplit, itr)
-	}
-	dupSplit, dupTr := stepHandshakeSplitCore(isplit.Next)
-	assertHSRejectNonFatal(t, "double_split", dupSplit, hsRejectExpect{before: isplit.Next, errCode: errPQSInvalidState, zeroize: true})
-	if !dupTr.Failed {
-		t.Fatal("double split transport state must be Failed")
-	}
-}
-
-func TestPQSHandshakeCoreCXX(t *testing.T) {
-	i := initHandshakeCore(patternCoreCXX, true).Next
-	r := initHandshakeCore(patternCoreCXX, false).Next
-
-	turns := [4]bool{true, false, true, false}
-	for idx, initWrites := range turns {
-		wantFlight := uint8(idx + 1)
-		i = assertFlightOK(t, "iCXX", stepHandshakeFlightCore(i, initWrites, true), wantFlight)
-		r = assertFlightOK(t, "rCXX", stepHandshakeFlightCore(r, !initWrites, true), wantFlight)
-	}
-	if !i.Finished || !r.Finished {
-		t.Fatalf("CXX did not finish after 4 flights: %+v / %+v", i, r)
-	}
-
-	assertHSFail(t, "invalid_pattern", initHandshakeCore(99, true), errPQSInvalidState)
-	assertHSFail(t, "outbound_write_crypto_fail", stepHandshakeFlightCore(initHandshakeCore(patternCoreCXX, true).Next, true, false), errPQSCryptoFailed)
-}
-
-func TestPQSTransportSealCore(t *testing.T) {
-	var tr pqsTransportState
-	s0 := stepTransportSealCore(tr, true)
-	if !s0.Accepted || s0.AssignedSeq != 0 {
-		t.Fatalf("seal 0 failed: %+v", s0)
-	}
-	s1 := stepTransportSealCore(s0.Next, true)
-	if !s1.Accepted || s1.AssignedSeq != 1 || s1.Next.SendSeq != 2 {
-		t.Fatalf("seal 1 monotonicity broken: %+v", s1)
-	}
-
-	ovf := stepTransportSealCore(pqsTransportState{SendSeq: maxTransportSeq}, true)
-	assertTrReject(t, "seq_overflow", ovf, errPQSOverflow)
-	if !ovf.Next.Failed {
-		t.Fatal("overflow must fail transport state")
-	}
-}
-
-func TestPQSTransportSymRekeySendCore(t *testing.T) {
-	rk := stepSymRekeySendCore(pqsTransportState{SendEpoch: 0, SendSeq: 2}, true)
-	if !rk.Accepted || !rk.ZeroizeSecrets {
-		t.Fatalf("sym rekey rejected: %+v", rk)
-	}
-	if rk.Next.SendEpoch != 1 || rk.Next.SendSeq != 0 {
-		t.Fatalf("sym rekey epoch/seq mismatch: %+v", rk.Next)
-	}
-}
-
-func TestPQSTransportSymRekeyRecvCore(t *testing.T) {
-	rkr := stepSymRekeyRecvCore(pqsTransportState{RecvEpoch: 0, ReplayInitialized: true, ReplayHighest: 5})
-	if !rkr.Accepted || !rkr.ZeroizeSecrets || rkr.Next.RecvEpoch != 1 || rkr.Next.ReplayInitialized || rkr.Next.ReplayHighest != 0 {
-		t.Fatalf("sym rekey recv mismatch: %+v", rkr)
-	}
-	rkrOvf := stepSymRekeyRecvCore(pqsTransportState{RecvEpoch: maxTransportEpoch})
-	assertTrReject(t, "recv_epoch_overflow", rkrOvf, errPQSOverflow)
-	if !rkrOvf.Next.Failed {
-		t.Fatal("recv epoch overflow must fail transport state")
-	}
-}
-
-func TestPQSTransportReplayWindowCore(t *testing.T) {
-	var tr pqsTransportState
-	rw := newReplayWindow(DefaultReplayWindow)
-
-	badAEAD := stepTransportOpenCore(tr, pqsOpenInput{Epoch: 0, Seq: 200, AlreadySeen: !rw.check(200), AEADOK: false})
-	assertTrReject(t, "aead_fail", badAEAD, errPQSCryptoFailed)
-	if badAEAD.Next.Failed || badAEAD.Next.ReplayInitialized {
-		t.Fatal("AEAD failure mutated session or replay window")
-	}
-
-	ok200 := stepTransportOpenCore(tr, pqsOpenInput{Epoch: 0, Seq: 200, AlreadySeen: !rw.check(200), AEADOK: true})
-	if !ok200.Accepted || !ok200.Next.ReplayInitialized || ok200.Next.ReplayHighest != 200 {
-		t.Fatalf("seq 200 rejected: %+v", ok200)
-	}
-	rw.mark(200)
-
-	dup200 := stepTransportOpenCore(ok200.Next, pqsOpenInput{Epoch: 0, Seq: 200, AEADOK: true})
-	assertTrReject(t, "dup_200", dup200, errPQSReplayReject)
-	if dup200.Next.Failed {
-		t.Fatal("replay rejection must be non-fatal")
-	}
-	assertTrReject(t, "stale_72", stepTransportOpenCore(ok200.Next, pqsOpenInput{Epoch: 0, Seq: 72, AEADOK: true}), errPQSReplayReject)
-
-	ok150 := stepTransportOpenCore(ok200.Next, pqsOpenInput{Epoch: 0, Seq: 150, AlreadySeen: !rw.check(150), AEADOK: true})
-	if !ok150.Accepted || ok150.Next.ReplayHighest != 200 {
-		t.Fatalf("unseen in-window seq 150 rejected: %+v", ok150)
-	}
-	rw.mark(150)
-
-	assertTrReject(t, "dup_150", stepTransportOpenCore(ok150.Next, pqsOpenInput{Epoch: 0, Seq: 150, AlreadySeen: !rw.check(150), AEADOK: true}), errPQSReplayReject)
-	assertTrReject(t, "bad_epoch", stepTransportOpenCore(ok150.Next, pqsOpenInput{Epoch: 1, Seq: 201, AEADOK: true}), errPQSEpochMismatch)
-}
-
-func assertRatchetCommitted(t *testing.T, res pqsTransportStep, wantEpochs [3]uint32) {
-	t.Helper()
-	if !res.Accepted || !res.ZeroizeSecrets {
-		t.Fatalf("KEM ratchet commit rejected: %+v", res)
-	}
-	if res.Next.RatchetEpoch != wantEpochs[0] || res.Next.SendEpoch != wantEpochs[1] || res.Next.RecvEpoch != wantEpochs[2] {
-		t.Fatalf("KEM ratchet commit epoch mismatch: %+v", res.Next)
-	}
-	if res.Next.SendSeq != 0 || res.Next.ReplayInitialized || res.Next.RatchetPending {
-		t.Fatalf("KEM ratchet commit did not reset seq/replay/pending: %+v", res.Next)
+	cur := prom.Next
+	for i := uint64(1); i <= win; i++ {
+		st := stepEpochRecvOpenCore(cur, pqsEpochOpenInput{PktSeq: segSizeCore + i, ReplayWindow: win, AEADOK: true})
+		assertCoreBool(t, "curSeg accepted", st.Accepted)
+		assertCoreBool(t, "prevSeg wipe boundary", st.WipePrevSeg == (i == win))
+		cur = st.Next
 	}
 }
 
-func TestPQSTransportKEMRatchetCommitCore(t *testing.T) {
-	base := pqsTransportState{
-		SendEpoch:         2,
-		SendSeq:           9,
-		RecvEpoch:         1,
-		RatchetEpoch:      0,
-		ReplayInitialized: true,
-		ReplayHighest:     200,
-	}
-	initRes := stepKEMRatchetInitCore(base, 7)
-	if !initRes.Accepted || !initRes.Next.RatchetPending || initRes.Next.PendingRatchetID != 7 {
-		t.Fatalf("KEM ratchet init failed: %+v", initRes)
-	}
-	pending := initRes.Next
+func TestBilateralRatchetAndSimultaneousTieBreakCore(t *testing.T) {
+	baseI := stepAcquireDatagramModeCore(pqsSessionCoreState{Initiator: true, PeerConfirmed: true}).Next
+	baseR := stepAcquireDatagramModeCore(pqsSessionCoreState{Initiator: false, PeerConfirmed: false}).Next
 
-	badRID := stepKEMRatchetCommitCore(pending, 8, true, true)
-	assertTrReject(t, "mismatched_ratchet_id", badRID, errPQSRatchetState)
-	if !badRID.Next.Failed {
-		t.Fatal("mismatched ratchetID must fail transport state")
-	}
+	iInit := stepKEMRatchetInitSendCore(baseI, 1).Next
+	rInit := stepKEMRatchetInitSendCore(baseR, 1).Next
+	assertCoreBool(t, "duplicate init rejected", !stepKEMRatchetInitSendCore(iInit, 2).Accepted)
 
-	ok := stepKEMRatchetCommitCore(pending, 7, true, true)
-	assertRatchetCommitted(t, ok, [3]uint32{1, 3, 2})
+	iWin := stepKEMRatchetInitRecvCore(iInit, 1, true)
+	assertCoreBool(t, "winner accepts", iWin.Accepted)
+	assertCoreBool(t, "winner ignores as padding", iWin.IgnoreAsPadding)
+	assertCoreBool(t, "winner state unchanged", iWin.Next == iInit)
+
+	rLose := stepKEMRatchetInitRecvCore(rInit, 1, false)
+	assertCoreBool(t, "loser accepts", rLose.Accepted)
+	assertCoreBool(t, "loser zeroizes outbound", rLose.ZeroizeOutboundInit)
+	assertCoreBool(t, "loser delivers init", rLose.DeliverRatchetInit)
+	assertCoreBool(t, "loser inbound active", rLose.Next.InboundReqActive)
+
+	rResp := stepKEMRatchetRespSendCore(rLose.Next, 1)
+	assertCoreBool(t, "resp accepted", rResp.Accepted)
+	assertCoreBool(t, "resp defers send switch", !rResp.SwitchSendEpoch)
+	assertCoreBool(t, "resp keeps SendEpoch=0", rResp.Next.SendEpoch == 0)
+	assertCoreBool(t, "resp marks PendingSwitchSend", rResp.Next.PendingSwitchSend)
+
+	iResp := stepKEMRatchetRespRecvCore(iWin.Next, 1, 1, true)
+	assertCoreBool(t, "init resp accepted", iResp.Accepted)
+	assertCoreBool(t, "init switches send now", iResp.SwitchSendEpoch)
+	assertCoreBool(t, "init SendEpoch=1", iResp.Next.SendEpoch == 1)
+	assertCoreBool(t, "init has pending recv", iResp.Next.HasPendingRecvEpoch)
+
+	rProm := stepDatagramPromotePendingCore(rResp.Next, 4)
+	assertCoreBool(t, "resp promotes", rProm.Accepted)
+	assertCoreBool(t, "resp switches send", rProm.SwitchSendEpoch)
+	assertCoreBool(t, "resp peer confirmed", rProm.PeerJustConfirmed)
+	assertCoreBool(t, "resp prevEpoch grace=8", rProm.Next.PrevEpochGraceLeft == 8)
+
+	iProm := stepDatagramPromotePendingCore(iResp.Next, 4)
+	assertCoreBool(t, "init promotes", iProm.Accepted)
+	assertCoreBool(t, "init no re-switch", !iProm.SwitchSendEpoch)
+	assertCoreBool(t, "init no re-confirm", !iProm.PeerJustConfirmed)
+	assertCoreBool(t, "init prevEpoch grace=8", iProm.Next.PrevEpochGraceLeft == 8)
+}
+
+func TestStreamFrameRekeyJumpCore(t *testing.T) {
+	var sw, sr pqsStreamCoreState
+	sw = stepStreamSendFrameCore(sw, frameCoreData, true).Next
+	srData := stepStreamRecvFrameCore(sr, frameCoreData, true)
+	assertCoreBool(t, "first stream recv accepted", srData.Accepted)
+	assertCoreBool(t, "first stream recv confirms", srData.PeerJustConfirmed)
+	sr = srData.Next
+
+	swRK := stepStreamSendFrameCore(sw, frameCoreRekey, true)
+	assertCoreBool(t, "writer rekey accepted", swRK.Accepted)
+	assertCoreBool(t, "writer rekey advances seg", swRK.AdvanceSegChain)
+	assertCoreBool(t, "writer rekey jumps seq", swRK.Next.NextSeq == segSizeCore)
+	assertCoreBool(t, "writer sets LastWasRekey", swRK.Next.LastWasRekey)
+
+	swRK2 := stepStreamSendFrameCore(swRK.Next, frameCoreRekey, true)
+	assertCoreBool(t, "writer 2nd rekey accepted", swRK2.Accepted)
+	assertCoreBool(t, "writer 2nd rekey no-op", swRK2.NoOp)
+	assertCoreBool(t, "writer 2nd rekey unchanged", swRK2.Next == swRK.Next)
+
+	srRK := stepStreamRecvFrameCore(sr, frameCoreRekey, true)
+	assertCoreBool(t, "reader rekey accepted", srRK.Accepted)
+	assertCoreBool(t, "reader rekey advances seg", srRK.AdvanceSegChain)
+	assertCoreBool(t, "reader rekey jumps seq", srRK.Next.NextSeq == segSizeCore)
+	assertCoreBool(t, "reader rekey no re-confirm", !srRK.PeerJustConfirmed)
+	assertCoreBool(t, "consecutive wire rekey rejected", stepStreamRecvFrameCore(srRK.Next, frameCoreRekey, true).ErrCode == errPQSConsecutiveRekey)
+
+	srPad := stepStreamRecvFrameCore(srRK.Next, frameCorePadding, true)
+	assertCoreBool(t, "FramePadding accepted", srPad.Accepted)
+	assertCoreBool(t, "FramePadding clears LastWasRekey", !srPad.Next.LastWasRekey)
+
+	maxSt := pqsStreamCoreState{CurSeg: maxSegCore, NextSeq: maxSegCore * segSizeCore}
+	assertCoreBool(t, "maxSeg FrameRekey fails closed", stepStreamSendFrameCore(maxSt, frameCoreRekey, true).ErrCode == errPQSOverflow)
 }

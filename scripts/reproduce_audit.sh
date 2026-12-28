@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Single-command external audit reproduction script for gosuda.org/pqc.
 # Reproduces Lean 4 proofs/artifacts, tools/pqctv, Gobra, CryptoLine, Binsec/Rel,
-# tools/ctaudit, and two-path deterministic reproducible builds across tools and
-# the single root cryptographic library module (gosuda.org/pqc).
+# ProVerif, CryptoVerif, tools/ctaudit, and two-path deterministic reproducible
+# builds across tools and the single root cryptographic library module (gosuda.org/pqc).
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REQUIRE_EXTERNAL=0
@@ -12,6 +12,7 @@ OUT_DIR=""
 JSON_OUTPUT=0
 SKIP_PQCTV=0
 SKIP_SMT_ASM=0
+SKIP_CRYPTOVERIF=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -31,6 +32,10 @@ while [ "$#" -gt 0 ]; do
 			SKIP_SMT_ASM=1
 			shift
 			;;
+		--skip-cryptoverif)
+			SKIP_CRYPTOVERIF=1
+			shift
+			;;
 		--out)
 			if [ "$#" -lt 2 ]; then
 				echo "reproduce_audit: --out requires a directory argument" >&2
@@ -40,7 +45,7 @@ while [ "$#" -gt 0 ]; do
 			shift 2
 			;;
 		*)
-			echo "usage: $0 [--require-external-tools] [--out <dir>] [--json] [--skip-pqctv] [--skip-smt-asm]" >&2
+			echo "usage: $0 [--require-external-tools] [--out <dir>] [--json] [--skip-pqctv] [--skip-smt-asm] [--skip-cryptoverif]" >&2
 			exit 2
 			;;
 	esac
@@ -213,6 +218,14 @@ check_proverif() {
 	fi
 }
 
+check_cryptoverif() {
+	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
+		(cd "$REPO_ROOT" && make cryptoverif-ci)
+	else
+		(cd "$REPO_ROOT" && make cryptoverif)
+	fi
+}
+
 verify_reproducible_binary() {
 	local label="$1"
 	local bin_a="$2"
@@ -343,14 +356,74 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	casSuite := cascade.Default()
+	cliID, err := casSuite.GenerateIdentity()
+	if err != nil {
+		panic(err)
+	}
+	defer cliID.Destroy()
+	srvID, err := casSuite.GenerateIdentity()
+	if err != nil {
+		panic(err)
+	}
+	defer srvID.Destroy()
+	cliHS, err := cascade.NewClient(&cascade.Config{
+		Suite:         casSuite,
+		LocalIdentity: cliID,
+		RemoteStatic:  srvID.PublicKey(),
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer cliHS.Destroy()
+	srvHS, err := cascade.NewServer(&cascade.Config{
+		Suite:         casSuite,
+		LocalIdentity: srvID,
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer srvHS.Destroy()
+	f1, err := cliHS.WriteFlight(nil, nil)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := srvHS.ReadFlight(f1); err != nil {
+		panic(err)
+	}
+	f2, err := srvHS.WriteFlight(nil, nil)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := cliHS.ReadFlight(f2); err != nil {
+		panic(err)
+	}
+	cliSess, _, err := cliHS.Finish()
+	if err != nil {
+		panic(err)
+	}
+	defer cliSess.Destroy()
+	srvSess, _, err := srvHS.Finish()
+	if err != nil {
+		panic(err)
+	}
+	defer srvSess.Destroy()
+	casPkt, err := cliSess.Seal(sealPT, nil)
+	if err != nil {
+		panic(err)
+	}
+	_, casPT, err := srvSess.Open(casPkt, nil)
+	if err != nil {
+		panic(err)
+	}
 	fmt.Println(
-		len(sealPT),
+		len(casPT),
 		x448.PublicKeySize,
 		secretbox.Default().ID(),
 		sealbox.Default().ID(),
 		authbox.Default().Spec().ID,
 		suites.SealBoxConservative().Spec().ID,
-		cascade.SuiteX448MLKEM1024AEGIS256().ID(),
+		casSuite.ID(),
 		fndsa.FNDSA512().PublicKeySize(),
 	)
 }
@@ -448,7 +521,10 @@ fi
 run_layer "gobra" "Layer 1 Gobra" "$(layer_mode gobra)" check_gobra
 run_layer "cryptoline" "Layer 3 CryptoLine" "$(layer_mode cv)" check_cryptoline
 run_layer "binsec" "Binsec/Rel ABIInternal" "$(layer_mode binsec)" check_binsec
-run_layer "proverif" "Layer 4 ProVerif" "$(layer_mode proverif)" check_proverif
+run_layer "proverif" "Layer 5 ProVerif" "$(layer_mode proverif)" check_proverif
+if [ "$SKIP_CRYPTOVERIF" -eq 0 ]; then
+	run_layer "cryptoverif" "Layer 6 CryptoVerif" "$(layer_mode cryptoverif)" check_cryptoverif
+fi
 run_layer "ctaudit" "tools/ctaudit all" "LIVE_PROVED" check_ctaudit
 run_layer "reproducible_builds" "Two-path deterministic reproducible builds" "LIVE_PROVED" check_reproducible_build
 
@@ -469,7 +545,7 @@ if [ -n "$OUT_DIR" ]; then
 	cp "$RECEIPT_FILE" "$OUT_DIR/audit-receipt.json"
 	(
 		cd "$REPO_ROOT"
-		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify verify/gobra/manifest.json verify/gobra/shards spec/generated/simd_contracts.json -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name 'manifest.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort -u | while IFS= read -r f; do
+		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify verify/gobra/manifest.json verify/gobra/shards spec/generated/simd_contracts.json -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name '*.ocv' -o -name 'manifest.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort -u | while IFS= read -r f; do
 			printf "%s  %s\n" "$(sha256_file "$f")" "$f"
 		done
 	) > "$OUT_DIR/artifacts.sha256"

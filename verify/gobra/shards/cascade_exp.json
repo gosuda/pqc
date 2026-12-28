@@ -16,25 +16,85 @@
       "mirrors": [],
       "required_core_symbols": [
         "initHandshakeCore",
-        "stepHandshakeFlightCore",
+        "stepHandshakeWriteCore",
+        "stepHandshakeReadF1Core",
+        "stepHandshakeConsumeEphemeralF2Core",
+        "stepHandshakeXXF3ACore",
+        "stepHandshakeXXF3BCore",
+        "stepHandshakeXXF4Core",
         "stepHandshakeSplitCore",
-        "stepTransportSealCore",
-        "stepTransportOpenCore",
-        "stepKEMRatchetInitCore",
-        "stepKEMRatchetCommitCore"
+        "canDecapsXXStaticCore",
+        "canExportNextPSKCore",
+        "stepAcquireDatagramModeCore",
+        "stepAcquireStreamRoleCore",
+        "stepDatagramSealCore",
+        "stepEpochRecvOpenCore",
+        "stepKEMRatchetInitSendCore",
+        "stepKEMRatchetInitRecvCore",
+        "stepKEMRatchetRespSendCore",
+        "stepKEMRatchetRespRecvCore",
+        "stepDatagramPromotePendingCore",
+        "stepDatagramEpochAuthCore",
+        "stepStreamSendFrameCore",
+        "stepStreamRecvFrameCore"
       ],
-      "min_funcs": 6,
+      "min_funcs": 41,
       "min_loops": 0,
       "timeout_sec": 480,
       "serial": false,
       "entrypoints": [
+        {
+          "symbol": "gosuda.org/pqc/cascade.isExpectedFlightDirection",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.canDecapsXXStaticCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.canExportNextPSKCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.isValidCandidateSegCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
         {
           "symbol": "gosuda.org/pqc/cascade.initHandshakeCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.stepHandshakeFlightCore",
+          "symbol": "gosuda.org/pqc/cascade.stepHandshakeWriteCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepHandshakeReadF1Core",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepHandshakeConsumeEphemeralF2Core",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepHandshakeXXF3ACore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepHandshakeXXF3BCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepHandshakeXXF4Core",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
@@ -44,42 +104,62 @@
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.stepTransportSealCore",
+          "symbol": "gosuda.org/pqc/cascade.stepAcquireDatagramModeCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.stepTransportOpenCore",
+          "symbol": "gosuda.org/pqc/cascade.stepAcquireStreamRoleCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.stepKEMRatchetInitCore",
+          "symbol": "gosuda.org/pqc/cascade.stepDatagramSealCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.stepKEMRatchetCommitCore",
+          "symbol": "gosuda.org/pqc/cascade.stepEpochRecvOpenCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.isExpectedFlightDirection",
+          "symbol": "gosuda.org/pqc/cascade.stepKEMRatchetInitSendCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.stepSymRekeySendCore",
+          "symbol": "gosuda.org/pqc/cascade.stepKEMRatchetInitRecvCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.stepSymRekeyRecvCore",
+          "symbol": "gosuda.org/pqc/cascade.stepKEMRatchetRespSendCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         },
         {
-          "symbol": "gosuda.org/pqc/cascade.isReplayWindowRejected",
+          "symbol": "gosuda.org/pqc/cascade.stepKEMRatchetRespRecvCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepDatagramPromotePendingCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepDatagramEpochAuthCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepStreamSendFrameCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/cascade.stepStreamRecvFrameCore",
           "self_validates_scalars": true,
           "caller_preconds": []
         }

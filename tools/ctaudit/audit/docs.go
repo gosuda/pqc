@@ -39,12 +39,14 @@ var (
 		"./secretbox",
 		"./sealbox",
 		"./authbox",
+		"./cascade",
+		"./cascade/cookie",
+		"./cascade/netconn",
 		"./suites",
 		"./x509key",
 		"./registry",
 	}
 	headerOnlyDocPkgs = []string{
-		"./cascade",
 		"./sign/exp/fndsa",
 		"./sign/exp/faest",
 		"./sign/exp/mayo",

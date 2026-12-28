@@ -5,12 +5,13 @@ set -euo pipefail
 # the single root module (gosuda.org/pqc), covering root FuzzInspectPacket and
 # FuzzInspectKey, ./secretbox, ./sealbox (anonymous and PSK), ./authbox,
 # ./internal/wire, ./curve/{x448,ed448,decaf448}, ./kem/{mlkem,sntrup,hqc},
-# ./sign/mldsa, ./hpke, ./x509key, ./cascade, and all other Fuzz* parser targets.
+# ./sign/mldsa, ./hpke, ./x509key, ./cascade, ./cascade/cookie, ./cascade/netconn,
+# and all other Fuzz* parser targets.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FUZZTIME="0"
 FILTER_PKG=""
-MIN_TARGETS=16
+MIN_TARGETS=19
 
 usage() {
 	echo "usage: $0 [--fuzztime=<duration>] [--pkg=<import-path-substring>]" >&2
@@ -113,7 +114,7 @@ if [ "$TOTAL_TARGETS" -lt "$MIN_TARGETS" ]; then
 	exit 1
 fi
 
-for req_fn in FuzzInspectPacket FuzzInspectKey; do
+for req_fn in FuzzInspectPacket FuzzInspectKey FuzzCascadeParsers FuzzCookieUnwrap FuzzNetConnHandshake; do
 	found_req=0
 	for fn in "${DISCOVERED_FNS[@]}"; do
 		if [ "$fn" = "$req_fn" ]; then
@@ -122,7 +123,7 @@ for req_fn in FuzzInspectPacket FuzzInspectKey; do
 		fi
 	done
 	if [ "$found_req" -eq 0 ]; then
-		echo "fuzz_parsers: FAIL: required root fuzz target $req_fn not discovered" >&2
+		echo "fuzz_parsers: FAIL: required fuzz target $req_fn not discovered" >&2
 		exit 1
 	fi
 done

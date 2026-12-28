@@ -136,6 +136,14 @@ func (s loadedProtocolSet) validateComplete(specDir string) error {
 			"pkhash", "h0", "ck0", "ck0_psk", "hi", "step",
 			"psk_final", "stream", "keygen", "authbox_sig", "authbox_ctx",
 		}},
+		{"cascade_pqs.yml", s.pqsSpec.Domains, []string{
+			"ctx_handshake", "h", "k", "confirm", "psk_salt", "cpace", "sym",
+			"cpace_ci", "cpace_ad", "h0", "ck0", "id",
+			"tr_i2r", "tr_r2i", "hp_i2r", "hp_r2i", "ratchet_0", "psk_next", "psk_id",
+			"seg_k", "seg_iv", "seg_nxt",
+			"ratchet_h", "ratchet_confirm", "ratchet_c_i2r", "ratchet_c_r2i",
+			"ratchet_hp_i2r", "ratchet_hp_r2i", "ratchet_root",
+		}},
 		{"hpke.yml", s.hpkeSpec.Domains, []string{"version", "suite_std", "suite_private"}},
 		{"hybrid_kem.yml", s.hybridKEMSpec.Domains, []string{"xwing_label", "mlkem_ecdh_p256", "mlkem_ecdh_p384"}},
 		{"hybrid_sign.yml", s.hybridSignSpec.Domains, []string{"prefix", "mldsa65_ed25519", "mldsa87_ed448", "skgen"}},
@@ -297,6 +305,27 @@ func writeProVerifModels(cleanRoot string, loaded loadedProtocolSet) (int, error
 	return len(arts), nil
 }
 
+func writeCryptoVerifModels(cleanRoot string, loaded loadedProtocolSet) (int, error) {
+	cvDir := filepath.Join(cleanRoot, "verify", "cryptoverif", "generated")
+	if err := os.MkdirAll(cvDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
+		return 0, fmt.Errorf("mkdir %s: %w", cvDir, err)
+	}
+	arts, err := emit.CryptoVerifModels(loaded.pqsSpec.Domains)
+	if err != nil {
+		return 0, fmt.Errorf("emit cryptoverif models: %w", err)
+	}
+	for _, a := range arts {
+		if err := writeFileIfChanged(filepath.Join(cvDir, a.Filename), a.Content); err != nil {
+			return 0, fmt.Errorf("write %s: %w", a.Filename, err)
+		}
+	}
+	manifest := emit.CryptoVerifManifest(arts)
+	if err := writeFileIfChanged(filepath.Join(cvDir, "manifest.txt"), manifest); err != nil {
+		return 0, fmt.Errorf("write cryptoverif manifest.txt: %w", err)
+	}
+	return len(arts), nil
+}
+
 func generateProtocols(cleanRoot, specDir string) (int, error) {
 	loaded, err := loadAllProtocolSpecs(specDir)
 	if err != nil {
@@ -305,5 +334,12 @@ func generateProtocols(cleanRoot, specDir string) (int, error) {
 	if err := writeProtocolGoFiles(cleanRoot, loaded); err != nil {
 		return 0, err
 	}
-	return writeProVerifModels(cleanRoot, loaded)
+	nPV, err := writeProVerifModels(cleanRoot, loaded)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := writeCryptoVerifModels(cleanRoot, loaded); err != nil {
+		return 0, err
+	}
+	return nPV, nil
 }

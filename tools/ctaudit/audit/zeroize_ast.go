@@ -772,12 +772,14 @@ var (
 	secretLocalPtrTypes = map[string]bool{
 		"hpkeCtx": true, "PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,
 		"Key": true, "DeterministicKey": true, "PSK": true,
+		"Identity": true, "Handshake": true, "Session": true, "CookieGuard": true,
 		"StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
 		"stdPrivateBackend": true, "ldlTree": true, "basisFFT": true,
 		"pendingRatchet": true, "transcriptState": true, "classicalEph": true, "Scalar": true,
 	}
 	secretSelectorPtrTypes = map[string]bool{
 		"PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true, "DeterministicKey": true,
+		"Identity": true, "Handshake": true, "Session": true, "CookieGuard": true,
 		"DecapsulationKey768": true, "DecapsulationKey1024": true,
 		"StreamState": true, "ChunkWriter": true, "ChunkReader": true,
 		"Cipher": true, "State": true, "PSK": true, "Sponge": true, "State4x": true, "Sponge4x": true,

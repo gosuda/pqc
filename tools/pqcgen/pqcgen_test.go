@@ -247,6 +247,20 @@ func verifyProtocolFreshness(t *testing.T, repoRoot string) {
 		assertFileMatches(t, filepath.Join(pvDir, a.Filename), a.Content)
 	}
 	assertFileMatches(t, filepath.Join(pvDir, "manifest.txt"), emit.ProVerifManifest(arts))
+	verifyCryptoVerifFreshness(t, repoRoot, loaded)
+}
+
+func verifyCryptoVerifFreshness(t *testing.T, repoRoot string, loaded loadedProtocolSet) {
+	t.Helper()
+	cvArts, err := emit.CryptoVerifModels(loaded.pqsSpec.Domains)
+	if err != nil {
+		t.Fatalf("CryptoVerifModels: %v", err)
+	}
+	cvDir := filepath.Join(repoRoot, "verify", "cryptoverif", "generated")
+	for _, a := range cvArts {
+		assertFileMatches(t, filepath.Join(cvDir, a.Filename), a.Content)
+	}
+	assertFileMatches(t, filepath.Join(cvDir, "manifest.txt"), emit.CryptoVerifManifest(cvArts))
 }
 
 func verifyIRFreshness(t *testing.T, repoRoot string, kernels []ir.Kernel) {

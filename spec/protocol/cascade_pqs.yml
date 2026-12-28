@@ -1,20 +1,38 @@
 schema_version: 1
 family: pqs
-domain_prefix: gosuda.org/pqc/cascadepqs
-kdf: SHAKE256
-hash: SHAKE256
+domain_prefix: cascade.v2
+kdf: HKDF-SHA-512
+hash: SHA-512
 domains:
-  hinit: gosuda.org/pqc/cascadepqs/hinit/v1
-  ckinit: gosuda.org/pqc/cascadepqs/ckinit/v1
-  mixh: gosuda.org/pqc/cascadepqs/mixh/v1
-  step: gosuda.org/pqc/cascadepqs/step/v1
-  split: gosuda.org/pqc/cascadepqs/split/v1
-  keygen: gosuda.org/pqc/cascadepqs/keygen/v1
-  nonce: gosuda.org/pqc/cascadepqs/nonce/v1
-  rekey: gosuda.org/pqc/cascadepqs/rekey/v1
-  ratchet: gosuda.org/pqc/cascadepqs/ratchet/v1
-  ratchet_step: gosuda.org/pqc/cascadepqs/ratchet-step/v1
-  ratchet_split: gosuda.org/pqc/cascadepqs/ratchet-split/v1
+  ctx_handshake: gosuda.pqc.ctx.cascade.hs.v2
+  h: cascade.v2.h
+  k: cascade.v2.k
+  confirm: cascade.v2.confirm
+  psk_salt: cascade.v2.psk.salt
+  cpace: cascade.v2.cpace
+  sym: cascade.v2.sym
+  cpace_ci: cascade.v2.cpace.ci
+  cpace_ad: cascade.v2.cpace.ad
+  h0: cascade.v2.h0
+  ck0: cascade.v2.ck0
+  id: cascade.v2.id
+  tr_i2r: cascade.v2.tr.i2r
+  tr_r2i: cascade.v2.tr.r2i
+  hp_i2r: cascade.v2.hp.i2r
+  hp_r2i: cascade.v2.hp.r2i
+  ratchet_0: cascade.v2.ratchet.0
+  psk_next: cascade.v2.psk.next
+  psk_id: cascade.v2.psk.id
+  seg_k: cascade.v2.seg.k
+  seg_iv: cascade.v2.seg.iv
+  seg_nxt: cascade.v2.seg.nxt
+  ratchet_h: cascade.v2.ratchet.h
+  ratchet_confirm: cascade.v2.ratchet.confirm
+  ratchet_c_i2r: cascade.v2.r.c.i2r
+  ratchet_c_r2i: cascade.v2.r.c.r2i
+  ratchet_hp_i2r: cascade.v2.r.hp.i2r
+  ratchet_hp_r2i: cascade.v2.r.hp.r2i
+  ratchet_root: cascade.v2.r.root
 stages:
   - index: 0
     role: outer_classical
@@ -29,23 +47,30 @@ stages:
     kind: kem
     optional: true
 patterns:
-  - cik
-  - cxx
+  - xx
+  - ik
 transitions:
-  - init_h0
-  - init_ck0
-  - update_h
-  - step_kdf
-  - aead_seal
-  - aead_open
-  - split_keys
+  - init_transcript
+  - mix_hash
+  - mix_key
+  - mix_dh
+  - derive_key_iv
+  - confirm_tag
+  - split_transport_keys
+  - derive_psk_material
+  - derive_identity_seed
+  - derive_segment_material
+  - compute_ratchet_keys
 security_scenarios:
-  - cascade_pqs_cik_normal_fs
-  - cascade_pqs_cik_crqc_stage0
-  - cascade_pqs_cxx_normal_fs
-  - cascade_pqs_cxx_normal_auth
-  - cascade_pqs_cxx_crqc_stage0
-  - cascade_pqs_cxx_pq1_broken
-  - cascade_pqs_cxx_pq1_broken_auth
-  - cascade_pqs_cxx_3stage_crqc_and_pq1
-  - cascade_pqs_pcs_2epoch
+  - cascade_v2_xx_normal_fs
+  - cascade_v2_xx_crqc_stage0
+  - cascade_v2_xx_pq1_broken
+  - cascade_v2_xx_weakpsk
+  - cascade_v2_xx_auth_before_decaps
+  - cascade_v2_ik_normal_fs
+  - cascade_v2_ik_crqc_stage0
+  - cascade_v2_ik_weakpsk
+  - cascade_v2_downgrade
+  - cascade_v2_xx_to_ik_resume
+  - cascade_v2_3stage
+  - cascade_v2_pcs_2epoch
