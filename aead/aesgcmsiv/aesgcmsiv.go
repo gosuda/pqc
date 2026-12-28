@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/ctxaead"
 	"gosuda.org/pqc/internal/kernels"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
@@ -52,8 +53,13 @@ func SecurityCTX() pqc.Security {
 	}
 }
 
-// New constructs a pqc.AEAD for RFC 8452 AES-256-GCM-SIV with a 16-byte authentication tag.
-func New(key []byte) (pqc.AEAD, error) {
+// CTXTagSize is the wire tag size in bytes of CTX-committed AES-256-GCM-SIV
+// (16-byte SIV tag followed by 32-byte SHA-512/256 commitment tag).
+const CTXTagSize = ctxaead.WireTagSize
+
+const ctxDomain = "gosuda.pqc.ctx.aesgcmsiv.v2"
+
+func newAeadCipher(key []byte) (*aeadCipher, error) {
 	if len(key) != KeySize {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -62,6 +68,26 @@ func New(key []byte) (pqc.AEAD, error) {
 	a := &aeadCipher{c: NewCipher(&k)}
 	subtleext.Clear32(&k)
 	return a, nil
+}
+
+// New constructs a pqc.AEAD for RFC 8452 AES-256-GCM-SIV with a 16-byte tag.
+func New(key []byte) (pqc.AEAD, error) {
+	return newAeadCipher(key)
+}
+
+// NewCTX constructs a CMT-4 CTX-committed pqc.AEAD for AES-256-GCM-SIV with a
+// 48-byte wire tag (16-byte SIV tag || 32-byte SHA-512/256 commitment tag).
+func NewCTX(key []byte) (pqc.AEAD, error) {
+	inner, err := newAeadCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	wrapped, err := ctxaead.New(inner, key, ctxDomain, SecurityCTX(), inner.Destroy)
+	if err != nil {
+		inner.Destroy()
+		return nil, err
+	}
+	return wrapped, nil
 }
 
 type aeadCipher struct {
@@ -94,6 +120,11 @@ func (a *aeadCipher) Seal(dst, nonce, plaintext, additionalData []byte) []byte {
 	if a.destroyed {
 		panic(pqc.ErrKeyDestroyed)
 	}
+	if len(plaintext) <= math.MaxInt-TagSize {
+		if cand, ok := spareDstSlice(dst, len(plaintext)+TagSize); ok && slicealias.AnyOverlap(cand, nonce) {
+			panic(pqc.ErrInvalidInput)
+		}
+	}
 	var n [NonceSize]byte
 	copy(n[:], nonce)
 	out, err := a.c.Seal(dst, &n, plaintext, additionalData)
@@ -116,11 +147,31 @@ func (a *aeadCipher) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte
 	if a.destroyed {
 		return nil, pqc.ErrKeyDestroyed
 	}
+	if len(ciphertext) >= TagSize {
+		if cand, ok := spareDstSlice(dst, len(ciphertext)-TagSize); ok && slicealias.AnyOverlap(cand, nonce) {
+			return nil, pqc.ErrInvalidInput
+		}
+	}
 	var n [NonceSize]byte
 	copy(n[:], nonce)
 	out, err := a.c.Open(dst, &n, ciphertext, additionalData)
 	subtleext.ClearBytes(n[:])
 	return out, err
+}
+
+func spareDstSlice(dst []byte, n int) ([]byte, bool) {
+	if n <= 0 {
+		return nil, false
+	}
+	base := len(dst)
+	if cap(dst) < base || cap(dst)-base < n {
+		return nil, false
+	}
+	end := base + n
+	if end < base || end > cap(dst) {
+		return nil, false
+	}
+	return dst[base:end], true
 }
 
 //go:noinline

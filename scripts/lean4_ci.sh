@@ -92,8 +92,8 @@ text = Path(sys.argv[1]).read_text(encoding="utf-8")
 deps = list(re.finditer(r"'([A-Za-z0-9_.]+)' depends on axioms: \[([^\]]*)\]", text))
 none = list(re.finditer(r"'([A-Za-z0-9_.]+)' does not depend on any axioms", text))
 total = len(deps) + len(none)
-if total < 114:
-    raise SystemExit(f"expected >= 114 #print axioms lines, got {total}")
+if total < 139:
+    raise SystemExit(f"expected >= 139 #print axioms lines, got {total}")
 bad = [
     a
     for m in deps

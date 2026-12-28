@@ -19,8 +19,9 @@ type RepoPackages struct {
 var (
 	defaultCTPkgs = []string{
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak", "./internal/prehash", "./internal/ed448",
-		"./aead/aegis256", "./aead/aesgcmsiv",
-		"./curve/x448", "./curve/ed448",
+		"./internal/ctxaead",
+		"./aead/aegis256", "./aead/aesgcmsiv", "./aead/xaes256gcm",
+		"./curve/x448", "./curve/ed448", "./curve/decaf448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh", "./kem/hybrid/openssh",
 		"./kem/sntrup", "./kem/hqc", "./kem/frodo", "./kem/mceliece",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
@@ -37,9 +38,9 @@ var (
 	defaultZeroizePkgs = []string{
 		".",
 		"./internal/subtleext", "./internal/keccak", "./internal/ed448",
-		"./internal/cascade", "./internal/boxaead",
-		"./aead/aegis256", "./aead/aesgcmsiv",
-		"./curve/x448", "./curve/ed448",
+		"./internal/cascade", "./internal/boxaead", "./internal/ctxaead",
+		"./aead/aegis256", "./aead/aesgcmsiv", "./aead/xaes256gcm",
+		"./curve/x448", "./curve/ed448", "./curve/decaf448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh", "./kem/hybrid/openssh",
 		"./kem/sntrup", "./kem/hqc", "./kem/frodo", "./kem/mceliece",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
@@ -51,10 +52,10 @@ var (
 	defaultAllPkgs = []string{
 		".",
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
-		"./internal/boxaead", "./internal/cascade", "./internal/ed448",
+		"./internal/boxaead", "./internal/cascade", "./internal/ctxaead", "./internal/ed448",
 		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash",
-		"./aead/aegis256", "./aead/aesgcmsiv",
-		"./curve/x448", "./curve/ed448",
+		"./aead/aegis256", "./aead/aesgcmsiv", "./aead/xaes256gcm",
+		"./curve/x448", "./curve/ed448", "./curve/decaf448",
 		"./kem/mlkem", "./kem/hybrid/xwing", "./kem/hybrid/mlkemecdh", "./kem/hybrid/openssh",
 		"./kem/sntrup", "./kem/hqc", "./kem/frodo", "./kem/mceliece",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",

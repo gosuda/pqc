@@ -41,6 +41,20 @@ func binsecEd448RecodeMLSB(out *[4][combV]uint32, scalarBytes *[56]byte) {
 	clearScalar(&s)
 }
 
+// binsecEd448FeIsNegative exposes FeIsNegative to Binsec/Rel with layout P:1,S:64.
+//
+//go:noinline
+func binsecEd448FeIsNegative(out *uint8, a *FieldElem) {
+	*out = FeIsNegative(a)
+}
+
+// binsecEd448ScReduceWide exposes ScReduceWide112 to Binsec/Rel with layout P:56,S:112.
+//
+//go:noinline
+func binsecEd448ScReduceWide(dst *Scalar, src *[112]byte) {
+	ScReduceWide112(dst, src)
+}
+
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	var a, b fieldElem
 	var p, q projPoint
@@ -48,10 +62,14 @@ func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	var combPt preTwistPointAffine
 	var recodeOut [4][combV]uint32
 	var scalarBuf [56]byte
-	var v, idx, cond uint8
+	var wideBuf [112]byte
+	var scOut Scalar
+	var v, idx, cond, negOut uint8
 	binsecEd448FeCMov(&a, &b, &cond)
 	binsecEd448PointCMov(&p, &q, &cond)
 	binsecEd448WindowLookup(&p, &tbl, &cond)
 	binsecEd448CombLookup(&combPt, &v, &idx, &cond)
 	binsecEd448RecodeMLSB(&recodeOut, &scalarBuf)
+	binsecEd448FeIsNegative(&negOut, &a)
+	binsecEd448ScReduceWide(&scOut, &wideBuf)
 }

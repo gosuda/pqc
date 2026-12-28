@@ -92,12 +92,24 @@ AEGIS_TARGETS=(
 GCMSIV_TARGETS=(
   "gosuda.org/pqc/aead/aesgcmsiv.binsecPolyvalMulHalf|P:16,S:16,S:16,S:8"
 )
+XAES_TARGETS=(
+  "gosuda.org/pqc/aead/xaes256gcm.binsecXAESCMACSubkey|P:32,S:16,S:16,S:12"
+  "gosuda.org/pqc/aead/xaes256gcm.binsecXAESCTXTagEq|S:48,S:48"
+)
 ED448_TARGETS=(
   "gosuda.org/pqc/internal/ed448.binsecEd448FeCMov|S:64,S:64,S:1"
   "gosuda.org/pqc/internal/ed448.binsecEd448PointCMov|S:192,S:192,S:1"
   "gosuda.org/pqc/internal/ed448.binsecEd448WindowLookup|P:192,S:3072,S:1"
   "gosuda.org/pqc/internal/ed448.binsecEd448CombLookup|P:192,P:1,S:1,S:1"
   "gosuda.org/pqc/internal/ed448.binsecEd448RecodeMLSB|P:64,S:56"
+  "gosuda.org/pqc/internal/ed448.binsecEd448FeIsNegative|P:1,S:64"
+  "gosuda.org/pqc/internal/ed448.binsecEd448ScReduceWide|P:56,S:112"
+)
+DECAF448_TARGETS=(
+  "gosuda.org/pqc/curve/decaf448.binsecDecafInvSqrtSelect|P:1,P:64,S:64,S:64,S:64"
+  "gosuda.org/pqc/curve/decaf448.binsecDecafEncodeFixup|P:56,S:64"
+  "gosuda.org/pqc/curve/decaf448.binsecDecafDecodeCheck|P:1,S:192,S:64,S:1,S:1,P:1"
+  "gosuda.org/pqc/curve/decaf448.binsecDecafElligatorSelect|P:64,P:64,S:64,S:64,S:1"
 )
 X448_TARGETS=(
   "gosuda.org/pqc/curve/x448.binsecX448CSwap|S:1,S:64,S:64"
@@ -406,7 +418,9 @@ for arch in amd64 arm64; do
   ELF_DSA="$TMP/mldsa_${arch}.test"
   ELF_AEGIS="$TMP/aegis256_${arch}.test"
   ELF_SIV="$TMP/aesgcmsiv_${arch}.test"
+  ELF_XAES="$TMP/xaes256gcm_${arch}.test"
   ELF_ED448="$TMP/ed448_${arch}.test"
+  ELF_DECAF448="$TMP/decaf448_${arch}.test"
   ELF_X448="$TMP/x448_${arch}.test"
   ELF_SNT="$TMP/sntrup_${arch}.test"
   ELF_HQC="$TMP/hqc_${arch}.test"
@@ -420,7 +434,9 @@ for arch in amd64 arm64; do
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_DSA" ./sign/mldsa)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_AEGIS" ./aead/aegis256)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SIV" ./aead/aesgcmsiv)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_XAES" ./aead/xaes256gcm)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_ED448" ./internal/ed448)
+  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_DECAF448" ./curve/decaf448)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_X448" ./curve/x448)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SNT" ./kem/sntrup)
   (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_HQC" ./kem/hqc)
@@ -437,7 +453,9 @@ for arch in amd64 arm64; do
   run_pkg_targets "$arch" "./sign/mldsa" "ptr" "$ELF_DSA" "${MLDSA_TARGETS[@]}"
   run_pkg_targets "$arch" "./aead/aegis256" "ptr" "$ELF_AEGIS" "${AEGIS_TARGETS[@]}"
   run_pkg_targets "$arch" "./aead/aesgcmsiv" "ptr" "$ELF_SIV" "${GCMSIV_TARGETS[@]}"
+  run_pkg_targets "$arch" "./aead/xaes256gcm" "ptr" "$ELF_XAES" "${XAES_TARGETS[@]}"
   run_pkg_targets "$arch" "./internal/ed448" "ptr" "$ELF_ED448" "${ED448_TARGETS[@]}"
+  run_pkg_targets "$arch" "./curve/decaf448" "ptr" "$ELF_DECAF448" "${DECAF448_TARGETS[@]}"
   run_pkg_targets "$arch" "./curve/x448" "ptr" "$ELF_X448" "${X448_TARGETS[@]}"
   run_pkg_targets "$arch" "./kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"
   run_pkg_targets "$arch" "./kem/hqc" "ptr" "$ELF_HQC" "${HQC_TARGETS[@]}"

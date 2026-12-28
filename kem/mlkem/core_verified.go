@@ -480,6 +480,25 @@ func keyGenInternal(spec paramSpec, seed *[SeedSize]byte, ekOut, dkOut []byte) {
 }
 
 /*@
+requires acc(m, 1/2) && acc(ssOut) && acc(rOut)
+requires forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/2)
+ensures  acc(m, 1/2) && acc(ssOut) && acc(rOut)
+ensures  forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/2)
+@*/
+
+func deriveEncapsCoins(ek []byte, m *[32]byte, ssOut *[SharedKeySize]byte, rOut *[32]byte) {
+	h /*@ @ @*/ := keccak.SumSHA3256(ek)
+	var gIn /*@ @ @*/ [64]byte
+	copy(gIn[:32], m[:] /*@, perm(1/2) @*/)
+	copy(gIn[32:], h[:] /*@, perm(1/2) @*/)
+	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
+	copy(ssOut[:], gOut[:32] /*@, perm(1/2) @*/)
+	copy(rOut[:], gOut[32:] /*@, perm(1/2) @*/)
+	subtleext.ClearBytes(gIn[:])
+	subtleext.ClearBytes(gOut[:])
+}
+
+/*@
 requires validPKESpec(spec) && (spec.eta1 == 2 || spec.eta1 == 3)
 requires len(ek) == 384*spec.k+32 && len(ctOut) == 32*spec.du*spec.k+32*spec.dv
 requires acc(m, 1/2) && acc(ssOut)
@@ -491,17 +510,9 @@ ensures  forall i int :: 0 <= i && i < len(ctOut) ==> acc(&ctOut[i])
 @*/
 
 func (spec paramSpec) encapsInternal(ek []byte, m *[32]byte, ssOut *[SharedKeySize]byte, ctOut []byte) {
-	h /*@ @ @*/ := keccak.SumSHA3256(ek)
-	var gIn /*@ @ @*/ [64]byte
-	copy(gIn[:32], m[:] /*@, perm(1/2) @*/)
-	copy(gIn[32:], h[:] /*@, perm(1/2) @*/)
-	gOut /*@ @ @*/ := keccak.SumSHA3512(gIn[:])
-	copy(ssOut[:], gOut[:32] /*@, perm(1/2) @*/)
 	var r /*@ @ @*/ [32]byte
-	copy(r[:], gOut[32:] /*@, perm(1/2) @*/)
+	deriveEncapsCoins(ek, m, ssOut, &r)
 	spec.kpkeEncrypt(ek, m, &r, ctOut)
-	subtleext.ClearBytes(gIn[:])
-	subtleext.ClearBytes(gOut[:])
 	subtleext.Clear32(&r)
 }
 

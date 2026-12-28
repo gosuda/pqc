@@ -3,7 +3,8 @@ set -euo pipefail
 
 # Deterministic untrusted-input parser fuzzing and corpus replay harness across
 # the single root module (gosuda.org/pqc), covering ./curve/x448, ./curve/ed448,
-# ./kem/sntrup, ./kem/hqc, ./cascade, and all other Fuzz* parser targets.
+# ./curve/decaf448, ./kem/sntrup, ./kem/hqc, ./cascade, and all other Fuzz*
+# parser targets.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FUZZTIME="0"

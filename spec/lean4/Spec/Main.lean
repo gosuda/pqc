@@ -4,6 +4,7 @@ import Spec.Phase2
 import Spec.SliceAlias
 import Spec.X448
 import Spec.Ed448
+import Spec.Decaf448
 import Spec.AEAD
 import Spec.McEliece
 import Spec.SNTRUPNTT

@@ -907,7 +907,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-verified
-          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/ed448/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'curve/x448/**', 'curve/ed448/**', 'kem/mlkem/**', 'kem/sntrup/**', 'kem/hqc/**', 'kem/frodo/**', 'kem/mceliece/**', 'sign/mldsa/**', 'sign/stateful/**') }}
+          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/ed448/**', 'internal/ctxaead/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/x448/**', 'curve/ed448/**', 'curve/decaf448/**', 'kem/mlkem/**', 'kem/sntrup/**', 'kem/hqc/**', 'kem/frodo/**', 'kem/mceliece/**', 'sign/mldsa/**', 'sign/stateful/**') }}
 
       - name: Run live Binsec/Rel verifier (binsec-ci)
         run: |

@@ -333,3 +333,92 @@ func TestCounterLE32Wraparound(t *testing.T) {
 		t.Fatalf("counter wrap corrupted upper bytes: %x", ctr[4:])
 	}
 }
+
+func assertGCMSIVCTXNoRUP(t *testing.T, a pqc.AEAD, tc gcmsivDestroyCase) {
+	t.Helper()
+	ptLen := len(tc.pt)
+	for _, idx := range []int{0, ptLen, ptLen + TagSize - 1, ptLen + TagSize, len(tc.ct) - 1} {
+		tampered := append([]byte(nil), tc.ct...)
+		tampered[idx] ^= 0x01
+		outBuf := make([]byte, 2, 2+ptLen+16)
+		outBuf[0], outBuf[1] = 0xAA, 0xBB
+		if _, err := a.Open(outBuf, tc.nonce, tampered, tc.aad); !errors.Is(err, pqc.ErrOpenFailed) {
+			t.Fatalf("tampered idx %d err = %v, want ErrOpenFailed", idx, err)
+		}
+		for i, b := range outBuf[2 : 2+ptLen] {
+			if b != 0 {
+				t.Fatalf("tampered idx %d leaked byte %#x at %d", idx, b, i)
+			}
+		}
+	}
+}
+
+func assertGCMSIVCTXCommitment(t *testing.T, a pqc.AEAD, key *[KeySize]byte, tc gcmsivDestroyCase) {
+	t.Helper()
+	key2 := *key
+	key2[0] ^= 0x01
+	a2, err := NewCTX(key2[:])
+	if err != nil {
+		t.Fatalf("NewCTX key2: %v", err)
+	}
+	defer a2.Destroy()
+	if _, err := a2.Open(nil, tc.nonce, tc.ct, tc.aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong key err = %v, want ErrOpenFailed", err)
+	}
+	badNonce := append([]byte(nil), tc.nonce...)
+	badNonce[0] ^= 0x01
+	if _, err := a.Open(nil, badNonce, tc.ct, tc.aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong nonce err = %v, want ErrOpenFailed", err)
+	}
+	badAAD := append([]byte(nil), tc.aad...)
+	badAAD[0] ^= 0x01
+	if _, err := a.Open(nil, tc.nonce, tc.ct, badAAD); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("wrong aad err = %v, want ErrOpenFailed", err)
+	}
+}
+
+func assertGCMSIVCTXMetadataAndRoundTrip(t *testing.T, a pqc.AEAD, nonce, pt, aad []byte) []byte { //nolint:complexity // test helper verifying CTX metadata and deterministic round-trip
+	t.Helper()
+	if a.NonceSize() != NonceSize || a.Overhead() != CTXTagSize || a.Security() != SecurityCTX() {
+		t.Fatalf("unexpected CTX metadata: nonce=%d overhead=%d sec=%+v", a.NonceSize(), a.Overhead(), a.Security())
+	}
+	ct := a.Seal(nil, nonce, pt, aad)
+	if len(ct) != len(pt)+CTXTagSize {
+		t.Fatalf("CTX ciphertext len = %d, want %d", len(ct), len(pt)+CTXTagSize)
+	}
+	if ct2 := a.Seal(nil, nonce, pt, aad); !bytes.Equal(ct, ct2) {
+		t.Fatal("AES-GCM-SIV CTX Seal is not deterministic")
+	}
+	if got, err := a.Open(nil, nonce, ct, aad); err != nil || !bytes.Equal(got, pt) {
+		t.Fatalf("CTX Open failed: %v", err)
+	}
+	return ct
+}
+
+func TestNewCTXRoundTripCommitmentNoRUPAndDestroy(t *testing.T) {
+	if _, err := NewCTX(make([]byte, KeySize-1)); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("NewCTX short key err = %v, want ErrInvalidKey", err)
+	}
+
+	var key [KeySize]byte
+	var nonce [NonceSize]byte
+	for i := range key {
+		key[i] = byte(i + 0x10)
+	}
+	for i := range nonce {
+		nonce[i] = byte(i + 0x20)
+	}
+
+	a, err := NewCTX(key[:])
+	if err != nil {
+		t.Fatalf("NewCTX: %v", err)
+	}
+	pt := []byte("aes-gcm-siv-ctx-committed-payload")
+	aad := []byte("aes-gcm-siv-ctx-aad")
+	ct := assertGCMSIVCTXMetadataAndRoundTrip(t, a, nonce[:], pt, aad)
+
+	tc := gcmsivDestroyCase{nonce: nonce[:], pt: pt, ct: ct, aad: aad}
+	assertGCMSIVCTXNoRUP(t, a, tc)
+	assertGCMSIVCTXCommitment(t, a, &key, tc)
+	assertGCMSIVDestroyBehavior(t, a, tc)
+}

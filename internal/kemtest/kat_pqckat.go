@@ -36,6 +36,14 @@ func EncapsulateDeterministic(ek crypto.Encapsulator, seed []byte) (sharedKey, c
 	}
 }
 
+// KEMVectorSpec configures deterministic KAT transcript hashing.
+type KEMVectorSpec struct {
+	Scheme        string
+	Rounds        int
+	KeySeedLen    int
+	EncapsSeedLen int
+}
+
 // ComputeKEMTestVectorsSHA256 implements the normative META.yml testvectors-sha256 transcript
 // over 100 deterministic KeyGen/Encaps/Decaps rounds.
 func ComputeKEMTestVectorsSHA256(
@@ -43,19 +51,32 @@ func ComputeKEMTestVectorsSHA256(
 	keygen func(seed []byte) (crypto.Decapsulator, error),
 	keySeedLen, encapsSeedLen int,
 ) ([32]byte, error) {
+	return ComputeKEMTestVectorsSHA256N(KEMVectorSpec{
+		Scheme:        scheme,
+		Rounds:        TestVectorIterations,
+		KeySeedLen:    keySeedLen,
+		EncapsSeedLen: encapsSeedLen,
+	}, keygen)
+}
+
+// ComputeKEMTestVectorsSHA256N runs spec.Rounds deterministic KeyGen/Encaps/Decaps rounds.
+func ComputeKEMTestVectorsSHA256N(
+	spec KEMVectorSpec,
+	keygen func(seed []byte) (crypto.Decapsulator, error),
+) ([32]byte, error) {
 	var zero [32]byte
-	if keygen == nil || keySeedLen <= 0 || encapsSeedLen <= 0 {
+	if keygen == nil || spec.KeySeedLen <= 0 || spec.EncapsSeedLen <= 0 || spec.Rounds <= 0 {
 		return zero, pqc.ErrInvalidInput
 	}
-	stream := newTVStream(scheme)
+	stream := newTVStream(spec.Scheme)
 	h := sha256.New()
-	keySeed := make([]byte, keySeedLen)
-	encSeed := make([]byte, encapsSeedLen)
+	keySeed := make([]byte, spec.KeySeedLen)
+	encSeed := make([]byte, spec.EncapsSeedLen)
 
-	for range TestVectorIterations {
+	for range spec.Rounds {
 		_, _ = stream.Read(keySeed)
 		_, _ = stream.Read(encSeed)
-		if err := runKEMTVRound(kemTVRound{scheme: scheme, keygen: keygen, keySeed: keySeed, encSeed: encSeed, h: h}); err != nil {
+		if err := runKEMTVRound(kemTVRound{scheme: spec.Scheme, keygen: keygen, keySeed: keySeed, encSeed: encSeed, h: h}); err != nil {
 			return zero, err
 		}
 	}

@@ -419,7 +419,7 @@ func TestCICacheFutureShardedBinsec(t *testing.T) {
       - id: cache-binsec-core-proofs
         uses: actions/cache@v4
         with:
-          key: binsec-core-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.mod', 'go.sum', '*.go', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/ed448/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'curve/x448/**', 'kem/mlkem/**', 'sign/mldsa/**') }}
+          key: binsec-core-2a51e455-${{ hashFiles('Makefile', 'go.work', 'go.mod', 'go.sum', '*.go', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/ed448/**', 'internal/ctxaead/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/x448/**', 'curve/decaf448/**', 'kem/mlkem/**', 'sign/mldsa/**') }}
       - id: cache-binsec-stateful-proofs
         uses: actions/cache@v4
         with:

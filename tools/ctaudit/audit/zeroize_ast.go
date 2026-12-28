@@ -745,7 +745,7 @@ func isSecretFieldType(expr ast.Expr) bool {
 	case *ast.SelectorExpr:
 		switch t.Sel.Name {
 		case "PrivateKey", "SigningKey", "RecipientPrivateKey", "Key", "DeterministicKey",
-			"State", "StreamState", "Cipher", "ChunkWriter", "ChunkReader", "PSK",
+			"Scalar", "State", "StreamState", "Cipher", "ChunkWriter", "ChunkReader", "PSK",
 			"Decapsulator", "KEMDecapsulator", "Signer", "AEAD", "Sponge", "State4x", "Sponge4x":
 			return true
 		}
@@ -773,13 +773,14 @@ var (
 		"hpkeCtx": true, "PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,
 		"Key": true, "StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
 		"stdPrivateBackend": true, "ldlTree": true, "basisFFT": true,
-		"pendingRatchet": true, "transcriptState": true, "classicalEph": true,
+		"pendingRatchet": true, "transcriptState": true, "classicalEph": true, "Scalar": true,
 	}
 	secretSelectorPtrTypes = map[string]bool{
 		"PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,
 		"DecapsulationKey768": true, "DecapsulationKey1024": true,
 		"StreamState": true, "ChunkWriter": true, "ChunkReader": true,
 		"Cipher": true, "State": true, "PSK": true, "Sponge": true, "State4x": true, "Sponge4x": true,
+		"Scalar": true,
 	}
 )
 
