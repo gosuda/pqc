@@ -121,7 +121,7 @@ check_lean4() {
 		{
 			line = $0
 			sub(/--.*/, "", line)
-			if (line ~ /(^|[^A-Za-z0-9_])(sorry|partial)([^A-Za-z0-9_]|$)/) {
+			if (line ~ /(^|[^A-Za-z0-9_])(sorry|partial|opaque|admit|ofReduceBool|reduceBool|trustCompiler|addDecl|axiomDecl)([^A-Za-z0-9_]|$)/) {
 				print FILENAME ":" FNR ":" $0 > "/dev/stderr"
 				bad = 1
 			}
@@ -130,6 +130,10 @@ check_lean4() {
 				bad = 1
 			}
 			if (line ~ /(^|[^A-Za-z0-9_])(native_decide|unsafe|implemented_by|extern)([^A-Za-z0-9_]|$)/) {
+				print FILENAME ":" FNR ":" $0 > "/dev/stderr"
+				bad = 1
+			}
+			if (line ~ /^[[:space:]]*import[[:space:]]+Lean([^A-Za-z0-9_]|$)/) {
 				print FILENAME ":" FNR ":" $0 > "/dev/stderr"
 				bad = 1
 			}
@@ -142,7 +146,7 @@ check_lean4() {
 			exit bad
 		}
 	'; then
-		echo "reproduce_audit: found forbidden sorry/partial/axiom/native_decide/unsafe/implemented_by/extern in spec/lean4/Spec" >&2
+		echo "reproduce_audit: found forbidden soundness token or import Lean in spec/lean4/Spec" >&2
 		return 1
 	fi
 	for req in \
@@ -158,12 +162,19 @@ check_lean4() {
 		"$REPO_ROOT/spec/lean4/Spec/GoModel.lean" \
 		"$REPO_ROOT/spec/lean4/Spec/GoModel/Runtime.lean" \
 		"$REPO_ROOT/spec/lean4/Spec/GoModel/StdCrypto.lean" \
-		"$REPO_ROOT/spec/lean4/Spec/VerifyGoModels.lean"; do
+		"$REPO_ROOT/spec/lean4/Spec/VerifyGoModels.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/Refinement/RootKEMSign.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/Refinement/RootCurveAEAD.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/Refinement/RootProtocols.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/Refinement/Conservative.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/Refinement/ExpSigs.lean"; do
 		if [ ! -s "$req" ]; then
 			echo "reproduce_audit: missing or empty committed artifact: $req" >&2
 			return 1
 		fi
 	done
+	PYTHONDONTWRITEBYTECODE=1 python3 "$REPO_ROOT/scripts/check_lean_nonvacuity.py" --require-refinement-lib
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest "$REPO_ROOT/scripts/test_check_lean_nonvacuity.py"
 	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
 		if ! command -v lake >/dev/null 2>&1; then
 			echo "reproduce_audit: lake not found in PATH (--require-external-tools)" >&2

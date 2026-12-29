@@ -33,6 +33,8 @@ var (
 	globMetaReplacer = strings.NewReplacer(`/\*\*/`, `/(?:.*/)?`, `\*\*/`, `(?:.*/)?`, `/\*\*`, `/.+`, `\*\*`, `.+`, `\*`, `[^/]*`, `\?`, `[^/]`)
 	skippedWalkDirs  = map[string]bool{".git": true, ".lake": true, "__pycache__": true, ".mypy_cache": true, ".pytest_cache": true}
 	requiredFixedIDs = []string{"cache-pqctv-proofs", "cache-proverif-proofs", "cache-cryptoverif-proofs", "cache-cryptoline-proofs", "cache-gobra-core-proofs", "cache-gobra-stateful-proofs", "cache-gobra-cascade-exp-proofs"}
+	lean4ShardIDs    = []string{"cache-lean4-specs-build", "cache-lean4-refinement-build"}
+	binsecShardIDs   = []string{"cache-binsec-core-proofs", "cache-binsec-conservative-proofs", "cache-binsec-exp-proofs"}
 	gobraShardSpecs  = []gobraShardCacheSpec{
 		{"core", "cache-gobra-core-proofs", []string{"spec/lean4/Spec/ExportGobra.lean", "spec/lean4/Spec/ExportBitopsRoot.lean"}},
 		{"stateful", "cache-gobra-stateful-proofs", []string{"spec/lean4/Spec/ExportPhase2.lean", "spec/lean4/Spec/ExportBitopsRoot.lean"}},
@@ -127,29 +129,31 @@ func checkCICacheWithYAML(repoRoot, ciYAML string) error {
 }
 
 func validateCacheStepIDs(steps map[string]formalCacheStep) error {
-	binsecIDs := []string{"cache-binsec-core-proofs", "cache-binsec-conservative-proofs", "cache-binsec-exp-proofs"}
-	unknown := slices.DeleteFunc(slices.Collect(maps.Keys(steps)), func(id string) bool {
-		return slices.Contains(requiredFixedIDs, id) || id == "cache-binsec-proofs" || slices.Contains(binsecIDs, id) || strings.HasPrefix(id, "cache-lean4-")
-	})
+	unknown := slices.DeleteFunc(slices.Collect(maps.Keys(steps)), isKnownCacheStepID)
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
 		return fmt.Errorf("unrecognized formal cache step(s): %s", strings.Join(unknown, ", "))
 	}
-	missing := missingStepIDs(steps, requiredFixedIDs)
-	if len(collectLean4Steps(steps)) == 0 {
-		missing = append(missing, "cache-lean4-*")
-	}
-	if _, ok := steps["cache-binsec-proofs"]; !ok {
-		if m := missingStepIDs(steps, binsecIDs); len(m) == 3 {
-			missing = append(missing, "cache-binsec-proofs (or sharded cache-binsec-{core,conservative,exp}-proofs)")
-		} else {
-			missing = append(missing, m...)
-		}
-	}
+	missing := slices.Concat(missingStepIDs(steps, requiredFixedIDs), missingShardedIDs(steps, "cache-lean4-build", lean4ShardIDs, "cache-lean4-* (cache-lean4-build or sharded cache-lean4-{specs,refinement}-build)"), missingShardedIDs(steps, "cache-binsec-proofs", binsecShardIDs, "cache-binsec-proofs (or sharded cache-binsec-{core,conservative,exp}-proofs)"))
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required formal cache step(s): %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+func isKnownCacheStepID(id string) bool {
+	return slices.Contains(requiredFixedIDs, id) || id == "cache-lean4-build" || slices.Contains(lean4ShardIDs, id) || id == "cache-binsec-proofs" || slices.Contains(binsecShardIDs, id)
+}
+
+func missingShardedIDs(steps map[string]formalCacheStep, monolithic string, shards []string, label string) []string {
+	if _, ok := steps[monolithic]; ok {
+		return nil
+	}
+	m := missingStepIDs(steps, shards)
+	if len(m) == len(shards) {
+		return []string{label}
+	}
+	return m
 }
 
 func collectLean4Steps(steps map[string]formalCacheStep) []formalCacheStep {
@@ -654,26 +658,26 @@ func discoverPQCTVTargets(repoRoot string, configFiles []string) ([]string, []st
 }
 
 func lean4StepRequiredFiles(step formalCacheStep, totalSteps int, base, leanFiles []string) []string {
-	if totalSteps == 1 || step.ID == "cache-lean4-build" {
+	if totalSteps == 1 || step.ID == "cache-lean4-build" || step.ID == "cache-lean4-refinement-build" {
 		return slices.Concat(base, leanFiles)
+	}
+	if step.ID == "cache-lean4-specs-build" {
+		return slices.Concat(base, slices.DeleteFunc(slices.Clone(leanFiles), func(f string) bool { return strings.HasPrefix(f, "spec/lean4/Spec/Refinement/") }))
 	}
 	return base
 }
 
 func verifyLean4Caches(repoRoot string, steps map[string]formalCacheStep) error {
-	leanSteps, base := collectLean4Steps(steps), []string{"spec/lean4/lean-toolchain", "spec/lean4/lakefile.lean", "Makefile", "scripts/lean4_ci.sh", "verify/go2lean.yml"}
+	leanSteps, base := collectLean4Steps(steps), []string{"spec/lean4/lean-toolchain", "spec/lean4/lakefile.lean", "Makefile", "scripts/lean4_ci.sh", "scripts/check_lean_nonvacuity.py", "scripts/test_check_lean_nonvacuity.py", "verify/go2lean.yml"}
 	leanFiles, err := appendDirFiles(nil, repoRoot, ".lean", "spec/lean4/Spec")
-	if err != nil {
-		return fmt.Errorf("lean4 specs: %w", err)
+	if err == nil {
+		base, err = appendDirFiles(base, repoRoot, "", "tools/go2lean")
 	}
-	go2leanFiles, err := appendDirFiles(nil, repoRoot, "", "tools/go2lean")
 	if err != nil {
-		return fmt.Errorf("lean4 go2lean files: %w", err)
+		return fmt.Errorf("lean4 inputs: %w", err)
 	}
-	base = slices.Concat(base, go2leanFiles)
 	for _, step := range leanSteps {
-		req := lean4StepRequiredFiles(step, len(leanSteps), base, leanFiles)
-		if err := verifyStepCoversFiles(repoRoot, step, req); err != nil {
+		if err := verifyStepCoversFiles(repoRoot, step, lean4StepRequiredFiles(step, len(leanSteps), base, leanFiles)); err != nil {
 			return err
 		}
 		if !slices.ContainsFunc(leanFiles, func(f string) bool { return stepMatchesFile(step, f) }) {

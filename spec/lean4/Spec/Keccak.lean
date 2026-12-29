@@ -213,3 +213,390 @@ theorem keccakF1600_24_eq_12_after_12 (st : Vector (BitVec 64) 25) :
 #print axioms keccakF1600_24_eq_12_after_12
 
 end Spec.Keccak
+
+
+namespace Spec.Keccak
+
+-- =============================================================================
+-- 3. FIPS 202 / RFC 9861 Sponge Parameters, Domain Separators, and pad10*1
+-- =============================================================================
+
+def keccakWidthBits : Nat := 1600
+def keccakWidthBytes : Nat := 200
+def keccakLaneBytes : Nat := 8
+def keccakNumLanes : Nat := 25
+
+def rateSHA3_256 : Nat := 136
+def rateSHA3_512 : Nat := 72
+def rateSHAKE128 : Nat := 168
+def rateSHAKE256 : Nat := 136
+def rateTurboSHAKE128 : Nat := 168
+def rateTurboSHAKE256 : Nat := 136
+
+def capacityBytes (rate : Nat) : Nat :=
+  keccakWidthBytes - rate
+
+def rateLanes (rate : Nat) : Nat :=
+  rate / keccakLaneBytes
+
+def dsSHA3 : UInt8 := 0x06
+def dsSHAKE : UInt8 := 0x1F
+def dsTurboSHAKEDefault : UInt8 := 0x1F
+
+def isValidRateBytes (rate : Nat) : Prop :=
+  0 < rate ∧ rate ≤ 168 ∧ rate % 8 = 0
+
+def isValidRateBytesBool (rate : Nat) : Bool :=
+  decide (0 < rate) && decide (rate ≤ 168) && decide (rate % 8 = 0)
+
+def isValid4xRateBytes (rate : Nat) : Prop :=
+  rate = rateSHAKE128 ∨ rate = rateSHAKE256
+
+def isValid4xRateBytesBool (rate : Nat) : Bool :=
+  decide (rate = rateSHAKE128) || decide (rate = rateSHAKE256)
+
+def validTurboDS (d : UInt8) : Bool :=
+  decide (1 ≤ d.toNat) && decide (d.toNat ≤ 127)
+
+def resolveTurboDSSpec (d : UInt8) : Option UInt8 :=
+  if d == 0 then some dsTurboSHAKEDefault
+  else if validTurboDS d then some d
+  else none
+
+def spongeStateValid (rate pos : Nat) (squeezing : Bool) : Prop :=
+  isValidRateBytes rate ∧ (if squeezing then pos ≤ rate else pos < rate)
+
+-- Bit-level FIPS 202 Section 5.1 pad10*1(x, m): appends 1 || 0^j || 1 so that
+-- (m + length) is a multiple of x.
+def pad10star1ZeroCount (x m : Nat) : Nat :=
+  (x - ((m + 2) % x)) % x
+
+def pad10star1Bits (x m : Nat) : List Bool :=
+  [true] ++ List.replicate (pad10star1ZeroCount x m) false ++ [true]
+
+-- Byte-level domain-separated pad10*1 block finalization on a rate-byte block
+-- whose absorbed prefix occupies [0, pos) with pos < rate.
+def pad10star1ByteAt (buf : Nat → UInt8) (rate pos : Nat) (ds : UInt8) (i : Nat) : UInt8 :=
+  if i < pos then
+    buf i
+  else if i < rate then
+    (if i = pos then ds else 0) ^^^ (if i = rate - 1 then (0x80 : UInt8) else 0)
+  else
+    buf i
+
+-- Sponge absorb and squeeze step specifications.
+structure AbsorbPlan where
+  take : Nat
+  permute : Bool
+  nextPos : Nat
+  deriving DecidableEq, Repr
+
+def absorbStepSpec (rate pos remLen : Nat) : Option AbsorbPlan :=
+  if isValidRateBytesBool rate && decide (pos < rate) && decide (0 < remLen) then
+    if pos == 0 && decide (rate ≤ remLen) then
+      some { take := rate, permute := true, nextPos := 0 }
+    else
+      let avail := rate - pos
+      if remLen < avail then
+        some { take := remLen, permute := false, nextPos := pos + remLen }
+      else
+        some { take := avail, permute := true, nextPos := 0 }
+  else
+    none
+
+structure SqueezePlan where
+  needPermute : Bool
+  startPos : Nat
+  take : Nat
+  nextPos : Nat
+  deriving DecidableEq, Repr
+
+def squeezeStepSpec (rate pos outLen : Nat) : Option SqueezePlan :=
+  if isValidRateBytesBool rate && decide (pos ≤ rate) && decide (0 < outLen) then
+    let need := decide (pos = rate)
+    let start := if pos = rate then 0 else pos
+    let avail := rate - start
+    if outLen < avail then
+      some { needPermute := need, startPos := start, take := outLen, nextPos := start + outLen }
+    else
+      some { needPermute := need, startPos := start, take := avail, nextPos := rate }
+  else
+    none
+
+-- =============================================================================
+-- 4. Lane-Array / Vector Bridge Helpers
+-- =============================================================================
+
+def lanesToVec (a : Array UInt64) : Vector (BitVec 64) 25 :=
+  Vector.ofFn fun i => (a.getD i.val 0).toBitVec
+
+def vecToLanes (v : Vector (BitVec 64) 25) : Array UInt64 :=
+  Array.ofFn (n := 25) fun i => UInt64.mk v[i.val]
+
+-- =============================================================================
+-- 5. Independent Sponge, Padding, and Bridge Theorems
+-- =============================================================================
+
+theorem isValidRateBytesBool_iff (rate : Nat) :
+    isValidRateBytesBool rate = true ↔ isValidRateBytes rate := by
+  unfold isValidRateBytesBool isValidRateBytes
+  simp only [Bool.and_eq_true, decide_eq_true_eq, and_assoc]
+
+#print axioms isValidRateBytesBool_iff
+
+theorem isValid4xRateBytesBool_iff (rate : Nat) :
+    isValid4xRateBytesBool rate = true ↔ isValid4xRateBytes rate := by
+  unfold isValid4xRateBytesBool isValid4xRateBytes
+  simp only [Bool.or_eq_true, decide_eq_true_eq]
+
+#print axioms isValid4xRateBytesBool_iff
+
+theorem fips202_rate_capacity_invariants :
+    isValidRateBytes rateSHA3_256 ∧ rateSHA3_256 + capacityBytes rateSHA3_256 = keccakWidthBytes ∧
+      rateLanes rateSHA3_256 * keccakLaneBytes = rateSHA3_256 ∧
+    isValidRateBytes rateSHA3_512 ∧ rateSHA3_512 + capacityBytes rateSHA3_512 = keccakWidthBytes ∧
+      rateLanes rateSHA3_512 * keccakLaneBytes = rateSHA3_512 ∧
+    isValidRateBytes rateSHAKE128 ∧ rateSHAKE128 + capacityBytes rateSHAKE128 = keccakWidthBytes ∧
+      rateLanes rateSHAKE128 * keccakLaneBytes = rateSHAKE128 ∧
+    isValidRateBytes rateSHAKE256 ∧ rateSHAKE256 + capacityBytes rateSHAKE256 = keccakWidthBytes ∧
+      rateLanes rateSHAKE256 * keccakLaneBytes = rateSHAKE256 ∧
+    isValidRateBytes rateTurboSHAKE128 ∧ rateTurboSHAKE128 + capacityBytes rateTurboSHAKE128 = keccakWidthBytes ∧
+      rateLanes rateTurboSHAKE128 * keccakLaneBytes = rateTurboSHAKE128 ∧
+    isValidRateBytes rateTurboSHAKE256 ∧ rateTurboSHAKE256 + capacityBytes rateTurboSHAKE256 = keccakWidthBytes ∧
+      rateLanes rateTurboSHAKE256 * keccakLaneBytes = rateTurboSHAKE256 := by
+  unfold isValidRateBytes capacityBytes rateLanes keccakWidthBytes keccakLaneBytes
+  unfold rateSHA3_256 rateSHA3_512 rateSHAKE128 rateSHAKE256 rateTurboSHAKE128 rateTurboSHAKE256
+  decide
+
+#print axioms fips202_rate_capacity_invariants
+
+private theorem getLast?_append_singleton {α : Type} (xs : List α) (a : α) :
+    (xs ++ [a]).getLast? = some a := by
+  induction xs with
+  | nil => rfl
+  | cons _ rest ih =>
+    cases rest with
+    | nil => rfl
+    | cons _ _ => exact ih
+
+private theorem vec_getElem_ofFn {α : Type} {n : Nat} (f : Fin n → α) (i : Nat) (hi : i < n) :
+    (Vector.ofFn f)[i] = f ⟨i, hi⟩ := by
+  change (Array.ofFn f)[i]'(by rw [Array.size_ofFn]; exact hi) = f ⟨i, hi⟩
+  exact Array.getElem_ofFn f i _
+
+theorem pad10star1Bits_spec (x m : Nat) (hx : 0 < x) :
+    let p := pad10star1Bits x m
+    2 ≤ p.length ∧
+    (m + p.length) % x = 0 ∧
+    p.head? = some true ∧
+    p.getLast? = some true := by
+  dsimp only
+  unfold pad10star1Bits pad10star1ZeroCount
+  have hlen : ([true] ++ List.replicate ((x - (m + 2) % x) % x) false ++ [true]).length =
+      (x - (m + 2) % x) % x + 2 := by
+    simp only [List.length_append, List.length_cons, List.length_nil, List.length_replicate]
+    omega
+  refine ⟨by omega, ?_, ?_, ?_⟩
+  · rw [hlen]
+    have hlt : (m + 2) % x < x := Nat.mod_lt (m + 2) hx
+    have hsum : m + ((x - (m + 2) % x) % x + 2) = (m + 2) + (x - (m + 2) % x) % x := by omega
+    rw [hsum, Nat.add_mod, Nat.mod_mod]
+    by_cases h0 : (m + 2) % x = 0
+    · rw [h0, Nat.sub_zero, Nat.mod_self, Nat.add_zero, Nat.zero_mod]
+    · have hlt2 : x - (m + 2) % x < x := by omega
+      rw [Nat.mod_eq_of_lt hlt2]
+      have hxeq : (m + 2) % x + (x - (m + 2) % x) = x := by omega
+      rw [hxeq, Nat.mod_self]
+  · simp only [List.cons_append, List.nil_append, List.head?_cons]
+  · exact getLast?_append_singleton ([true] ++ List.replicate ((x - (m + 2) % x) % x) false) true
+
+#print axioms pad10star1Bits_spec
+
+theorem pad10star1ByteAt_pos_eq_last (buf : Nat → UInt8) (rate : Nat) (ds : UInt8)
+    (hr : 0 < rate) :
+    pad10star1ByteAt buf rate (rate - 1) ds (rate - 1) = ds ^^^ (0x80 : UInt8) := by
+  unfold pad10star1ByteAt
+  have h1 : ¬ (rate - 1 < rate - 1) := by omega
+  have h2 : rate - 1 < rate := by omega
+  simp only [h1, h2, ↓reduceIte]
+
+#print axioms pad10star1ByteAt_pos_eq_last
+
+theorem pad10star1ByteAt_distinct (buf : Nat → UInt8) (rate pos : Nat) (ds : UInt8)
+    (hpos : pos + 1 < rate) :
+    (∀ i : Nat, i < pos → pad10star1ByteAt buf rate pos ds i = buf i) ∧
+    pad10star1ByteAt buf rate pos ds pos = ds ∧
+    (∀ i : Nat, pos < i → i < rate - 1 → pad10star1ByteAt buf rate pos ds i = 0) ∧
+    pad10star1ByteAt buf rate pos ds (rate - 1) = (0x80 : UInt8) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro i hi
+    unfold pad10star1ByteAt
+    simp only [hi, ↓reduceIte]
+  · unfold pad10star1ByteAt
+    have h1 : ¬ (pos < pos) := by omega
+    have h2 : pos < rate := by omega
+    have h3 : pos ≠ rate - 1 := by omega
+    simp only [h1, h2, h3, ↓reduceIte]
+    have hx : ds ^^^ (0 : UInt8) = ds := by
+      apply UInt8.toBitVec_inj.mp
+      rw [UInt8.toBitVec_xor]
+      change ds.toBitVec ^^^ (0 : BitVec 8) = ds.toBitVec
+      exact BitVec.xor_zero
+    exact hx
+  · intro i hi1 hi2
+    unfold pad10star1ByteAt
+    have h1 : ¬ (i < pos) := by omega
+    have h2 : i < rate := by omega
+    have h3 : i ≠ pos := by omega
+    have h4 : i ≠ rate - 1 := by omega
+    simp only [h1, h2, h3, h4, ↓reduceIte]
+    rfl
+  · unfold pad10star1ByteAt
+    have h1 : ¬ (rate - 1 < pos) := by omega
+    have h2 : rate - 1 < rate := by omega
+    have h3 : rate - 1 ≠ pos := by omega
+    simp only [h1, h2, h3, ↓reduceIte]
+    rfl
+
+#print axioms pad10star1ByteAt_distinct
+
+theorem resolveTurboDSSpec_valid (d r : UInt8) (h : resolveTurboDSSpec d = some r) :
+    validTurboDS r = true := by
+  unfold resolveTurboDSSpec at h
+  by_cases hd0 : d == 0
+  · simp only [hd0, ↓reduceIte, Option.some.injEq] at h
+    rw [← h]
+    decide
+  · simp only [hd0, Bool.false_eq_true, ↓reduceIte] at h
+    by_cases hv : validTurboDS d = true
+    · simp only [hv, ↓reduceIte, Option.some.injEq] at h
+      rw [← h]
+      exact hv
+    · simp only [hv, ↓reduceIte] at h
+      cases h
+
+#print axioms resolveTurboDSSpec_valid
+
+theorem absorbStepSpec_invariant (rate pos remLen : Nat) (plan : AbsorbPlan)
+    (h : absorbStepSpec rate pos remLen = some plan) :
+    isValidRateBytes rate ∧
+    0 < plan.take ∧ plan.take ≤ remLen ∧ plan.nextPos < rate ∧
+    (plan.permute = true ↔ pos + plan.take = rate) := by
+  unfold absorbStepSpec at h
+  by_cases hpre : (isValidRateBytesBool rate && decide (pos < rate) && decide (0 < remLen)) = true
+  · simp only [hpre, ↓reduceIte] at h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hpre
+    have hrate : isValidRateBytes rate := (isValidRateBytesBool_iff rate).mp hpre.1.1
+    have hpos : pos < rate := hpre.1.2
+    have hrem : 0 < remLen := hpre.2
+    by_cases hfull : (pos == 0 && decide (rate ≤ remLen)) = true
+    · simp only [hfull, ↓reduceIte, Option.some.injEq] at h
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hfull
+      rw [← h]
+      dsimp only
+      refine ⟨hrate, hrate.1, hfull.2, hrate.1, ?_⟩
+      exact ⟨fun _ => by omega, fun _ => rfl⟩
+    · simp only [hfull, Bool.false_eq_true, ↓reduceIte] at h
+      by_cases hlt : remLen < rate - pos
+      · simp only [hlt, ↓reduceIte, Option.some.injEq] at h
+        rw [← h]
+        dsimp only
+        refine ⟨hrate, hrem, Nat.le_refl _, by omega, ?_⟩
+        constructor
+        · intro hf; cases hf
+        · intro heq; omega
+      · simp only [hlt, ↓reduceIte, Option.some.injEq] at h
+        rw [← h]
+        dsimp only
+        refine ⟨hrate, by omega, by omega, hrate.1, ?_⟩
+        exact ⟨fun _ => by omega, fun _ => rfl⟩
+  · simp only [hpre, ↓reduceIte] at h
+    cases h
+
+#print axioms absorbStepSpec_invariant
+
+theorem squeezeStepSpec_invariant (rate pos outLen : Nat) (plan : SqueezePlan)
+    (h : squeezeStepSpec rate pos outLen = some plan) :
+    isValidRateBytes rate ∧
+    0 < plan.take ∧ plan.take ≤ outLen ∧ plan.nextPos ≤ rate ∧
+    plan.startPos + plan.take = plan.nextPos := by
+  unfold squeezeStepSpec at h
+  by_cases hpre : (isValidRateBytesBool rate && decide (pos ≤ rate) && decide (0 < outLen)) = true
+  · simp only [hpre, ↓reduceIte] at h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hpre
+    have hrate : isValidRateBytes rate := (isValidRateBytesBool_iff rate).mp hpre.1.1
+    have hpos : pos ≤ rate := hpre.1.2
+    have hout : 0 < outLen := hpre.2
+    have hrpos : 0 < rate := hrate.1
+    by_cases hpr : pos = rate
+    · simp only [hpr, ↓reduceIte, Nat.sub_zero] at h
+      by_cases hlt : outLen < rate
+      · simp only [hlt, ↓reduceIte, Option.some.injEq] at h
+        rw [← h]
+        dsimp only
+        exact ⟨hrate, hout, Nat.le_refl _, by omega, by omega⟩
+      · simp only [hlt, ↓reduceIte, Option.some.injEq] at h
+        rw [← h]
+        dsimp only
+        exact ⟨hrate, hrpos, by omega, Nat.le_refl _, by omega⟩
+    · simp only [hpr, ↓reduceIte] at h
+      by_cases hlt : outLen < rate - pos
+      · simp only [hlt, ↓reduceIte, Option.some.injEq] at h
+        rw [← h]
+        dsimp only
+        exact ⟨hrate, hout, Nat.le_refl _, by omega, by omega⟩
+      · simp only [hlt, ↓reduceIte, Option.some.injEq] at h
+        rw [← h]
+        dsimp only
+        exact ⟨hrate, by omega, by omega, Nat.le_refl _, by omega⟩
+  · simp only [hpre, ↓reduceIte] at h
+    cases h
+
+#print axioms squeezeStepSpec_invariant
+
+private theorem vec_ext {α : Type} {n : Nat} {u v : Vector α n}
+    (h : ∀ i : Nat, (hi : i < n) → u[i] = v[i]) : u = v := by
+  cases u with
+  | mk ua hua =>
+    cases v with
+    | mk va hva =>
+      congr 1
+      apply Array.ext
+      · omega
+      · intro i hi1 _
+        exact h i (by omega)
+
+private theorem array_getD_eq {α : Type} (a : Array α) (i : Nat) (d : α) (h : i < a.size) :
+    a.getD i d = a[i] := by
+  unfold Array.getD
+  rw [dif_pos h]
+  rfl
+
+theorem lanesToVec_vecToLanes (v : Vector (BitVec 64) 25) :
+    lanesToVec (vecToLanes v) = v := by
+  apply vec_ext
+  intro i hi
+  unfold lanesToVec
+  rw [vec_getElem_ofFn]
+  unfold vecToLanes
+  have hs : i < (Array.ofFn (n := 25) fun j => UInt64.mk v[j.val]).size := by
+    rw [Array.size_ofFn]; exact hi
+  rw [array_getD_eq _ i 0 hs, Array.getElem_ofFn]
+
+#print axioms lanesToVec_vecToLanes
+
+theorem vecToLanes_lanesToVec (a : Array UInt64) (ha : a.size = 25) :
+    vecToLanes (lanesToVec a) = a := by
+  apply Array.ext
+  · simp only [vecToLanes, Array.size_ofFn, ha]
+  · intro i hi1 hi2
+    unfold vecToLanes lanesToVec
+    have hi25 : i < 25 := by omega
+    rw [Array.getElem_ofFn]
+    rw [vec_getElem_ofFn]
+    simp only [Array.getD, ha, hi25, ↓reduceDIte]
+    rfl
+
+#print axioms vecToLanes_lanesToVec
+
+end Spec.Keccak

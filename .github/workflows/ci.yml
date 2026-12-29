@@ -478,8 +478,8 @@ jobs:
           path: receipts/audit-receipt-pqctv.json
           retention-days: 7
 
-  formal-lean4:
-    name: Formal Verification (Lean 4 Live Proofs & GoModel Extraction)
+  formal-lean4-specs:
+    name: Formal Verification (Lean 4 Specs, GoModel Extraction & KATs)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 30
     steps:
@@ -514,39 +514,93 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --default-toolchain "$TOOLCHAIN"
 
-      - name: Cache Lean 4 build artifacts
-        id: cache-lean4-build
+      - name: Cache Lean 4 specs and GoModel build artifacts
+        id: cache-lean4-specs-build
         uses: actions/cache@v4
         with:
           path: spec/lean4/.lake/build
-          key: lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'spec/lean4/Spec/**', 'Makefile', 'scripts/lean4_ci.sh', 'verify/go2lean.yml', 'tools/go2lean/**') }}
+          key: lean4-specs-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-${{ hashFiles('spec/lean4/Spec/*.lean', 'spec/lean4/Spec/GoModel/**', 'Makefile', 'scripts/lean4_ci.sh', 'scripts/check_lean_nonvacuity.py', 'scripts/test_check_lean_nonvacuity.py', 'verify/go2lean.yml', 'tools/go2lean/**') }}
           restore-keys: |
-            lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
+            lean4-specs-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
 
-      - name: Run live Lean 4 proofs, axiom gate, and artifact export
+      - name: Run live Lean 4 specs, GoModel KATs, kernel axiom gate, and artifact export
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
-          if [ "${{ steps.cache-lean4-build.outputs.cache-hit }}" = "true" ]; then
-            echo "Lean 4 exact cache hit: verifying incremental build, unconditional live kernel #print axioms, and exported artifacts"
-            ./scripts/lean4_ci.sh --cached-axioms-check
+          if [ "${{ steps.cache-lean4-specs-build.outputs.cache-hit }}" = "true" ]; then
+            echo "Lean 4 specs cache hit: verifying incremental build, unconditional live kernel #print axioms, and exported artifacts"
+            ./scripts/lean4_ci.sh --specs --cached-axioms-check
           else
-            make lean4-ci
+            ./scripts/lean4_ci.sh --specs --incremental
           fi
-          python3 verify/cryptoline/check_simd_export_parity.py
+          PYTHONDONTWRITEBYTECODE=1 python3 verify/cryptoline/check_simd_export_parity.py
           git diff --exit-code spec/generated/ verify/gobra/stubs/
           test -z "$(git status --porcelain -- spec/generated/ verify/gobra/stubs/)"
           mkdir -p receipts
           TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
-          cat > receipts/audit-receipt-lean4.json <<EOF
-          {"layer":"lean4","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","cache_hit":"${{ steps.cache-lean4-build.outputs.cache-hit }}"}
+          cat > receipts/audit-receipt-lean4-specs.json <<EOF
+          {"layer":"lean4-specs","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","cache_hit":"${{ steps.cache-lean4-specs-build.outputs.cache-hit }}"}
           EOF
 
-      - name: Upload lean4 proof receipt
+      - name: Upload lean4-specs proof receipt
         uses: actions/upload-artifact@v4
         with:
-          name: audit-receipt-lean4
-          path: receipts/audit-receipt-lean4.json
+          name: audit-receipt-lean4-specs
+          path: receipts/audit-receipt-lean4-specs.json
+          retention-days: 7
+
+  formal-lean4-refinement:
+    name: Formal Verification (Lean 4 Non-Vacuous Refinement Proofs)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache elan and Lean 4 toolchain
+        id: cache-elan
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain') }}
+
+      - name: Install elan and Lean 4 toolchain
+        if: steps.cache-elan.outputs.cache-hit != 'true'
+        run: |
+          TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain "$TOOLCHAIN"
+
+      - name: Cache Lean 4 refinement build artifacts
+        id: cache-lean4-refinement-build
+        uses: actions/cache@v4
+        with:
+          path: spec/lean4/.lake/build
+          key: lean4-refinement-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-${{ hashFiles('spec/lean4/Spec/**', 'Makefile', 'scripts/lean4_ci.sh', 'scripts/check_lean_nonvacuity.py', 'scripts/test_check_lean_nonvacuity.py', 'verify/go2lean.yml', 'tools/go2lean/**') }}
+          restore-keys: |
+            lean4-refinement-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
+            lean4-specs-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
+
+      - name: Run live Lean 4 non-vacuity gate, refinement proofs, and kernel axiom sweep
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          lean --version
+          if [ "${{ steps.cache-lean4-refinement-build.outputs.cache-hit }}" = "true" ]; then
+            echo "Lean 4 refinement cache hit: verifying non-vacuity gate, incremental build, and unconditional live kernel #print axioms"
+            ./scripts/lean4_ci.sh --refinement --cached-axioms-check
+          else
+            ./scripts/lean4_ci.sh --refinement --incremental
+          fi
+          mkdir -p receipts
+          TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
+          cat > receipts/audit-receipt-lean4-refinement.json <<EOF
+          {"layer":"lean4-refinement","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","cache_hit":"${{ steps.cache-lean4-refinement-build.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload lean4-refinement proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-lean4-refinement
+          path: receipts/audit-receipt-lean4-refinement.json
           retention-days: 7
 
   formal-proverif:
@@ -1198,7 +1252,8 @@ jobs:
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 5
     needs:
-      - formal-lean4
+      - formal-lean4-specs
+      - formal-lean4-refinement
       - formal-gobra-core
       - formal-gobra-stateful
       - formal-gobra-cascade-exp
@@ -1226,7 +1281,8 @@ jobs:
 
           want_sha = sys.argv[1]
           required = (
-              "lean4",
+              "lean4-specs",
+              "lean4-refinement",
               "gobra-core",
               "gobra-stateful",
               "gobra-cascade-exp",
@@ -1253,7 +1309,7 @@ jobs:
               if data.get("commit_sha") != want_sha:
                   raise SystemExit(f"audit-gate FAIL: commit_sha mismatch in {p}: {data.get('commit_sha')} != {want_sha}")
               summary.append(data)
-          print("AUDIT-GATE PASS: all 7 formal layers + ctaudit (12 receipts) LIVE_PROVED:")
+          print("AUDIT-GATE PASS: all 7 formal layers + ctaudit (13 receipts) LIVE_PROVED:")
           for item in summary:
               print(f"  - {item['layer']}: {item['status']} ({item['tool']}, cache_hit={item.get('cache_hit')})")
           PY

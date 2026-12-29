@@ -226,9 +226,16 @@ func TestCICacheNegativeMutations(t *testing.T) {
 		{
 			name: "remove_lean4_ci_script",
 			mutate: func(t *testing.T, y string) string {
-				return replaceInYAMLStep(t, y, stepReplacement{"cache-lean4-build", ", 'scripts/lean4_ci.sh'", ""})
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-lean4-specs-build", ", 'scripts/lean4_ci.sh'", ""})
 			},
-			wantContains: []string{"cache-lean4-build", "scripts/lean4_ci.sh"},
+			wantContains: []string{"cache-lean4-specs-build", "scripts/lean4_ci.sh"},
+		},
+		{
+			name: "remove_lean4_nonvacuity_script",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-lean4-refinement-build", ", 'scripts/check_lean_nonvacuity.py'", ""})
+			},
+			wantContains: []string{"cache-lean4-refinement-build", "scripts/check_lean_nonvacuity.py"},
 		},
 		{
 			name: "remove_pqctv_transitive_prehash_pkg_dir",
@@ -316,9 +323,10 @@ func TestCICacheNegativeMutations(t *testing.T) {
 			wantContains: []string{"missing required formal cache step", "cache-gobra-core-proofs"},
 		},
 		{
-			name: "remove_entire_lean4_cache_step",
+			name: "remove_entire_lean4_cache_steps",
 			mutate: func(t *testing.T, y string) string {
-				return removeYAMLStepByID(t, y, "cache-lean4-build")
+				y = removeYAMLStepByID(t, y, "cache-lean4-specs-build")
+				return removeYAMLStepByID(t, y, "cache-lean4-refinement-build")
 			},
 			wantContains: []string{"missing required formal cache step", "cache-lean4-*"},
 		},
@@ -487,32 +495,54 @@ func TestCICacheShardedBinsec(t *testing.T) {
 	}
 }
 
-func TestCICacheFutureShardedLean4(t *testing.T) {
+func TestCICacheShardedLean4(t *testing.T) {
 	t.Parallel()
 	root := testRepoRoot(t)
-	withoutLeanMono := removeYAMLStepByID(t, readRealCIYAML(t, root), "cache-lean4-build")
-	shardedLean := `
-  formal-lean4-sharded:
-    steps:
-      - id: cache-lean4-specs-build
-        uses: actions/cache@v4
-        with:
-          key: lean4-specs-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'verify/go2lean.yml', 'tools/go2lean/**', 'spec/lean4/Spec/Scalar.lean', 'spec/lean4/Spec/MLKEM.lean') }}
-      - id: cache-lean4-refinement-build
-        uses: actions/cache@v4
-        with:
-          key: lean4-ref-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'verify/go2lean.yml', 'tools/go2lean/**', 'spec/lean4/Spec/**') }}
-`
-	if err := checkCICacheWithYAML(root, withoutLeanMono+shardedLean); err != nil {
-		t.Fatalf("valid sharded lean4 layout failed: %v", err)
+	origYAML := readRealCIYAML(t, root)
+	if err := checkCICacheWithYAML(root, origYAML); err != nil {
+		t.Fatalf("real sharded lean4 layout failed: %v", err)
 	}
-	missingGo2Lean := replaceInYAMLStep(t, withoutLeanMono+shardedLean, stepReplacement{"cache-lean4-refinement-build", "'tools/go2lean/**', ", ""})
-	if err := checkCICacheWithYAML(root, missingGo2Lean); err == nil || !strings.Contains(err.Error(), "tools/go2lean/") {
-		t.Fatalf("sharded lean4 missing tools/go2lean err = %v, want tools/go2lean/ error", err)
+	cases := []struct {
+		name  string
+		yaml  string
+		wants []string
+	}{
+		{
+			name:  "missing_go2lean_in_refinement_shard",
+			yaml:  replaceInYAMLStep(t, origYAML, stepReplacement{"cache-lean4-refinement-build", ", 'tools/go2lean/**'", ""}),
+			wants: []string{"tools/go2lean/"},
+		},
+		{
+			name:  "missing_gomodel_in_specs_shard",
+			yaml:  replaceInYAMLStep(t, origYAML, stepReplacement{"cache-lean4-specs-build", ", 'spec/lean4/Spec/GoModel/**'", ""}),
+			wants: []string{"cache-lean4-specs-build", "spec/lean4/Spec/GoModel/"},
+		},
+		{
+			name:  "refinement_shard_missing_non_refinement_specs",
+			yaml:  replaceInYAMLStep(t, origYAML, stepReplacement{"cache-lean4-refinement-build", "'spec/lean4/Spec/**'", "'spec/lean4/Spec/Refinement/**'"}),
+			wants: []string{"cache-lean4-refinement-build", "spec/lean4/Spec/"},
+		},
+		{
+			name:  "missing_specs_shard_step",
+			yaml:  removeYAMLStepByID(t, origYAML, "cache-lean4-specs-build"),
+			wants: []string{"missing required formal cache step", "cache-lean4-specs-build"},
+		},
+		{
+			name:  "missing_refinement_shard_step",
+			yaml:  removeYAMLStepByID(t, origYAML, "cache-lean4-refinement-build"),
+			wants: []string{"missing required formal cache step", "cache-lean4-refinement-build"},
+		},
 	}
-	incompleteLean := replaceInYAMLStep(t, withoutLeanMono+shardedLean, stepReplacement{"cache-lean4-refinement-build", "'spec/lean4/Spec/**'", "'spec/lean4/Spec/MLDSA.lean'"})
-	if err := checkCICacheWithYAML(root, incompleteLean); err == nil || !strings.Contains(err.Error(), "do not cover") {
-		t.Fatalf("incomplete sharded lean4 err = %v, want uncovered .lean error", err)
+	for _, tc := range cases {
+		err := checkCICacheWithYAML(root, tc.yaml)
+		if err == nil {
+			t.Fatalf("%s unexpectedly passed", tc.name)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s err = %q, want substring %q", tc.name, err.Error(), want)
+			}
+		}
 	}
 }
 
