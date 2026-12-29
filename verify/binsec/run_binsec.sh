@@ -158,13 +158,16 @@ run_one_binsec_job() {
     printf 'binsec FAIL [%s on linux/%s]: failed assert, cut/unknown paths, or uninterpreted instruction:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
     return 1
   fi
-  if printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+[0-9]+/0*[1-9]'; then
-    printf 'binsec FAIL [%s on linux/%s]: non-zero cut paths reported:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+  if printf '%s\n' "$out" | grep -qiE '(pending paths|discontinued paths|failed assertions)[[:space:]]+0*[1-9]|completed/cut paths[[:space:]]+[0-9]+/0*[1-9]'; then
+    printf 'binsec FAIL [%s on linux/%s]: non-zero pending, discontinued, cut, or failed-assertion paths reported:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
     return 1
   fi
   if printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+0([^0-9]|$)|0 visited path' || \
-     ! printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+[1-9][0-9]*/0([^0-9]|$)'; then
-    printf 'binsec FAIL [%s on linux/%s]: 0 completed paths or missing completed/0-cut path summary:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+     ! printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+[1-9][0-9]*(/0)?([[:space:]]|$)' || \
+     ! printf '%s\n' "$out" | grep -qiE 'pending paths[[:space:]]+0([[:space:]]|$)' || \
+     ! printf '%s\n' "$out" | grep -qiE 'discontinued paths[[:space:]]+0([[:space:]]|$)' || \
+     ! printf '%s\n' "$out" | grep -qiE 'failed assertions[[:space:]]+0([[:space:]]|$)'; then
+    printf 'binsec FAIL [%s on linux/%s]: 0 completed paths or incomplete exploration summary:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
     return 1
   fi
   printf 'binsec PASS [%s on linux/%s (%s)]\n' "$sym" "$arch" "$addr"
