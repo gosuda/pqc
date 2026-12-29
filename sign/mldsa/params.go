@@ -119,6 +119,8 @@ func (p Parameters) ExpandedPrivateKeySize() int { s, _ := p.spec(); return s.sk
 func (p Parameters) SignatureSize() int { s, _ := p.spec(); return s.sigSize }
 
 // Security returns the security metadata for p, or a zero value for invalid parameters.
+// FIPS 204 ML-DSA-44 (NIST Category 2) conservatively reports pqc.Category1
+// because pqc.Category defines Categories 1, 3, and 5.
 func (p Parameters) Security() pqc.Security {
 	var cat pqc.Category
 	var bits int

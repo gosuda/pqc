@@ -19,26 +19,37 @@ const DefaultChunkSize = 512 * 1024
 
 type streamConfig struct {
 	chunkSize         int
+	hasChunkSize      bool
 	ephemeralDelegate bool
+}
+
+type resolvedAuthStreamConfig struct {
+	chunkSize    uint32
+	hasChunkSize bool
+	useDeleg     bool
 }
 
 // StreamOption configures optional parameters for authbox OAE2 STREAM writers and readers.
 type StreamOption func(*streamConfig) error
 
-// WithChunkSize sets the maximum plaintext chunk length in bytes (64 KiB..1 MiB, default 512 KiB).
+// WithChunkSize sets the plaintext chunk length in bytes (64 KiB..1 MiB, default 512 KiB)
+// for writers. When passed to NewReaderFrom, it enforces an upper cap on the stream header's
+// chunk size and rejects headers exceeding n with pqc.ErrInvalidInput.
 func WithChunkSize(n int) StreamOption {
 	return func(cfg *streamConfig) error {
 		if n < wire.MinAuthStreamChunkSize || n > wire.MaxChunkSize {
 			return pqc.ErrInvalidInput
 		}
 		cfg.chunkSize = n
+		cfg.hasChunkSize = true
 		return nil
 	}
 }
 
-// WithEphemeralDelegate enables ModeStreamDelegate (0x2), signing a suite-matched ephemeral
-// signing key in an initial Delegate frame (0x03) so per-chunk signing does not touch the
-// long-term SigningKey after initialization.
+// WithEphemeralDelegate enables ModeStreamDelegate (0x2) on writers, signing a suite-matched
+// ephemeral signing key in an initial Delegate frame (0x03) so per-chunk signing does not touch
+// the long-term SigningKey after initialization. When passed to NewReaderFrom, it requires the
+// stream header to use ModeStreamDelegate and rejects non-delegated streams with pqc.ErrInvalidInput.
 func WithEphemeralDelegate() StreamOption {
 	return func(cfg *streamConfig) error {
 		cfg.ephemeralDelegate = true
@@ -46,24 +57,28 @@ func WithEphemeralDelegate() StreamOption {
 	}
 }
 
-func resolveAuthStreamConfig(opts ...StreamOption) (chunkSize uint32, useDeleg bool, err error) {
+func resolveAuthStreamConfig(opts ...StreamOption) (resolvedAuthStreamConfig, error) {
 	cfg := streamConfig{chunkSize: DefaultChunkSize}
 	for _, opt := range opts {
 		if opt == nil {
 			continue
 		}
 		if err := opt(&cfg); err != nil {
-			return 0, false, err
+			return resolvedAuthStreamConfig{}, err
 		}
 	}
 	if cfg.chunkSize < wire.MinAuthStreamChunkSize || cfg.chunkSize > wire.MaxChunkSize {
-		return 0, false, pqc.ErrInvalidInput
+		return resolvedAuthStreamConfig{}, pqc.ErrInvalidInput
 	}
 	cs, err := toUint32Len(cfg.chunkSize)
 	if err != nil {
-		return 0, false, err
+		return resolvedAuthStreamConfig{}, err
 	}
-	return cs, cfg.ephemeralDelegate, nil
+	return resolvedAuthStreamConfig{
+		chunkSize:    cs,
+		hasChunkSize: cfg.hasChunkSize,
+		useDeleg:     cfg.ephemeralDelegate,
+	}, nil
 }
 
 func maxAuthFramePayload(spec pqc.SuiteSpec, chunkSize uint32, ephDelegate bool) uint32 {
@@ -200,14 +215,14 @@ func (sk *SigningKey) NewWriterTo(w io.Writer, recip *RecipientPublicKey, aad []
 	if err := validateWriterKeys(w, sk, recip); err != nil {
 		return nil, err
 	}
-	chunkSize, useDeleg, err := resolveAuthStreamConfig(opts...)
+	cfg, err := resolveAuthStreamConfig(opts...)
 	if err != nil {
 		return nil, err
 	}
 	return initAuthStreamWriter(w, sk, recip, streamInitOpts{
 		aad:       aad,
-		chunkSize: chunkSize,
-		useDeleg:  useDeleg,
+		chunkSize: cfg.chunkSize,
+		useDeleg:  cfg.useDeleg,
 	})
 }
 

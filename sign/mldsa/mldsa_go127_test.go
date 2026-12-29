@@ -5,6 +5,7 @@ package mldsa_test
 import (
 	"bytes"
 	"crypto"
+	"crypto/fips140"
 	stdmldsa "crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha3"
@@ -69,15 +70,33 @@ func verifyMLDSAParityRound(t *testing.T, tc mldsaParityCase, seed []byte, round
 	if !bytes.Equal(stdSK.PublicKey().Bytes(), ourSK.PublicKey().Bytes()) {
 		t.Fatalf("PK mismatch vs Go 1.27 stdlib at round %d", round)
 	}
-	cleanSK := mustLoadExpandedMLDSAKey(t, tc.p, ourSK)
-	defer cleanSK.Destroy()
-
 	stdSig, err := stdSK.SignDeterministic(msg, &stdmldsa.Options{Context: ctxStr})
-	cleanSig, err2 := cleanSK.SignDeterministic(msg, &pqc.SignOptions{Context: ctxStr})
-	if err != nil || err2 != nil || !bytes.Equal(stdSig, cleanSig) {
-		t.Fatalf("cleanroom SignDeterministic != Go 1.27 stdlib at round %d: %v / %v", round, err, err2)
+	if err != nil {
+		t.Fatalf("stdlib SignDeterministic at round %d: %v", round, err)
 	}
-	verifyMLDSAPureAndMu(t, mldsaParitySample{pk: ourSK.PublicKey(), msg: msg, ctx: ctxStr, sig: stdSig})
+	sample := mldsaParitySample{pk: ourSK.PublicKey(), msg: msg, ctx: ctxStr, sig: stdSig}
+	compareMLDSAParitySig(t, tc.p, ourSK, sample)
+	verifyMLDSAPureAndMu(t, sample)
+}
+
+func compareMLDSAParitySig(t *testing.T, p mldsa.Parameters, ourSK *mldsa.PrivateKey, s mldsaParitySample) {
+	t.Helper()
+	if fips140.Enabled() {
+		if _, expErr := ourSK.ExpandedBytes(); !errors.Is(expErr, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", expErr)
+		}
+		ourSig, err := ourSK.SignDeterministic(s.msg, &pqc.SignOptions{Context: s.ctx})
+		if err != nil || !bytes.Equal(s.sig, ourSig) {
+			t.Fatalf("FIPS SignDeterministic != Go 1.27 stdlib: %v", err)
+		}
+		return
+	}
+	cleanSK := mustLoadExpandedMLDSAKey(t, p, ourSK)
+	defer cleanSK.Destroy()
+	cleanSig, err := cleanSK.SignDeterministic(s.msg, &pqc.SignOptions{Context: s.ctx})
+	if err != nil || !bytes.Equal(s.sig, cleanSig) {
+		t.Fatalf("cleanroom SignDeterministic != Go 1.27 stdlib: %v", err)
+	}
 }
 
 type mldsaParitySample struct {

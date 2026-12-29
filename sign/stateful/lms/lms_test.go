@@ -175,3 +175,43 @@ func TestLMSConcurrentSigning32Workers(t *testing.T) {
 		t.Fatal("unexpected zero hash")
 	}
 }
+
+func TestLMSSignerOptsRejectWithoutConsumingLeaf(t *testing.T) {
+	ctx := context.Background()
+	wrapKey := make([]byte, stateful.WrapKeySize)
+	wrapKey[0] = 0x42
+	store := statefultest.NewMemStateStore()
+	_, sk, err := lms.GenerateKey(ctx, lms.LMSSHA256M32H5W8(), store, wrapKey)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+
+	before, err := sk.Remaining(ctx)
+	if err != nil {
+		t.Fatalf("Remaining(before): %v", err)
+	}
+	msg := []byte("lms-invalid-opts-check")
+	badOpts := []crypto.SignerOpts{
+		&pqc.SignOptions{PreHash: pqc.PreHashSHA256},
+		&pqc.SignOptions{ExternalMu: true},
+		&pqc.SignOptions{Hash: crypto.SHA256},
+		&pqc.SignOptions{Context: "unsupported"},
+		crypto.SHA256,
+	}
+	for _, opts := range badOpts {
+		if _, err := sk.Sign(nil, msg, opts); !errors.Is(err, pqc.ErrInvalidInput) {
+			t.Fatalf("Sign(%#v) err = %v, want ErrInvalidInput", opts, err)
+		}
+		if _, err := sk.SignMessage(nil, msg, opts); !errors.Is(err, pqc.ErrInvalidInput) {
+			t.Fatalf("SignMessage(%#v) err = %v, want ErrInvalidInput", opts, err)
+		}
+	}
+	after, err := sk.Remaining(ctx)
+	if err != nil {
+		t.Fatalf("Remaining(after): %v", err)
+	}
+	if after != before {
+		t.Fatalf("Remaining changed after rejected SignOptions: before=%d after=%d", before, after)
+	}
+}

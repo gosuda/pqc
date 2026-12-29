@@ -17,37 +17,49 @@ func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
 type streamConfig struct {
-	chunkSize int
+	chunkSize    int
+	hasChunkSize bool
+}
+
+type resolvedStreamConfig struct {
+	chunkSize    uint32
+	hasChunkSize bool
 }
 
 // StreamOption configures optional parameters for secretbox OAE2 STREAM writers and readers.
 type StreamOption func(*streamConfig) error
 
-// WithChunkSize sets the maximum plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB).
+// WithChunkSize sets the plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB)
+// for writers. When passed to NewReader, it enforces an upper cap on the stream header's
+// chunk size and rejects headers exceeding n with pqc.ErrInvalidInput.
 func WithChunkSize(n int) StreamOption {
 	return func(cfg *streamConfig) error {
 		if n < wire.MinChunkSize || n > wire.MaxChunkSize {
 			return pqc.ErrInvalidInput
 		}
 		cfg.chunkSize = n
+		cfg.hasChunkSize = true
 		return nil
 	}
 }
 
-func resolveStreamConfig(opts ...StreamOption) (uint32, error) {
+func resolveStreamConfig(opts ...StreamOption) (resolvedStreamConfig, error) {
 	cfg := streamConfig{chunkSize: DefaultChunkSize}
 	for _, opt := range opts {
 		if opt == nil {
 			continue
 		}
 		if err := opt(&cfg); err != nil {
-			return 0, err
+			return resolvedStreamConfig{}, err
 		}
 	}
 	if cfg.chunkSize < wire.MinChunkSize || cfg.chunkSize > wire.MaxChunkSize {
-		return 0, pqc.ErrInvalidInput
+		return resolvedStreamConfig{}, pqc.ErrInvalidInput
 	}
-	return uint32(cfg.chunkSize), nil
+	return resolvedStreamConfig{
+		chunkSize:    uint32(cfg.chunkSize),
+		hasChunkSize: cfg.hasChunkSize,
+	}, nil
 }
 
 // StreamWriter encrypts an arbitrarily long byte stream into authenticated CMT-4 OAE2 STREAM frames.
@@ -61,10 +73,11 @@ func (k *Key) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*StreamW
 	if w == nil {
 		return nil, pqc.ErrInvalidInput
 	}
-	chunkSize, err := resolveStreamConfig(opts...)
+	cfg, err := resolveStreamConfig(opts...)
 	if err != nil {
 		return nil, err
 	}
+	chunkSize := cfg.chunkSize
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
 	spec, err := k.snapshot(&raw)
@@ -137,11 +150,13 @@ type StreamReader struct {
 }
 
 // NewReader reads and validates the v2 stream header from r and returns a streaming reader bound to k.
+// If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
 func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamReader, error) {
 	if r == nil {
 		return nil, pqc.ErrInvalidInput
 	}
-	if _, err := resolveStreamConfig(opts...); err != nil {
+	cfg, err := resolveStreamConfig(opts...)
+	if err != nil {
 		return nil, err
 	}
 	var raw [KeySize]byte
@@ -156,6 +171,9 @@ func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamR
 	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.ModeStream, spec)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.hasChunkSize && res.ChunkSize > cfg.chunkSize {
+		return nil, pqc.ErrInvalidInput
 	}
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
 		AEADID: spec.AEAD, StreamHeader: hdr, StreamKey: raw[:], UserAAD: aad, MaxFramePayload: res.ChunkSize,

@@ -247,10 +247,13 @@ func TestX448RFC8410AndRFC5958V1AndRFC9881Choices(t *testing.T) {
 	verifyEd448RFC8410RoundTrip(t)
 	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	defer dsaSK.Destroy()
-	dsaExpBytes, _ := dsaSK.ExpandedBytes()
 	dsaSeed, _ := dsaSK.Seed()
-	verifyExpandedOnlyChoices(t, dsaExpBytes)
-	verifyRFC9881ChoiceBoth(t, dsaSK, dsaSeed, dsaExpBytes)
+	if dsaExpBytes, err := dsaSK.ExpandedBytes(); err == nil {
+		verifyExpandedOnlyChoices(t, dsaExpBytes)
+		verifyRFC9881ChoiceBoth(t, dsaSK, dsaSeed, dsaExpBytes)
+	} else if !fips140.Enabled() || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("mldsa.ExpandedBytes err = %v", err)
+	}
 	verifyRFC5958V1PublicKey(t, dsaSK, dsaSeed)
 }
 
@@ -650,17 +653,17 @@ func verifyDestroyedAndExpandedMLKEM(t *testing.T) {
 func verifyDestroyedAndExpandedMLDSA(t *testing.T) {
 	t.Helper()
 	dsaSK, _ := mldsa.GenerateKey(mldsa.MLDSA65())
-	dsaExpBytes, err := dsaSK.ExpandedBytes()
-	if err != nil {
+	if dsaExpBytes, err := dsaSK.ExpandedBytes(); err == nil {
+		dsaExp, err := mldsa.NewPrivateKeyFromExpanded(mldsa.MLDSA65(), dsaExpBytes)
+		if err != nil {
+			t.Fatalf("mldsa.NewPrivateKeyFromExpanded: %v", err)
+		}
+		defer dsaExp.Destroy()
+		if pk8, err := x509key.MarshalPKCS8PrivateKey(dsaExp); err != nil || len(pk8) < mldsa.MLDSA65ExpandedKeySize {
+			t.Fatalf("expanded-only ML-DSA marshal failed: err=%v len=%d", err, len(pk8))
+		}
+	} else if !fips140.Enabled() || !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("mldsa.ExpandedBytes: %v", err)
-	}
-	dsaExp, err := mldsa.NewPrivateKeyFromExpanded(mldsa.MLDSA65(), dsaExpBytes)
-	if err != nil {
-		t.Fatalf("mldsa.NewPrivateKeyFromExpanded: %v", err)
-	}
-	defer dsaExp.Destroy()
-	if pk8, err := x509key.MarshalPKCS8PrivateKey(dsaExp); err != nil || len(pk8) < mldsa.MLDSA65ExpandedKeySize {
-		t.Fatalf("expanded-only ML-DSA marshal failed: err=%v len=%d", err, len(pk8))
 	}
 	dsaSK.Destroy()
 	if _, err := x509key.MarshalPKCS8PrivateKey(dsaSK); !errors.Is(err, pqc.ErrKeyDestroyed) {

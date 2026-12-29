@@ -678,3 +678,90 @@ func verifyStreamEarlyPSKReject(t *testing.T, env earlyPSKTestEnv) {
 		t.Fatalf("stream valid PSK Decapsulate calls = %d, want 1", got)
 	}
 }
+
+type sealChunkCapFixture struct {
+	sk  *sealbox.PrivateKey
+	psk *sealbox.PSK
+	aad []byte
+	msg []byte
+}
+
+func TestStreamReaderChunkSizeCap(t *testing.T) {
+	sk, err := sealbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer sk.Destroy()
+	psk, err := sealbox.NewPSK(bytes.Repeat([]byte{0x5A}, 32))
+	if err != nil {
+		t.Fatalf("NewPSK: %v", err)
+	}
+	defer psk.Destroy()
+
+	fx := sealChunkCapFixture{
+		sk:  sk,
+		psk: psk,
+		aad: []byte("seal-chunk-cap-aad"),
+		msg: bytes.Repeat([]byte("K"), 5000),
+	}
+	verifySealAnonChunkCap(t, fx)
+	verifySealPSKChunkCap(t, fx)
+}
+
+func verifySealAnonChunkCap(t *testing.T, fx sealChunkCapFixture) {
+	t.Helper()
+	var buf bytes.Buffer
+	sw, err := fx.sk.PublicKey().NewWriter(&buf, fx.aad, sealbox.WithChunkSize(4096))
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	if _, err := sw.Write(fx.msg); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	raw := buf.Bytes()
+	if _, err := fx.sk.NewReader(bytes.NewReader(raw), fx.aad, sealbox.WithChunkSize(2048)); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("NewReader(WithChunkSize(2048)) on 4096 stream err = %v, want ErrInvalidInput", err)
+	}
+	for _, capBytes := range []int{4096, 8192} {
+		sr, err := fx.sk.NewReader(bytes.NewReader(raw), fx.aad, sealbox.WithChunkSize(capBytes))
+		if err != nil {
+			t.Fatalf("NewReader(WithChunkSize(%d)): %v", capBytes, err)
+		}
+		got, err := io.ReadAll(sr)
+		if err != nil || !bytes.Equal(got, fx.msg) {
+			t.Fatalf("ReadAll(cap=%d) mismatch: %v", capBytes, err)
+		}
+	}
+}
+
+func verifySealPSKChunkCap(t *testing.T, fx sealChunkCapFixture) {
+	t.Helper()
+	var buf bytes.Buffer
+	sw, err := fx.sk.PublicKey().NewWriterWithPSK(&buf, fx.psk, fx.aad, sealbox.WithChunkSize(4096))
+	if err != nil {
+		t.Fatalf("NewWriterWithPSK: %v", err)
+	}
+	if _, err := sw.Write(fx.msg); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	raw := buf.Bytes()
+	if _, err := fx.sk.NewReaderWithPSK(bytes.NewReader(raw), fx.psk, fx.aad, sealbox.WithChunkSize(2048)); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("NewReaderWithPSK(WithChunkSize(2048)) on 4096 stream err = %v, want ErrInvalidInput", err)
+	}
+	for _, capBytes := range []int{4096, 8192} {
+		sr, err := fx.sk.NewReaderWithPSK(bytes.NewReader(raw), fx.psk, fx.aad, sealbox.WithChunkSize(capBytes))
+		if err != nil {
+			t.Fatalf("NewReaderWithPSK(WithChunkSize(%d)): %v", capBytes, err)
+		}
+		got, err := io.ReadAll(sr)
+		if err != nil || !bytes.Equal(got, fx.msg) {
+			t.Fatalf("PSK ReadAll(cap=%d) mismatch: %v", capBytes, err)
+		}
+	}
+}

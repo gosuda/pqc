@@ -4,6 +4,7 @@ package stdinterop_test
 
 import (
 	"bytes"
+	"crypto/fips140"
 	stdmldsa "crypto/mldsa"
 	"errors"
 	"testing"
@@ -54,6 +55,12 @@ func verifyStdInteropErrors(t *testing.T, p mldsa.Parameters, sk, sk2 *mldsa.Pri
 		t.Fatalf("ToStdlibPrivateKey(destroyed %s) err = %v, want ErrKeyDestroyed", p, err)
 	}
 	exp, err := sk.ExpandedBytes()
+	if fips140.Enabled() {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("ExpandedBytes(%s) under fips140 err = %v, want ErrUnsupportedSuite", p, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("ExpandedBytes(%s): %v", p, err)
 	}

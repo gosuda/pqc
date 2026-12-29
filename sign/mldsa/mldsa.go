@@ -154,9 +154,13 @@ type PrivateKey struct {
 }
 
 // GenerateKey generates a fresh random FIPS 204 ML-DSA private key.
+// Under GODEBUG=fips140=on on Go 1.27+, key generation delegates directly to Go stdlib crypto/mldsa.
 func GenerateKey(params Parameters) (*PrivateKey, error) {
 	if _, err := params.spec(); err != nil {
 		return nil, err
+	}
+	if sk, ok, err := generateKeyStdlib(params); ok {
+		return sk, err
 	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
@@ -166,6 +170,7 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 }
 
 // NewPrivateKey derives an ML-DSA private key from a 32-byte FIPS 204 seed (xi).
+// Under GODEBUG=fips140=on on Go 1.27+, key derivation delegates directly to Go stdlib crypto/mldsa.
 func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	spec, err := params.spec()
 	if err != nil {
@@ -173,6 +178,17 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	}
 	pkSize, skSize := spec.pkSize, spec.skSize
 	if len(seed) != SeedSize || pkSize <= 0 || pkSize > MLDSA87PublicKeySize || skSize <= 0 || skSize > MLDSA87ExpandedKeySize {
+		return nil, pqc.ErrInvalidKey
+	}
+	if sk, ok, stdErr := newPrivateKeyStdlib(params, seed); ok {
+		return sk, stdErr
+	}
+	return newPrivateKeyCleanroom(params, spec, seed)
+}
+
+func newPrivateKeyCleanroom(params Parameters, spec paramSpec, seed []byte) (*PrivateKey, error) {
+	pkSize, skSize := spec.pkSize, spec.skSize
+	if pkSize <= 0 || pkSize > MLDSA87PublicKeySize || skSize <= 0 || skSize > MLDSA87ExpandedKeySize {
 		return nil, pqc.ErrInvalidKey
 	}
 	var seedBuf [SeedSize]byte
@@ -187,14 +203,7 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 		keyGenInternal(spec, &seedBuf, pkSlice, skSlice)
 		decodeSK(spec, skSlice, &exp)
 	})
-	stdPriv, stdPub, err := initStdPrivate(params, seed)
-	if err != nil {
-		subtleext.Clear32(&seedBuf)
-		subtleext.ClearBytes(skBuf[:])
-		clearExpandedSK(&exp)
-		return nil, err
-	}
-	pub := &PublicKey{params: params, rawLen: pkSize, tr: exp.tr, std: stdPub}
+	pub := &PublicKey{params: params, rawLen: pkSize, tr: exp.tr}
 	copy(pub.raw[:], pkSlice)
 	sk := &PrivateKey{
 		params:   params,
@@ -204,7 +213,6 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 		skLen:    skSize,
 		expanded: exp,
 		pub:      pub,
-		std:      stdPriv,
 	}
 	subtleext.Clear32(&seedBuf)
 	subtleext.ClearBytes(skBuf[:])
@@ -256,8 +264,24 @@ func NewPrivateKeyFromExpanded(params Parameters, encoded []byte) (*PrivateKey, 
 func verifyExpandedConsistency(spec paramSpec, exp *expandedSK, pkOut []byte) bool {
 	t0Match := derivePKFromExpandedSK(spec, exp, pkOut)
 	var gotTR [64]byte
-	keccak.SumSHAKE256(gotTR[:], pkOut)
+	sumSHAKE256FIPSOrCleanroom(gotTR[:], pkOut)
 	return t0Match && subtle.ConstantTimeCompare(gotTR[:], exp.tr[:]) == 1
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) isInitializedLocked() bool {
+	return sk.skLen > 0 || sk.std.usesStdlib()
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) fipsSignRejectedLocked(req signCall) bool {
+	if !stdMLDSAAvailable || !fips140.Enabled() {
+		return false
+	}
+	if !sk.std.usesStdlib() {
+		return true
+	}
+	return req.r != nil && req.r != rand.Reader && !req.deterministic
 }
 
 // Parameters returns the ML-DSA parameter set of sk.
@@ -304,7 +328,7 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk.destroyed {
 		return pqc.ErrKeyDestroyed
 	}
-	if sk.skLen == 0 {
+	if !sk.isInitializedLocked() {
 		return pqc.ErrInvalidKey
 	}
 	if !sk.hasSeed {
@@ -327,6 +351,8 @@ func (sk *PrivateKey) skBytesLocked() []byte {
 }
 
 // ExpandedBytes returns a fresh copy of the expanded FIPS 204 secret key.
+// Under GODEBUG=fips140=on on Go 1.27+, stdlib-delegated ML-DSA keys return
+// pqc.ErrUnsupportedSuite because Go stdlib crypto/mldsa exports seeds only.
 func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
@@ -335,6 +361,12 @@ func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
 	defer sk.mu.RUnlock()
 	if sk.destroyed {
 		return nil, pqc.ErrKeyDestroyed
+	}
+	if !sk.isInitializedLocked() {
+		return nil, pqc.ErrInvalidKey
+	}
+	if fips140.Enabled() && sk.skLen == 0 {
+		return nil, pqc.ErrUnsupportedSuite
 	}
 	raw := sk.skBytesLocked()
 	if raw == nil {
@@ -431,6 +463,12 @@ func (sk *PrivateKey) signInternal(req signCall) ([]byte, error) {
 	if sk.destroyed {
 		return nil, pqc.ErrKeyDestroyed
 	}
+	if !sk.isInitializedLocked() {
+		return nil, pqc.ErrInvalidKey
+	}
+	if sk.fipsSignRejectedLocked(req) {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	if req.ro.externalMu {
 		return sk.signExternalMuLocked(spec, req)
 	}
@@ -461,6 +499,9 @@ func (sk *PrivateKey) signPureLocked(spec paramSpec, req signCall) ([]byte, erro
 			return sig, err
 		}
 	}
+	if stdMLDSAAvailable && fips140.Enabled() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	var ctxBuf [pqc.MaxContextLength]byte
 	ctxBytes, ok := copyCtxBytes(&ctxBuf, req.ro.ctx)
 	if !ok {
@@ -482,6 +523,9 @@ func (sk *PrivateKey) signExternalMuLocked(spec paramSpec, req signCall) ([]byte
 			return sig, err
 		}
 	}
+	if stdMLDSAAvailable && fips140.Enabled() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	var mu [MuSize]byte
 	copy(mu[:], req.input)
 	sig, err := sk.signMuCleanroomLocked(spec, req.r, &mu, req.deterministic)
@@ -489,31 +533,47 @@ func (sk *PrivateKey) signExternalMuLocked(spec paramSpec, req signCall) ([]byte
 	return sig, err
 }
 
+func resolvePreHashDigest(dst *[64]byte, req signCall) ([]byte, error) {
+	if req.hashMsg {
+		return prehash.Sum(dst, req.ro.ph, req.input)
+	}
+	if len(req.input) != req.ro.ph.DigestSize() {
+		return nil, pqc.ErrInvalidInput
+	}
+	return req.input, nil
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) signMuWithStdlibOrCleanroomLocked(spec paramSpec, req signCall, mu *[MuSize]byte) ([]byte, error) {
+	if req.r == nil || req.r == rand.Reader || req.deterministic {
+		if sig, handled, err := sk.std.signExternalMu(mu[:], req.deterministic); handled {
+			return sig, err
+		}
+	}
+	if stdMLDSAAvailable && fips140.Enabled() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	return sk.signMuCleanroomLocked(spec, req.r, mu, req.deterministic)
+}
+
 // +checklocksread:sk.mu
 func (sk *PrivateKey) signPreHashLocked(spec paramSpec, req signCall) ([]byte, error) {
+	if sk.pub == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	oid, err := prehash.OID(req.ro.ph)
 	if err != nil {
 		return nil, err
 	}
 	var digestBuf [64]byte
 	defer subtleext.ClearBytes(digestBuf[:])
-	digest := req.input
-	if req.hashMsg {
-		digest, err = prehash.Sum(&digestBuf, req.ro.ph, req.input)
-		if err != nil {
-			return nil, err
-		}
-	} else if len(digest) != req.ro.ph.DigestSize() {
-		return nil, pqc.ErrInvalidInput
+	digest, err := resolvePreHashDigest(&digestBuf, req)
+	if err != nil {
+		return nil, err
 	}
-	mu := computeHashMuFIPSOrCleanroom(&sk.expanded.tr, req.ro.ctx, &oid, digest)
+	mu := computeHashMuFIPSOrCleanroom(&sk.pub.tr, req.ro.ctx, &oid, digest)
 	defer subtleext.ClearBytes(mu[:])
-	if req.r == nil || req.r == rand.Reader || req.deterministic {
-		if sig, handled, err := sk.std.signExternalMu(mu[:], req.deterministic); handled {
-			return sig, err
-		}
-	}
-	return sk.signMuCleanroomLocked(spec, req.r, &mu, req.deterministic)
+	return sk.signMuWithStdlibOrCleanroomLocked(spec, req, &mu)
 }
 
 // +checklocksread:sk.mu
@@ -683,50 +743,14 @@ func (sk *PrivateKey) Destroy() {
 	}
 	sk.mu.Lock()
 	defer sk.mu.Unlock()
-	if sk.destroyed || sk.skLen == 0 {
+	if sk.destroyed || !sk.isInitializedLocked() {
 		return
 	}
 	subtleext.Clear32(&sk.seed)
 	subtleext.ClearBytes(sk.skRaw[:])
 	clearExpandedSK(&sk.expanded)
+	sk.skLen = 0
+	sk.hasSeed = false
 	sk.std.release()
 	sk.destroyed = true
-}
-
-// Equal compares two ML-DSA private keys in constant time without lock-order deadlocks.
-func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
-	other, ok := x.(*PrivateKey)
-	if !ok || sk == nil || other == nil || sk.params != other.params {
-		return false
-	}
-	if sk == other {
-		return sk.isAlive()
-	}
-	var bufA, bufB [MLDSA87ExpandedKeySize]byte
-	nA, okA := sk.copyExpandedSnapshot(&bufA)
-	nB, okB := other.copyExpandedSnapshot(&bufB)
-	eq := okA && okB && nA == nB && subtle.ConstantTimeCompare(sliceRange(bufA[:], 0, nA), sliceRange(bufB[:], 0, nB)) == 1
-	subtleext.ClearBytes(bufA[:])
-	subtleext.ClearBytes(bufB[:])
-	return eq
-}
-
-func (sk *PrivateKey) isAlive() bool {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	return !sk.destroyed && sk.skLen > 0
-}
-
-func (sk *PrivateKey) copyExpandedSnapshot(dst *[MLDSA87ExpandedKeySize]byte) (int, bool) {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return 0, false
-	}
-	raw := sk.skBytesLocked()
-	if raw == nil {
-		return 0, false
-	}
-	copy(dst[:], raw)
-	return len(raw), true
 }

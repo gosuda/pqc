@@ -3,6 +3,7 @@ package mldsa_test
 import (
 	"bytes"
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -101,44 +102,73 @@ func TestMLDSAAllParamsExpandedCorruptT0AndZeroAllocVerify(t *testing.T) {
 	msg := []byte("mldsa-all-params-expanded-t0-check")
 	for _, p := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
 		t.Run(p.String(), func(t *testing.T) {
-			sk, err := mldsa.GenerateKey(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer sk.Destroy()
-
-			expBytes, err := sk.ExpandedBytes()
-			if err != nil {
-				t.Fatalf("ExpandedBytes: %v", err)
-			}
-			skExp, err := mldsa.NewPrivateKeyFromExpanded(p, expBytes)
-			if err != nil {
-				t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
-			}
-			defer skExp.Destroy()
-			if !sk.Equal(skExp) {
-				t.Fatal("seed key != expanded key")
-			}
-
-			// Corrupt the final byte of packed t0 (must be rejected even though t1/tr are unchanged).
-			badT0 := append([]byte(nil), expBytes...)
-			badT0[len(badT0)-1] ^= 0x01
-			if _, err := mldsa.NewPrivateKeyFromExpanded(p, badT0); !errors.Is(err, pqc.ErrInvalidKey) {
-				t.Fatalf("%s accepted corrupted t0 in expanded key: %v", p, err)
-			}
-
-			sig, err := skExp.SignDeterministic(msg, nil)
-			if err != nil {
-				t.Fatalf("SignDeterministic: %v", err)
-			}
-			if allocs := testing.AllocsPerRun(20, func() {
-				if err := mldsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
-					t.Fatal(err)
-				}
-			}); allocs != 0 {
-				t.Fatalf("%s Verify allocs = %v, want 0", p, allocs)
-			}
+			verifyMLDSAExpandedCorruptT0AndVerify(t, p, msg)
 		})
+	}
+}
+
+func verifyMLDSAExpandedCorruptT0AndVerify(t *testing.T, p mldsa.Parameters, msg []byte) {
+	t.Helper()
+	sk, err := mldsa.GenerateKey(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+
+	expBytes, err := sk.ExpandedBytes()
+	if fips140.Enabled() && p.Security().FIPS == pqc.FIPSOnly {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", p, err)
+		}
+		verifyMLDSADetSignVerify(t, sk, msg)
+		return
+	}
+	if err != nil {
+		t.Fatalf("ExpandedBytes: %v", err)
+	}
+	verifyMLDSACleanroomExpandedAndZeroAlloc(t, sk, expBytes, msg)
+}
+
+func verifyMLDSADetSignVerify(t *testing.T, sk *mldsa.PrivateKey, msg []byte) {
+	t.Helper()
+	sig, err := sk.SignDeterministic(msg, nil)
+	if err != nil {
+		t.Fatalf("SignDeterministic: %v", err)
+	}
+	if err := mldsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+}
+
+func verifyMLDSACleanroomExpandedAndZeroAlloc(t *testing.T, sk *mldsa.PrivateKey, expBytes, msg []byte) {
+	t.Helper()
+	p := sk.Parameters()
+	skExp, err := mldsa.NewPrivateKeyFromExpanded(p, expBytes)
+	if err != nil {
+		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
+	}
+	defer skExp.Destroy()
+	if !sk.Equal(skExp) {
+		t.Fatal("seed key != expanded key")
+	}
+
+	// Corrupt the final byte of packed t0 (must be rejected even though t1/tr are unchanged).
+	badT0 := append([]byte(nil), expBytes...)
+	badT0[len(badT0)-1] ^= 0x01
+	if _, err := mldsa.NewPrivateKeyFromExpanded(p, badT0); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("%s accepted corrupted t0 in expanded key: %v", p, err)
+	}
+
+	sig, err := skExp.SignDeterministic(msg, nil)
+	if err != nil {
+		t.Fatalf("SignDeterministic: %v", err)
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		if err := mldsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("%s Verify allocs = %v, want 0", p, allocs)
 	}
 }
 
@@ -317,12 +347,36 @@ func verifyMLDSAACVPKeyGen(t *testing.T, kg acvpMLDSAKeyGenCase) {
 		t.Fatalf("ACVP KeyGen %s pk sha256 = %s, want %s", kg.ParameterSet, got, kg.PKSHA256)
 	}
 	exp, err := sk.ExpandedBytes()
+	if fips140.Enabled() && p.Security().FIPS == pqc.FIPSOnly {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("ACVP KeyGen %s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", kg.ParameterSet, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	skSum := sha256.Sum256(exp)
 	if got := hex.EncodeToString(skSum[:]); got != kg.SKSHA256 {
 		t.Fatalf("ACVP KeyGen %s sk sha256 = %s, want %s", kg.ParameterSet, got, kg.SKSHA256)
+	}
+}
+
+func resolveACVPSigGenInput(t *testing.T, sg acvpMLDSASigGenCase) ([]byte, *pqc.SignOptions) {
+	t.Helper()
+	ctxBytes, _ := hex.DecodeString(sg.Context)
+	opts := &pqc.SignOptions{Context: string(ctxBytes)}
+	switch {
+	case sg.ExternalMu:
+		input, _ := hex.DecodeString(sg.Mu)
+		return input, &pqc.SignOptions{ExternalMu: true}
+	case sg.PreHash == "preHash":
+		opts.PreHash = acvpPreHash(t, sg.HashAlg)
+		input, _ := hex.DecodeString(sg.Message)
+		return input, opts
+	default:
+		input, _ := hex.DecodeString(sg.Message)
+		return input, opts
 	}
 }
 
@@ -336,34 +390,39 @@ func verifyMLDSAACVPSigGen(t *testing.T, sg acvpMLDSASigGenCase) {
 	}
 	defer sk.Destroy()
 
-	ctxBytes, _ := hex.DecodeString(sg.Context)
-	opts := &pqc.SignOptions{Context: string(ctxBytes)}
-	var input []byte
-	switch {
-	case sg.ExternalMu:
-		opts = &pqc.SignOptions{ExternalMu: true}
-		input, _ = hex.DecodeString(sg.Mu)
-	case sg.PreHash == "preHash":
-		opts.PreHash = acvpPreHash(t, sg.HashAlg)
-		input, _ = hex.DecodeString(sg.Message)
-	default:
-		input, _ = hex.DecodeString(sg.Message)
-	}
-
-	sig, err := sk.SignDeterministic(input, opts)
-	if err != nil {
-		t.Fatalf("ACVP SigGen tcId=%d SignDeterministic: %v", sg.TCID, err)
-	}
-	sigSum := sha256.Sum256(sig)
-	if got := hex.EncodeToString(sigSum[:]); got != sg.SignatureSHA256 {
-		t.Fatalf("ACVP SigGen tcId=%d sig sha256 = %s, want %s", sg.TCID, got, sg.SignatureSHA256)
-	}
-	if err := mldsa.Verify(sk.PublicKey(), input, sig, opts); err != nil {
-		t.Fatalf("ACVP SigGen tcId=%d Verify failed: %v", sg.TCID, err)
-	}
 	gotExp, err := sk.ExpandedBytes()
 	if err != nil || !bytes.Equal(gotExp, skRaw) {
 		t.Fatalf("ACVP SigGen tcId=%d ExpandedBytes mismatch: %v", sg.TCID, err)
+	}
+	input, opts := resolveACVPSigGenInput(t, sg)
+	sig, err := sk.SignDeterministic(input, opts)
+	if fips140.Enabled() && p.Security().FIPS == pqc.FIPSOnly {
+		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("ACVP SigGen tcId=%d FIPS expanded SignDeterministic err = %v, want ErrUnsupportedSuite", sg.TCID, err)
+		}
+		return
+	}
+	verifyMLDSAACVPSigMatch(t, sg, sk.PublicKey(), acvpSigCheck{input: input, opts: opts, sig: sig, err: err})
+}
+
+type acvpSigCheck struct {
+	input []byte
+	opts  *pqc.SignOptions
+	sig   []byte
+	err   error
+}
+
+func verifyMLDSAACVPSigMatch(t *testing.T, sg acvpMLDSASigGenCase, pk *mldsa.PublicKey, chk acvpSigCheck) {
+	t.Helper()
+	if chk.err != nil {
+		t.Fatalf("ACVP SigGen tcId=%d SignDeterministic: %v", sg.TCID, chk.err)
+	}
+	sigSum := sha256.Sum256(chk.sig)
+	if got := hex.EncodeToString(sigSum[:]); got != sg.SignatureSHA256 {
+		t.Fatalf("ACVP SigGen tcId=%d sig sha256 = %s, want %s", sg.TCID, got, sg.SignatureSHA256)
+	}
+	if err := mldsa.Verify(pk, chk.input, chk.sig, chk.opts); err != nil {
+		t.Fatalf("ACVP SigGen tcId=%d Verify failed: %v", sg.TCID, err)
 	}
 }
 

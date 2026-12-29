@@ -366,10 +366,7 @@ func validateSignerOpts(opts crypto.SignerOpts) error {
 	case nil:
 		return nil
 	case *pqc.SignOptions:
-		if o != nil && (o.Hash != 0 || o.Context != "") {
-			return pqc.ErrInvalidInput
-		}
-		return nil
+		return validatePQCSignOptions(o)
 	case crypto.Hash:
 		if o != 0 {
 			return pqc.ErrInvalidInput
@@ -378,6 +375,20 @@ func validateSignerOpts(opts crypto.SignerOpts) error {
 	default:
 		return pqc.ErrInvalidInput
 	}
+}
+
+func validatePQCSignOptions(o *pqc.SignOptions) error {
+	if o == nil {
+		return nil
+	}
+	ph, err := o.Validate()
+	if err != nil {
+		return err
+	}
+	if o.Hash != 0 || o.Context != "" || o.ExternalMu || ph != pqc.PreHashNone {
+		return pqc.ErrInvalidInput
+	}
+	return nil
 }
 
 // Sign implements crypto.Signer using a bounded default timeout context.

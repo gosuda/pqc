@@ -1,19 +1,41 @@
 # Changelog
 
-All notable changes to `gosuda.org/pqc`, `gosuda.org/pqc/conservative`, and `gosuda.org/pqc/exp` are documented in this file.
+All notable changes to `gosuda.org/pqc` are documented in this file.
 
-## [Unreleased]
+## [0.2.0]
+
+### Breaking Changes
+- Consolidated the separate `conservative` and `exp` sub-modules into the single Go module `gosuda.org/pqc` (zero `init()` registration and binary isolation enforced by `ctaudit isolation`), organizing packages under `curve/*`, `aead/*`, `kem/*`, `sign/stateful/*`, `sign/exp/*`, `suites`, `cascade`, and `registry`.
+- Cut over wire packets and serialized keys to `WireVersion = 0x02`, replacing 9-byte and 8-byte ASCII-magic headers with 2-byte `StartHeader` and `KeyHeader` prefixes across 23 immutable `SuiteSpec` entries and 9 `KeyKind` tags.
+- Migrated `secretbox`, `sealbox`, `authbox`, and `cascade` to key-method APIs; folded PSK encryption (`ModeSinglePSK` and `ModeStreamPSK` with early pre-PQ rejection) into `sealbox` and removed `authbox/psk` and `pqc.StageKEM`.
+- Replaced v1 `exp/cascade` with `gosuda.org/pqc/cascade` (CascadePQS v2) and removed temporary `ClassicalKEMP384` and `AEADAES256GCMCTX` identifiers.
 
 ### Added
-- Root `gosuda.org/pqc/x448` (RFC 7748) and `gosuda.org/pqc/ed448` (RFC 8032 pure Ed448 and Ed448ph, `crypto.Signer`/`crypto.MessageSigner`/`crypto.PrivateKey`/`crypto.PublicKey`, small-order public-key rejection) backed by L0/L2/L3-verified Goldilocks field kernels (`X448CarryStep`, `X448FeMul`, `X448FeSqr`), a shared constant-time MLSB-set precomputed fixed-base comb table, and RFC 8410 OID `1.3.101.111`/`1.3.101.113` support in `x509key`.
+- Root cryptographic contracts (`pqc.Security`, `pqc.KEM`, `pqc.KEMDecapsulator`, `pqc.AEAD`) with zero algorithm imports, plus public `aead/aegis256`, `aead/xaes256gcm`, `aead/aesgcmsiv` (`NewCTX`), `curve/decaf448` (RFC 9496 and `draft-irtf-cfrg-cpace-18` `DeriveGenerator`), and SHA-512/256 CMT-4 CTX commitment (`internal/ctxaead`).
+- CascadePQS v2 (`cascade`) implementing `PatternXX` (2-RTT, 4-flight) and `PatternIK` (1-RTT, 2-flight and XX resumption) over `HKDF-SHA-512`, `SHA-512`, `CPace-decaf448` or `P-521`, and `ML-KEM-1024` (plus optional Stage 2 PQ KEMs). Includes 4-case `PSKResolver` with lock-free resolving guard and dummy PSK indistinguishability, encrypted `PSKHint` tickets up to 1024 bytes, `PeerConfirmed()`-gated `NextPSK()` resumption export, 9-byte datagram headers with optional AES-256-CTR header masking, `2^18`-packet segment ratcheting, bilateral PQ KEM ratcheting, and OAE2 stream mode under an irreversible mode lock.
+- CascadePQS v2 adapters: `cascade/cookie` (stateless HMAC-SHA-512 UDP admission guard defending against spoofed-source handshake DoS and reflection amplification) and `cascade/netconn` (`net.Conn` adapter with 64 KiB length-prefixed handshake framing and full-duplex OAE2 streams).
+- Opt-in `suites` package exporting 13 non-baseline `cascade`, `sealbox`, and `authbox` presets for explicit registration alongside `registry.NewDefault()` (9 baseline suites).
+- `authbox` delegated streaming (`WithEphemeralDelegate()`, `ModeStreamDelegate = 0x2`) and FIPS suite `0x82` (`ML-DSA-87` + `P-521 -> ML-KEM-1024 -> XAES-256-GCM-CTX`).
+
+### Security and Verification
+- Added CryptoVerif 2.09 as the 7th formal verification layer in CI (`formal-cryptoverif`), verifying 5 generated computational `.ocv` models (30 queries covering CascadePQS v2 XX/IK classical-sound, PQ-sound, and header masking IND-$).
+- Expanded ProVerif 2.05 suite to 37 generated `.pv` models covering IES v2 boxes, `hpke`, hybrid primitives, CMT-4 binding, and CascadePQS v2 (weak-PSK active/passive, downgrade resistance, and 2-epoch PCS).
+- Constant-time and binary audit hardening: sharded `Binsec/Rel` across 3 CI jobs (`core`: 64, `conservative`: 41, `exp`: 15 = 120 targets total, excluding floating-point `sign/exp/fndsa`), added `Spec/ProbabilisticCT.lean` (11 theorems) with 1:1 `ctaudit declassify` callsite enforcement, expanded `ctaudit objdump`, `zeroize`, `check-bce`, and `globals` across 4 targets (`linux/{amd64,arm64}`, `darwin/arm64`, `windows/amd64`) plus Mach-O/PE post-link smoke checks, added `ctaudit dit` enforcing `subtle.WithDataIndependentTiming` and `secretmem.Do` (`runtime/secret.Do` under `GOEXPERIMENT=runtimesecret`), and added fail-closed `ctaudit memsafe-gate` and `ctaudit ci-cache` gates.
+- Go-to-Lean 4 extraction and non-vacuous refinement: added `tools/go2lean` extracting 39 `-tags=purego` packages (1,014 functions) into total, zero-`partial` Lean 4.16.0 models under `spec/lean4/Spec/GoModel/` with `verify_go_models` verifying 39/39 KATs; added 10 independent Lean 4 specs (`AESGCMSIV`, `BoxProtocols`, `ExpSigs`, `HPKE`, `HybridKEM`, `HybridSign`, `Keccak`, `SLHDSA`, `StatefulHBS`, `SubtleExt`) and 196 public non-vacuous refinement theorems across all 39/39 units (841 total public theorems across 80 Lean files, 12,300+ kernel-swept declarations, zero `Lean.trustCompiler`); enforced the 4-rule non-vacuity gate (`scripts/check_lean_nonvacuity.py`); and split Lean 4 CI into `formal-lean4-specs` and `formal-lean4-refinement`, bringing `audit-gate` to 13 per-commit `LIVE_PROVED` receipts.
+- Sharded Layer 1 Gobra v26.09 into `core` (25 targets), `stateful` (10), and `cascade_exp` (8) across 43 verified targets, and expanded `tools/pqctv` to 106 kernels including 45 root bitops specs.
+
+## [0.1.0]
+
+### Added
+- `curve/x448` (RFC 7748) and `curve/ed448` (RFC 8032 pure Ed448 and Ed448ph, `crypto.Signer`/`crypto.MessageSigner`/`crypto.PrivateKey`/`crypto.PublicKey`, small-order public-key rejection) backed by L0/L2/L3-verified Goldilocks field kernels (`X448CarryStep`, `X448FeMul`, `X448FeSqr`), a shared constant-time MLSB-set precomputed fixed-base comb table, and RFC 8410 OID `1.3.101.111`/`1.3.101.113` support in `x509key`.
 - Stack-backed constant-time 62-bit Montgomery NTT and 2-bit bitsliced GF(3) inversion for `sntrup761`/`sntrup1013`/`sntrup1277` key generation (~96x faster on `sntrup1277`).
-- Isolated Cloudflare CIRCL (`v1.6.5`) bit-level interoperability test module (`test/circlinterop`) covering X448, Ed448/Ed448ph, ML-KEM, ML-DSA, all 12 SLH-DSA parameter sets, X-Wing, and HPKE X-Wing suites without adding third-party dependencies to runtime modules.
-- Root `pqc.ClearBytes`, `pqc.ErrNoSeed`, `pqc.ClassicalKEMID`, `pqc.StageKEM`, `pqc.InspectPacket`, and `pqc.InspectKey`.
-- RFC 9370-inspired full serial cascaded hybrid IES (`internal/cascade`) across `sealbox`, `authbox`, `authbox/psk`, and `conservative/suite`, with high-strength classical defaults (`X448`, `P-384`, `P-521`, `Ed448`) and 3-stage Category 5 suites (`X448 -> ML-KEM-1024 -> HQC-5`, `X448 -> sntrup1013 -> HQC-5`).
+- Isolated Cloudflare CIRCL (`v1.6.5`) bit-level interoperability test module (`test/circlinterop`) covering X448, Ed448/Ed448ph, ML-KEM, ML-DSA, all 12 SLH-DSA parameter sets, X-Wing, and HPKE X-Wing suites without adding third-party dependencies to `gosuda.org/pqc`.
+- Root `pqc.ClearBytes`, `pqc.ErrNoSeed`, `pqc.ClassicalKEMID`, `pqc.InspectPacket`, and `pqc.InspectKey`.
+- RFC 9370-inspired full serial cascaded hybrid IES (`internal/cascade`) across `sealbox`, `authbox`, and `suites`, with high-strength classical defaults (`X448`, `P-521`, `Ed448`) and 3-stage Category 5 suites (`X448 -> ML-KEM-1024 -> HQC-5`, `X448 -> sntrup1277 -> HQC-5`).
 - HQC Specification v5.1 (`v5.1.1`) implementation (`HQC-1`, `HQC-3`, `HQC-5`) with compressed 32-byte `dk_KEM`, GF(2^8) mod `0x11b` (`alpha = 0x03`), and official `pqc-hqc/hqc` `v5.1.1` KATs.
-- Declarative protocol codegen (`spec/protocol/*.yml` via `tools/pqcgen protocol`) emitting synchronized Go state machines and 33 focused ProVerif `.pv` security models verified in CI (`formal-proverif`).
-- `CascadePQS` (`gosuda.org/pqc/exp/cascade`) replacing `exp/session`, supporting `C-IK` (1-RTT, 2-flight) and `C-XX` (2-RTT, 4-flight pure-KEM PQ mutual authentication), 40-byte `"GPCS"` master-seed static keys, 30-byte `"GPCT"` transport frames, unilateral symmetric rekey, and cascaded KEM ratcheting.
-- Zero-allocation BYOB `AppendSeal`/`AppendOpen` on `secretbox` (`AEGIS-256-CMT`), `hpke` (steady-state non-FIPS), and `exp/cascade`; `secretbox.DeterministicKey` (`0x0005`); Go 1.27-aligned top-level `hpke` API with `DeriveKeyPair` and stdlib interop.
+- Declarative protocol codegen (`spec/protocol/*.yml` via `tools/pqcgen protocol`) emitting synchronized Go state machines and focused ProVerif `.pv` security models verified in CI (`formal-proverif`).
+- Initial CascadePQS protocol prototype (`C-IK` and `C-XX` handshakes, symmetric rekey, and cascaded KEM ratcheting), later superseded by CascadePQS v2 in `0.2.0`.
+- Zero-allocation BYOB `AppendSeal`/`AppendOpen` on `secretbox` (`AEGIS-256-CMT`) and `hpke` (steady-state non-FIPS); `secretbox.DeterministicKey` (`0x0005`); Go 1.27-aligned top-level `hpke` API with `DeriveKeyPair` and stdlib interop.
 - `mceliece.NewPrivateKeyFromExpanded` 128-bit Freivalds PK/SK algebraic consistency verification.
 - Strict canonical DER TLV parser/writer in `x509key` supporting RFC 5958 v0/v1, RFC 8410 `X448`/`Ed448`, and all three RFC 9881/9935 CHOICE encodings (`0x80`, `0x04`, `0x30`).
 - `FileStateStore` durability (`F_FULLFSYNC` + `EINTR` flock retry + `.create.lock` cross-process `SplitRange` serialization) and optional `LeaseRenewer` interface.

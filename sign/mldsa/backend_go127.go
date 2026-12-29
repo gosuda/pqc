@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/subtleext"
 )
 
 const stdMLDSAAvailable = true
@@ -57,19 +58,79 @@ func initStdPublic(p Parameters, raw []byte) (stdPublicBackend, error) {
 	return stdPublicBackend{pk: pk}, nil
 }
 
-func initStdPrivate(p Parameters, seed []byte) (stdPrivateBackend, stdPublicBackend, error) {
-	if !fips140.Enabled() {
-		return stdPrivateBackend{}, stdPublicBackend{}, nil
-	}
-	sp, ok := toStdParams(p)
-	if !ok {
-		return stdPrivateBackend{}, stdPublicBackend{}, pqc.ErrInvalidKey
-	}
-	sk, err := stdmldsa.NewPrivateKey(sp, seed)
+//go:noinline
+func stdPubBytes(pk *stdmldsa.PublicKey) []byte {
+	return pk.Bytes() // bce:allow-entry-guard(stdlib crypto/mldsa.PublicKey.Bytes inlined slice)
+}
+
+func wrapStdPrivateKey(params Parameters, stdSK *stdmldsa.PrivateKey) (*PrivateKey, error) {
+	spec, err := params.spec()
 	if err != nil {
-		return stdPrivateBackend{}, stdPublicBackend{}, pqc.ErrInvalidKey
+		return nil, err
 	}
-	return stdPrivateBackend{sk: sk}, stdPublicBackend{pk: sk.PublicKey()}, nil
+	if stdSK == nil || stdSK.PublicKey() == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	stdPK := stdSK.PublicKey()
+	pkBytes := stdPubBytes(stdPK)
+	pkSize := spec.pkSize
+	if len(pkBytes) != pkSize || pkSize <= 0 || pkSize > MLDSA87PublicKeySize {
+		return nil, pqc.ErrInvalidKey
+	}
+	seedBytes := stdSK.Bytes()
+	if len(seedBytes) != SeedSize {
+		subtleext.ClearBytes(seedBytes)
+		return nil, pqc.ErrInvalidKey
+	}
+	var seedBuf [SeedSize]byte
+	copy(seedBuf[:], seedBytes)
+	subtleext.ClearBytes(seedBytes)
+
+	pub := &PublicKey{params: params, rawLen: pkSize, std: stdPublicBackend{pk: stdPK}}
+	copy(pub.raw[:], pkBytes)
+	sumSHAKE256FIPSOrCleanroom(pub.tr[:], pkBytes)
+
+	sk := &PrivateKey{
+		params:  params,
+		hasSeed: true,
+		seed:    seedBuf,
+		pub:     pub,
+		std:     stdPrivateBackend{sk: stdSK},
+	}
+	subtleext.Clear32(&seedBuf)
+	return sk, nil
+}
+
+func generateKeyStdlib(params Parameters) (*PrivateKey, bool, error) {
+	if !fips140.Enabled() {
+		return nil, false, nil
+	}
+	sp, ok := toStdParams(params)
+	if !ok {
+		return nil, true, pqc.ErrInvalidKey
+	}
+	stdSK, err := stdmldsa.GenerateKey(sp)
+	if err != nil {
+		return nil, true, pqc.ErrInvalidKey
+	}
+	sk, err := wrapStdPrivateKey(params, stdSK)
+	return sk, true, err
+}
+
+func newPrivateKeyStdlib(params Parameters, seed []byte) (*PrivateKey, bool, error) {
+	if !fips140.Enabled() {
+		return nil, false, nil
+	}
+	sp, ok := toStdParams(params)
+	if !ok {
+		return nil, true, pqc.ErrInvalidKey
+	}
+	stdSK, err := stdmldsa.NewPrivateKey(sp, seed)
+	if err != nil {
+		return nil, true, pqc.ErrInvalidKey
+	}
+	sk, err := wrapStdPrivateKey(params, stdSK)
+	return sk, true, err
 }
 
 func (b *stdPrivateBackend) release() {

@@ -362,6 +362,7 @@ run_lean_exe() {
 
 if [ "$MODE" = "all" ] || [ "$MODE" = "specs" ]; then
   run_lean_exe export_artifacts Spec/Main.lean
+  PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/verify/cryptoline/check_simd_export_parity.py"
   run_lean_exe verify_go_models Spec/VerifyGoModels.lean
 fi
 

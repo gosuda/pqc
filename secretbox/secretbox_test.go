@@ -524,3 +524,45 @@ func verifyDeterministicBYOB(t *testing.T, buf []byte) {
 		t.Fatalf("DeterministicKey.AppendOpen overlap err = %v, want ErrInvalidInput", err)
 	}
 }
+
+func writeSecretStreamWithChunk(t *testing.T, key *secretbox.Key, aad, msg []byte) []byte {
+	t.Helper()
+	var wireBuf bytes.Buffer
+	sw, err := key.NewWriter(&wireBuf, aad, secretbox.WithChunkSize(4096))
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	if _, err := sw.Write(msg); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return wireBuf.Bytes()
+}
+
+func TestStreamReaderChunkSizeCap(t *testing.T) {
+	key, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	defer key.Destroy()
+
+	aad := []byte("chunk-cap-aad")
+	msg := bytes.Repeat([]byte("S"), 6000)
+	raw := writeSecretStreamWithChunk(t, key, aad, msg)
+
+	if _, err := key.NewReader(bytes.NewReader(raw), aad, secretbox.WithChunkSize(2048)); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("NewReader(WithChunkSize(2048)) on 4096 stream err = %v, want ErrInvalidInput", err)
+	}
+	for _, capBytes := range []int{4096, 8192} {
+		sr, err := key.NewReader(bytes.NewReader(raw), aad, secretbox.WithChunkSize(capBytes))
+		if err != nil {
+			t.Fatalf("NewReader(WithChunkSize(%d)): %v", capBytes, err)
+		}
+		got, err := io.ReadAll(sr)
+		if err != nil || !bytes.Equal(got, msg) {
+			t.Fatalf("ReadAll(cap=%d) mismatch: %v", capBytes, err)
+		}
+	}
+}

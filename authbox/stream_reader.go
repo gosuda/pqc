@@ -83,9 +83,22 @@ func openAuthStreamHeader(args authStreamOpenArgs) (hFinal [32]byte, streamKey [
 	return hFinal, streamKey, nil
 }
 
+func checkAuthStreamReaderHeaderOpts(cfg resolvedAuthStreamConfig, res wire.StreamHeaderResult) error {
+	if cfg.useDeleg && res.Header.Mode != pqc.ModeStreamDelegate {
+		return pqc.ErrInvalidInput
+	}
+	if cfg.hasChunkSize && res.ChunkSize > cfg.chunkSize {
+		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
 // NewReaderFrom reads and validates a v2 authstream header (ModeStream = 0x1 or ModeStreamDelegate = 0x2) from r.
+// If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
+// If WithEphemeralDelegate() is supplied, non-delegated headers (ModeStream) are rejected with pqc.ErrInvalidInput.
 func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad []byte, opts ...StreamOption) (*StreamReader, error) {
-	if _, _, err := resolveAuthStreamConfig(opts...); err != nil {
+	cfg, err := resolveAuthStreamConfig(opts...)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateAuthStreamReaderArgs(r, sender, sk); err != nil {
@@ -94,6 +107,9 @@ func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad
 	spec := sk.suite.prof.Spec
 	hdr, res, err := boxaead.ReadValidatedStreamHeaderModes(r, spec, pqc.ModeStream, pqc.ModeStreamDelegate)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkAuthStreamReaderHeaderOpts(cfg, res); err != nil {
 		return nil, err
 	}
 	hFinal, streamKey, err := openAuthStreamHeader(authStreamOpenArgs{

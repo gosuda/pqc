@@ -24,8 +24,12 @@ func initStdPublic(_ Parameters, _ []byte) (stdPublicBackend, error) {
 	return stdPublicBackend{}, nil
 }
 
-func initStdPrivate(_ Parameters, _ []byte) (stdPrivateBackend, stdPublicBackend, error) {
-	return stdPrivateBackend{}, stdPublicBackend{}, nil
+func generateKeyStdlib(_ Parameters) (*PrivateKey, bool, error) {
+	return nil, false, nil
+}
+
+func newPrivateKeyStdlib(_ Parameters, _ []byte) (*PrivateKey, bool, error) {
+	return nil, false, nil
 }
 
 func (b *stdPrivateBackend) release() {}

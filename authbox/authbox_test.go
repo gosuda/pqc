@@ -639,3 +639,71 @@ func writeConsecutiveRekeyStream(t *testing.T, alice *authbox.SigningKey, bobPK 
 	}
 	return buf.Bytes(), joinBytes(p1, p2)
 }
+
+type authReaderOptsFixture struct {
+	alice *authbox.SigningKey
+	bob   *authbox.RecipientPrivateKey
+	aad   []byte
+	msg   []byte
+}
+
+func writeAuthStreamWithOpts(t *testing.T, fx authReaderOptsFixture, opts ...authbox.StreamOption) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	sw, err := fx.alice.NewWriterTo(&buf, fx.bob.PublicKey(), fx.aad, opts...)
+	if err != nil {
+		t.Fatalf("NewWriterTo: %v", err)
+	}
+	if _, err := sw.Write(fx.msg); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestStreamReaderOptionsEnforced(t *testing.T) {
+	alice, err := authbox.GenerateSigningKey()
+	if err != nil {
+		t.Fatalf("GenerateSigningKey: %v", err)
+	}
+	defer alice.Destroy()
+	bob, err := authbox.GenerateRecipientKey()
+	if err != nil {
+		t.Fatalf("GenerateRecipientKey: %v", err)
+	}
+	defer bob.Destroy()
+
+	fx := authReaderOptsFixture{
+		alice: alice,
+		bob:   bob,
+		aad:   []byte("auth-reader-opts-aad"),
+		msg:   bytes.Repeat([]byte("A"), 4096),
+	}
+	rawDirect := writeAuthStreamWithOpts(t, fx, authbox.WithChunkSize(131072))
+	rawDeleg := writeAuthStreamWithOpts(t, fx, authbox.WithChunkSize(131072), authbox.WithEphemeralDelegate())
+
+	if _, err := bob.NewReaderFrom(bytes.NewReader(rawDirect), alice.VerifyKey(), fx.aad, authbox.WithChunkSize(65536)); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("NewReaderFrom(WithChunkSize(65536)) on 131072 stream err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := bob.NewReaderFrom(bytes.NewReader(rawDirect), alice.VerifyKey(), fx.aad, authbox.WithEphemeralDelegate()); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("NewReaderFrom(WithEphemeralDelegate()) on non-delegated stream err = %v, want ErrInvalidInput", err)
+	}
+
+	verifyAuthStreamReadOpts(t, fx, rawDirect, authbox.WithChunkSize(131072))
+	verifyAuthStreamReadOpts(t, fx, rawDirect, authbox.WithChunkSize(262144))
+	verifyAuthStreamReadOpts(t, fx, rawDeleg, authbox.WithEphemeralDelegate(), authbox.WithChunkSize(131072))
+}
+
+func verifyAuthStreamReadOpts(t *testing.T, fx authReaderOptsFixture, raw []byte, opts ...authbox.StreamOption) {
+	t.Helper()
+	sr, err := fx.bob.NewReaderFrom(bytes.NewReader(raw), fx.alice.VerifyKey(), fx.aad, opts...)
+	if err != nil {
+		t.Fatalf("NewReaderFrom: %v", err)
+	}
+	got, err := io.ReadAll(sr)
+	if err != nil || !bytes.Equal(got, fx.msg) {
+		t.Fatalf("ReadAll mismatch: %v", err)
+	}
+}
