@@ -4,6 +4,7 @@ use (
 	.
 	./test/diffuzz
 	./tools/ctaudit
+	./tools/go2lean
 	./tools/pqcgen
 	./tools/pqctv
 )

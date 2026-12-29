@@ -115,13 +115,13 @@ sha256_file() {
 }
 
 check_lean4() {
-	# Always confirm committed Lean 4 specs contain zero sorry, unauthorized axiom declarations,
-	# or escape hatches, and that committed exported artifacts exist and are non-empty.
+	# Always confirm committed Lean 4 specs contain zero sorry, partial, unauthorized axiom
+	# declarations, or escape hatches, and that committed exported artifacts exist and are non-empty.
 	if ! find "$REPO_ROOT/spec/lean4/Spec" -type f -name '*.lean' -print0 | xargs -0 awk '
 		{
 			line = $0
 			sub(/--.*/, "", line)
-			if (line ~ /(^|[^A-Za-z0-9_])sorry([^A-Za-z0-9_]|$)/) {
+			if (line ~ /(^|[^A-Za-z0-9_])(sorry|partial)([^A-Za-z0-9_]|$)/) {
 				print FILENAME ":" FNR ":" $0 > "/dev/stderr"
 				bad = 1
 			}
@@ -142,7 +142,7 @@ check_lean4() {
 			exit bad
 		}
 	'; then
-		echo "reproduce_audit: found forbidden sorry/axiom/native_decide/unsafe/implemented_by/extern in spec/lean4/Spec" >&2
+		echo "reproduce_audit: found forbidden sorry/partial/axiom/native_decide/unsafe/implemented_by/extern in spec/lean4/Spec" >&2
 		return 1
 	fi
 	for req in \
@@ -154,7 +154,11 @@ check_lean4() {
 		"$REPO_ROOT/spec/generated/simd_contracts.json" \
 		"$REPO_ROOT/spec/generated/aegis_asm.smt2" \
 		"$REPO_ROOT/spec/generated/keccak_rc.smt2" \
-		"$REPO_ROOT/spec/generated/root_bitops.smt2"; do
+		"$REPO_ROOT/spec/generated/root_bitops.smt2" \
+		"$REPO_ROOT/spec/lean4/Spec/GoModel.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/GoModel/Runtime.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/GoModel/StdCrypto.lean" \
+		"$REPO_ROOT/spec/lean4/Spec/VerifyGoModels.lean"; do
 		if [ ! -s "$req" ]; then
 			echo "reproduce_audit: missing or empty committed artifact: $req" >&2
 			return 1
@@ -169,6 +173,61 @@ check_lean4() {
 	else
 		(cd "$REPO_ROOT" && make lean4)
 	fi
+}
+
+check_go2lean() {
+	(cd "$REPO_ROOT" && make go2lean-check) || return 1
+
+	local drift_root="$WORK_TMP/go2lean-drift"
+	local gen_dir="$drift_root/GoModel"
+	local gen_umbrella="$drift_root/GoModel.lean"
+	rm -rf "$drift_root"
+	mkdir -p "$gen_dir"
+
+	(cd "$REPO_ROOT/tools/go2lean" && CGO_ENABLED=0 GOWORK=off go run . generate \
+		--config "$REPO_ROOT/verify/go2lean.yml" \
+		--repo-root "$REPO_ROOT" \
+		--out "$gen_dir" \
+		--umbrella "$gen_umbrella") || return 1
+
+	if ! diff -u "$REPO_ROOT/spec/lean4/Spec/GoModel.lean" "$gen_umbrella"; then
+		echo "reproduce_audit: drift detected in spec/lean4/Spec/GoModel.lean" >&2
+		return 1
+	fi
+
+	local committed_list="$drift_root/committed.list"
+	local generated_list="$drift_root/generated.list"
+	(cd "$REPO_ROOT/spec/lean4/Spec/GoModel" && \
+		find . -maxdepth 1 -type f -name '*.lean' -exec basename {} \; | \
+		awk '$0 != "Runtime.lean" && $0 != "StdCrypto.lean"' | \
+		LC_ALL=C sort) > "$committed_list"
+	(cd "$gen_dir" && \
+		find . -maxdepth 1 -type f -name '*.lean' -exec basename {} \; | \
+		LC_ALL=C sort) > "$generated_list"
+
+	if [ ! -s "$generated_list" ]; then
+		echo "reproduce_audit: go2lean generated 0 unit .lean files" >&2
+		return 1
+	fi
+	if ! diff -u "$committed_list" "$generated_list"; then
+		echo "reproduce_audit: spec/lean4/Spec/GoModel/ file set mismatch (missing or orphan .lean files)" >&2
+		return 1
+	fi
+
+	local nested_lean
+	nested_lean="$(find "$REPO_ROOT/spec/lean4/Spec/GoModel" -mindepth 2 -type f -name '*.lean')"
+	if [ -n "$nested_lean" ]; then
+		echo "reproduce_audit: unexpected nested .lean files under spec/lean4/Spec/GoModel: $nested_lean" >&2
+		return 1
+	fi
+
+	local fname
+	while IFS= read -r fname; do
+		if ! diff -u "$REPO_ROOT/spec/lean4/Spec/GoModel/$fname" "$gen_dir/$fname"; then
+			echo "reproduce_audit: drift detected in spec/lean4/Spec/GoModel/$fname" >&2
+			return 1
+		fi
+	done < "$generated_list"
 }
 
 check_pqctv() {
@@ -440,9 +499,9 @@ check_reproducible_build() {
 	local dir_b="$WORK_TMP/path-beta-longer-dir/src"
 	mkdir -p "$dir_a" "$dir_b" || return 1
 
-	# Copy repository source (excluding .git) into two distinct filesystem paths.
-	(cd "$REPO_ROOT" && tar --exclude='.git' -cf - .) | (cd "$dir_a" && tar -xf -) || return 1
-	(cd "$REPO_ROOT" && tar --exclude='.git' -cf - .) | (cd "$dir_b" && tar -xf -) || return 1
+	# Copy repository source (excluding .git and local Lake build cache) into two distinct filesystem paths.
+	(cd "$REPO_ROOT" && tar --exclude='.git' --exclude='spec/lean4/.lake' -cf - .) | (cd "$dir_a" && tar -xf -) || return 1
+	(cd "$REPO_ROOT" && tar --exclude='.git' --exclude='spec/lean4/.lake' -cf - .) | (cd "$dir_b" && tar -xf -) || return 1
 
 	# 1. tools/ctaudit binary
 	(cd "$dir_a/tools/ctaudit" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/ctaudit-a" .) || return 1
@@ -454,7 +513,12 @@ check_reproducible_build() {
 	(cd "$dir_b/tools/pqctv" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/pqctv-b" .) || return 1
 	verify_reproducible_binary "tools/pqctv" "$WORK_TMP/pqctv-a" "$WORK_TMP/pqctv-b" || return 1
 
-	# 3. Single-module PQC library binary linking core, conservative, cascade, and experimental packages
+	# 3. tools/go2lean binary
+	(cd "$dir_a/tools/go2lean" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/go2lean-a" .) || return 1
+	(cd "$dir_b/tools/go2lean" && CGO_ENABLED=0 GOWORK=off go build "${GO_BUILD_FLAGS[@]}" -o "$WORK_TMP/go2lean-b" .) || return 1
+	verify_reproducible_binary "tools/go2lean" "$WORK_TMP/go2lean-a" "$WORK_TMP/go2lean-b" || return 1
+
+	# 4. Single-module PQC library binary linking core, conservative, cascade, and experimental packages
 	local h_a="$WORK_TMP/path-alpha/harness"
 	local h_b="$WORK_TMP/path-beta-longer-dir/harness"
 	write_pqc_repro_harness "$h_a" "$dir_a" || return 1
@@ -517,6 +581,7 @@ run_layer() {
 }
 
 run_layer "lean4" "Layer 0 Lean 4" "$(layer_mode lake)" check_lean4
+run_layer "go2lean" "Layer 0b tools/go2lean" "LIVE_PROVED" check_go2lean
 if [ "$SKIP_PQCTV" -eq 0 ]; then
 	run_layer "pqctv" "Layer 2 tools/pqctv" "$(layer_mode bitwuzla z3 clang)" check_pqctv
 fi

@@ -33,6 +33,7 @@ jobs:
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
+            tools/go2lean/go.sum
 
       - name: Cache linters
         id: cache-linters
@@ -61,10 +62,10 @@ jobs:
           export PATH="$HOME/.local/pqc-linters:$PATH"
           sloplint check .
 
-      - name: Run strict gglint across all 6 modules
+      - name: Run strict gglint across all 7 modules
         run: |
           export PATH="$HOME/.local/pqc-linters:$PATH"
-          for d in . test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit; do
+          for d in . test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit tools/go2lean; do
             echo "=== gglint $d ==="
             (cd "$d" && gglint run -mode strict ./...)
           done
@@ -185,6 +186,7 @@ jobs:
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
+            tools/go2lean/go.sum
 
       - name: Install clang for C23/UBSan diffuzz
         run: |
@@ -241,10 +243,11 @@ jobs:
             go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
+            tools/go2lean/go.sum
 
       - name: Race detector tests across crypto and tool modules
         run: |
-          for d in . tools/pqcgen tools/pqctv; do
+          for d in . tools/pqcgen tools/pqctv tools/go2lean; do
             echo "=== race -short $d ==="
             (cd "$d" && go test -race -short ./...)
           done
@@ -287,6 +290,7 @@ jobs:
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
+            tools/go2lean/go.sum
 
       - name: Build and test native arm64 (default + purego + runtimesecret)
         run: |
@@ -391,6 +395,7 @@ jobs:
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
+            tools/go2lean/go.sum
 
       - name: Install clang and unzip
         run: |
@@ -474,11 +479,26 @@ jobs:
           retention-days: 7
 
   formal-lean4:
-    name: Formal Verification (Lean 4 Live Proofs)
+    name: Formal Verification (Lean 4 Live Proofs & GoModel Extraction)
     runs-on: depot-ubuntu-24.04-8
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/go2lean/go.sum
+
+      - name: Verify go2lean soundness and Spec/GoModel drift parity
+        run: |
+          make go2lean-check
+          make go2lean
+          git diff --exit-code spec/lean4/Spec/GoModel/ spec/lean4/Spec/GoModel.lean
+          test -z "$(git status --porcelain -- spec/lean4/Spec/GoModel/ spec/lean4/Spec/GoModel.lean)"
 
       - name: Cache elan and Lean 4 toolchain
         id: cache-elan
@@ -499,7 +519,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: spec/lean4/.lake/build
-          key: lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'spec/lean4/Spec/**', 'Makefile', 'scripts/lean4_ci.sh') }}
+          key: lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'spec/lean4/Spec/**', 'Makefile', 'scripts/lean4_ci.sh', 'verify/go2lean.yml', 'tools/go2lean/**') }}
           restore-keys: |
             lean4-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
 

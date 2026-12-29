@@ -497,14 +497,18 @@ func TestCICacheFutureShardedLean4(t *testing.T) {
       - id: cache-lean4-specs-build
         uses: actions/cache@v4
         with:
-          key: lean4-specs-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'spec/lean4/Spec/Scalar.lean', 'spec/lean4/Spec/MLKEM.lean') }}
+          key: lean4-specs-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'verify/go2lean.yml', 'tools/go2lean/**', 'spec/lean4/Spec/Scalar.lean', 'spec/lean4/Spec/MLKEM.lean') }}
       - id: cache-lean4-refinement-build
         uses: actions/cache@v4
         with:
-          key: lean4-ref-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'spec/lean4/Spec/**') }}
+          key: lean4-ref-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean', 'Makefile', 'scripts/lean4_ci.sh', 'verify/go2lean.yml', 'tools/go2lean/**', 'spec/lean4/Spec/**') }}
 `
 	if err := checkCICacheWithYAML(root, withoutLeanMono+shardedLean); err != nil {
 		t.Fatalf("valid sharded lean4 layout failed: %v", err)
+	}
+	missingGo2Lean := replaceInYAMLStep(t, withoutLeanMono+shardedLean, stepReplacement{"cache-lean4-refinement-build", "'tools/go2lean/**', ", ""})
+	if err := checkCICacheWithYAML(root, missingGo2Lean); err == nil || !strings.Contains(err.Error(), "tools/go2lean/") {
+		t.Fatalf("sharded lean4 missing tools/go2lean err = %v, want tools/go2lean/ error", err)
 	}
 	incompleteLean := replaceInYAMLStep(t, withoutLeanMono+shardedLean, stepReplacement{"cache-lean4-refinement-build", "'spec/lean4/Spec/**'", "'spec/lean4/Spec/MLDSA.lean'"})
 	if err := checkCICacheWithYAML(root, incompleteLean); err == nil || !strings.Contains(err.Error(), "do not cover") {

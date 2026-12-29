@@ -136,7 +136,7 @@ func testIsoProdImportsKemtest(t *testing.T, ctx context.Context) {
 	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\nimport _ \"gosuda.org/pqc/internal/kemtest\"\n")
 	writeIsoFixture(t, root, "internal/kemtest/kemtest.go", "package kemtest\n")
-	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit", "tools/go2lean")
 	assertIsoViolation(t, "production kemtest import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/internal/kemtest")
 }
 
@@ -146,7 +146,7 @@ func testIsoToolImportsExp(t *testing.T, ctx context.Context) {
 	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
 	writeIsoFixture(t, root, "sign/exp/fndsa/fndsa.go", "package fndsa\n")
-	writeToolStubModules(t, root, "test/diffuzz", "tools/pqctv", "tools/ctaudit")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqctv", "tools/ctaudit", "tools/go2lean")
 	writeIsoFixture(t, root, "tools/pqcgen/go.mod", "module example.com/tools/pqcgen\n\ngo 1.26.0\n\nrequire gosuda.org/pqc v0.0.0\n\nreplace gosuda.org/pqc => ../..\n")
 	writeIsoFixture(t, root, "tools/pqcgen/main.go", "package main\nimport _ \"gosuda.org/pqc/sign/exp/fndsa\"\nfunc main() {}\n")
 	assertIsoViolation(t, "tools/pqcgen sign/exp import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/sign/exp")
@@ -159,7 +159,7 @@ func testIsoBaselineSuiteByIDImportsConservative(t *testing.T, ctx context.Conte
 	writeIsoFixture(t, root, "pqc.go", "package pqc\ntype SuiteID uint16\n")
 	writeIsoFixture(t, root, "kem/hqc/hqc.go", "package hqc\nfunc Name() string { return \"hqc\" }\n")
 	writeIsoFixture(t, root, "sealbox/sealbox.go", "package sealbox\nimport (\n\t\"gosuda.org/pqc\"\n\t\"gosuda.org/pqc/kem/hqc\"\n)\nfunc SuiteByID(id pqc.SuiteID) string {\n\tswitch id {\n\tcase 1:\n\t\treturn hqc.Name()\n\tdefault:\n\t\treturn \"\"\n\t}\n}\n")
-	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit", "tools/go2lean")
 	assertIsoViolation(t, "sealbox SuiteByID conservative import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/kem/hqc")
 }
 
@@ -171,7 +171,7 @@ func testIsoBaselineTransitiveConservative(t *testing.T, ctx context.Context) {
 	writeIsoFixture(t, root, "kem/sntrup/sntrup.go", "package sntrup\nfunc Tag() int { return 1 }\n")
 	writeIsoFixture(t, root, "internal/helper/helper.go", "package helper\nimport \"gosuda.org/pqc/kem/sntrup\"\nfunc Tag() int { return sntrup.Tag() }\n")
 	writeIsoFixture(t, root, "authbox/authbox.go", "package authbox\nimport \"gosuda.org/pqc/internal/helper\"\nfunc Tag() int { return helper.Tag() }\n")
-	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit", "tools/go2lean")
 	assertIsoViolation(t, "authbox transitive sntrup import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/kem/sntrup")
 }
 
@@ -182,7 +182,7 @@ func testIsoXWingImportsMLDSA(t *testing.T, ctx context.Context) {
 	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
 	writeIsoFixture(t, root, "sign/mldsa/mldsa.go", "package mldsa\n")
 	writeIsoFixture(t, root, "kem/hybrid/xwing/xwing.go", "package xwing\nimport _ \"gosuda.org/pqc/sign/mldsa\"\n")
-	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit")
+	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit", "tools/go2lean")
 	assertIsoViolation(t, "xwing mldsa import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/sign/mldsa")
 }
 

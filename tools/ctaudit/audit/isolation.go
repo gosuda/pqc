@@ -11,7 +11,8 @@ import (
 
 // CheckModuleIsolation verifies:
 //  1. Core packages (every package in gosuda.org/pqc except sign/exp/...), test/diffuzz,
-//     tools/pqcgen, tools/pqctv, and tools/ctaudit never import gosuda.org/pqc/sign/exp/...
+//     tools/pqcgen, tools/pqctv, tools/ctaudit, and tools/go2lean never import
+//     gosuda.org/pqc/sign/exp/...
 //  2. Non-test production packages never depend on test-helper packages
 //     (internal/kemtest, sign/stateful/statefultest, sign/exp/internal/sigtest).
 //  3. Baseline packages (sealbox, authbox, cascade, secretbox, kem/hybrid/xwing, registry)
@@ -53,6 +54,7 @@ func checkPackageIsolationRules(ctx context.Context, repoRoot string) error {
 		{modDir: filepath.Join(repoRoot, "tools", "pqcgen"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
 		{modDir: filepath.Join(repoRoot, "tools", "pqctv"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
 		{modDir: filepath.Join(repoRoot, "tools", "ctaudit"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
+		{modDir: filepath.Join(repoRoot, "tools", "go2lean"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
 		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/internal/kemtest", skipPrefix: "gosuda.org/pqc/internal/kemtest"},
 		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/sign/stateful/statefultest", skipPrefix: "gosuda.org/pqc/sign/stateful/statefultest"},
 		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/sign/exp/internal/sigtest", skipPrefix: "gosuda.org/pqc/sign/exp/internal/sigtest"},
@@ -231,6 +233,7 @@ func matchesPkgPrefix(pkg, prefix string) bool {
 func checkListFieldPrefix(ctx context.Context, c pkgIsolationCheck) error {
 	cmd := exec.CommandContext(ctx, "go", "list", "-f", c.tmpl, "./...") //nolint:gosec // fixed internal go list template
 	cmd.Dir = c.modDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("isolation go list in %s: %w\n%s", c.modDir, err, string(out))

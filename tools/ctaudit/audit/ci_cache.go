@@ -653,17 +653,26 @@ func discoverPQCTVTargets(repoRoot string, configFiles []string) ([]string, []st
 	return dedupSortedPaths(pkgDirs), extra, nil
 }
 
+func lean4StepRequiredFiles(step formalCacheStep, totalSteps int, base, leanFiles []string) []string {
+	if totalSteps == 1 || step.ID == "cache-lean4-build" {
+		return slices.Concat(base, leanFiles)
+	}
+	return base
+}
+
 func verifyLean4Caches(repoRoot string, steps map[string]formalCacheStep) error {
-	leanSteps, base := collectLean4Steps(steps), []string{"spec/lean4/lean-toolchain", "spec/lean4/lakefile.lean", "Makefile", "scripts/lean4_ci.sh"}
+	leanSteps, base := collectLean4Steps(steps), []string{"spec/lean4/lean-toolchain", "spec/lean4/lakefile.lean", "Makefile", "scripts/lean4_ci.sh", "verify/go2lean.yml"}
 	leanFiles, err := appendDirFiles(nil, repoRoot, ".lean", "spec/lean4/Spec")
 	if err != nil {
 		return fmt.Errorf("lean4 specs: %w", err)
 	}
+	go2leanFiles, err := appendDirFiles(nil, repoRoot, "", "tools/go2lean")
+	if err != nil {
+		return fmt.Errorf("lean4 go2lean files: %w", err)
+	}
+	base = slices.Concat(base, go2leanFiles)
 	for _, step := range leanSteps {
-		req := base
-		if len(leanSteps) == 1 || step.ID == "cache-lean4-build" {
-			req = slices.Concat(base, leanFiles)
-		}
+		req := lean4StepRequiredFiles(step, len(leanSteps), base, leanFiles)
 		if err := verifyStepCoversFiles(repoRoot, step, req); err != nil {
 			return err
 		}

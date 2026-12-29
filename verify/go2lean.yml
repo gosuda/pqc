@@ -1,0 +1,934 @@
+version: 1
+lean_namespace: Spec.GoModel
+
+units:
+  - name: SubtleExt
+    go_pkg: gosuda.org/pqc/internal/subtleext
+    files: [subtleext_scalar.go, subtleext_ct.go, subtleext_zeroize.go]
+    exclude_symbols: [Clear32, Clear56]
+    required_core_symbols:
+      - IsZeroU8
+      - IsNonZeroU8
+      - IsNonZeroU32
+      - IsNonZeroU64
+      - SelectMaskU8
+      - SelectMaskU16
+      - SelectMaskU32
+      - SelectU8
+      - SelectU16
+      - SelectI16
+      - SelectI32
+      - EqMaskU8
+      - EqMaskU16
+      - Copy32
+      - Copy56
+      - CopySlice
+      - Equal32
+      - Equal56
+      - EqualBytes
+      - IsZero56
+
+  - name: Kernels
+    go_pkg: gosuda.org/pqc/internal/kernels
+    files:
+      - mvp_purego_gen.go
+      - mvp_fallback_gen.go
+      - phase2_purego_gen.go
+      - phase2_ops.go
+      - phase2_dispatch_generic.go
+      - phase3_gen.go
+      - x448_purego_gen.go
+      - x448_ops.go
+      - x448_dispatch_generic.go
+      - mlkem_ntt.go
+      - mldsa_ntt.go
+      - ntt_dispatch_generic.go
+    required_core_symbols:
+      - MLKEMQ
+      - MontgomeryReduce
+      - BarrettReduce
+      - Compress1
+      - Decompress1
+      - Compress10
+      - Decompress10
+      - KeccakF1600Round
+      - GF2XorBlock8
+      - MLKEMNTT
+      - MLKEMINTT
+      - MLKEMBaseMulAccum
+      - MLKEMPolyEncode12
+      - MLKEMPolyDecode12
+      - MLDSANTT
+      - MLDSAINTT
+      - MLDSAPointwiseMontAccum
+      - X448CarryWeak
+      - X448FeMul
+      - X448FeSqr
+      - AEGISXTime
+      - PolyvalMulStepLo
+      - PolyvalMulStepHi
+      - McElieceGFMul12
+      - McElieceGFMul13
+      - SNTRUPPolyMulAcc16
+      - HQCGFMul
+
+  - name: Keccak
+    go_pkg: gosuda.org/pqc/internal/keccak
+    deps: [Kernels]
+    files: [perm.go, perm_generic.go, sponge_core_verified.go]
+    required_core_symbols:
+      - Permute24
+      - Permute12
+      - Permute24x4
+      - validSpongeRate
+      - resolveTurboDS
+      - spongeAbsorbPlan
+      - spongePadBlock
+      - spongeSqueezePlan
+      - sponge4xPadLane
+
+  - name: MLKEM
+    go_pkg: gosuda.org/pqc/kem/mlkem
+    deps: [Kernels, SubtleExt]
+    files: [bitpack_leaves.go, bitpack.go, core_verified_codec.go]
+    exclude_symbols: [validatePolyVec12Canonical, validateEKCanonical]
+    required_core_symbols:
+      - extractBitU32
+      - unpack10Quad
+      - unpack11Block
+      - unpack4Pair
+      - unpack5Block
+      - compressPolyU10
+      - decompressPolyU10
+      - compressPolyU11
+      - decompressPolyU11
+      - compressPolyV
+      - decompressPolyV
+
+  - name: MLDSA
+    go_pkg: gosuda.org/pqc/sign/mldsa
+    files: [pack_leaves.go, pack.go, sample_leaves.go, sample.go]
+    required_core_symbols:
+      - unpackT1PairLo
+      - unpack13Pair0
+      - packT1
+      - unpackT1
+      - packT0
+      - unpackT0
+      - packEta
+      - unpackEta
+      - unpackNibbles
+
+  - name: SLHDSA
+    go_pkg: gosuda.org/pqc/sign/slhdsa
+    files: [core_verified.go]
+    required_core_symbols:
+      - wotsLenForN
+      - validSLHParamSpec
+      - adrsSetLayerBytes
+      - adrsSetTreeBytes
+      - adrsSetTypeAndClearBytes
+
+  - name: X448
+    go_pkg: gosuda.org/pqc/curve/x448
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, field.go]
+    exclude_symbols: [feInv]
+    required_core_symbols:
+      - validX448KeyLen
+      - x448ClampScalarCopy
+      - initX448LadderSchedule
+      - stepX448LadderSchedule
+      - x448ReadScalarBit
+      - feAdd
+      - feSub
+      - feMul
+      - feSqr
+      - feMulA24
+      - feCSwap
+      - feFromBytes
+      - feToBytes
+
+  - name: Ed448
+    go_pkg: gosuda.org/pqc/internal/ed448
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, field.go, scalar.go, decaf_export.go]
+    exclude_symbols:
+      - projPoint.Coords
+      - PointScalarMult
+      - ScalarBaseMultComb
+    required_core_symbols:
+      - validEd448ContextLen
+      - clampEd448ScalarVerified
+      - ed448CheckCanonicalLimbs
+      - feAdd
+      - feSub
+      - feMul
+      - feSqr
+      - feInv
+      - feCanonicalize
+      - scReduce114
+      - scMulAdd
+      - FeZero
+      - FeOne
+      - FeNeg
+      - FeCMov
+      - FeIsNegative
+      - FeToBytes
+      - ClearFieldElem
+      - ScReduceWide112
+      - NewProjPoint
+      - SetProjPoint
+      - PointIdentity
+      - PointAdd
+      - PointDouble
+      - PointEqual
+      - PointCMov
+      - ClearProjPoint
+
+  - name: Decaf448
+    go_pkg: gosuda.org/pqc/curve/decaf448
+    deps: [Ed448]
+    files: [decaf448.go]
+    symbols:
+      - feSqrtMinusD
+      - feInvSqrtMinusD
+      - decafCTAbs
+      - decafEncodeFixup
+      - clearFe4
+      - decafElligatorSelect
+      - uleb128Len
+    required_core_symbols:
+      - feSqrtMinusD
+      - feInvSqrtMinusD
+      - decafCTAbs
+      - decafEncodeFixup
+      - clearFe4
+      - decafElligatorSelect
+      - uleb128Len
+
+  - name: AEGIS256
+    go_pkg: gosuda.org/pqc/aead/aegis256
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, aes_bitslice.go, aes_generic.go, aegis256.go]
+    symbols:
+      - validAEGISKeyNonceLens
+      - validAEGISTagSize
+      - validAEGISStateSlot
+      - validAEGISStateLayout
+      - aegisCheckedBitLength
+      - aegisCheckedAddLen
+      - aegisComputeBlockPlan
+      - aegisPrepareAEADPlan
+      - aegisOpenSplitBounds
+      - aegisCopyFullBlock
+      - aegisPadLastBlock
+      - aegisWriteBlock
+      - aegisZeroPadTail
+      - aegisExtractTag256
+      - aegisOpenTagDecision
+      - sboxPack
+      - sboxTopLinear
+      - sboxMiddleNonlinear
+      - sboxBottomLinear
+      - sboxUnpack
+      - aesSBoxBitsliced
+      - xtime
+      - AESRound
+      - aesRoundBitslice
+      - aegisUpdateBitslice
+      - aesRoundArch
+      - aegisUpdateArch
+      - xor16
+      - and16
+      - clearBlock16
+      - state.update
+      - state.init
+      - state.keystream
+      - state.finalize256
+      - aegisEqualTag256
+    required_core_symbols:
+      - sboxPack
+      - sboxTopLinear
+      - sboxMiddleNonlinear
+      - sboxBottomLinear
+      - sboxUnpack
+      - aesSBoxBitsliced
+      - xtime
+      - AESRound
+      - aesRoundBitslice
+      - aegisUpdateBitslice
+      - xor16
+      - and16
+      - state.init
+      - state.keystream
+      - state.finalize256
+      - aegisPrepareAEADPlan
+      - aegisOpenSplitBounds
+      - aegisPadLastBlock
+      - aegisOpenTagDecision
+
+  - name: AESGCMSIV
+    go_pkg: gosuda.org/pqc/aead/aesgcmsiv
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, aesgcmsiv.go]
+    symbols:
+      - validGCMSIVParams
+      - gcmsivCheckedByteLen
+      - gcmsivCheckedAddLen
+      - gcmsivOpenSplitBounds
+      - gcmsivComputeBlockPlan
+      - gcmsivCopyFullBlock
+      - gcmsivPadLastBlock
+      - gcmsivWriteBlock
+      - gcmsivEncodeLengthBlock
+      - gcmsivInitKDFBlock
+      - gcmsivCopyKDFHalf
+      - gcmsivSplitDerivedKeys
+      - gcmsivMaskTagPreimage
+      - gcmsivInitCounterBlock
+      - gcmsivIncCounterLE32
+      - gcmsivExtractTag16
+      - gcmsivOpenTagDecision
+      - polyvalMul
+      - polyvalMulHalf
+      - xorBlock16
+      - equal16
+      - incCounterLE32
+      - polyvalState.updateBlock
+    required_core_symbols:
+      - validGCMSIVParams
+      - gcmsivCheckedByteLen
+      - gcmsivOpenSplitBounds
+      - gcmsivComputeBlockPlan
+      - gcmsivCopyFullBlock
+      - gcmsivPadLastBlock
+      - gcmsivEncodeLengthBlock
+      - gcmsivInitKDFBlock
+      - polyvalMul
+      - polyvalMulHalf
+      - xorBlock16
+      - equal16
+
+  - name: XAES256GCM
+    go_pkg: gosuda.org/pqc/aead/xaes256gcm
+    files: [xaes256gcm.go]
+    symbols: [cmacDeriveK1, xaesPrepareKDFBlocks]
+    required_core_symbols: [cmacDeriveK1, xaesPrepareKDFBlocks]
+
+  - name: Wire
+    go_pkg: gosuda.org/pqc/internal/wire
+    files: [wire_core_verified.go]
+    required_core_symbols:
+      - encodeStartHeaderBytes
+      - encodeKeyHeaderBytes
+      - isValidBoxStreamModeCore
+      - decodeU16BE
+      - decodeU32BE
+      - validateStartHeaderMatch
+      - validateKeyHeaderCore
+
+  - name: BoxAEAD
+    go_pkg: gosuda.org/pqc/internal/boxaead
+    files: [frame_core_verified.go]
+    required_core_symbols:
+      - validBoxAEADIDCore
+      - validStreamFrameTypeCore
+      - needsAutoRekeyCore
+      - validStreamCoreState
+      - lookupBoxAEADSuiteCore
+      - checkAEADLimitsCore
+      - validateOpenCiphertextLenCore
+
+  - name: HPKE
+    go_pkg: gosuda.org/pqc/hpke
+    files: [core_verified.go]
+    required_core_symbols:
+      - validHPKEKEMIDCore
+      - validHPKEKEMSizesCore
+      - lookupHPKEKDFCore
+      - lookupHPKEAEADCore
+      - validateHPKEModeAndPSKCore
+      - checkHPKEUint16LenCore
+
+  - name: XWing
+    go_pkg: gosuda.org/pqc/kem/hybrid/xwing
+    files: [core_verified.go]
+    required_core_symbols:
+      - validXWingPKLenCore
+      - validateXWingEncapOutLensCore
+      - validateXWingDecapLensCore
+      - packXWingPublicKeyCore
+      - packXWingCiphertextCore
+      - buildXWingCombinerInputCore
+
+  - name: MLKEMECDH
+    go_pkg: gosuda.org/pqc/kem/hybrid/mlkemecdh
+    files: [core_verified.go]
+    required_core_symbols:
+      - validHybridParamIDCore
+      - lookupHybridLayoutCore
+      - validateHybridPublicKeyLenCore
+      - validateHybridEncapOutLensCore
+      - validateHybridDecapLensCore
+      - packHybridPublicKeyCore
+
+  - name: OpenSSH
+    go_pkg: gosuda.org/pqc/kem/hybrid/openssh
+    files: [core_verified.go]
+    required_core_symbols:
+      - validOpenSSHPKLenCore
+      - validateOpenSSHEncapOutLensCore
+      - validateOpenSSHDecapLensCore
+      - packOpenSSHPublicKeyCore
+      - packOpenSSHCiphertextCore
+
+  - name: MLDSAEd25519
+    go_pkg: gosuda.org/pqc/sign/hybrid/mldsaed25519
+    files: [core_verified.go]
+    required_core_symbols:
+      - validComposite25519PKLenCore
+      - validComposite25519SigLenCore
+      - validateComposite25519OptionCore
+      - packComposite25519PublicKeyCore
+      - packComposite25519SigCore
+
+  - name: MLDSAEd448
+    go_pkg: gosuda.org/pqc/sign/hybrid/mldsaed448
+    files: [core_verified.go]
+    required_core_symbols:
+      - validComposite448PKLenCore
+      - validComposite448SigLenCore
+      - validateComposite448OptionCore
+      - packComposite448PublicKeyCore
+
+  - name: X509Key
+    go_pkg: gosuda.org/pqc/x509key
+    files: [der_core_verified.go]
+    required_core_symbols:
+      - validDERVersionCore
+      - validDERSliceBoundsCore
+      - parseDERLongLengthAtCore
+      - parseDERHeaderAtCore
+      - parseDERExactTLVCore
+
+  - name: AuthBox
+    go_pkg: gosuda.org/pqc/authbox
+    files: [statemachine_core.go]
+    required_core_symbols:
+      - decideAfterAEAD
+      - decideAfterVerify
+      - initAuthStreamState
+      - canVerifyDelegateFrame
+      - stepDelegateFrame
+      - stepDataOrFinalFrame
+      - stepRekeyFrame
+      - checkStreamEOF
+
+  - name: BoxCascade
+    go_pkg: gosuda.org/pqc/internal/cascade
+    files: [statemachine_core.go]
+    required_core_symbols:
+      - validCascadeStageFlags
+      - cascadeAllStagesComplete
+      - validCascadeState
+      - initCascadeStageState
+      - stepCascadeStage0
+      - stepCascadeStage1
+      - stepCascadeStage2
+      - stepCascadeFinalize
+      - canUseCascadeDEM
+
+  - name: Suites
+    go_pkg: gosuda.org/pqc/suites
+    files: [core_verified.go]
+    required_core_symbols:
+      - isCascadePresetIDCore
+      - isSealBoxNonNISTIDCore
+      - isSealBoxISOIDCore
+      - isAuthBoxPresetIDCore
+      - isConservativeSuiteIDCore
+      - validConsSuiteFamilyCore
+
+  - name: CascadeV2
+    go_pkg: gosuda.org/pqc/cascade
+    files: [statemachine_core.go, replay.go]
+    required_core_symbols:
+      - isFinalFlight
+      - validFlightBound
+      - validHandshakeCore
+      - canDecapsXXStaticCore
+      - newReplayWindow
+      - replayWindow.reset
+      - replayWindow.check
+      - replayWindow.mark
+      - replayWindow.shiftLeft
+
+  - name: SNTRUP
+    go_pkg: gosuda.org/pqc/kem/sntrup
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, poly.go]
+    symbols:
+      - validSNTRUPParamIDCore
+      - lookupSNTRUPParamLayoutCore
+      - validateSNTRUPPKLenCore
+      - validateSNTRUPEncapLensCore
+      - validateSNTRUPDecapLensCore
+      - computeSNTRUPSKLayoutCore
+      - validateSNTRUPCodecBoundsCore
+      - validateSNTRUPRadixStepCore
+      - validateSNTRUPShortPolyBoundsCore
+      - validateSNTRUPR3RecipPlanCore
+      - planSNTRUPJumpWorkCore
+      - planSNTRUPJumpStepCore
+      - planSNTRUPNTTLenCore
+      - fqFreeze
+      - f3ToI8
+      - fqRecip
+      - r3Mul
+      - clearI32
+      - clearR3State
+      - r3Coeffs.linComb
+      - r3DivStepCoeffs
+      - r3DivStepBit
+      - initR3BitState
+      - roundPoly
+      - minmaxU32
+      - smallFromList
+      - weightMask
+    required_core_symbols:
+      - validSNTRUPParamIDCore
+      - lookupSNTRUPParamLayoutCore
+      - validateSNTRUPPKLenCore
+      - validateSNTRUPEncapLensCore
+      - planSNTRUPJumpStepCore
+      - planSNTRUPNTTLenCore
+      - fqFreeze
+      - fqRecip
+      - r3Mul
+      - r3DivStepBit
+      - roundPoly
+      - minmaxU32
+      - smallFromList
+      - weightMask
+
+  - name: HQC
+    go_pkg: gosuda.org/pqc/kem/hqc
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, code.go]
+    symbols:
+      - validHQCParamIDCore
+      - lookupHQCParamLayoutCore
+      - validateHQCPKCanonicalCore
+      - validateHQCEncapLensCore
+      - validateHQCDecapLensCore
+      - validateHQCFOLayoutCore
+      - splitHQCKThetaCore
+      - validateHQCGF256ExpCore
+      - validateHQCRSBoundsCore
+      - validateHQCRMBoundsCore
+      - validateHQCVecLayoutCore
+      - validateHQCSupportWeightCore
+      - planHQCKaratsubaStepCore
+      - gfInv
+      - gfPow
+      - rsGenPoly
+      - computeSyndromes
+      - computeZPoly
+      - extractSigmaOdd
+      - evalPolyAtPoint
+      - rsApplyCorrections
+      - rmEncodeByte
+      - rmHadamardTransform
+      - rmFindPeakByte
+    required_core_symbols:
+      - validHQCParamIDCore
+      - lookupHQCParamLayoutCore
+      - validateHQCPKCanonicalCore
+      - validateHQCEncapLensCore
+      - validateHQCDecapLensCore
+      - gfInv
+      - gfPow
+      - rsGenPoly
+      - computeSyndromes
+      - evalPolyAtPoint
+      - rmEncodeByte
+      - rmHadamardTransform
+      - rmFindPeakByte
+
+  - name: Frodo
+    go_pkg: gosuda.org/pqc/kem/frodo
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, matrix.go]
+    symbols:
+      - validFrodoParamIDCore
+      - lookupFrodoParamLayoutCore
+      - validateFrodoPKLenCore
+      - validateFrodoSeedSplitCore
+      - validateFrodoEncapLensCore
+      - validateFrodoDecapLensCore
+      - computeFrodoCTLayoutCore
+      - computeFrodoSKLayoutCore
+      - computeFrodoFOPlanCore
+      - validateFrodoPackBoundsCore
+      - validateFrodoMuEncodeBoundsCore
+      - validateFrodoTileRowBoundsCore
+      - mulAddSATile
+      - mulSB
+      - mulBS
+      - readMuBits
+      - encodeMu
+      - decodeMu
+      - writeDecodedBits
+      - ctEqualU16
+      - validFrodoEncapPlan
+      - validFrodoDecapPlan
+    required_core_symbols:
+      - validFrodoParamIDCore
+      - lookupFrodoParamLayoutCore
+      - validateFrodoPKLenCore
+      - validateFrodoEncapLensCore
+      - computeFrodoFOPlanCore
+      - mulAddSATile
+      - mulSB
+      - mulBS
+      - encodeMu
+      - decodeMu
+      - ctEqualU16
+
+  - name: McEliece
+    go_pkg: gosuda.org/pqc/kem/mceliece
+    deps: [Kernels, SubtleExt]
+    files: [core_verified.go, gf.go, ops.go]
+    symbols:
+      - validMcElieceParamIDCore
+      - lookupMcElieceLowLayoutCore
+      - lookupMcElieceHighLayoutCore
+      - lookupMcElieceParamLayoutCore
+      - validateMcElieceGFParamsCore
+      - validateMcEliecePKLenCore
+      - validateMcElieceEncapLensCore
+      - validateMcElieceDecapLensCore
+      - computeMcElieceSKLayoutCore
+      - computeMcElieceBenesPlanCore
+      - computeMcElieceBenesLayerStepCore
+      - validateMcElieceBMBoundsCore
+      - validateMcElieceSupportBoundsCore
+      - computeMcElieceSyndromeLayoutCore
+      - validateMcElieceSemiSysSplitCore
+      - gfMul12
+      - gfMul13
+      - gfMul
+      - gfInv12
+      - gfInv13
+      - gfInv
+      - bitReverseM
+      - minmaxU64
+      - goppaBMDiscrepancy
+      - mcelieceBMUpdateStep
+      - bmShiftUp
+      - mcelieceBenesSwapPair
+      - hasDuplicatePos
+      - extractShiftedTail
+      - verifyDecodedSyndrome
+    required_core_symbols:
+      - validMcElieceParamIDCore
+      - lookupMcElieceParamLayoutCore
+      - validateMcElieceGFParamsCore
+      - computeMcElieceBenesPlanCore
+      - gfMul12
+      - gfMul13
+      - gfMul
+      - gfInv12
+      - gfInv13
+      - gfInv
+      - bitReverseM
+      - mcelieceBenesSwapPair
+      - hasDuplicatePos
+      - verifyDecodedSyndrome
+
+  - name: StateCore
+    go_pkg: gosuda.org/pqc/sign/stateful/internal/statecore
+    files: [reservation_core.go, blob_core_verified.go]
+    required_core_symbols:
+      - ValidRangeState
+      - LeaseMatches
+      - InitRangeState
+      - AcquireLeaseState
+      - ReserveRangeState
+      - SplitRangeState
+      - CurrentRangeState
+      - validBlobSchemeCore
+      - computeBlobSealLayoutCore
+      - parseBlobHeaderCore
+
+  - name: LMS
+    go_pkg: gosuda.org/pqc/sign/stateful/lms
+    files: [core_verified.go]
+    required_core_symbols:
+      - validLMSHashMCore
+      - validLMSWinternitzWCore
+      - validLMSDimsCore
+      - lmsSizesCore
+      - lmsExtractW1DigitCore
+      - lmsExtractW2DigitCore
+
+  - name: XMSS
+    go_pkg: gosuda.org/pqc/sign/stateful/xmss
+    files: [core_verified.go]
+    required_core_symbols:
+      - validXMSSBaseDimsCore
+      - validXMSSTreeDimsCore
+      - validXMSSDimsCore
+      - xmssSizesCore
+      - xmssBaseW16Core
+      - xmssWOTSChainSpanCore
+
+  - name: FNDSAInt
+    go_pkg: gosuda.org/pqc/sign/exp/internal/fndsaint
+    deps: [SubtleExt]
+    files: [core_verified.go, ntt.go]
+    exclude_symbols: [ComputePublicH, PolyMulModQ]
+    required_core_symbols:
+      - ValidLogN
+      - ValidNTTInput
+      - ValidNormInputs
+      - DegreeForLogN
+      - CheckCanonicalCoeffs
+      - AccumulateNormBound
+      - ReduceU32
+      - ReduceU16
+      - ModQ
+      - ModAdd
+      - ModSub
+      - ModMul
+      - ModInvMask
+      - NTTForward
+      - NTTInverse
+      - VerifyNormBound
+
+  - name: FNDSA
+    go_pkg: gosuda.org/pqc/sign/exp/fndsa
+    files: [core_verified.go]
+    required_core_symbols:
+      - validFNDSA512Spec
+      - validFNDSA1024Spec
+      - validFNDSASpec
+      - fndsaCoeffsCanonical4
+      - computeFNDSAPublicKeySize
+      - computeFNDSASigLayout
+      - validateFNDSASigHeader
+
+  - name: MAYO
+    go_pkg: gosuda.org/pqc/sign/exp/mayo
+    files: [core_verified.go, math.go]
+    symbols:
+      - validMAYO1Spec
+      - validMAYO2Spec
+      - validMAYO3Spec
+      - validMAYO5Spec
+      - validMAYOSpec
+      - mayoNibbleByteLen
+      - mayoUpperCount
+      - computeMAYOSizes
+      - mayoUpperIdxVerified
+      - mayoPackNibblesVerified
+      - mayoUnpackNibblesVerified
+      - mayoLinSysLayout
+      - mayoMatrixRowBounds
+      - mayoWhippedTermCount
+      - mayoVerifyInputsValid
+      - gf16Mul
+      - gf16Inv
+      - mulAddGF16
+    required_core_symbols:
+      - validMAYOSpec
+      - computeMAYOSizes
+      - mayoUpperIdxVerified
+      - mayoPackNibblesVerified
+      - gf16Mul
+      - gf16Inv
+      - mulAddGF16
+
+  - name: UOV
+    go_pkg: gosuda.org/pqc/sign/exp/uov
+    files: [core_verified.go, field.go]
+    symbols:
+      - validOVIpSpec
+      - validOVIsSpec
+      - validOVIIISpec
+      - validOVVSpec
+      - validUOVSpec
+      - uovUpperCount
+      - validUOVQuadArgs
+      - uovPackBytesCore
+      - uovPackBytesI32
+      - computeUOVSizes
+      - uovUpperIdxVerified
+      - uovQuadMapSliceBounds
+      - uovPackFieldVecVerified
+      - uovUnpackFieldVecVerified
+      - uovLinSysLayout
+      - uovVerifyInputsValid
+      - gf256Mul
+      - gf256Inv
+      - gf16Mul
+      - gf16Inv
+    required_core_symbols:
+      - validUOVSpec
+      - computeUOVSizes
+      - uovUpperIdxVerified
+      - uovPackFieldVecVerified
+      - gf256Mul
+      - gf256Inv
+      - gf16Mul
+      - gf16Inv
+
+  - name: VoleITH
+    go_pkg: gosuda.org/pqc/sign/exp/internal/voleith
+    files: [core_verified.go, gf.go]
+    required_core_symbols:
+      - validVoleFieldSpec
+      - voleFieldByteSizes
+      - voleTreeBounds
+      - Field128
+      - Field192
+      - Field256
+      - Field.Add
+      - Field.Mul
+      - Field.FromBytes
+      - Field.PutBytes
+      - Field.EmbedByte
+      - Field.LiftBits
+      - Field.LiftPowerBasis
+      - GF256Mul
+      - GF256Inv
+
+  - name: FAEST
+    go_pkg: gosuda.org/pqc/sign/exp/faest
+    deps: [VoleITH]
+    files: [core_verified.go, circuit.go]
+    symbols:
+      - validFAESTParamID
+      - isFAEST128fSpec
+      - isFAEST128sSpec
+      - isFAEST192fSpec
+      - isFAEST256fSpec
+      - validFAESTParamSpec
+      - validFAESTNk
+      - validFAESTKSCursor
+      - validFAESTContextLen
+      - faestParamSpecForID
+      - faestComputeLayout
+      - faestValidateKeyLengths
+      - faestValidateSigLen
+      - faestStepKeySchedule
+      - faestCountKeyScheduleSBoxes
+      - faestBlockSliceBounds
+      - faestRoundKeySliceBounds
+      - faestWitnessByteOffset
+      - faestXORBlock16
+      - aesAffineBits
+      - aesAffineByte
+      - gf256SqBits
+      - xorElem
+      - xorByteBits
+      - constByteBits
+      - mul2Bits
+      - mixColumnBits
+    required_core_symbols:
+      - validFAESTParamSpec
+      - faestComputeLayout
+      - faestStepKeySchedule
+      - faestXORBlock16
+      - aesAffineBits
+      - aesAffineByte
+      - gf256SqBits
+      - mixColumnBits
+
+  - name: SDitH
+    go_pkg: gosuda.org/pqc/sign/exp/sdith
+    deps: [SubtleExt]
+    files: [core_verified.go, ct_sample.go]
+    required_core_symbols:
+      - validSDitHParamSpec
+      - sdithValidBarrettRecip
+      - sdithComputeLayout
+      - sdithValidateKeySigLens
+      - barrettModU16
+      - ctSwapPerm
+      - ctScatterByte
+
+excluded_files:
+  - path: sign/exp/fndsa/fft.go
+    reason: IEEE-754 floating-point complex FFT/IFFT outside integer-only Go2Lean-Pure subset
+  - path: sign/exp/fndsa/ntrugen.go
+    reason: Floating-point Gram-Schmidt orthogonalization and math/big NTRU key generation
+  - path: sign/exp/fndsa/fndsa.go
+    reason: Floating-point Gaussian sampler, sync.RWMutex key wrappers, and io.Reader sign/verify wrappers
+  - path: internal/kernels/mvp_unsafe_le_gen.go
+    reason: Unsafe pointer fast path excluded under -tags=purego; pure-Go fallback covered by mvp_fallback_gen.go
+  - path: internal/keccak/keccak.go
+    reason: Stateful sponge wrapper with runtime.KeepAlive; pure permutation and sponge planning covered in Keccak unit
+  - path: internal/keccak/keccak4x.go
+    reason: Stateful 4-way sponge wrapper with runtime.KeepAlive
+  - path: internal/keccak/shake4x.go
+    reason: Stateful 4-way SHAKE wrapper with runtime.KeepAlive
+  - path: kem/mlkem/mlkem.go
+    reason: sync.RWMutex key lifecycle, crypto/rand, and crypto/mlkem stdlib delegation wrapper
+  - path: kem/mlkem/stdlib.go
+    reason: Go standard library crypto/mlkem FIPS delegation wrapper
+  - path: sign/mldsa/mldsa.go
+    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/mldsa delegation wrapper
+  - path: sign/slhdsa/slhdsa.go
+    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
+  - path: curve/x448/x448.go
+    reason: Montgomery ladder (x448LadderStep/scalarMult using secretmem.Do and pointer-slice zeroization), sync.RWMutex key lifecycle, and crypto/rand wrapper; pure field arithmetic and ladder schedule extracted in X448 unit
+  - path: curve/ed448/ed448.go
+    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
+  - path: internal/boxaead/stream.go
+    reason: sync.Mutex and io.Reader/io.Writer streaming wrapper; pure frame core extracted in BoxAEAD unit
+  - path: hpke/hpke.go
+    reason: sync.Mutex context wrapper and cipher.AEAD delegation; pure core extracted in HPKE unit
+  - path: secretbox/secretbox.go
+    reason: sync.RWMutex key wrapper delegating to verified BoxAEAD and Wire cores
+  - path: secretbox/stream.go
+    reason: io.Reader/io.Writer streaming wrapper delegating to verified BoxAEAD and Wire cores
+  - path: sealbox/sealbox.go
+    reason: sync.RWMutex key wrapper delegating to verified BoxCascade, BoxAEAD, and Wire cores
+  - path: sealbox/stream.go
+    reason: io.Reader/io.Writer streaming wrapper delegating to verified BoxCascade and BoxAEAD cores
+  - path: authbox/stream.go
+    reason: sync.Mutex and io.Writer wrapper; pure state machine extracted in AuthBox unit
+  - path: authbox/stream_reader.go
+    reason: sync.Mutex and io.Reader wrapper; pure state machine extracted in AuthBox unit
+  - path: cascade/session.go
+    reason: sync.RWMutex and sync/atomic session wrapper; pure state machine and replay window extracted in CascadeV2 unit
+  - path: cascade/handshake.go
+    reason: sync.Mutex handshake wrapper; pure state machine extracted in CascadeV2 unit
+  - path: cascade/stream.go
+    reason: io.Reader/io.Writer stream wrapper
+  - path: kem/sntrup/sntrup.go
+    reason: sync.RWMutex key lifecycle and crypto/rand wrapper
+  - path: kem/hqc/hqc.go
+    reason: sync.RWMutex key lifecycle and crypto/rand wrapper
+  - path: kem/frodo/frodo.go
+    reason: sync.RWMutex key lifecycle and crypto/rand wrapper
+  - path: kem/mceliece/mceliece.go
+    reason: sync.RWMutex key lifecycle and crypto/rand wrapper
+  - path: sign/stateful/file_store.go
+    reason: OS file locking and fsync persistence outside pure algebraic model
+  - path: sign/stateful/lms/lms.go
+    reason: sync.Mutex, os/io persistence, and crypto/rand wrapper
+  - path: sign/stateful/xmss/xmss.go
+    reason: sync.Mutex, os/io persistence, and crypto/rand wrapper
+  - path: sign/exp/mayo/mayo.go
+    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
+  - path: sign/exp/uov/uov.go
+    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
+  - path: sign/exp/faest/faest.go
+    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
+  - path: sign/exp/sdith/sdith.go
+    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
+  - path: registry/registry.go
+    reason: sync.RWMutex runtime suite registry container
