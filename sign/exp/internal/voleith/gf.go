@@ -182,3 +182,11 @@ func GF256Inv(a byte) byte {
 	}
 	return res
 }
+
+func transposeVoleColBits(out []Elem, col []byte, word, bitOff int) {
+	bitMask := uint64(1) << uint(bitOff)
+	for bit := range out {
+		bVal := uint64((col[bit>>3] >> uint(bit&7)) & 1)
+		out[bit][word] |= (uint64(0) - bVal) & bitMask
+	}
+}

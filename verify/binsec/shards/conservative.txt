@@ -1,0 +1,53 @@
+# Binsec/Rel Shard 2: conservative (sntrup, HQC, FrodoKEM, Classic McEliece, LMS, XMSS)
+# Format: <build_mode>|<pkg>|<target_mode>|<symbol>|<arg_spec>
+#   build_mode:  purego | default
+#   target_mode: scalar | ptr | abi0_ptr
+
+# Phase 2 conservative scalar kernels
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.F3Freeze|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.FqFreeze4591|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.FqFreeze7177|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.FqFreeze7879|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.DivStepInner|S,S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.HQCGFMul|S,S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.HQCBarrettReduce17669|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.HQCBarrettReduce35851|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.HQCBarrettReduce57637|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.HQCRMHadamardStep|S,S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.HQCCTDupCheckStep|S,S,S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.FrodoMAC4x8Lane|S,P,S,P,S,P,S,P,S
+
+# Phase 3 sntrup scalar kernels (linked in ./kem/sntrup test binary)
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_4591|S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_7177|S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_7879|S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPNTTMontMul|S,S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPNTTReduce2P|S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPNTTSub2P|S,S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPNTTCanon|S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPNTTFromI16|S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPNTTToI64|S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombPos|S,S,S,S,S,S,S,S
+purego|./kem/sntrup|scalar|gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombNeg|S,S,S,S,S,S,S,S
+
+# sntrup, HQC, FrodoKEM, and Classic McEliece pointer CT leaves
+purego|./kem/sntrup|ptr|gosuda.org/pqc/kem/sntrup.binsecSNTRUPRecipCheck|S:4
+purego|./kem/sntrup|ptr|gosuda.org/pqc/kem/sntrup.binsecSNTRUPJumpDivStep|S:1928,S:4
+purego|./kem/sntrup|ptr|gosuda.org/pqc/kem/sntrup.binsecSNTRUPNTTButterfly|S:8,S:8,P:8
+purego|./kem/sntrup|ptr|gosuda.org/pqc/kem/sntrup.binsecSNTRUPR3DivStepBit|S:1280,S:4
+purego|./kem/hqc|ptr|gosuda.org/pqc/kem/hqc.binsecHQCRMDecodeStep|S:256
+purego|./kem/hqc|ptr|gosuda.org/pqc/kem/hqc.binsecHQCFOSelect|P:32,S:32,S:32,S:1
+purego|./kem/hqc|scalar|gosuda.org/pqc/kem/hqc.binsecHQCCLMul64|S,S
+purego|./kem/frodo|ptr|gosuda.org/pqc/kem/frodo.binsecFrodoFOSelect|P:32,S:32,S:32,S:1
+purego|./kem/frodo|ptr|gosuda.org/pqc/kem/frodo.binsecFrodoSampleCDT|P:6,S:2
+purego|./kem/mceliece|ptr|gosuda.org/pqc/kem/mceliece.binsecMcElieceBenesSwap|S:2,S:2,S:1
+purego|./kem/mceliece|ptr|gosuda.org/pqc/kem/mceliece.binsecMcElieceBMStep|S:2,S:2,S:4,S:4
+purego|./kem/mceliece|ptr|gosuda.org/pqc/kem/mceliece.binsecMcElieceCTBitOps|S:64,S:64,S:8
+
+# Stateful hash-based signature (LMS / XMSS) bounded production leaves
+purego|./sign/stateful/lms|ptr|gosuda.org/pqc/sign/stateful/lms.binsecLMSCoefW4|P:4,S:32
+purego|./sign/stateful/lms|ptr|gosuda.org/pqc/sign/stateful/lms.binsecLMSChecksumW4|P:2,S:32
+purego|./sign/stateful/lms|ptr|gosuda.org/pqc/sign/stateful/lms.binsecLMSPutReadU32Pair|P:8,S:4,S:4
+purego|./sign/stateful/lms|ptr|gosuda.org/pqc/sign/stateful/lms.binsecLMSReadU32BE|P:4,S:32
+purego|./sign/stateful/xmss|ptr|gosuda.org/pqc/sign/stateful/xmss.binsecXMSSBaseW16|P:67,S:32
+purego|./sign/stateful/xmss|ptr|gosuda.org/pqc/sign/stateful/xmss.binsecXMSSADRSBytes|P:32,S:32,S:8,S:4

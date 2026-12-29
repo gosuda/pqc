@@ -267,6 +267,9 @@ func (h *Handshake) abortResolvedIKF1() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.resolving = false
+	if !h.patternKnown {
+		h.core = initHandshakeCore(patternCoreIK, false).Next
+	}
 	_ = h.failFatalLocked(failHandshakeCore(h.core))
 }
 

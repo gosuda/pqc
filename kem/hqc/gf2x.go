@@ -255,7 +255,7 @@ func sampleUniformIndex24(p Parameters, xof *keccak.Sponge) uint32 {
 	for {
 		xof.Read(buf3[:])
 		u24 := uint32(buf3[0]) | (uint32(buf3[1]) << 8) | (uint32(buf3[2]) << 16)
-		if subtleext.DeclassifyBool(u24 < p.barrettTh, "hqc-keygen-uniform-rejection") {
+		if subtleext.DeclassifyBool(u24 < p.barrettTh, "hqc-keygen-uniform-rejection") { // pqc:declassify=hqc_uniform_rejection_independent
 			return uint32(hqcBarrettN(p, u24))
 		}
 	}
@@ -283,7 +283,7 @@ func sampleFixedWeightKeyGen(p Parameters, dst *[maxVecWords]uint64, xof *keccak
 	for i := range wt {
 		for {
 			cand := sampleUniformIndex24(p, xof)
-			if subtleext.DeclassifyBool(isDupInPrefix(&support, i, cand) == 0, "hqc-keygen-dup-rejection") {
+			if subtleext.DeclassifyBool(isDupInPrefix(&support, i, cand) == 0, "hqc-keygen-dup-rejection") { // pqc:declassify=hqc_dup_rejection_independent
 				support[i] = cand
 				break
 			}

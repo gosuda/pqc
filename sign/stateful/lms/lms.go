@@ -210,29 +210,43 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	_, _ = rand.Read(rootI[:])
 	defer subtleext.Clear32(&rootSeed)
 
-	rootTree, pub, okTree := buildRootTreeAndPub(params, rootI[:], rootSeed[:m])
+	seedSlice := rootSeed[:m]
+	var rootTree []byte
+	var pub *PublicKey
+	var okTree bool
+	secretmem.Do(func() {
+		rootTree, pub, okTree = buildRootTreeAndPub(params, rootI[:], seedSlice)
+	})
 	if !okTree {
 		return nil, nil, pqc.ErrInvalidInput
 	}
 	keyID := computeKeyID(params, pub.raw)
 
 	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
+		subtleext.ClearBytes(rootTree)
 		return nil, nil, err
 	}
 	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
 	if err != nil {
+		subtleext.ClearBytes(rootTree)
 		return nil, nil, err
 	}
 
 	var plain [idSize + 32]byte
 	copy(plain[:idSize], rootI[:])
-	copy(plain[idSize:idSize+m], rootSeed[:m])
+	copy(plain[idSize:idSize+m], seedSlice)
 	defer subtleext.ClearBytes(plain[:])
+	plainSlice := plain[:idSize+m]
 
 	hdr := statecore.BlobHeader{SchemeID: statecore.SchemeLMS, ParamID: params.paramID(), KeyID: keyID}
-	blob, err := statecore.SealKeyBlob(wrapKey, hdr, plain[:idSize+m])
-	if err != nil {
-		return nil, nil, err
+	var blob []byte
+	var sealErr error
+	secretmem.Do(func() {
+		blob, sealErr = statecore.SealKeyBlob(wrapKey, hdr, plainSlice)
+	})
+	if sealErr != nil {
+		subtleext.ClearBytes(rootTree)
+		return nil, nil, sealErr
 	}
 	sk := &PrivateKey{
 		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
@@ -266,7 +280,13 @@ func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.State
 	if store == nil {
 		return nil, pqc.ErrInvalidInput
 	}
-	paramID, keyID, plain, err := statecore.OpenKeyBlob(sealedBlob, wrapKey, statecore.SchemeLMS)
+	var paramID uint32
+	var keyID [32]byte
+	var plain []byte
+	var err error
+	secretmem.Do(func() {
+		paramID, keyID, plain, err = statecore.OpenKeyBlob(sealedBlob, wrapKey, statecore.SchemeLMS)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -287,10 +307,15 @@ func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.State
 	var rootI [idSize]byte
 	var rootSeed [32]byte
 	defer subtleext.Clear32(&rootSeed)
-	if !unpackLMSKeyMaterial(plain, &rootI, &rootSeed, params.m) {
-		return nil, pqc.ErrInvalidKey
-	}
-	rootTree, pub, okTree := buildRootTreeAndPub(params, rootI[:], rootSeed[:])
+	var rootTree []byte
+	var pub *PublicKey
+	var okTree bool
+	secretmem.Do(func() {
+		if !unpackLMSKeyMaterial(plain, &rootI, &rootSeed, params.m) {
+			return
+		}
+		rootTree, pub, okTree = buildRootTreeAndPub(params, rootI[:], rootSeed[:])
+	})
 	if !okTree {
 		return nil, pqc.ErrInvalidKey
 	}

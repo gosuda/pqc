@@ -31,7 +31,7 @@ reduc forall sk : kem_sk, r : kem_rand; kem_dec(kem_ct(kem_pk_of(sk), r), sk) = 
 fun aead_enc(key, bitstring, bitstring) : bitstring.
 reduc forall k : key, aad : bitstring, m : bitstring;
   aead_dec(aead_enc(k, aad, m), k, aad) = m.
-
+%s
 (* HKDF-SHA-512 / SHA-512 / SHAKE256 domain-separated primitives *)
 fun sha512_h0(bitstring, bitstring) : bitstring.
 fun mix_h(bitstring, bitstring, bitstring, bitstring) : bitstring.
@@ -44,12 +44,52 @@ fun id_dh(bitstring, bitstring) : dh_sk.
 fun id_kem(bitstring, bitstring) : kem_sk.
 %s`
 
+// Per-model handshake AEAD declarations. Keeping ctx and label as distinct scalar arguments
+// avoids 2-tuple AAD overhead and cross-flight unification while binding the exact YAML domain
+// constant. Fused confirmation-tag destructors keep k = hkdf_k(ck, h) and conf = hkdf_cf(ck, h)
+// inside the AEAD plaintext (no key promotion) while avoiding equality-split clause blowup.
+const (
+	pvV2AEADHSDecl = `fun aead_enc_hs(key, bitstring, bitstring, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, m : bitstring;
+  aead_dec_hs(aead_enc_hs(k, ctx, lbl, m), k, ctx, lbl) = m.
+`
+	pvV2AEADCFDecl = `fun aead_enc_cf(key, bitstring, bitstring, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, cf : bitstring;
+  aead_verify_cf(aead_enc_cf(k, ctx, lbl, cf), k, ctx, lbl, cf) = true.
+`
+	pvV2AEAD1CFDecl = `fun aead_enc_1cf(key, bitstring, bitstring, bitstring, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, a : bitstring, cf : bitstring;
+  aead_dec_1cf(aead_enc_1cf(k, ctx, lbl, a, cf), k, ctx, lbl, cf) = a.
+`
+	pvV2AEAD2CFDecl = `fun aead_enc_2cf(key, bitstring, bitstring, dh_pk, kem_pk, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, a : dh_pk, b : kem_pk, cf : bitstring;
+  aead_dec_2cf(aead_enc_2cf(k, ctx, lbl, a, b, cf), k, ctx, lbl, cf) = (a, b).
+`
+	pvV2AEAD3CFDecl = `fun aead_enc_3cf(key, bitstring, bitstring, dh_pk, dh_pk, kem_pk, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, a : dh_pk, b : dh_pk, c0 : kem_pk, cf : bitstring;
+  aead_dec_3cf(aead_enc_3cf(k, ctx, lbl, a, b, c0, cf), k, ctx, lbl, cf) = (a, b, c0).
+`
+	pvV2AEAD2CF1Decl = `fun aead_enc_2cf1(key, bitstring, bitstring, dh_pk, kem_pk, bitstring, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, a : dh_pk, b : kem_pk, cf : bitstring, d : bitstring;
+  aead_dec_2cf1(aead_enc_2cf1(k, ctx, lbl, a, b, cf, d), k, ctx, lbl, cf) = (a, b, d).
+`
+	pvV2AEAD3KCFDecl = `fun aead_enc_3kcf(key, bitstring, bitstring, dh_pk, kem_pk, kem_pk, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, a : dh_pk, b : kem_pk, c0 : kem_pk, cf : bitstring;
+  aead_dec_3kcf(aead_enc_3kcf(k, ctx, lbl, a, b, c0, cf), k, ctx, lbl, cf) = (a, b, c0).
+`
+	pvV2AEAD2BCFDecl = `fun aead_enc_2bcf(key, bitstring, bitstring, bitstring, bitstring, bitstring) : bitstring.
+reduc forall k : key, ctx : bitstring, lbl : bitstring, a : bitstring, b : bitstring, cf : bitstring;
+  aead_dec_2bcf(aead_enc_2bcf(k, ctx, lbl, a, b, cf), k, ctx, lbl, cf) = (a, b).
+`
+)
+
 const pvV2Hints = `
 (* Resolution hints *)
 nounif x : dh_sk; attacker(pk_dh(x)).
 nounif x : kem_sk; attacker(kem_pk_of(x)).
 nounif d : bitstring, x : bitstring; attacker(sha512_h0(d, x)).
 nounif d : bitstring, l : bitstring, h : bitstring, x : bitstring; attacker(mix_h(d, l, h, x)).
+nounif p : kem_pk, r : kem_rand; attacker(kem_ct(p, r)).
 `
 
 const pvV2CPaceDecl = `
@@ -88,56 +128,50 @@ event RespFinished(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
 event InitAccepted(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
 event RespConfirmed(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
 
-query attacker(m_i2r).
-query attacker(m_r2i).
 query ipk0 : dh_pk, ipk1 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;
-  event(InitAccepted(ipk0, ipk1, rpk0, rpk1, k1, k2)) ==> event(RespFinished(ipk0, ipk1, rpk0, rpk1, k1, k2)).
-query ipk0 : dh_pk, ipk1 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;
+  attacker(m_i2r);
+  attacker(m_r2i);
+  event(InitAccepted(ipk0, ipk1, rpk0, rpk1, k1, k2)) ==> event(RespFinished(ipk0, ipk1, rpk0, rpk1, k1, k2));
   event(RespConfirmed(ipk0, ipk1, rpk0, rpk1, k1, k2)) ==> event(InitAccepted(ipk0, ipk1, rpk0, rpk1, k1, k2)).
 
 let Initiator(is0 : dh_sk, is1 : kem_sk, exp_rpk0 : dh_pk, exp_rpk1 : kem_pk, peer_kind : bitstring) =
   new e_i : dh_sk;
-%s  new ek_i : kem_sk;
+  new ek_i : kem_sk;
 %s  new r_sr : kem_rand;
 %s  let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
   let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
-  let f1 = (HDR_XX, pk_dh(e_i), kem_pk_of(ek_i)) in
-  let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, f1) in
-  out(c, f1);
+  out(c, (HDR_XX, pk_dh(e_i), kem_pk_of(ek_i)));
 
   (* Flight 2 *)
   in(c, (e_r : dh_pk, ct_ei : bitstring, f2_ct : bitstring));
-  let h2a = mix_h(__DOM_H__, LBL_XX_F2A, h1, (e_r, ct_ei)) in
-  let h2b = mix_h(__DOM_H__, LBL_MODE, h2a, MODE_NOPSK) in
+  let h2b = mix_h(__DOM_H__, LBL_XX_F2, h0, (MODE_NOPSK, pk_dh(e_i), kem_pk_of(ek_i), e_r, ct_ei)) in
   let ss_ee = __INIT_EE__ in
   let ss_ei = __INIT_KEM_EI__ in
   let ck1 = mix_k(mix_k(ck0, TAG_XX_EE, ss_ee), TAG_XX_KE, ss_ei) in
   let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
-  let (rpk0 : dh_pk, rpk1 : kem_pk, conf_r : bitstring) = aead_dec(f2_ct, k_hyb1, (__DOM_CTX_HS__, h2b)) in
-  if conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b) then
+  let (rpk0 : dh_pk, rpk1 : kem_pk) = aead_dec_2cf(f2_ct, k_hyb1, __DOM_CTX_HS__, LBL_XX_F2, hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b)) in
   if rpk0 = exp_rpk0 && rpk1 = exp_rpk1 then
-  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
+  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h0, (MODE_NOPSK, pk_dh(e_i), kem_pk_of(ek_i), e_r, ct_ei, rpk0, rpk1)) in
 
   (* Flight 3: Block 3A then Block 3B *)
   let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2) in
   let ct_sr = kem_ct(rpk1, r_sr) in
   let ss_sr = __INIT_KEM_SR__ in
-  let block3a = aead_enc(k_hyb2, (__DOM_CTX_HS__, h2), ct_sr) in
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2, block3a) in
+  let block3a = aead_enc_hs(k_hyb2, __DOM_CTX_HS__, LBL_XX_F3A, ct_sr) in
+  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h0, (MODE_NOPSK, pk_dh(e_i), kem_pk_of(ek_i), e_r, ct_ei, rpk0, rpk1, ct_sr)) in
   let ss_es = __INIT_ES__ in
   let ck2 = mix_k(mix_k(ck1, TAG_XX_ES, ss_es), TAG_XX_KSR, ss_sr) in
   let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
   let conf_i = hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a) in
-  let block3b = aead_enc(k_hyb2a, (__DOM_CTX_HS__, h3a), (pk_dh(is0), kem_pk_of(is1), conf_i)) in
-  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
+  let block3b = aead_enc_2cf(k_hyb2a, __DOM_CTX_HS__, LBL_XX_F3B, pk_dh(is0), kem_pk_of(is1), conf_i) in
+  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h0, (MODE_NOPSK, pk_dh(e_i), kem_pk_of(ek_i), e_r, ct_ei, rpk0, rpk1, ct_sr, pk_dh(is0), kem_pk_of(is1))) in
   out(c, (block3a, block3b));
 
   (* Flight 4 *)
   in(c, f4_ct : bitstring);
   let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3) in
-  let (ct_si : bitstring, conf_r2 : bitstring) = aead_dec(f4_ct, k_hyb3, (__DOM_CTX_HS__, h3)) in
-  if conf_r2 = hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3) then
-  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h3, f4_ct) in
+  let ct_si = aead_dec_1cf(f4_ct, k_hyb3, __DOM_CTX_HS__, LBL_XX_F4, hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3)) in
+  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h0, (MODE_NOPSK, pk_dh(e_i), kem_pk_of(ek_i), e_r, ct_ei, rpk0, rpk1, ct_sr, pk_dh(is0), kem_pk_of(is1), ct_si)) in
   let ss_se = __INIT_SE__ in
   let ss_si = __INIT_KEM_SI__ in
   let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, ss_se), TAG_XX_KSI, ss_si) in
@@ -151,62 +185,61 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, exp_rpk0 : dh_pk, exp_rpk1 : kem_pk, pe
 
 let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk, peer_kind : bitstring) =
   new e_r : dh_sk;
-%s  new r_ei : kem_rand;
+  new r_ei : kem_rand;
 %s  new r_si : kem_rand;
 %s  in(c, (=HDR_XX, e_i_pub : dh_pk, ek_i_pub : kem_pk));
   let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
   let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
-  let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, (HDR_XX, e_i_pub, ek_i_pub)) in
 
   (* Flight 2 *)
   let ct_ei = kem_ct(ek_i_pub, r_ei) in
   let ss_ei = __RESP_KEM_EI__ in
-  let h2a = mix_h(__DOM_H__, LBL_XX_F2A, h1, (pk_dh(e_r), ct_ei)) in
-  let h2b = mix_h(__DOM_H__, LBL_MODE, h2a, MODE_NOPSK) in
+  let h2b = mix_h(__DOM_H__, LBL_XX_F2, h0, (MODE_NOPSK, e_i_pub, ek_i_pub, pk_dh(e_r), ct_ei)) in
   let ss_ee = __RESP_EE__ in
   let ck1 = mix_k(mix_k(ck0, TAG_XX_EE, ss_ee), TAG_XX_KE, ss_ei) in
   let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
   let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b) in
-  let f2_ct = aead_enc(k_hyb1, (__DOM_CTX_HS__, h2b), (pk_dh(rs0), kem_pk_of(rs1), conf_r)) in
-  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
+  let f2_ct = aead_enc_2cf(k_hyb1, __DOM_CTX_HS__, LBL_XX_F2, pk_dh(rs0), kem_pk_of(rs1), conf_r) in
+  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h0, (MODE_NOPSK, e_i_pub, ek_i_pub, pk_dh(e_r), ct_ei, pk_dh(rs0), kem_pk_of(rs1))) in
   out(c, (pk_dh(e_r), ct_ei, f2_ct));
 
   (* Flight 3 *)
   in(c, (block3a : bitstring, block3b : bitstring));
   let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2) in
-  let ct_sr = aead_dec(block3a, k_hyb2, (__DOM_CTX_HS__, h2)) in
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2, block3a) in
+  let ct_sr = aead_dec_hs(block3a, k_hyb2, __DOM_CTX_HS__, LBL_XX_F3A) in
+  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h0, (MODE_NOPSK, e_i_pub, ek_i_pub, pk_dh(e_r), ct_ei, pk_dh(rs0), kem_pk_of(rs1), ct_sr)) in
   let ss_es = __RESP_ES__ in
   let ss_sr = __RESP_KEM_SR__ in
   let ck2 = mix_k(mix_k(ck1, TAG_XX_ES, ss_es), TAG_XX_KSR, ss_sr) in
   let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
-  let (ipk0 : dh_pk, ipk1 : kem_pk, conf_i : bitstring) = aead_dec(block3b, k_hyb2a, (__DOM_CTX_HS__, h3a)) in
-  if conf_i = hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a) then
+  let (ipk0 : dh_pk, ipk1 : kem_pk) = aead_dec_2cf(block3b, k_hyb2a, __DOM_CTX_HS__, LBL_XX_F3B, hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a)) in
   if ipk0 = exp_ipk0 && ipk1 = exp_ipk1 then
-  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
+  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h0, (MODE_NOPSK, e_i_pub, ek_i_pub, pk_dh(e_r), ct_ei, pk_dh(rs0), kem_pk_of(rs1), ct_sr, ipk0, ipk1)) in
 
   (* Flight 4 *)
   let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3) in
   let ct_si = kem_ct(ipk1, r_si) in
   let ss_si = __RESP_KEM_SI__ in
   let conf_r2 = hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3) in
-  let f4_ct = aead_enc(k_hyb3, (__DOM_CTX_HS__, h3), (ct_si, conf_r2)) in
-  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h3, f4_ct) in
+  let f4_ct = aead_enc_1cf(k_hyb3, __DOM_CTX_HS__, LBL_XX_F4, ct_si, conf_r2) in
+  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h0, (MODE_NOPSK, e_i_pub, ek_i_pub, pk_dh(e_r), ct_ei, pk_dh(rs0), kem_pk_of(rs1), ct_sr, ipk0, ipk1, ct_si)) in
   let ss_se = __RESP_SE__ in
   let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, ss_se), TAG_XX_KSI, ss_si) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
-  event RespFinished(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
-  out(c, f4_ct);
-
-  (* First transport confirmation authenticates Initiator static key possession *)
-  in(c, ct_i2r : bitstring);
-  let pt_i2r = aead_dec(ct_i2r, ki2r, TAG_TR_I2R) in
   if peer_kind = PEER_HONEST then
-    (event RespConfirmed(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
+    (event RespFinished(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
+     out(c, f4_ct);
+     (* First transport confirmation authenticates Initiator static key possession *)
+     in(c, ct_i2r : bitstring);
+     let pt_i2r = aead_dec(ct_i2r, ki2r, TAG_TR_I2R) in
+     event RespConfirmed(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
      out(c, aead_enc(kr2i, TAG_TR_R2I, m_r2i)))
   else
-    out(c, aead_enc(kr2i, TAG_TR_R2I, pub_msg)).
+    (out(c, f4_ct);
+     in(c, ct_i2r : bitstring);
+     let pt_i2r = aead_dec(ct_i2r, ki2r, TAG_TR_I2R) in
+     out(c, aead_enc(kr2i, TAG_TR_R2I, pub_msg))).
 
 process
   new seed_i : bitstring;
@@ -226,153 +259,8 @@ process
     (!Initiator(is0, is1, pk_dh(ds0), kem_pk_of(ds1), PEER_DISHONEST)) |
     (!Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1), PEER_HONEST)) |
     (!Responder(rs0, rs1, pk_dh(ds0), kem_pk_of(ds1), PEER_DISHONEST)) |
-    (phase 1; out(c, (is0, is1, rs0, rs1)))
+    (phase 1; out(c, %s))
   )
-`
-
-const pvV2XXWeakPSKTemplate = `%s
-(* Domain constants encoded from spec/protocol/cascade_pqs.yml *)
-__CONST_DECL__
-
-(* Observed wire transcript channels for offline dictionary resistance *)
-free obs_i2r : channel [private].
-free obs_r2i : channel [private].
-
-free psk : bitstring [private].
-free m_i2r : bitstring [private].
-free m_r2i : bitstring [private].
-
-event RespConfirmed(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
-
-weaksecret psk.
-
-let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0_exp : dh_pk, rpk1_exp : kem_pk) =
-  new x_i : dh_sk;
-  new e_i : dh_sk;
-  (* Passive HNDL CRQC adversary computes all classical discrete logs *)
-  out(c, (x_i, e_i));
-  new ek_i : kem_sk;
-  new r_sr : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, psk) in
-  let k_pake = hkdf_bs(__DOM_CPACE__, prk_psk, TAG_CPACE) in
-  let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
-  let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
-  let sid = (HDR_XX, CTX_APP) in
-  let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
-  let y_i = cpace_pt_of(x_i) in
-  let f1 = (HDR_XX, y_i, kem_pk_of(ek_i)) in
-  let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, f1) in
-  out(c, f1);
-  out(obs_i2r, f1);
-
-  (* Flight 2: CRQC-broken CPace + PQ KEM + deferred k_sym *)
-  in(obs_r2i, (y_r : cpace_pt, ct_ei : bitstring, f2_ct : bitstring));
-  let h2a = mix_h(__DOM_H__, LBL_XX_F2A, h1, (y_r, ct_ei)) in
-  let h2b = mix_h(__DOM_H__, LBL_MODE, h2a, MODE_PSK) in
-  let z_cp = cpace_dh_crqc(gen, y_i, y_r) in
-  let k_cpace = cpace_isk(sid, z_cp, y_i, __DOM_CPACE_AD__, y_r) in
-  let ss_ei = kem_dec(ct_ei, ek_i) in
-  let ck1 = mix_k(mix_k(mix_k(ck0, TAG_CPACE, k_cpace), TAG_XX_KE, ss_ei), TAG_SYM, k_sym) in
-  let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
-  let (e_r : dh_pk, rpk0 : dh_pk, rpk1 : kem_pk, conf_r : bitstring) = aead_dec(f2_ct, k_hyb1, (__DOM_CTX_HS__, h2b)) in
-  if conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b) then
-  if rpk0 = rpk0_exp && rpk1 = rpk1_exp then
-  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
-
-  (* Flight 3 *)
-  let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2) in
-  let ct_sr = kem_ct(rpk1, r_sr) in
-  let ss_sr = kem_ss(rpk1, r_sr) in
-  let block3a = aead_enc(k_hyb2, (__DOM_CTX_HS__, h2), (pk_dh(e_i), ct_sr)) in
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2, block3a) in
-  let ck2 = mix_k(mix_k(mix_k(ck1, TAG_XX_ES, dh_pub(pk_dh(e_i), rpk0)), TAG_XX_EE, dh_pub(pk_dh(e_i), e_r)), TAG_XX_KSR, ss_sr) in
-  let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
-  let conf_i = hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a) in
-  let block3b = aead_enc(k_hyb2a, (__DOM_CTX_HS__, h3a), (pk_dh(is0), kem_pk_of(is1), conf_i)) in
-  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
-  out(c, (block3a, block3b));
-  out(obs_i2r, (block3a, block3b));
-
-  (* Flight 4 *)
-  in(obs_r2i, f4_ct : bitstring);
-  let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3) in
-  let (ct_si : bitstring, conf_r2 : bitstring) = aead_dec(f4_ct, k_hyb3, (__DOM_CTX_HS__, h3)) in
-  if conf_r2 = hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3) then
-  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h3, f4_ct) in
-  let ss_si = kem_dec(ct_si, is1) in
-  let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, dh_pub(pk_dh(is0), e_r)), TAG_XX_KSI, ss_si) in
-  let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
-  let ct_tr = aead_enc(ki2r, TAG_TR_I2R, m_i2r) in
-  out(c, ct_tr);
-  out(obs_i2r, ct_tr).
-
-let Responder(rs0 : dh_sk, rs1 : kem_sk) =
-  new x_r : dh_sk;
-  new e_r : dh_sk;
-  out(c, (x_r, e_r));
-  new r_ei : kem_rand;
-  new r_si : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, psk) in
-  let k_pake = hkdf_bs(__DOM_CPACE__, prk_psk, TAG_CPACE) in
-  let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
-  in(obs_i2r, (=HDR_XX, y_i : cpace_pt, ek_i_pub : kem_pk));
-  let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
-  let sid = (HDR_XX, CTX_APP) in
-  let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, (HDR_XX, y_i, ek_i_pub)) in
-  let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
-  let y_r = cpace_pt_of(x_r) in
-  let z_cp = cpace_dh_crqc(gen, y_i, y_r) in
-  let k_cpace = cpace_isk(sid, z_cp, y_i, __DOM_CPACE_AD__, y_r) in
-  let ct_ei = kem_ct(ek_i_pub, r_ei) in
-  let ss_ei = kem_ss(ek_i_pub, r_ei) in
-  let h2a = mix_h(__DOM_H__, LBL_XX_F2A, h1, (y_r, ct_ei)) in
-  let h2b = mix_h(__DOM_H__, LBL_MODE, h2a, MODE_PSK) in
-  let ck1 = mix_k(mix_k(mix_k(ck0, TAG_CPACE, k_cpace), TAG_XX_KE, ss_ei), TAG_SYM, k_sym) in
-  let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
-  let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b) in
-  let f2_ct = aead_enc(k_hyb1, (__DOM_CTX_HS__, h2b), (pk_dh(e_r), pk_dh(rs0), kem_pk_of(rs1), conf_r)) in
-  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
-  out(c, (y_r, ct_ei, f2_ct));
-  out(obs_r2i, (y_r, ct_ei, f2_ct));
-
-  in(obs_i2r, (block3a : bitstring, block3b : bitstring));
-  let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2) in
-  let (e_i_pub : dh_pk, ct_sr : bitstring) = aead_dec(block3a, k_hyb2, (__DOM_CTX_HS__, h2)) in
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2, block3a) in
-  let ss_sr = kem_dec(ct_sr, rs1) in
-  let ck2 = mix_k(mix_k(mix_k(ck1, TAG_XX_ES, dh_pub(e_i_pub, pk_dh(rs0))), TAG_XX_EE, dh_pub(e_i_pub, pk_dh(e_r))), TAG_XX_KSR, ss_sr) in
-  let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
-  let (ipk0 : dh_pk, ipk1 : kem_pk, conf_i : bitstring) = aead_dec(block3b, k_hyb2a, (__DOM_CTX_HS__, h3a)) in
-  if conf_i = hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a) then
-  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
-
-  let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3) in
-  let ct_si = kem_ct(ipk1, r_si) in
-  let ss_si = kem_ss(ipk1, r_si) in
-  let conf_r2 = hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3) in
-  let f4_ct = aead_enc(k_hyb3, (__DOM_CTX_HS__, h3), (ct_si, conf_r2)) in
-  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h3, f4_ct) in
-  let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, dh_pub(ipk0, pk_dh(e_r))), TAG_XX_KSI, ss_si) in
-  let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
-  let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
-  out(c, f4_ct);
-  out(obs_r2i, f4_ct);
-
-  in(obs_i2r, ct_tr : bitstring);
-  let pt_tr = aead_dec(ct_tr, ki2r, TAG_TR_I2R) in
-  event RespConfirmed(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
-  out(c, aead_enc(kr2i, TAG_TR_R2I, m_r2i)).
-
-process
-  new is0 : dh_sk;
-  new is1 : kem_sk;
-  new rs0 : dh_sk;
-  new rs1 : kem_sk;
-  (* Passive HNDL CRQC adversary knows classical static keys is0, rs0 *)
-  out(c, (is0, rs0, pk_dh(is0), kem_pk_of(is1), pk_dh(rs0), kem_pk_of(rs1)));
-  (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1))
 `
 
 const pvV2XXAuthBeforeDecapsTemplate = `%s
@@ -382,15 +270,14 @@ __CONST_DECL__
 free psk : bitstring [private].
 free m_i2r : bitstring [private].
 
-event InitBlock3ASent(bitstring).
-event RespStaticDecaps(bitstring).
+event InitBlock3ASent(cpace_pt, kem_pk, cpace_pt, bitstring, dh_pk, bitstring, dh_pk, kem_pk).
+event RespStaticDecaps(cpace_pt, kem_pk, cpace_pt, bitstring, dh_pk, bitstring, dh_pk, kem_pk).
 event InitAccepted(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
 event RespConfirmed(dh_pk, kem_pk, dh_pk, kem_pk, key, key).
 
-query attacker(m_i2r).
-query pkh : bitstring;
-  event(RespStaticDecaps(pkh)) ==> event(InitBlock3ASent(pkh)).
-query ipk0 : dh_pk, ipk1 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;
+query yi : cpace_pt, eki : kem_pk, yr : cpace_pt, ctei : bitstring, ei : dh_pk, ctsr : bitstring, ipk0 : dh_pk, ipk1 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;
+  attacker(m_i2r);
+  inj-event(RespStaticDecaps(yi, eki, yr, ctei, ei, ctsr, rpk0, rpk1)) ==> inj-event(InitBlock3ASent(yi, eki, yr, ctei, ei, ctsr, rpk0, rpk1));
   event(RespConfirmed(ipk0, ipk1, rpk0, rpk1, k1, k2)) ==> event(InitAccepted(ipk0, ipk1, rpk0, rpk1, k1, k2)).
 
 let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0_exp : dh_pk, rpk1_exp : kem_pk) =
@@ -403,44 +290,39 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0_exp : dh_pk, rpk1_exp : kem_pk) =
   let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
   let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
   let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
-  let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, h0) in
+  let sid = (HDR_XX, CTX_APP) in
+  let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
   let y_i = cpace_pub(gen, x_i) in
-  let f1 = (HDR_XX, y_i, kem_pk_of(ek_i)) in
-  let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, f1) in
-  out(c, f1);
+  out(c, (HDR_XX, y_i, kem_pk_of(ek_i)));
 
   in(c, (y_r : cpace_pt, ct_ei : bitstring, f2_ct : bitstring));
-  let h2a = mix_h(__DOM_H__, LBL_XX_F2A, h1, (y_r, ct_ei)) in
-  let h2b = mix_h(__DOM_H__, LBL_MODE, h2a, MODE_PSK) in
+  let h2b = mix_h(__DOM_H__, LBL_XX_F2, h0, (MODE_PSK, y_i, kem_pk_of(ek_i), y_r, ct_ei)) in
   let z_cp = cpace_dh(x_i, y_r) in
-  let k_cpace = cpace_isk(h0, z_cp, y_i, __DOM_CPACE_AD__, y_r) in
+  let k_cpace = cpace_isk(sid, z_cp, y_i, __DOM_CPACE_AD__, y_r) in
   let ss_ei = kem_dec(ct_ei, ek_i) in
   let ck1 = mix_k(mix_k(mix_k(ck0, TAG_CPACE, k_cpace), TAG_XX_KE, ss_ei), TAG_SYM, k_sym) in
   let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
-  let (e_r : dh_pk, rpk0 : dh_pk, rpk1 : kem_pk, conf_r : bitstring) = aead_dec(f2_ct, k_hyb1, (__DOM_CTX_HS__, h2b)) in
-  if conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b) then
+  let (e_r : dh_pk, rpk0 : dh_pk, rpk1 : kem_pk) = aead_dec_3cf(f2_ct, k_hyb1, __DOM_CTX_HS__, LBL_XX_F2, hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b)) in
   if rpk0 = rpk0_exp && rpk1 = rpk1_exp then
-  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
+  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h0, (MODE_PSK, y_i, kem_pk_of(ek_i), y_r, ct_ei, e_r, rpk0, rpk1)) in
 
-  let pkh = sha512_h0(__DOM_H0__, (rpk0, rpk1)) in
   let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2) in
   let ct_sr = kem_ct(rpk1, r_sr) in
   let ss_sr = kem_ss(rpk1, r_sr) in
-  event InitBlock3ASent(pkh);
-  let block3a = aead_enc(k_hyb2, (__DOM_CTX_HS__, h2), (pk_dh(e_i), ct_sr)) in
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2, block3a) in
+  event InitBlock3ASent(y_i, kem_pk_of(ek_i), y_r, ct_ei, pk_dh(e_i), ct_sr, rpk0, rpk1);
+  let block3a = aead_enc_hs(k_hyb2, __DOM_CTX_HS__, LBL_XX_F3A, (pk_dh(e_i), ct_sr)) in
+  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h0, (MODE_PSK, y_i, kem_pk_of(ek_i), y_r, ct_ei, e_r, rpk0, rpk1, pk_dh(e_i), ct_sr)) in
   let ck2 = mix_k(mix_k(mix_k(ck1, TAG_XX_ES, dh(e_i, rpk0)), TAG_XX_EE, dh(e_i, e_r)), TAG_XX_KSR, ss_sr) in
   let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
   let conf_i = hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a) in
-  let block3b = aead_enc(k_hyb2a, (__DOM_CTX_HS__, h3a), (pk_dh(is0), kem_pk_of(is1), conf_i)) in
-  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
+  let block3b = aead_enc_2cf(k_hyb2a, __DOM_CTX_HS__, LBL_XX_F3B, pk_dh(is0), kem_pk_of(is1), conf_i) in
+  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h0, (MODE_PSK, y_i, kem_pk_of(ek_i), y_r, ct_ei, e_r, rpk0, rpk1, pk_dh(e_i), ct_sr, pk_dh(is0), kem_pk_of(is1))) in
   out(c, (block3a, block3b));
 
   in(c, f4_ct : bitstring);
   let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3) in
-  let (ct_si : bitstring, conf_r2 : bitstring) = aead_dec(f4_ct, k_hyb3, (__DOM_CTX_HS__, h3)) in
-  if conf_r2 = hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3) then
-  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h3, f4_ct) in
+  let ct_si = aead_dec_1cf(f4_ct, k_hyb3, __DOM_CTX_HS__, LBL_XX_F4, hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3)) in
+  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h0, (MODE_PSK, y_i, kem_pk_of(ek_i), y_r, ct_ei, e_r, rpk0, rpk1, pk_dh(e_i), ct_sr, pk_dh(is0), kem_pk_of(is1), ct_si)) in
   let ss_si = kem_dec(ct_si, is1) in
   let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, dh(is0, e_r)), TAG_XX_KSI, ss_si) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
@@ -459,43 +341,40 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk) =
   in(c, (=HDR_XX, y_i : cpace_pt, ek_i_pub : kem_pk));
   let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
   let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
-  let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, (HDR_XX, y_i, ek_i_pub)) in
-  let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, h0) in
+  let sid = (HDR_XX, CTX_APP) in
+  let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
   let y_r = cpace_pub(gen, x_r) in
   let z_cp = cpace_dh(x_r, y_i) in
-  let k_cpace = cpace_isk(h0, z_cp, y_i, __DOM_CPACE_AD__, y_r) in
+  let k_cpace = cpace_isk(sid, z_cp, y_i, __DOM_CPACE_AD__, y_r) in
   let ct_ei = kem_ct(ek_i_pub, r_ei) in
   let ss_ei = kem_ss(ek_i_pub, r_ei) in
-  let h2a = mix_h(__DOM_H__, LBL_XX_F2A, h1, (y_r, ct_ei)) in
-  let h2b = mix_h(__DOM_H__, LBL_MODE, h2a, MODE_PSK) in
+  let h2b = mix_h(__DOM_H__, LBL_XX_F2, h0, (MODE_PSK, y_i, ek_i_pub, y_r, ct_ei)) in
   let ck1 = mix_k(mix_k(mix_k(ck0, TAG_CPACE, k_cpace), TAG_XX_KE, ss_ei), TAG_SYM, k_sym) in
   let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
   let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b) in
-  let f2_ct = aead_enc(k_hyb1, (__DOM_CTX_HS__, h2b), (pk_dh(e_r), pk_dh(rs0), kem_pk_of(rs1), conf_r)) in
-  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
+  let f2_ct = aead_enc_3cf(k_hyb1, __DOM_CTX_HS__, LBL_XX_F2, pk_dh(e_r), pk_dh(rs0), kem_pk_of(rs1), conf_r) in
+  let h2 = mix_h(__DOM_H__, LBL_XX_F2C, h0, (MODE_PSK, y_i, ek_i_pub, y_r, ct_ei, pk_dh(e_r), pk_dh(rs0), kem_pk_of(rs1))) in
   out(c, (y_r, ct_ei, f2_ct));
 
   in(c, (block3a : bitstring, block3b : bitstring));
   let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2) in
   (* Verify Block3A BEFORE calling static PQ Decaps(rs1, ct_sr) *)
-  let (e_i_pub : dh_pk, ct_sr : bitstring) = aead_dec(block3a, k_hyb2, (__DOM_CTX_HS__, h2)) in
-  let pkh = sha512_h0(__DOM_H0__, (pk_dh(rs0), kem_pk_of(rs1))) in
-  event RespStaticDecaps(pkh);
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2, block3a) in
+  let (e_i_pub : dh_pk, ct_sr : bitstring) = aead_dec_hs(block3a, k_hyb2, __DOM_CTX_HS__, LBL_XX_F3A) in
+  event RespStaticDecaps(y_i, ek_i_pub, y_r, ct_ei, e_i_pub, ct_sr, pk_dh(rs0), kem_pk_of(rs1));
+  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h0, (MODE_PSK, y_i, ek_i_pub, y_r, ct_ei, pk_dh(e_r), pk_dh(rs0), kem_pk_of(rs1), e_i_pub, ct_sr)) in
   let ss_sr = kem_dec(ct_sr, rs1) in
   let ck2 = mix_k(mix_k(mix_k(ck1, TAG_XX_ES, dh(rs0, e_i_pub)), TAG_XX_EE, dh(e_r, e_i_pub)), TAG_XX_KSR, ss_sr) in
   let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
-  let (ipk0 : dh_pk, ipk1 : kem_pk, conf_i : bitstring) = aead_dec(block3b, k_hyb2a, (__DOM_CTX_HS__, h3a)) in
-  if conf_i = hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a) then
+  let (ipk0 : dh_pk, ipk1 : kem_pk) = aead_dec_2cf(block3b, k_hyb2a, __DOM_CTX_HS__, LBL_XX_F3B, hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a)) in
   if ipk0 = ipk0_exp && ipk1 = ipk1_exp then
-  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
+  let h3 = mix_h(__DOM_H__, LBL_XX_F3B, h0, (MODE_PSK, y_i, ek_i_pub, y_r, ct_ei, pk_dh(e_r), pk_dh(rs0), kem_pk_of(rs1), e_i_pub, ct_sr, ipk0, ipk1)) in
 
   let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3) in
   let ct_si = kem_ct(ipk1, r_si) in
   let ss_si = kem_ss(ipk1, r_si) in
   let conf_r2 = hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3) in
-  let f4_ct = aead_enc(k_hyb3, (__DOM_CTX_HS__, h3), (ct_si, conf_r2)) in
-  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h3, f4_ct) in
+  let f4_ct = aead_enc_1cf(k_hyb3, __DOM_CTX_HS__, LBL_XX_F4, ct_si, conf_r2) in
+  let h_fin = mix_h(__DOM_H__, LBL_XX_F4, h0, (MODE_PSK, y_i, ek_i_pub, y_r, ct_ei, pk_dh(e_r), pk_dh(rs0), kem_pk_of(rs1), e_i_pub, ct_sr, ipk0, ipk1, ct_si)) in
   let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, dh(e_r, ipk0)), TAG_XX_KSI, ss_si) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
@@ -532,14 +411,8 @@ func pqsConsts(doms map[string]string, keys ...string) (map[string]string, error
 	return out, nil
 }
 
-func pvV2Header(dhDecl, extraKEM, extraBody string, withSelFun bool) string {
-	sel := ""
-	hints := ""
-	if withSelFun {
-		sel = "set selFun = Term.\n\n"
-		hints = pvV2Hints
-	}
-	return fmt.Sprintf(pvV2BaseHeader, sel, dhDecl, extraKEM, hints+extraBody)
+func pvV2Header(dhDecl, extraKEM, extraAEAD, extraBody string) string {
+	return fmt.Sprintf(pvV2BaseHeader, "set selFun = Term.\n\n", dhDecl, extraKEM, extraAEAD, pvV2Hints+extraBody)
 }
 
 type pqsV2XXMode uint8
@@ -603,12 +476,12 @@ func emitCascadeV2XX(doms ProtocolDomainSet, mode pqsV2XXMode) func(string) (Pro
 		pqBroken := mode == pqsV2XXPQ1Broken
 		dhDecl := pvDHStandardDecl
 		extraKEM := ""
-		var lEI, lEKI, lRSR, lER, lREI, lRSI, lStatic string
+		phase1Leak := "(is0, is1, rs0, rs1)"
+		var lEKI, lRSR, lREI, lRSI, lStatic string
 		if crqc {
+			// Under CRQC, dh_pub computes classical DH directly from public keys; phase 1 leaks static PQ keys.
 			dhDecl = pvDHCRQCDecl
-			lEI = "  out(c, e_i);\n"
-			lER = "  out(c, e_r);\n"
-			lStatic = "  out(c, (is0, rs0));\n"
+			phase1Leak = "(is1, rs1)"
 		}
 		if pqBroken {
 			extraKEM = "fun kem1_break(bitstring) : bitstring.\n"
@@ -622,11 +495,11 @@ func emitCascadeV2XX(doms ProtocolDomainSet, mode pqsV2XXMode) func(string) (Pro
 			dc["id"], dc["h0"], dc["ck0"], dc["h"], dc["k"], dc["confirm"], dc["ctx_handshake"], dc["tr_i2r"], dc["tr_r2i"],
 			"HDR_XX", "MODE_NOPSK", "PEER_HONEST", "PEER_DISHONEST",
 			"TAG_CK0", "TAG_XX_EE", "TAG_XX_KE", "TAG_XX_ES", "TAG_XX_KSR", "TAG_XX_SE", "TAG_XX_KSI", "TAG_TR_I2R", "TAG_TR_R2I",
-			"LBL_XX_F1", "LBL_XX_F2A", "LBL_MODE", "LBL_XX_F2", "LBL_XX_F2C", "LBL_XX_F3A", "LBL_XX_F3B", "LBL_XX_F4",
+			"LBL_XX_F2", "LBL_XX_F2C", "LBL_XX_F3A", "LBL_XX_F3B", "LBL_XX_F4",
 			"ROLE_R1", "ROLE_I1", "ROLE_R2",
 		)
-		hdr := pvV2Header(dhDecl, extraKEM, "", true)
-		body := fmt.Sprintf(pvV2XXTemplate, hdr, lEI, lEKI, lRSR, lER, lREI, lRSI, lStatic)
+		hdr := pvV2Header(dhDecl, extraKEM, pvV2AEADHSDecl+pvV2AEAD2CFDecl+pvV2AEAD1CFDecl, "")
+		body := fmt.Sprintf(pvV2XXTemplate, hdr, lEKI, lRSR, lREI, lRSI, lStatic, phase1Leak)
 		body = replaceV2XXDHAndKEM(body, crqc, pqBroken)
 		body = strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
@@ -644,41 +517,6 @@ func emitCascadeV2XX(doms ProtocolDomainSet, mode pqsV2XXMode) func(string) (Pro
 	}
 }
 
-func emitCascadeV2XXWeakPSK(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
-	return func(name string) (ProVerifArtifact, error) {
-		dc, err := pqsConsts(doms.PQS, "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "psk_salt", "cpace", "sym", "cpace_ci", "cpace_ad", "tr_i2r", "tr_r2i")
-		if err != nil {
-			return ProVerifArtifact{}, err
-		}
-		constDecl := pvConstDecl(
-			dc["h0"], dc["ck0"], dc["h"], dc["k"], dc["confirm"], dc["ctx_handshake"],
-			dc["psk_salt"], dc["cpace"], dc["sym"], dc["cpace_ci"], dc["cpace_ad"], dc["tr_i2r"], dc["tr_r2i"],
-			"HDR_XX", "CTX_APP", "MODE_PSK",
-			"TAG_CK0", "TAG_PSK_EX", "TAG_CPACE", "TAG_SYM", "TAG_XX_KE", "TAG_XX_ES", "TAG_XX_EE", "TAG_XX_KSR", "TAG_XX_SE", "TAG_XX_KSI", "TAG_TR_I2R", "TAG_TR_R2I",
-			"LBL_XX_F1", "LBL_XX_F2A", "LBL_MODE", "LBL_XX_F2", "LBL_XX_F2C", "LBL_XX_F3A", "LBL_XX_F3B", "LBL_XX_F4",
-			"ROLE_R1", "ROLE_I1", "ROLE_R2",
-		)
-		hdr := pvV2Header(pvDHCRQCDecl, "", pvV2CPaceCRQCDecl, false)
-		body := strings.NewReplacer(
-			"__CONST_DECL__", constDecl,
-			"__DOM_H0__", dc["h0"],
-			"__DOM_CK0__", dc["ck0"],
-			"__DOM_H__", dc["h"],
-			"__DOM_K__", dc["k"],
-			"__DOM_CONFIRM__", dc["confirm"],
-			"__DOM_CTX_HS__", dc["ctx_handshake"],
-			"__DOM_PSK_SALT__", dc["psk_salt"],
-			"__DOM_CPACE__", dc["cpace"],
-			"__DOM_SYM__", dc["sym"],
-			"__DOM_CPACE_CI__", dc["cpace_ci"],
-			"__DOM_CPACE_AD__", dc["cpace_ad"],
-			"__DOM_TR_I2R__", dc["tr_i2r"],
-			"__DOM_TR_R2I__", dc["tr_r2i"],
-		).Replace(fmt.Sprintf(pvV2XXWeakPSKTemplate, hdr))
-		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 1}, nil
-	}
-}
-
 func emitCascadeV2XXAuthBeforeDecaps(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS, "id", "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "psk_salt", "cpace", "sym", "cpace_ci", "cpace_ad", "tr_i2r", "tr_r2i")
@@ -688,12 +526,13 @@ func emitCascadeV2XXAuthBeforeDecaps(doms ProtocolDomainSet) func(string) (ProVe
 		constDecl := pvConstDecl(
 			dc["id"], dc["h0"], dc["ck0"], dc["h"], dc["k"], dc["confirm"], dc["ctx_handshake"],
 			dc["psk_salt"], dc["cpace"], dc["sym"], dc["cpace_ci"], dc["cpace_ad"], dc["tr_i2r"], dc["tr_r2i"],
-			"HDR_XX", "MODE_PSK",
+			"HDR_XX", "CTX_APP", "MODE_PSK",
 			"TAG_CK0", "TAG_PSK_EX", "TAG_CPACE", "TAG_SYM", "TAG_XX_KE", "TAG_XX_ES", "TAG_XX_EE", "TAG_XX_KSR", "TAG_XX_SE", "TAG_XX_KSI", "TAG_TR_I2R",
-			"LBL_XX_F1", "LBL_XX_F2A", "LBL_MODE", "LBL_XX_F2", "LBL_XX_F2C", "LBL_XX_F3A", "LBL_XX_F3B", "LBL_XX_F4",
+			"LBL_XX_F2", "LBL_XX_F2C", "LBL_XX_F3A", "LBL_XX_F3B", "LBL_XX_F4",
 			"ROLE_R1", "ROLE_I1", "ROLE_R2",
 		)
-		hdr := pvV2Header(pvDHStandardDecl, "", pvV2CPaceDecl+"nounif g : cpace_g, x : dh_sk; attacker(cpace_pub(g, x)).\n", true)
+		aeadDecl := pvV2AEADHSDecl + pvV2AEAD3CFDecl + pvV2AEAD2CFDecl + pvV2AEAD1CFDecl
+		hdr := pvV2Header(pvDHStandardDecl, "", aeadDecl, pvV2CPaceDecl+"nounif g : cpace_g, x : dh_sk; attacker(cpace_pub(g, x)).\n")
 		body := strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
 			"__DOM_ID__", dc["id"],

@@ -1,6 +1,6 @@
 GO_BUILD_FLAGS ?=
 
-.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci gobra gobra-ci gobra-core-ci gobra-stateful-ci gobra-cascade-exp-ci cryptoline cryptoline-ci binsec binsec-ci proverif proverif-ci cryptoverif cryptoverif-ci audit-reproduce
+.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci gobra gobra-ci gobra-core-ci gobra-stateful-ci gobra-cascade-exp-ci cryptoline cryptoline-ci binsec binsec-ci binsec-core-ci binsec-conservative-ci binsec-exp-ci proverif proverif-ci cryptoverif cryptoverif-ci audit-reproduce
 
 build:
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) ./...
@@ -76,6 +76,15 @@ binsec:
 
 binsec-ci:
 	./verify/binsec/run_binsec.sh --require-tools
+
+binsec-core-ci:
+	./verify/binsec/run_binsec.sh --shard core --require-tools
+
+binsec-conservative-ci:
+	./verify/binsec/run_binsec.sh --shard conservative --require-tools
+
+binsec-exp-ci:
+	./verify/binsec/run_binsec.sh --shard exp --require-tools
 
 proverif:
 	./verify/proverif/run_proverif.sh

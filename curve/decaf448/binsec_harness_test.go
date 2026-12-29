@@ -6,14 +6,6 @@ import (
 	internaled448 "gosuda.org/pqc/internal/ed448"
 )
 
-// binsecDecafInvSqrtSelect exposes FeInvSqrtSelect to Binsec/Rel with layout P:1,P:64,S:64,S:64,S:64.
-//
-//nolint:complexity // Binsec/Rel ABIInternal pointer harness layout requires 5 parameters
-//go:noinline
-func binsecDecafInvSqrtSelect(wasSqOut *uint8, out, r, check, u *internaled448.FieldElem) {
-	*wasSqOut = internaled448.FeInvSqrtSelect(out, r, check, u)
-}
-
 // binsecDecafEncodeFixup exposes decafEncodeFixup to Binsec/Rel with layout P:56,S:64.
 //
 //go:noinline
@@ -45,9 +37,8 @@ func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	var a, b, c, d internaled448.FieldElem
 	var pt internaled448.ProjPoint
 	var out [ElementSize]byte
-	var f1, f2, f3, f4 uint8
-	binsecDecafInvSqrtSelect(&f1, &a, &b, &c, &d)
+	var f1, f2, f3 uint8
 	binsecDecafEncodeFixup(&out, &a)
-	binsecDecafDecodeCheck(&f1, &pt, &a, &f2, &f3, &f4)
+	binsecDecafDecodeCheck(&f1, &pt, &a, &f2, &f3, &f1)
 	binsecDecafElligatorSelect(&a, &b, &c, &d, &f1)
 }

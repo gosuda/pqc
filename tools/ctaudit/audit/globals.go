@@ -39,20 +39,17 @@ func CheckGlobals(ctx context.Context, repoRoot string, pkgPatterns []string) er
 	}
 	defer os.RemoveAll(tmpDir)
 
-	targets := []bceTarget{
+	targets := []auditTarget{
 		{goarch: "amd64"},
 		{goarch: "arm64"},
 		{goarch: "amd64", tags: "purego"},
 		{goarch: "amd64", goexp: "simd"},
 		{goarch: "arm64", goexp: "simd"},
 	}
-	for _, tgt := range targets {
+	return runAuditTargets(ctx, targets, objdumpMaxWorkers, func(runCtx context.Context, tgt auditTarget) error {
 		gctx := globalsArchCtx{repoRoot: repoRoot, tmpDir: tmpDir, tgt: tgt}
-		if err := gctx.check(ctx, pkgPatterns); err != nil {
-			return err
-		}
-	}
-	return nil
+		return gctx.check(runCtx, pkgPatterns)
+	})
 }
 
 type globalsArchCtx struct {
@@ -64,7 +61,7 @@ type globalsArchCtx struct {
 func (g globalsArchCtx) check(ctx context.Context, pkgPatterns []string) error {
 	cfg := &packages.Config{
 		Context: ctx,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedExportFile,
 		Dir:     g.repoRoot,
 		Env:     g.tgt.env(),
 	}
@@ -551,20 +548,23 @@ func hasAsmFlag(tokens []string, want string) bool {
 
 func (a *pkgGlobalAudit) runStage2NM(ctx context.Context, repoRoot, tmpDir string, tgt bceTarget) error {
 	impPath := a.pkg.PkgPath
-	tagSlug := strings.NewReplacer("/", "_", "=", "_").Replace(tgt.label())
-	archivePath := filepath.Join(tmpDir, strings.ReplaceAll(impPath, "/", "_")+"_"+tagSlug+".a")
-	buildArgs := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid="}
-	if tgt.tags != "" {
-		buildArgs = append(buildArgs, "-tags="+tgt.tags)
+	archivePath := a.pkg.ExportFile
+	if archivePath == "" {
+		tagSlug := strings.NewReplacer("/", "_", "=", "_").Replace(tgt.label())
+		archivePath = filepath.Join(tmpDir, strings.ReplaceAll(impPath, "/", "_")+"_"+tagSlug+".a")
+		buildArgs := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid="}
+		if tgt.tags != "" {
+			buildArgs = append(buildArgs, "-tags="+tgt.tags)
+		}
+		buildArgs = append(buildArgs, "-o", archivePath, impPath)
+		buildCmd := exec.CommandContext(ctx, "go", buildArgs...)
+		buildCmd.Dir = repoRoot
+		buildCmd.Env = tgt.env()
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("ctaudit globals nm build %s (%s): %w\n%s", impPath, tgt.label(), err, string(out))
+		}
 	}
-	buildArgs = append(buildArgs, "-o", archivePath, impPath)
-	buildCmd := exec.CommandContext(ctx, "go", buildArgs...)
-	buildCmd.Dir = repoRoot
-	buildCmd.Env = tgt.env()
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ctaudit globals nm build %s (%s): %w\n%s", impPath, tgt.label(), err, string(out))
-	}
-	nmCmd := exec.CommandContext(ctx, "go", "tool", "nm", archivePath) //nolint:gosec // temp archive built above
+	nmCmd := exec.CommandContext(ctx, "go", "tool", "nm", archivePath) //nolint:gosec // compiled package archive
 	nmOut, err := nmCmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ctaudit globals nm %s (%s): %w\n%s", impPath, tgt.label(), err, string(nmOut))

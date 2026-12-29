@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 )
 
 var (
@@ -28,8 +27,19 @@ var (
 	indCallAmd64Re    = regexp.MustCompile(`\bCALL\s+(?:[A-Z0-9]+|[^(\n]*\([^)\n]+\))`)
 )
 
+const zeroizeMaxWorkers = 2
+
+var zeroizeTargets = []auditTarget{
+	{goos: "linux", goarch: "amd64"},
+	{goos: "linux", goarch: "arm64"},
+	{goos: "linux", goarch: "amd64", tags: "purego"},
+	{goos: "darwin", goarch: "arm64"},
+	{goos: "windows", goarch: "amd64"},
+}
+
 // CheckZeroizeObjdump enforces the four zeroization and DSE-preservation rules across
-// linux/amd64, linux/arm64, and linux/amd64 -tags=purego without imposing the blanket
+// linux/amd64 (default and purego), linux/arm64, darwin/arm64, and windows/amd64
+// (plus linux/amd64 and linux/arm64 SIMD keccak builds) without imposing the blanket
 // non-strict DIV ban on high-level protocol, codec, and persistence packages:
 //  1. AST 1-hop destructor audit forbidding raw clear(...) and verifying secret struct fields
 //     are passed to a clearing/destroy call (respecting // zeroize:public, // zeroize:borrowed,
@@ -43,24 +53,9 @@ func CheckZeroizeObjdump(ctx context.Context, repoRoot string, pkgPatterns []str
 	if err := checkZeroizeSIMDTargets(ctx, repoRoot, pkgPatterns); err != nil {
 		return err
 	}
-	errs := make([]error, 3)
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		errs[0] = checkZeroizeTarget(ctx, repoRoot, pkgPatterns, bceTarget{goarch: "amd64"})
+	return runAuditTargets(ctx, zeroizeTargets, zeroizeMaxWorkers, func(runCtx context.Context, tgt auditTarget) error {
+		return checkZeroizeTarget(runCtx, repoRoot, pkgPatterns, tgt)
 	})
-	wg.Go(func() {
-		errs[1] = checkZeroizeTarget(ctx, repoRoot, pkgPatterns, bceTarget{goarch: "arm64"})
-	})
-	wg.Go(func() {
-		errs[2] = checkZeroizeTarget(ctx, repoRoot, pkgPatterns, bceTarget{goarch: "amd64", tags: "purego"})
-	})
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func checkZeroizeSIMDTargets(ctx context.Context, repoRoot string, pkgPatterns []string) error {
@@ -73,17 +68,18 @@ func checkZeroizeSIMDTargets(ctx context.Context, repoRoot string, pkgPatterns [
 	if len(simdPkgs) == 0 {
 		return nil
 	}
-	for _, st := range []bceTarget{{goarch: "amd64", goexp: "simd"}, {goarch: "arm64", goexp: "simd"}} {
-		if err := checkZeroizeTarget(ctx, repoRoot, simdPkgs, st); err != nil {
-			return err
-		}
+	simdTargets := []auditTarget{
+		{goos: "linux", goarch: "amd64", goexp: "simd"},
+		{goos: "linux", goarch: "arm64", goexp: "simd"},
 	}
-	return nil
+	return runAuditTargets(ctx, simdTargets, zeroizeMaxWorkers, func(runCtx context.Context, st auditTarget) error {
+		return checkZeroizeTarget(runCtx, repoRoot, simdPkgs, st)
+	})
 }
 
 // CheckZeroizeObjdumpArch runs CheckZeroizeObjdump for a single GOARCH ("amd64" or "arm64").
 func CheckZeroizeObjdumpArch(ctx context.Context, repoRoot string, pkgPatterns []string, goarch string) error {
-	return checkZeroizeTarget(ctx, repoRoot, pkgPatterns, bceTarget{goarch: goarch})
+	return checkZeroizeTarget(ctx, repoRoot, pkgPatterns, auditTarget{goos: "linux", goarch: goarch})
 }
 
 type destructorSpec struct {
@@ -107,8 +103,8 @@ func (p *zeroizePkgPlan) empty() bool {
 	return len(p.destructors) == 0 && len(p.clearCallSyms) == 0 && len(p.leafClearSyms) == 0
 }
 
-func checkZeroizeTarget(ctx context.Context, repoRoot string, pkgPatterns []string, tgt bceTarget) error {
-	pkgInfos, err := listCompiledPkgs(ctx, repoRoot, pkgPatterns, tgt)
+func checkZeroizeTarget(ctx context.Context, repoRoot string, pkgPatterns []string, tgt auditTarget) error {
+	pkgInfos, err := listCompiledPkgsWithExport(ctx, repoRoot, pkgPatterns, tgt)
 	if err != nil {
 		return err
 	}
@@ -138,7 +134,7 @@ func checkZeroizePkg(ctx context.Context, cfg zeroizeBuildCfg, info pkgCompiledI
 		}
 		return fmt.Errorf("ctaudit zeroize (%s) %s: matched 0 destructors or clearing leaves (fail closed)", cfg.tgt.label(), info.impPath)
 	}
-	if err := auditZeroizePkgArchive(ctx, cfg, plan); err != nil {
+	if err := auditZeroizePkgArchive(ctx, cfg, plan, info.export); err != nil {
 		return fmt.Errorf("ctaudit zeroize (%s) %s: %w", cfg.tgt.label(), info.impPath, err)
 	}
 	return nil
@@ -234,7 +230,7 @@ func funcCallsSubtleextClear(body *ast.BlockStmt) bool {
 type zeroizeBuildCfg struct {
 	repoRoot string
 	tmpDir   string
-	tgt      bceTarget
+	tgt      auditTarget
 }
 
 type zeroizeObjdumpCtx struct {
@@ -244,8 +240,8 @@ type zeroizeObjdumpCtx struct {
 	goarch         string
 }
 
-func auditZeroizePkgArchive(ctx context.Context, cfg zeroizeBuildCfg, plan *zeroizePkgPlan) error {
-	blocksBySym, err := disassembleZeroizeArchive(ctx, cfg, plan.impPath)
+func auditZeroizePkgArchive(ctx context.Context, cfg zeroizeBuildCfg, plan *zeroizePkgPlan, exportPath string) error {
+	blocksBySym, err := disassembleZeroizeArchive(ctx, cfg, plan.impPath, exportPath)
 	if err != nil {
 		return err
 	}
@@ -340,9 +336,23 @@ func blockCallsVerifiedSym(bSym string, lines []string, verified map[string]bool
 	return false
 }
 
-func disassembleZeroizeArchive(ctx context.Context, cfg zeroizeBuildCfg, impPath string) (map[string][]string, error) {
+func disassembleZeroizeArchive(ctx context.Context, cfg zeroizeBuildCfg, impPath, exportPath string) (map[string][]string, error) {
 	safeName := strings.ReplaceAll(impPath, "/", "_")
-	archivePath := filepath.Join(cfg.tmpDir, safeName+"_zeroize.a")
+	archivePath := exportPath
+	if archivePath == "" {
+		archivePath = filepath.Join(cfg.tmpDir, safeName+"_zeroize.a")
+		if err := buildZeroizeArchive(ctx, cfg, impPath, archivePath); err != nil {
+			return nil, err
+		}
+	}
+	objs, err := extractArchiveObjects(archivePath, cfg.tmpDir, safeName+"_z")
+	if err != nil {
+		return nil, err
+	}
+	return objdumpObjectsBySym(ctx, impPath, objs)
+}
+
+func buildZeroizeArchive(ctx context.Context, cfg zeroizeBuildCfg, impPath, archivePath string) error {
 	args := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", archivePath}
 	if cfg.tgt.tags != "" {
 		args = append(args, "-tags="+cfg.tgt.tags)
@@ -352,13 +362,9 @@ func disassembleZeroizeArchive(ctx context.Context, cfg zeroizeBuildCfg, impPath
 	buildCmd.Dir = cfg.repoRoot
 	buildCmd.Env = cfg.tgt.env()
 	if out, err := buildCmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("build archive %s: %w\n%s", impPath, err, string(out))
+		return fmt.Errorf("build archive %s: %w\n%s", impPath, err, string(out))
 	}
-	objs, err := extractArchiveObjects(archivePath, cfg.tmpDir, safeName+"_z")
-	if err != nil {
-		return nil, err
-	}
-	return objdumpObjectsBySym(ctx, impPath, objs)
+	return nil
 }
 
 func objdumpObjectsBySym(ctx context.Context, impPath string, objs []string) (map[string][]string, error) {

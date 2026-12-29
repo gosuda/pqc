@@ -258,13 +258,19 @@ func (w *wrapper) Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, e
 	return pt, nil
 }
 
+//ct:strict
+//go:noinline
+func equalCTXTag(got, want *[CTXTagSize]byte) uint8 {
+	return subtleext.Equal32(got, want)
+}
+
 // +checklocksread:w.mu
 func (w *wrapper) verifyCTXTag(nonce, additionalData, origTag, wantSlice []byte) bool {
 	var wantCtx [CTXTagSize]byte
 	var gotCtx [CTXTagSize]byte
 	copy(wantCtx[:], wantSlice)
 	err := ComputeTag(&gotCtx, w.domain, w.key[:], nonce, additionalData, origTag)
-	eq := subtleext.Equal32(&gotCtx, &wantCtx)
+	eq := equalCTXTag(&gotCtx, &wantCtx)
 	subtleext.Clear32(&gotCtx)
 	subtleext.Clear32(&wantCtx)
 	return err == nil && eq == 1

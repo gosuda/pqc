@@ -1,0 +1,31 @@
+# Binsec/Rel Shard 3: exp (pure-integer sign/exp CT leaves; excludes floating-point sign/exp/fndsa)
+# Format: <build_mode>|<pkg>|<target_mode>|<symbol>|<arg_spec>
+#   build_mode:  purego | default
+#   target_mode: scalar | ptr | abi0_ptr
+
+# FN-DSA pure-integer mod-12289 NTT butterfly, norm step, and inversion leaves
+purego|./sign/exp/internal/fndsaint|ptr|gosuda.org/pqc/sign/exp/internal/fndsaint.binsecFNDSAIntNTTButterfly|S:2,S:2,P:2
+purego|./sign/exp/internal/fndsaint|ptr|gosuda.org/pqc/sign/exp/internal/fndsaint.binsecFNDSAIntVerifyNormStep|S:2,S:2,S:2
+purego|./sign/exp/internal/fndsaint|scalar|gosuda.org/pqc/sign/exp/internal/fndsaint.binsecFNDSAIntModInvMask|S
+
+# MAYO GF(16) arithmetic and masked pivot/elimination leaves
+purego|./sign/exp/mayo|ptr|gosuda.org/pqc/sign/exp/mayo.binsecMayoGF16Arith|S:1,S:1
+purego|./sign/exp/mayo|ptr|gosuda.org/pqc/sign/exp/mayo.binsecMayoMulAddGF16|S:16,S:16,S:1
+purego|./sign/exp/mayo|ptr|gosuda.org/pqc/sign/exp/mayo.binsecMayoPivotElimStep|S:20,S:1,S:1
+
+# UOV GF(16) and GF(256) arithmetic and masked pivot/elimination leaves
+purego|./sign/exp/uov|ptr|gosuda.org/pqc/sign/exp/uov.binsecUOVGF16Arith|S:1,S:1
+purego|./sign/exp/uov|ptr|gosuda.org/pqc/sign/exp/uov.binsecUOVGF256Arith|S:1,S:1
+purego|./sign/exp/uov|ptr|gosuda.org/pqc/sign/exp/uov.binsecUOVPivotElimStep|S:20,S:20
+
+# VOLEitH GF(256) and column-transpose leaves
+purego|./sign/exp/internal/voleith|ptr|gosuda.org/pqc/sign/exp/internal/voleith.binsecVoleithGF256Arith|S:1,S:1
+purego|./sign/exp/internal/voleith|ptr|gosuda.org/pqc/sign/exp/internal/voleith.binsecVoleithTransposeCol|P:256,S:1
+
+# FAEST AES S-box and MixColumns CT leaves
+purego|./sign/exp/faest|ptr|gosuda.org/pqc/sign/exp/faest.binsecFAESTSBoxByte|S:1
+purego|./sign/exp/faest|ptr|gosuda.org/pqc/sign/exp/faest.binsecFAESTMixColumns|S:16
+
+# SDitH Barrett modulus and CT sampling/GF(256) leaves
+purego|./sign/exp/sdith|scalar|gosuda.org/pqc/sign/exp/sdith.binsecSDitHBarrettMod|S
+purego|./sign/exp/sdith|ptr|gosuda.org/pqc/sign/exp/sdith.binsecSDitHCTSampleStep|S:16,S:16,S:1,S:1

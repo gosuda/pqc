@@ -308,11 +308,7 @@ func transposeVoleCols(cols [][]byte, fieldBits, totalBits int) []Elem {
 			clearElems(out)
 			return nil
 		}
-		bitMask := uint64(1) << uint(bitOff)
-		for bit := range totalBits {
-			bVal := uint64((col[bit>>3] >> uint(bit&7)) & 1)
-			out[bit][word] |= (uint64(0) - bVal) & bitMask
-		}
+		transposeVoleColBits(out, col, word, bitOff)
 	}
 	return out
 }

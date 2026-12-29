@@ -623,6 +623,12 @@ func hasOpenOverlap(pt, ciphertextAndTag []byte, nonce *[NonceSize]byte, ad []by
 	return inexactOverlap(pt, ciphertextAndTag) || slicealias.AnyOverlap(pt, nonce[:]) || slicealias.AnyOverlap(pt, ad)
 }
 
+//ct:strict
+//go:noinline
+func aegisEqualTag256(got, want *[TagSize256]byte) uint8 {
+	return subtleext.Equal32(got, want)
+}
+
 func finishOpen256(ret, pt []byte, eq uint8, opErr error) ([]byte, error) {
 	if opErr != nil {
 		subtleext.ClearBytes(pt)
@@ -677,7 +683,7 @@ func (c *Cipher) OpenRaw256(dst []byte, nonce *[NonceSize]byte, ciphertextAndTag
 			return
 		}
 		gotTag := s.finalize256(plan.adBits, plan.msgBits)
-		eq = subtleext.Equal32(&gotTag, &wantTag)
+		eq = aegisEqualTag256(&gotTag, &wantTag)
 		subtleext.Clear32(&gotTag)
 		subtleext.Clear32(&wantTag)
 		s.clear()

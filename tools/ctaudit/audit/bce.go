@@ -13,48 +13,132 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 var bceLineRe = regexp.MustCompile(`^(.+\.go):(\d+):\d+: Found Is(?:Slice)?InBounds`)
 
-type bceTarget struct {
+type auditTarget struct {
+	goos   string
 	goarch string
 	tags   string
 	goexp  string
 }
 
-var bceTargets = []bceTarget{
-	{goarch: "amd64", tags: ""},
-	{goarch: "arm64", tags: ""},
-	{goarch: "386", tags: ""},
-	{goarch: "amd64", tags: "purego"},
-	{goarch: "amd64", tags: "", goexp: "simd"},
-	{goarch: "arm64", tags: "", goexp: "simd"},
+// bceTarget aliases auditTarget to keep sibling audit files compiling unchanged.
+type bceTarget = auditTarget
+
+var bceTargets = []auditTarget{
+	{goos: "linux", goarch: "amd64"},
+	{goos: "linux", goarch: "arm64"},
+	{goos: "linux", goarch: "386"},
+	{goos: "linux", goarch: "amd64", tags: "purego"},
+	{goos: "linux", goarch: "amd64", goexp: "simd"},
+	{goos: "linux", goarch: "arm64", goexp: "simd"},
+	{goos: "darwin", goarch: "arm64"},
+	{goos: "windows", goarch: "amd64"},
 }
 
-func (t bceTarget) env() []string {
-	env := append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+t.goarch)
+func (t auditTarget) effectiveGOOS() string {
+	if t.goos != "" {
+		return t.goos
+	}
+	return "linux"
+}
+
+func (t auditTarget) env() []string {
+	env := append(os.Environ(), "CGO_ENABLED=0", "GOOS="+t.effectiveGOOS(), "GOARCH="+t.goarch)
 	if t.goexp != "" {
 		env = append(env, "GOEXPERIMENT="+t.goexp)
 	}
 	return env
 }
 
-func (t bceTarget) label() string {
-	s := t.goarch
-	if t.tags != "" {
-		s += "/" + t.tags
+func (t auditTarget) label() string {
+	base := t.effectiveGOOS() + "/" + t.goarch
+	switch {
+	case t.tags != "" && t.goexp != "":
+		return fmt.Sprintf("%s (%s, %s)", base, t.tags, t.goexp)
+	case t.tags != "":
+		return fmt.Sprintf("%s (%s)", base, t.tags)
+	case t.goexp != "":
+		return fmt.Sprintf("%s (%s)", base, t.goexp)
+	default:
+		return base
 	}
-	if t.goexp != "" {
-		s += "/goexp=" + t.goexp
+}
+
+type auditTargetRunner struct {
+	cancel  context.CancelFunc
+	targets []auditTarget
+	next    atomic.Int64
+	fn      func(context.Context, auditTarget) error
+	mu      sync.Mutex
+	// +checklocks:mu
+	firstErr error
+}
+
+func (r *auditTargetRunner) work(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		idx := int(r.next.Add(1) - 1)
+		if idx >= len(r.targets) {
+			return
+		}
+		err := r.fn(ctx, r.targets[idx])
+		if err == nil {
+			continue
+		}
+		r.mu.Lock()
+		isFirst := r.firstErr == nil
+		if isFirst {
+			r.firstErr = err
+		}
+		r.mu.Unlock()
+		if isFirst {
+			r.cancel()
+		}
+		return
 	}
-	return s
+}
+
+func runAuditTargets(ctx context.Context, targets []auditTarget, maxWorkers int, fn func(context.Context, auditTarget) error) error {
+	if len(targets) == 0 {
+		return nil
+	}
+	const maxAllowedWorkers = 3
+	workers := max(1, min(maxWorkers, len(targets), maxAllowedWorkers))
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	runner := &auditTargetRunner{
+		cancel:  cancel,
+		targets: targets,
+		fn:      fn,
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { runner.work(runCtx) })
+	if workers >= 2 {
+		wg.Go(func() { runner.work(runCtx) })
+	}
+	if workers >= 3 {
+		wg.Go(func() { runner.work(runCtx) })
+	}
+	wg.Wait()
+	runner.mu.Lock()
+	firstErr := runner.firstErr
+	runner.mu.Unlock()
+	return firstErr
 }
 
 type pkgCompiledInfo struct {
 	impPath string
 	dir     string
 	goFiles []string
+	export  string
 }
 
 // CheckBCE runs the Go compiler's check_bce pass across amd64, arm64, 386, and purego builds
@@ -63,15 +147,15 @@ func CheckBCE(ctx context.Context, repoRoot string, pkgPatterns []string) error 
 	if len(pkgPatterns) == 0 {
 		return nil
 	}
-	for _, tgt := range bceTargets {
-		if err := checkBCETarget(ctx, repoRoot, pkgPatterns, tgt); err != nil {
+	return runAuditTargets(ctx, bceTargets, objdumpMaxWorkers, func(runCtx context.Context, tgt auditTarget) error {
+		if err := checkBCETarget(runCtx, repoRoot, pkgPatterns, tgt); err != nil {
 			return fmt.Errorf("bce[%s]: %w", tgt.label(), err)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
-func checkBCETarget(ctx context.Context, repoRoot string, pkgPatterns []string, tgt bceTarget) error {
+func checkBCETarget(ctx context.Context, repoRoot string, pkgPatterns []string, tgt auditTarget) error {
 	pkgInfos, err := listCompiledPkgs(ctx, repoRoot, pkgPatterns, tgt)
 	if err != nil {
 		return err
@@ -98,7 +182,7 @@ func checkBCETarget(ctx context.Context, repoRoot string, pkgPatterns []string, 
 	return nil
 }
 
-func runBCEBuild(ctx context.Context, repoRoot string, pkgPatterns []string, tgt bceTarget) (string, error) {
+func runBCEBuild(ctx context.Context, repoRoot string, pkgPatterns []string, tgt auditTarget) (string, error) {
 	args := []string{
 		"build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=",
 		"-gcflags=-d=ssa/check_bce/debug=1",
@@ -227,23 +311,47 @@ func lineInRanges(line int, ranges [][2]int) bool {
 	return false
 }
 
-func listCompiledPkgs(ctx context.Context, repoRoot string, pkgPatterns []string, tgt bceTarget) ([]pkgCompiledInfo, error) {
-	args := []string{"list", "-f", `{{.ImportPath}}|{{.Dir}}|{{join .GoFiles ","}}`}
-	if tgt.tags != "" {
-		args = append(args, "-tags="+tgt.tags)
+type compiledPkgListReq struct {
+	repoRoot    string
+	pkgPatterns []string
+	tgt         auditTarget
+	withExport  bool
+}
+
+func listCompiledPkgs(ctx context.Context, repoRoot string, pkgPatterns []string, tgt auditTarget) ([]pkgCompiledInfo, error) {
+	return runListCompiledPkgs(ctx, compiledPkgListReq{
+		repoRoot: repoRoot, pkgPatterns: pkgPatterns, tgt: tgt,
+	})
+}
+
+func listCompiledPkgsWithExport(ctx context.Context, repoRoot string, pkgPatterns []string, tgt auditTarget) ([]pkgCompiledInfo, error) {
+	return runListCompiledPkgs(ctx, compiledPkgListReq{
+		repoRoot: repoRoot, pkgPatterns: pkgPatterns, tgt: tgt, withExport: true,
+	})
+}
+
+func runListCompiledPkgs(ctx context.Context, req compiledPkgListReq) ([]pkgCompiledInfo, error) {
+	args := []string{"list"}
+	format := `{{.ImportPath}}|{{.Dir}}|{{join .GoFiles ","}}`
+	if req.withExport {
+		args = append(args, "-export", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=")
+		format = `{{.ImportPath}}|{{.Dir}}|{{join .GoFiles ","}}|{{.Export}}`
 	}
-	args = append(args, pkgPatterns...)
+	args = append(args, "-f", format)
+	if req.tgt.tags != "" {
+		args = append(args, "-tags="+req.tgt.tags)
+	}
+	args = append(args, req.pkgPatterns...)
 	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = repoRoot
-	cmd.Env = tgt.env()
+	cmd.Dir = req.repoRoot
+	cmd.Env = req.tgt.env()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("go list (%s): %w\n%s", tgt.label(), err, string(out))
+		return nil, fmt.Errorf("go list (%s): %w\n%s", req.tgt.label(), err, string(out))
 	}
 	var infos []pkgCompiledInfo
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		info, ok := parseCompiledPkgLine(strings.TrimSpace(line))
-		if ok {
+		if info, ok := parseCompiledPkgLine(strings.TrimSpace(line)); ok {
 			infos = append(infos, info)
 		}
 	}
@@ -252,23 +360,37 @@ func listCompiledPkgs(ctx context.Context, repoRoot string, pkgPatterns []string
 
 func parseCompiledPkgLine(line string) (pkgCompiledInfo, bool) {
 	parts := strings.Split(line, "|")
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
+	if (len(parts) != 3 && len(parts) != 4) || parts[0] == "" || parts[1] == "" {
 		return pkgCompiledInfo{}, false
 	}
 	dir := filepath.Clean(parts[1])
+	var exp string
+	if len(parts) == 4 && parts[3] != "" {
+		exp = filepath.Clean(parts[3])
+	}
+	return pkgCompiledInfo{
+		impPath: parts[0],
+		dir:     dir,
+		goFiles: splitCompiledGoFiles(dir, parts[2]),
+		export:  exp,
+	}, true
+}
+
+func splitCompiledGoFiles(dir, raw string) []string {
+	if raw == "" {
+		return nil
+	}
 	var files []string
-	if parts[2] != "" {
-		for name := range strings.SplitSeq(parts[2], ",") {
-			if name != "" {
-				files = append(files, filepath.Clean(filepath.Join(dir, name)))
-			}
+	for name := range strings.SplitSeq(raw, ",") {
+		if name != "" {
+			files = append(files, filepath.Clean(filepath.Join(dir, name)))
 		}
 	}
-	return pkgCompiledInfo{impPath: parts[0], dir: dir, goFiles: files}, true
+	return files
 }
 
 func collectGoFiles(ctx context.Context, repoRoot string, pkgPatterns []string) ([]string, error) {
-	infos, err := listCompiledPkgs(ctx, repoRoot, pkgPatterns, bceTarget{goarch: "amd64"})
+	infos, err := listCompiledPkgs(ctx, repoRoot, pkgPatterns, auditTarget{goos: "linux", goarch: "amd64"})
 	if err != nil {
 		return nil, err
 	}

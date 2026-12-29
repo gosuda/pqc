@@ -251,6 +251,7 @@ func proVerifScenarioBuilders(doms ProtocolDomainSet) map[string]func(string) (P
 		"cascade_v2_xx_crqc_stage0":        emitCascadeV2XX(doms, pqsV2XXCRQCStage0),
 		"cascade_v2_xx_pq1_broken":         emitCascadeV2XX(doms, pqsV2XXPQ1Broken),
 		"cascade_v2_xx_weakpsk":            emitCascadeV2XXWeakPSK(doms),
+		"cascade_v2_xx_weakpsk_active":     emitCascadeV2XXWeakPSKActive(doms),
 		"cascade_v2_xx_auth_before_decaps": emitCascadeV2XXAuthBeforeDecaps(doms),
 		"cascade_v2_ik_normal_fs":          emitCascadeV2IK(doms, false),
 		"cascade_v2_ik_crqc_stage0":        emitCascadeV2IK(doms, true),

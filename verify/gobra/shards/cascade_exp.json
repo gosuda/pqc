@@ -69,6 +69,11 @@
           "caller_preconds": []
         },
         {
+          "symbol": "gosuda.org/pqc/cascade.failHandshakeCore",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
           "symbol": "gosuda.org/pqc/cascade.stepHandshakeWriteCore",
           "self_validates_scalars": true,
           "caller_preconds": []

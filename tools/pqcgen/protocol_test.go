@@ -759,11 +759,11 @@ func buildCascadePQSPropagationCases(base loadedProtocolSet) []propagationCase {
 		pqsPropagationCase(base, "h", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
 		pqsPropagationCase(base, "k", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
 		pqsPropagationCase(base, "confirm", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "psk_salt", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_downgrade.pv"),
-		pqsPropagationCase(base, "cpace", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv"),
-		pqsPropagationCase(base, "sym", "cascade_v2_xx_weakpsk.pv", "cascade_v2_downgrade.pv", "cascade_v2_xx_to_ik_resume.pv"),
-		pqsPropagationCase(base, "cpace_ci", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv"),
-		pqsPropagationCase(base, "cpace_ad", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv"),
+		pqsPropagationCase(base, "psk_salt", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_downgrade.pv"),
+		pqsPropagationCase(base, "cpace", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv", "cascade_v2_downgrade.pv"),
+		pqsPropagationCase(base, "sym", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_downgrade.pv", "cascade_v2_xx_to_ik_resume.pv"),
+		pqsPropagationCase(base, "cpace_ci", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv", "cascade_v2_downgrade.pv"),
+		pqsPropagationCase(base, "cpace_ad", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv", "cascade_v2_downgrade.pv"),
 		pqsPropagationCase(base, "h0", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
 		pqsPropagationCase(base, "ck0", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
 		pqsPropagationCase(base, "id", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
@@ -793,8 +793,8 @@ func TestCascadePQSV2PropagationAndScenarios(t *testing.T) {
 	if len(cases) != 29 || len(base.specs.pqsSpec.Domains) != 29 {
 		t.Fatalf("expected 29 CascadePQS v2 domains, got spec=%d cases=%d", len(base.specs.pqsSpec.Domains), len(cases))
 	}
-	if len(base.pvMap) != 36 {
-		t.Fatalf("expected 36 total ProVerif models, got %d", len(base.pvMap))
+	if len(base.pvMap) != 37 {
+		t.Fatalf("expected 37 total ProVerif models, got %d", len(base.pvMap))
 	}
 	for name := range base.pvMap {
 		if strings.HasPrefix(name, "cascade_pqs_") {

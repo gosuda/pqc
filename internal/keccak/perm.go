@@ -19,9 +19,15 @@ var roundConstants = [24]uint64{
 
 //ct:strict
 //go:noinline
+func permuteRoundPureGo(a *[25]uint64, rc uint64) {
+	kernels.KeccakF1600Round(a, rc)
+}
+
+//ct:strict
+//go:noinline
 func permute24PureGo(a *[25]uint64) {
 	for i := range 24 { // ct:public-loop
-		kernels.KeccakF1600Round(a, roundConstants[i])
+		permuteRoundPureGo(a, roundConstants[i])
 	}
 }
 
@@ -29,7 +35,7 @@ func permute24PureGo(a *[25]uint64) {
 //go:noinline
 func permute12PureGo(a *[25]uint64) {
 	for i := 12; i < 24; i++ { // ct:public-loop
-		kernels.KeccakF1600Round(a, roundConstants[i])
+		permuteRoundPureGo(a, roundConstants[i])
 	}
 }
 

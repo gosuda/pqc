@@ -85,6 +85,9 @@ func (ws *Workspace) Parameters() Parameters {
 
 // +checklocks:ws.mu
 func (ws *Workspace) clearScratchLocked() {
+	if ws == nil {
+		return
+	}
 	subtleext.ClearU64(ws.mat)
 	subtleext.ClearU64(ws.rowTmp)
 	subtleext.ClearU64(ws.sortBuf)
@@ -176,16 +179,27 @@ func fillParityMatrixCols(p Parameters, mat []uint64, supSlice, invGSlice []uint
 }
 
 func computeInvGEvals(p Parameters, gSlice, supSlice, invGSlice []uint16) bool {
+	var zeroMask uint8
 	for i, alpha := range supSlice {
 		gv := gfEvalPoly(p, gSlice, alpha)
-		if gv == 0 {
-			return false
-		}
+		zeroMask |= 1 ^ subtleext.IsNonZeroU32(uint32(gv))
 		if i < len(invGSlice) {
 			invGSlice[i] = gfInv(p, gv)
 		}
 	}
-	return true
+	return !subtleext.DeclassifyBool(zeroMask != 0, "mceliece-keygen-singular-retry") // pqc:declassify=mceliece_keygen_singular_retry_independent
+}
+
+// +checklocks:ws.mu
+func (ws *Workspace) takeMatrixSlices() (gPoly, sup, invG []uint16, ok bool) {
+	if ws == nil {
+		return nil, nil, nil, false
+	}
+	n, t := ws.params.n, ws.params.t
+	gPoly, _, ok1 := takeU16(ws.gPoly, t+1)
+	sup, _, ok2 := takeU16(ws.support, n)
+	invG, _, ok3 := takeU16(ws.invG, n)
+	return gPoly, sup, invG, n > 0 && t > 0 && ok1 && ok2 && ok3
 }
 
 // buildAndReduceMatrix constructs the mt x n Goppa parity-check matrix in ws.mat and performs
@@ -194,14 +208,11 @@ func computeInvGEvals(p Parameters, gSlice, supSlice, invGSlice []uint16) bool {
 //
 // +checklocks:ws.mu
 func (ws *Workspace) buildAndReduceMatrix() (uint64, bool) {
-	p := ws.params
-	n, t := p.n, p.t
-	gPoly, _, ok1 := takeU16(ws.gPoly, t+1)
-	sup, _, ok2 := takeU16(ws.support, n)
-	invG, _, ok3 := takeU16(ws.invG, n)
-	if n <= 0 || t <= 0 || !ok1 || !ok2 || !ok3 {
+	gPoly, sup, invG, ok := ws.takeMatrixSlices()
+	if !ok {
 		return 0, false
 	}
+	p := ws.params
 	rowW := p.rowWordsAligned()
 	clear(ws.mat)
 	if !computeInvGEvals(p, gPoly, sup, invG) {
@@ -218,17 +229,31 @@ func (ws *Workspace) buildAndReduceMatrix() (uint64, bool) {
 }
 
 // +checklocks:ws.mu
-func (ws *Workspace) reduceSystematic(rowW int) bool {
-	for col := range ws.params.mt {
-		if !ws.eliminateColumn(col, rowW) {
+func (ws *Workspace) eliminateColumnRange(startCol, endCol, rowW int) bool {
+	allOK := uint64(1)
+	for col := startCol; col < endCol; col++ {
+		hasPivot, boundsOK := ws.eliminateColumn(col, rowW)
+		if !boundsOK {
 			return false
 		}
+		allOK &= hasPivot
 	}
-	return true
+	return !subtleext.DeclassifyBool(allOK == 0, "mceliece-keygen-singular-retry") // pqc:declassify=mceliece_keygen_singular_retry_independent
+}
+
+// +checklocks:ws.mu
+func (ws *Workspace) reduceSystematic(rowW int) bool {
+	if ws == nil {
+		return false
+	}
+	return ws.eliminateColumnRange(0, ws.params.mt, rowW)
 }
 
 // +checklocks:ws.mu
 func (ws *Workspace) eliminatePivotRows(col, startRow, rowW int) bool {
+	if ws == nil {
+		return false
+	}
 	wIdx, bitOff := col>>6, uint8(col&63)
 	pivRow := matRow(ws.mat, col, rowW)
 	if wIdx < 0 || wIdx >= len(pivRow) {
@@ -249,31 +274,38 @@ func (ws *Workspace) eliminatePivotRows(col, startRow, rowW int) bool {
 }
 
 // +checklocks:ws.mu
-func (ws *Workspace) pullPivotFromBelow(col, rowW int) bool {
+func (ws *Workspace) pullPivotFromBelow(col, rowW int) (hasPivot uint64, boundsOK bool) {
+	if ws == nil {
+		return 0, false
+	}
 	wIdx, bitOff := col>>6, uint8(col&63)
 	pivRow := matRow(ws.mat, col, rowW)
 	if wIdx < 0 || wIdx >= len(pivRow) {
-		return false
+		return 0, false
 	}
 	for r := col + 1; r < ws.params.mt; r++ {
 		curBit := (pivRow[wIdx] >> bitOff) & 1
 		rRow := matRow(ws.mat, r, rowW)
 		if wIdx >= len(rRow) {
-			return false
+			return 0, false
 		}
 		rBit := (rRow[wIdx] >> bitOff) & 1
 		mask := uint64(0) - ((1 ^ curBit) & rBit)
 		ctXorRowMasked(pivRow, rRow, ws.rowTmp, mask)
 	}
-	return ((pivRow[wIdx] >> bitOff) & 1) != 0
+	return (pivRow[wIdx] >> bitOff) & 1, true
 }
 
 // +checklocks:ws.mu
-func (ws *Workspace) eliminateColumn(col, rowW int) bool {
-	if !ws.pullPivotFromBelow(col, rowW) {
-		return false
+func (ws *Workspace) eliminateColumn(col, rowW int) (hasPivot uint64, boundsOK bool) {
+	hasPivot, boundsOK = ws.pullPivotFromBelow(col, rowW)
+	if !boundsOK {
+		return 0, false
 	}
-	return ws.eliminatePivotRows(col, 0, rowW)
+	if !ws.eliminatePivotRows(col, 0, rowW) {
+		return 0, false
+	}
+	return hasPivot, true
 }
 
 //ct:strict
@@ -344,14 +376,13 @@ func writeRowWindow64(row []uint64, split int, w64 uint64) {
 
 func ctReduceSubMat32x64(buf *[32]uint64, ctzList *[32]uint8, colBits *[32]uint64) (uint64, bool) {
 	var cMask uint64
+	var singularMask uint64
 	for i := range 32 {
 		t := buf[i]
 		for j := i + 1; j < 32; j++ {
 			t |= buf[j]
 		}
-		if subtleext.DeclassifyBool(t == 0, "mceliece-keygen-singular-retry") {
-			return 0, false
-		}
+		singularMask |= uint64(1 ^ subtleext.IsNonZeroU64(t))
 		ctz := ctCTZ64(t)
 		ctzList[i] = ctz
 		cb := ctOneHot64(ctz)
@@ -366,6 +397,9 @@ func ctReduceSubMat32x64(buf *[32]uint64, ctzList *[32]uint8, colBits *[32]uint6
 			rowBit := uint64(subtleext.IsNonZeroU64(buf[j] & cb))
 			buf[j] ^= buf[i] & (uint64(0) - rowBit)
 		}
+	}
+	if subtleext.DeclassifyBool(singularMask != 0, "mceliece-keygen-singular-retry") { // pqc:declassify=mceliece_keygen_singular_retry_independent
+		return 0, false
 	}
 	return cMask, true
 }
@@ -392,15 +426,13 @@ func ctSwapSlice64(arr []uint16, ctzList *[32]uint8) {
 //
 // +checklocks:ws.mu
 func (ws *Workspace) reduceSemiSystematic(rowW int) (uint64, bool) {
-	p := ws.params
-	split, okSplit := validateMcElieceSemiSysSplitCore(p.id, rowW, len(ws.mat))
-	if !okSplit {
+	if ws == nil {
 		return 0, false
 	}
-	for col := range split {
-		if !ws.eliminateColumn(col, rowW) {
-			return 0, false
-		}
+	p := ws.params
+	split, okSplit := validateMcElieceSemiSysSplitCore(p.id, rowW, len(ws.mat))
+	if !okSplit || !ws.eliminateColumnRange(0, split, rowW) {
+		return 0, false
 	}
 	var subBuf [32]uint64
 	for i := range 32 {
@@ -416,16 +448,17 @@ func (ws *Workspace) reduceSemiSystematic(rowW int) (uint64, bool) {
 	ws.applyMovColumnsCT(split, rowW, &ctzList, &colBits)
 	subtleext.ClearBytes(ctzList[:])
 	subtleext.ClearU64(colBits[:])
-	for col := split; col < p.mt; col++ {
-		if !ws.eliminateColumn(col, rowW) {
-			return 0, false
-		}
+	if !ws.eliminateColumnRange(split, p.mt, rowW) {
+		return 0, false
 	}
 	return cMask, true
 }
 
 // +checklocks:ws.mu
 func (ws *Workspace) applyMovColumnsCT(split, rowW int, ctzList *[32]uint8, colBits *[32]uint64) {
+	if ws == nil {
+		return
+	}
 	for r := range ws.params.mt {
 		row := matRow(ws.mat, r, rowW)
 		w64 := readRowWindow64(row, split)

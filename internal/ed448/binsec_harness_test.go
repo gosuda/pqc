@@ -55,6 +55,14 @@ func binsecEd448ScReduceWide(dst *Scalar, src *[112]byte) {
 	ScReduceWide112(dst, src)
 }
 
+// binsecEd448FeInvSqrtSelect exposes FeInvSqrtSelect to Binsec/Rel with layout P:1,P:64,S:64,S:64,S:64.
+//
+//nolint:complexity // Binsec/Rel ABIInternal pointer harness layout requires 5 parameters
+//go:noinline
+func binsecEd448FeInvSqrtSelect(wasSqOut *uint8, out, r, check, u *FieldElem) {
+	*wasSqOut = FeInvSqrtSelect(out, r, check, u)
+}
+
 func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	var a, b fieldElem
 	var p, q projPoint
@@ -72,4 +80,5 @@ func TestBinsecHarnessSymbolsReachable(t *testing.T) {
 	binsecEd448RecodeMLSB(&recodeOut, &scalarBuf)
 	binsecEd448FeIsNegative(&negOut, &a)
 	binsecEd448ScReduceWide(&scOut, &wideBuf)
+	binsecEd448FeInvSqrtSelect(&negOut, &a, &b, &a, &b)
 }

@@ -202,13 +202,18 @@ func GenerateKeyBytesWithWorkspace(ws *Workspace, seed, pkDst, skDst []byte) err
 	if len(pkDst) != p.pkBytes || len(skDst) != p.skBytes {
 		return pqc.ErrShortBuffer
 	}
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-	if ws.closed {
-		return pqc.ErrKeyDestroyed
-	}
-	defer ws.clearScratchLocked()
-	return ws.generateSeededLocked(seed, pkDst, skDst)
+	var genErr error
+	secretmem.Do(func() {
+		ws.mu.Lock()
+		defer ws.mu.Unlock()
+		if ws.closed {
+			genErr = pqc.ErrKeyDestroyed
+			return
+		}
+		defer ws.clearScratchLocked()
+		genErr = ws.generateSeededLocked(seed, pkDst, skDst)
+	})
+	return genErr
 }
 
 // NewPrivateKeyWithWorkspace derives a Classic McEliece keypair from a 32-byte delta seed reusing ws.
@@ -250,12 +255,12 @@ func readSortedPerm(sortBuf []uint64, remPRG []byte) ([]byte, bool, bool) {
 		sortBuf[i] = (uint64(v) << 16) | uint64(i&0xFFFF)
 	}
 	uint64Sort(sortBuf)
+	var dupMask uint64
 	for i := 1; i < len(sortBuf); i++ {
-		if (sortBuf[i] >> 16) == (sortBuf[i-1] >> 16) {
-			return remPRG, false, false
-		}
+		dupMask |= uint64(1 ^ subtleext.IsNonZeroU64((sortBuf[i]>>16)^(sortBuf[i-1]>>16)))
 	}
-	return remPRG, true, false
+	unique := !subtleext.DeclassifyBool(dupMask != 0, "mceliece-keygen-singular-retry") // pqc:declassify=mceliece_keygen_singular_retry_independent
+	return remPRG, unique, false
 }
 
 func readBetaElements(beta []uint16, remPRG []byte, gfMask uint16) bool {
@@ -293,6 +298,9 @@ func takeU64(s []uint64, n int) ([]uint64, bool) {
 
 // +checklocks:ws.mu
 func (ws *Workspace) getFieldSampleSlices() (fieldSampleSlices, bool) {
+	if ws == nil {
+		return fieldSampleSlices{}, false
+	}
 	q, t := ws.params.q, ws.params.t
 	if q <= 0 || t <= 0 {
 		return fieldSampleSlices{}, false
@@ -310,6 +318,9 @@ func (ws *Workspace) getFieldSampleSlices() (fieldSampleSlices, bool) {
 
 // +checklocks:ws.mu
 func (ws *Workspace) sampleFieldOrderAndPoly(remPRG []byte) (ok, fatal bool) {
+	if ws == nil {
+		return false, true
+	}
 	b, valid := ws.getFieldSampleSlices()
 	if !valid {
 		return false, true
@@ -358,8 +369,17 @@ func invertPermCT(perm []uint16, sortA []uint64) {
 	}
 }
 
+func takeCBitsSlice(skDst []byte, t, cbB int) ([]byte, bool) {
+	_, cbTail, okOff := takeBytes(skDst, 40+2*t)
+	cbitsSlice, _, okCB := takeBytes(cbTail, cbB)
+	return cbitsSlice, cbB > 0 && okOff && okCB
+}
+
 // +checklocks:ws.mu
 func (ws *Workspace) finalizeKeygenParts(in keygenFinalIn) error {
+	if ws == nil {
+		return pqc.ErrInvalidInput
+	}
 	p := ws.params
 	q, t, cbB := p.q, p.t, p.cbitsBytes
 	perm, _, ok1 := takeU16(ws.perm, q)
@@ -369,9 +389,8 @@ func (ws *Workspace) finalizeKeygenParts(in keygenFinalIn) error {
 		return pqc.ErrInvalidInput
 	}
 	invertPermCT(perm, sortA)
-	_, cbTail, okOff := takeBytes(in.skDst, 40+2*t)
-	cbitsSlice, _, okCB := takeBytes(cbTail, cbB)
-	if cbB <= 0 || !okOff || !okCB {
+	cbitsSlice, okCB := takeCBitsSlice(in.skDst, t, cbB)
+	if !okCB {
 		return pqc.ErrShortBuffer
 	}
 	computeControlBits(p.m, perm, cbitsSlice, &ws.benes)
@@ -384,6 +403,9 @@ func (ws *Workspace) finalizeKeygenParts(in keygenFinalIn) error {
 
 // +checklocks:ws.mu
 func (ws *Workspace) generateSeededLocked(seed, pkDst, skDst []byte) error {
+	if ws == nil {
+		return pqc.ErrInvalidInput
+	}
 	p := ws.params
 	sLen := p.n >> 3
 	prg := ws.prgBuf
@@ -583,25 +605,32 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	return ss, nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) validateDecapInputs(sharedKey, ciphertext []byte) (int, error) {
-	if sk.destroyed {
-		return 0, pqc.ErrKeyDestroyed
-	}
-	if sk.pub == nil || !sk.params.valid() {
-		return 0, pqc.ErrInvalidKey
-	}
-	ssOK, ctOK, ctB := validateMcElieceDecapLensCore(sk.params.id, len(sharedKey), len(ciphertext))
+func validateDecapLens(paramID uint8, ssLen, ctLen int) (int, error) {
+	ssOK, ctOK, ctB := validateMcElieceDecapLensCore(paramID, ssLen, ctLen)
 	if !ctOK {
 		return 0, pqc.ErrInvalidCiphertext
 	}
 	if !ssOK {
 		return 0, pqc.ErrShortBuffer
 	}
-	if ctB <= 0 || ctB > maxCTBytes || len(ciphertext) != ctB {
+	if ctB <= 0 || ctB > maxCTBytes || ctLen != ctB {
 		return 0, pqc.ErrInvalidKey
 	}
 	return ctB, nil
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) validateDecapInputs(sharedKey, ciphertext []byte) (int, error) {
+	if sk == nil {
+		return 0, pqc.ErrInvalidKey
+	}
+	if sk.destroyed {
+		return 0, pqc.ErrKeyDestroyed
+	}
+	if sk.pub == nil || !sk.params.valid() {
+		return 0, pqc.ErrInvalidKey
+	}
+	return validateDecapLens(sk.params.id, len(sharedKey), len(ciphertext))
 }
 
 // DecapsulateTo decapsulates ciphertext in constant time using Goppa Berlekamp-Massey decoding.
@@ -622,10 +651,11 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	copy(ctLocal[:ctB], ciphertext)
 	ctIn := ctLocal[:ctB]
 	snap := decapKeySnap{g: sk.g, cbits: sk.cbits, s: sk.s}
+	params := sk.params
 
 	var ssBuf [SharedKeySize]byte
 	secretmem.Do(func() {
-		decapsCore(sk.params, &ssBuf, ctIn, &snap)
+		decapsCore(params, &ssBuf, ctIn, &snap)
 	})
 	copy(sharedKey, ssBuf[:])
 	subtleext.ClearU16(snap.g[:])

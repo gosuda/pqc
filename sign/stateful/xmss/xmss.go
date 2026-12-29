@@ -122,21 +122,27 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	defer subtleext.Clear32(&skPRF)
 
 	kctx := xmssCtx{p: params, skSeed: &skSeed, pubSeed: &pubSeed}
-	topTree := kctx.buildSubtree(uint32((params.layers-1)&0xFF), 0)
-	if len(topTree) < 2 {
+	var topTree [][32]byte
+	secretmem.Do(func() {
+		topTree = kctx.buildSubtree(uint32((params.layers-1)&0xFF), 0)
+	})
+	tree := topTree
+	if len(tree) < 2 {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	pub := &PublicKey{params: params, root: topTree[1], pubSeed: pubSeed, ok: true}
+	pub := &PublicKey{params: params, root: tree[1], pubSeed: pubSeed, ok: true}
 	binary.BigEndian.PutUint32(pub.raw[0:4], params.oid)
 	copy(pub.raw[4:36], pub.root[:])
 	copy(pub.raw[36:68], pub.pubSeed[:])
 
 	keyID := computeKeyID(params, &pub.raw)
 	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
+		subtleext.Clear32Slice(topTree)
 		return nil, nil, err
 	}
 	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
 	if err != nil {
+		subtleext.Clear32Slice(topTree)
 		return nil, nil, err
 	}
 
@@ -147,9 +153,14 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	defer subtleext.ClearBytes(plain[:])
 
 	hdr := statecore.BlobHeader{SchemeID: statecore.SchemeXMSS, ParamID: params.paramID(), KeyID: keyID}
-	blob, err := statecore.SealKeyBlob(wrapKey, hdr, plain[:])
-	if err != nil {
-		return nil, nil, err
+	var blob []byte
+	var sealErr error
+	secretmem.Do(func() {
+		blob, sealErr = statecore.SealKeyBlob(wrapKey, hdr, plain[:])
+	})
+	if sealErr != nil {
+		subtleext.Clear32Slice(topTree)
+		return nil, nil, sealErr
 	}
 	sk := &PrivateKey{
 		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
@@ -163,14 +174,21 @@ func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.State
 	if store == nil {
 		return nil, pqc.ErrInvalidInput
 	}
-	paramID, keyID, plain, err := statecore.OpenKeyBlob(sealedBlob, wrapKey, statecore.SchemeXMSS)
+	var paramID uint32
+	var keyID [32]byte
+	var plain []byte
+	var err error
+	secretmem.Do(func() {
+		paramID, keyID, plain, err = statecore.OpenKeyBlob(sealedBlob, wrapKey, statecore.SchemeXMSS)
+	})
 	if err != nil {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(plain)
+	plainBytes := plain
 
 	params, ok := lookupParamsByID(paramID)
-	if !ok || len(plain) != 96 {
+	if !ok || len(plainBytes) != 96 {
 		return nil, pqc.ErrInvalidKey
 	}
 	if _, _, err := store.Current(ctx, keyID); err != nil {
@@ -183,16 +201,20 @@ func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.State
 	var skSeed, skPRF, pubSeed [32]byte
 	defer subtleext.Clear32(&skSeed)
 	defer subtleext.Clear32(&skPRF)
-	copy(skSeed[:], plain[0:32])
-	copy(skPRF[:], plain[32:64])
-	copy(pubSeed[:], plain[64:96])
+	copy(skSeed[:], plainBytes[0:32])
+	copy(skPRF[:], plainBytes[32:64])
+	copy(pubSeed[:], plainBytes[64:96])
 
 	kctx := xmssCtx{p: params, skSeed: &skSeed, pubSeed: &pubSeed}
-	topTree := kctx.buildSubtree(uint32((params.layers-1)&0xFF), 0)
-	if len(topTree) < 2 {
+	var topTree [][32]byte
+	secretmem.Do(func() {
+		topTree = kctx.buildSubtree(uint32((params.layers-1)&0xFF), 0)
+	})
+	tree := topTree
+	if len(tree) < 2 {
 		return nil, pqc.ErrInvalidKey
 	}
-	pub := &PublicKey{params: params, root: topTree[1], pubSeed: pubSeed, ok: true}
+	pub := &PublicKey{params: params, root: tree[1], pubSeed: pubSeed, ok: true}
 	binary.BigEndian.PutUint32(pub.raw[0:4], params.oid)
 	copy(pub.raw[4:36], pub.root[:])
 	copy(pub.raw[36:68], pub.pubSeed[:])

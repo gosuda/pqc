@@ -67,39 +67,41 @@ var forbiddenStrictRuntimeCalls = []string{
 type objdumpSession struct {
 	repoRoot    string
 	tmpDir      string
-	tgt         bceTarget
+	tgt         auditTarget
 	divRe       *regexp.Regexp
 	jmpRe       *regexp.Regexp
 	strictFuncs map[string]strictFuncMeta
 	observed    map[string]bool
 }
 
-// CheckObjdump cross-compiles target package archives for linux/amd64, linux/arm64, and
-// linux/amd64 -tags=purego, enforcing DIV-freedom, strict callee closure, constant public loops,
-// and non-vacuous DSE zero-store checks.
+const objdumpMaxWorkers = 3
+
+var objdumpTargets = []auditTarget{
+	{goos: "linux", goarch: "amd64"},
+	{goos: "linux", goarch: "arm64"},
+	{goos: "linux", goarch: "amd64", tags: "purego"},
+	{goos: "linux", goarch: "amd64", goexp: "simd"},
+	{goos: "linux", goarch: "arm64", goexp: "simd"},
+	{goos: "darwin", goarch: "arm64"},
+	{goos: "windows", goarch: "amd64"},
+}
+
+// CheckObjdump cross-compiles target package archives across linux/amd64 (default, purego, simd),
+// linux/arm64 (default, simd), darwin/arm64, and windows/amd64 with bounded parallelism,
+// enforcing DIV-freedom, strict callee closure, constant public loops, and non-vacuous DSE zero-store checks.
 func CheckObjdump(ctx context.Context, repoRoot string, pkgPatterns []string) error {
-	targets := []bceTarget{
-		{goarch: "amd64", tags: ""},
-		{goarch: "arm64", tags: ""},
-		{goarch: "amd64", tags: "purego"},
-		{goarch: "amd64", tags: "", goexp: "simd"},
-		{goarch: "arm64", tags: "", goexp: "simd"},
-	}
-	for _, tgt := range targets {
-		if err := checkObjdumpTarget(ctx, repoRoot, pkgPatterns, tgt); err != nil {
-			return err
-		}
-	}
-	return nil
+	return runAuditTargets(ctx, objdumpTargets, objdumpMaxWorkers, func(runCtx context.Context, tgt auditTarget) error {
+		return checkObjdumpTarget(runCtx, repoRoot, pkgPatterns, tgt)
+	})
 }
 
 // CheckObjdumpArch runs the objdump audit for a single GOARCH ("amd64" or "arm64").
 func CheckObjdumpArch(ctx context.Context, repoRoot string, pkgPatterns []string, goarch string) error {
-	return checkObjdumpTarget(ctx, repoRoot, pkgPatterns, bceTarget{goarch: goarch})
+	return checkObjdumpTarget(ctx, repoRoot, pkgPatterns, auditTarget{goos: "linux", goarch: goarch})
 }
 
-func checkObjdumpTarget(ctx context.Context, repoRoot string, pkgPatterns []string, tgt bceTarget) error {
-	pkgInfos, err := listCompiledPkgs(ctx, repoRoot, pkgPatterns, tgt)
+func checkObjdumpTarget(ctx context.Context, repoRoot string, pkgPatterns []string, tgt auditTarget) error {
+	pkgInfos, err := listCompiledPkgsWithExport(ctx, repoRoot, pkgPatterns, tgt)
 	if err != nil {
 		return err
 	}
@@ -115,7 +117,7 @@ func checkObjdumpTarget(ctx context.Context, repoRoot string, pkgPatterns []stri
 
 	sess := newObjdumpSession(repoRoot, tmpDir, tgt, strictFuncs)
 	for _, info := range pkgInfos {
-		if err := sess.auditPkgArchive(ctx, info.impPath); err != nil {
+		if err := sess.auditPkgArchive(ctx, info); err != nil {
 			return err
 		}
 	}
@@ -127,7 +129,7 @@ func checkObjdumpTarget(ctx context.Context, repoRoot string, pkgPatterns []stri
 	return nil
 }
 
-func newObjdumpSession(repoRoot, tmpDir string, tgt bceTarget, strictFuncs map[string]strictFuncMeta) *objdumpSession {
+func newObjdumpSession(repoRoot, tmpDir string, tgt auditTarget, strictFuncs map[string]strictFuncMeta) *objdumpSession {
 	divRe, jmpRe := divAmd64Re, condJmpAmd64
 	if tgt.goarch == "arm64" {
 		divRe, jmpRe = divArm64Re, condJmpArm64
@@ -496,18 +498,14 @@ func checkStrictCallExpr(fnName, file string, ln int, call *ast.CallExpr) error 
 	return nil
 }
 
-func (s *objdumpSession) auditPkgArchive(ctx context.Context, impPath string) error {
-	archivePath := filepath.Join(s.tmpDir, strings.ReplaceAll(impPath, "/", "_")+".a")
-	args := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", archivePath}
-	if s.tgt.tags != "" {
-		args = append(args, "-tags="+s.tgt.tags)
-	}
-	args = append(args, impPath)
-	buildCmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // fixed go build invocation
-	buildCmd.Dir = s.repoRoot
-	buildCmd.Env = s.tgt.env()
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("build archive %s (%s): %w\n%s", impPath, s.tgt.label(), err, string(out))
+func (s *objdumpSession) auditPkgArchive(ctx context.Context, info pkgCompiledInfo) error {
+	impPath := info.impPath
+	archivePath := info.export
+	if archivePath == "" {
+		archivePath = filepath.Join(s.tmpDir, strings.ReplaceAll(impPath, "/", "_")+".a")
+		if err := s.buildPkgArchive(ctx, impPath, archivePath); err != nil {
+			return err
+		}
 	}
 	objs, err := extractArchiveObjects(archivePath, s.tmpDir, strings.ReplaceAll(impPath, "/", "_"))
 	if err != nil {
@@ -522,6 +520,21 @@ func (s *objdumpSession) auditPkgArchive(ctx context.Context, impPath string) er
 		if err := s.scanOutput(impPath, string(dumpOut)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *objdumpSession) buildPkgArchive(ctx context.Context, impPath, archivePath string) error {
+	args := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", archivePath}
+	if s.tgt.tags != "" {
+		args = append(args, "-tags="+s.tgt.tags)
+	}
+	args = append(args, impPath)
+	buildCmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // fixed go build invocation
+	buildCmd.Dir = s.repoRoot
+	buildCmd.Env = s.tgt.env()
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("build archive %s (%s): %w\n%s", impPath, s.tgt.label(), err, string(out))
 	}
 	return nil
 }
@@ -553,7 +566,7 @@ func (s *objdumpSession) scanOutput(impPath, dump string) error {
 			s.observed[normSym] = true
 		}
 		if err := s.auditBlock(blk, normSym, meta, isStrict); err != nil {
-			return fmt.Errorf("%s (%s/%s): %w", impPath, s.tgt.goarch, s.tgt.tags, err)
+			return fmt.Errorf("%s (%s): %w", impPath, s.tgt.label(), err)
 		}
 	}
 	return nil

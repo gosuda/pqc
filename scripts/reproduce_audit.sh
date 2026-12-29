@@ -13,6 +13,7 @@ JSON_OUTPUT=0
 SKIP_PQCTV=0
 SKIP_SMT_ASM=0
 SKIP_CRYPTOVERIF=0
+SKIP_CTAUDIT=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -36,6 +37,10 @@ while [ "$#" -gt 0 ]; do
 			SKIP_CRYPTOVERIF=1
 			shift
 			;;
+		--skip-ctaudit)
+			SKIP_CTAUDIT=1
+			shift
+			;;
 		--out)
 			if [ "$#" -lt 2 ]; then
 				echo "reproduce_audit: --out requires a directory argument" >&2
@@ -45,7 +50,7 @@ while [ "$#" -gt 0 ]; do
 			shift 2
 			;;
 		*)
-			echo "usage: $0 [--require-external-tools] [--out <dir>] [--json] [--skip-pqctv] [--skip-smt-asm] [--skip-cryptoverif]" >&2
+			echo "usage: $0 [--require-external-tools] [--out <dir>] [--json] [--skip-pqctv] [--skip-smt-asm] [--skip-cryptoverif] [--skip-ctaudit]" >&2
 			exit 2
 			;;
 	esac
@@ -525,7 +530,9 @@ run_layer "proverif" "Layer 5 ProVerif" "$(layer_mode proverif)" check_proverif
 if [ "$SKIP_CRYPTOVERIF" -eq 0 ]; then
 	run_layer "cryptoverif" "Layer 6 CryptoVerif" "$(layer_mode cryptoverif)" check_cryptoverif
 fi
-run_layer "ctaudit" "tools/ctaudit all" "LIVE_PROVED" check_ctaudit
+if [ "$SKIP_CTAUDIT" -eq 0 ]; then
+	run_layer "ctaudit" "tools/ctaudit all" "LIVE_PROVED" check_ctaudit
+fi
 run_layer "reproducible_builds" "Two-path deterministic reproducible builds" "LIVE_PROVED" check_reproducible_build
 
 OVERALL_STATUS="LIVE_PROVED"
@@ -545,7 +552,7 @@ if [ -n "$OUT_DIR" ]; then
 	cp "$RECEIPT_FILE" "$OUT_DIR/audit-receipt.json"
 	(
 		cd "$REPO_ROOT"
-		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify verify/gobra/manifest.json verify/gobra/shards spec/generated/simd_contracts.json -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name '*.ocv' -o -name 'manifest.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort -u | while IFS= read -r f; do
+		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify verify/gobra/manifest.json verify/gobra/shards spec/generated/simd_contracts.json -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name '*.ocv' -o -name '*.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort -u | while IFS= read -r f; do
 			printf "%s  %s\n" "$(sha256_file "$f")" "$f"
 		done
 	) > "$OUT_DIR/artifacts.sha256"

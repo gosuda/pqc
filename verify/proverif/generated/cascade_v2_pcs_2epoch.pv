@@ -45,12 +45,24 @@ nounif x : dh_sk; attacker(pk_dh(x)).
 nounif x : kem_sk; attacker(kem_pk_of(x)).
 nounif d : bitstring, x : bitstring; attacker(sha512_h0(d, x)).
 nounif d : bitstring, l : bitstring, h : bitstring, x : bitstring; attacker(mix_h(d, l, h, x)).
+nounif p : kem_pk, r : kem_rand; attacker(kem_ct(p, r)).
 set preciseActions = true.
 
+(* Threat-model scope: Passive-adversary Epoch-0 compromise Post-Compromise Security (PCS).
+   Matches standard Noise/Signal PCS healing: the adversary compromises the ENTIRE Epoch 0
+   transport, header-mask, and ratchet root state (c_i2r_0, c_r2i_0, k_hp_i2r_0, k_hp_r2i_0,
+   r_root_0) plus all classical ephemeral DH keys (e_r, e_r2) under a CRQC, and observes all
+   Epoch-1 ratchet frames and transport ciphertexts on the public channel c, while the bilateral
+   FrameKEMRatchetInit/FrameKEMRatchetResp exchange is delivered honestly (pcs_init_ch/pcs_resp_ch).
+   Active MITM injection after full symmetric-state compromise cannot be prevented by any ratchet
+   without fresh static re-authentication. Accordingly, the three attacker(...) queries prove
+   Epoch-1 confidentiality and per-segment chain isolation under CRQC + Epoch-0 compromise, and
+   InitRatchetDone ==> RespRatchetDone verifies passive-channel transcript and key-derivation
+   consistency under honest delivery (not active authentication over an adversarial channel). *)
 (* Domain constants encoded from spec/protocol/cascade_pqs.yml *)
 const DOM_cascade_2ev2_2etr_2ei2r, DOM_cascade_2ev2_2etr_2er2i, DOM_cascade_2ev2_2ehp_2ei2r, DOM_cascade_2ev2_2ehp_2er2i, DOM_cascade_2ev2_2eratchet_2e0, DOM_cascade_2ev2_2eseg_2ek, DOM_cascade_2ev2_2eseg_2eiv, DOM_cascade_2ev2_2eseg_2enxt, DOM_cascade_2ev2_2eratchet_2eh, DOM_cascade_2ev2_2eratchet_2econfirm, DOM_cascade_2ev2_2er_2ec_2ei2r, DOM_cascade_2ev2_2er_2ec_2er2i, DOM_cascade_2ev2_2er_2ehp_2ei2r, DOM_cascade_2ev2_2er_2ehp_2er2i, DOM_cascade_2ev2_2er_2eroot, RATCHET_ID_1, EPOCH_1, TAG_R_DH, TAG_R_PQ, SEG_0, SEG_1 : bitstring.
 
-(* Authenticated passive-observation channels for bilateral FrameKEMRatchet PCS healing *)
+(* Honest-delivery channels for passive-adversary PCS healing (all frames are also published on c) *)
 free pcs_init_ch : channel [private].
 free pcs_resp_ch : channel [private].
 free m_epoch1_i2r : bitstring [private].
@@ -60,10 +72,11 @@ free m_epoch1_seg1 : bitstring [private].
 event RespRatchetDone(key, key, key, key, bitstring).
 event InitRatchetDone(key, key, key, key, bitstring).
 
-query attacker(m_epoch1_i2r).
-query attacker(m_epoch1_r2i).
-query attacker(m_epoch1_seg1).
+(* Epoch-1 confidentiality, segment-chain isolation, and honest-delivery transcript consistency *)
 query k1 : key, k2 : key, hp1 : key, hp2 : key, rr : bitstring;
+  attacker(m_epoch1_i2r);
+  attacker(m_epoch1_r2i);
+  attacker(m_epoch1_seg1);
   event(InitRatchetDone(k1, k2, hp1, hp2, rr)) ==> event(RespRatchetDone(k1, k2, hp1, hp2, rr)).
 
 let RatchetInitiator(r_root0 : bitstring) =

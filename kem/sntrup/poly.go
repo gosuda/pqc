@@ -121,7 +121,7 @@ func clearR3State(st *[r3Words]r3Lane) {
 //
 //go:noinline
 func sntrupRecipCheck(delta int32) bool {
-	return subtleext.DeclassifyBool(delta == 0, "sntrup_recip_check")
+	return subtleext.DeclassifyBool(delta == 0, "sntrup_recip_check") // pqc:declassify=sntrup_recip_check_independent
 }
 
 const r3Words = (maxP + 64) / 64

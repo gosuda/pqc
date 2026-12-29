@@ -1,0 +1,86 @@
+# Binsec/Rel Shard 1: core (FIPS/IETF KEM, signature, AEAD, Curve448, and internal CT leaves)
+# Format: <build_mode>|<pkg>|<target_mode>|<symbol>|<arg_spec>
+#   build_mode:  purego | default
+#   target_mode: scalar | ptr | abi0_ptr
+
+# Core pure-Go scalar kernels
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MontgomeryReduce|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.BarrettReduce|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLKEMCanonicalize|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLKEMPack12Pair|S,S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Compress1|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Decompress1|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Compress4|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Decompress4|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Compress5|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Decompress5|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Compress10|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Decompress10|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Compress11|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.Decompress11|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSAMontgomeryReduce|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSAReduce32|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSAFreeze|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSAPower2RoundPacked|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSADecompose95232Packed|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSADecompose261888Packed|S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSAUseHint95232|S,S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.MLDSAUseHint261888|S,S
+purego|./internal/kernels|scalar|gosuda.org/pqc/internal/kernels.X448CarryStep|S,S,S
+
+# Core pure-Go pointer kernels
+purego|./internal/kernels|ptr|gosuda.org/pqc/internal/kernels.MLKEMPolyEncode12|P:384,S:512
+purego|./internal/kernels|ptr|gosuda.org/pqc/internal/kernels.MLKEMPolyDecode12|P:512,S:384
+purego|./internal/kernels|ptr|gosuda.org/pqc/internal/kernels.GF2XorBlock8|S:64,S:64
+purego|./internal/kernels|ptr|gosuda.org/pqc/internal/kernels.X448FeMulPureGo|P:64,S:64,S:64
+purego|./internal/kernels|ptr|gosuda.org/pqc/internal/kernels.X448FeSqrPureGo|P:64,S:64
+
+# Default-build scalar assembly (ABI0 stack args) and Tier B unsafe GF2XorBlock8
+default|./internal/kernels|abi0_ptr|gosuda.org/pqc/internal/kernels.x448FeMulAsm|P:64,S:64,S:64
+default|./internal/kernels|abi0_ptr|gosuda.org/pqc/internal/kernels.x448FeSqrAsm|P:64,S:64
+default|./internal/kernels|ptr|gosuda.org/pqc/internal/kernels.GF2XorBlock8|S:64,S:64
+
+# Internal subtleext and Keccak bounded CT leaves
+purego|./internal/subtleext|ptr|gosuda.org/pqc/internal/subtleext.binsecSubtleEqual32|S:32,S:32
+purego|./internal/subtleext|scalar|gosuda.org/pqc/internal/subtleext.binsecSubtleSelectMaskU32|S
+purego|./internal/keccak|ptr|gosuda.org/pqc/internal/keccak.binsecKeccakPermute1Round|S:200
+
+# ML-KEM decapsulation CT leaves
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecEncodeMsg|P:32,S:512
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMDecryptCore|P:32,S:2048,P:2048,P:512
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMFOSelect|P:32,S:832,P:768
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMCompressV4|P:128,S:512
+
+# ML-DSA signing rejection-check CT leaves (with relational DeclassifyBool verification)
+purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignZCheck|S:1024,S:1024
+purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignR0Check|S:1024,S:1024,P:1024
+purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignR0Check261888|S:1024,S:1024,P:1024
+purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck|S:1024,S:1024,P:256
+purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck261888|S:1024,S:1024,P:256
+
+# SLH-DSA bounded FORS base2b and ADRS manipulation leaves
+purego|./sign/slhdsa|ptr|gosuda.org/pqc/sign/slhdsa.binsecSLHDSABase2B|P:56,S:21
+purego|./sign/slhdsa|ptr|gosuda.org/pqc/sign/slhdsa.binsecSLHDSAADRSCompress|P:22,S:32,S:8,S:4
+
+# AEAD and CTX commitment CT leaves
+purego|./aead/aegis256|ptr|gosuda.org/pqc/aead/aegis256.binsecAegisUpdate|S:96,S:16
+purego|./aead/aegis256|ptr|gosuda.org/pqc/aead/aegis256.binsecAegisTagVerify|S:32,S:32
+purego|./aead/aegis256|ptr|gosuda.org/pqc/aead/aegis256.binsecAegisAESRoundBitslice|P:16,S:16,S:16
+purego|./aead/aesgcmsiv|ptr|gosuda.org/pqc/aead/aesgcmsiv.binsecPolyvalMulHalf|P:16,S:16,S:16,S:8
+purego|./aead/xaes256gcm|ptr|gosuda.org/pqc/aead/xaes256gcm.binsecXAESCMACSubkey|P:32,S:16,S:16,S:12
+purego|./internal/ctxaead|ptr|gosuda.org/pqc/internal/ctxaead.binsecCTXTagEqual|S:32,S:32
+
+# Ed448 / Decaf448 / X448 CT leaves
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448FeCMov|S:64,S:64,S:1
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448PointCMov|S:192,S:192,S:1
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448WindowLookup|P:192,S:3072,S:1
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448CombLookup|P:192,P:1,S:1,S:1
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448RecodeMLSB|P:64,S:56
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448FeIsNegative|P:1,S:64
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448ScReduceWide|P:56,S:112
+purego|./internal/ed448|ptr|gosuda.org/pqc/internal/ed448.binsecEd448FeInvSqrtSelect|P:1,P:64,S:64,S:64,S:64
+purego|./curve/decaf448|ptr|gosuda.org/pqc/curve/decaf448.binsecDecafEncodeFixup|P:56,S:64
+purego|./curve/decaf448|ptr|gosuda.org/pqc/curve/decaf448.binsecDecafDecodeCheck|P:1,S:192,S:64,S:1,S:1,P:1
+purego|./curve/decaf448|ptr|gosuda.org/pqc/curve/decaf448.binsecDecafElligatorSelect|P:64,P:64,S:64,S:64,S:1
+purego|./curve/x448|ptr|gosuda.org/pqc/curve/x448.binsecX448CSwap|S:1,S:64,S:64
+purego|./curve/x448|ptr|gosuda.org/pqc/curve/x448.binsecX448LadderStep|S:328

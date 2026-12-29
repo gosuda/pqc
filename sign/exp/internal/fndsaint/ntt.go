@@ -243,6 +243,14 @@ func PolyMulModQ(a, b []uint16, logn uint8) []uint16 {
 	return aNTT
 }
 
+// centeredDiffModQ computes the centered representative of (c - prod) mod Q in [-QHalf, QHalf]
+// for canonical inputs c, prod in [0, Q - 1] in constant time without branches.
+func centeredDiffModQ(c, prod uint16) int32 {
+	u := ModSub(c, prod)
+	gt := (uint32(QHalf) - uint32(u)) >> 31
+	return subtleext.SelectI32(gt, int32(u)-Q, int32(u))
+}
+
 // VerifyNormBound verifies ||(c - prod mod Q, s2)||^2 <= beta2 without hardware division.
 func VerifyNormBound(c, prod []uint16, s2 []int16, beta2 uint64) bool {
 	if !ValidNormInputs(len(c), len(prod), len(s2)) {
@@ -252,9 +260,7 @@ func VerifyNormBound(c, prod []uint16, s2 []int16, beta2 uint64) bool {
 	var s1Buf [nttDeg1024]int32
 	s1 := s1Buf[:n]
 	for i := range n {
-		u := ModSub(c[i], prod[i])
-		gt := (uint32(QHalf) - uint32(u)) >> 31
-		s1[i] = subtleext.SelectI32(gt, int32(u)-Q, int32(u))
+		s1[i] = centeredDiffModQ(c[i], prod[i])
 	}
 	normSq, ok := AccumulateNormBound(s1, s2)
 	return ok && normSq <= beta2

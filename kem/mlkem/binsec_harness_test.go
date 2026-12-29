@@ -1,10 +1,6 @@
 package mlkem
 
-import (
-	"testing"
-
-	"gosuda.org/pqc/internal/subtleext"
-)
+import "testing"
 
 // Binsec/Rel ABIInternal verification targets compiled directly into the standard
 // `go test -c` test binary so Layer 3 analyzes real production Go ABIInternal code.
@@ -30,9 +26,7 @@ type binsecFOKeys struct {
 
 //go:noinline
 func binsecMLKEMFOSelect(ssOut *[SharedKeySize]byte, sec *binsecFOKeys, ct *[MLKEM512CiphertextSize]byte) {
-	eq := subtleext.IsZeroU8(ctDiffBytes(ct[:], sec.ctPrime[:]))
-	*ssOut = sec.kBar
-	subtleext.Copy32(eq, ssOut, &sec.kPrime)
+	foSelectKey32(ssOut, &sec.kBar, &sec.kPrime, ctDiffBytes(ct[:], sec.ctPrime[:]))
 }
 
 //go:noinline

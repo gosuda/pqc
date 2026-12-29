@@ -449,7 +449,7 @@ jobs:
       - name: Run full audit reproduction bundle
         run: |
           export PATH="$HOME/.local/pqc-solvers:$PATH"
-          ./scripts/reproduce_audit.sh --skip-pqctv --skip-smt-asm --skip-cryptoverif --out audit-bundle
+          ./scripts/reproduce_audit.sh --skip-pqctv --skip-smt-asm --skip-cryptoverif --skip-ctaudit --out audit-bundle
           cat audit-bundle/audit-summary.txt
 
       - name: Emit pqctv LIVE_PROVED receipt
@@ -572,7 +572,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-proverif-verified
-          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'aead/xaes256gcm/domains_gen.go', 'aead/aesgcmsiv/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}
+          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'aead/xaes256gcm/domains_gen.go', 'aead/aesgcmsiv/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}
 
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
@@ -953,8 +953,8 @@ jobs:
           path: receipts/audit-receipt-cryptoline.json
           retention-days: 7
 
-  formal-binsec:
-    name: Formal Verification (Binsec/Rel Live Binary CT)
+  formal-binsec-core:
+    name: Formal Verification (Binsec/Rel Live Binary CT - Core Shard)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 30
     env:
@@ -981,42 +981,200 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-binsec/binsec"
 
-      - name: Cache Binsec verification results
-        id: cache-binsec-proofs
+      - name: Cache Binsec core shard verification results
+        id: cache-binsec-core-proofs
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pqc-binsec-verified
-          key: binsec-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/kernels/**', 'internal/subtleext/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'internal/kemtest/**', 'internal/ed448/**', 'internal/ctxaead/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/x448/**', 'curve/ed448/**', 'curve/decaf448/**', 'kem/mlkem/**', 'kem/sntrup/**', 'kem/hqc/**', 'kem/frodo/**', 'kem/mceliece/**', 'sign/mldsa/**', 'sign/stateful/**') }}
+          path: ~/.cache/pqc-binsec-core-verified
+          key: binsec-core-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/decaf448/**', 'curve/x448/**', 'internal/cpu/**', 'internal/ctxaead/**', 'internal/ed448/**', 'internal/keccak/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/prehash/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/mlkem/**', 'sign/mldsa/**', 'sign/slhdsa/**') }}
 
-      - name: Run live Binsec/Rel verifier (binsec-ci)
+      - name: Run live Binsec/Rel core shard verifier (binsec-core-ci)
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-binsec:$PATH"
           binsec -version
-          if [ "${{ steps.cache-binsec-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-verified/report.txt" ]; then
-            echo "Binsec cache hit: harnesses and target packages unchanged; reusing verified proof report"
-            cat "$HOME/.cache/pqc-binsec-verified/report.txt"
+          if [ "${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-core-verified/report.txt" ]; then
+            echo "Binsec core shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-binsec-core-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
             trap 'rm -f "$TMP_REPORT"' EXIT
-            make binsec-ci | tee "$TMP_REPORT"
-            mkdir -p "$HOME/.cache/pqc-binsec-verified"
-            mv "$TMP_REPORT" "$HOME/.cache/pqc-binsec-verified/report.txt"
+            BINSEC_JOBS=3 make binsec-core-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-binsec-core-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-binsec-core-verified/report.txt"
           fi
           mkdir -p receipts
-          cat > receipts/audit-receipt-binsec.json <<EOF
-          {"layer":"binsec","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-proofs.outputs.cache-hit }}"}
+          cat > receipts/audit-receipt-binsec-core.json <<EOF
+          {"layer":"binsec-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}"}
           EOF
 
-      - name: Upload binsec proof receipt
+      - name: Upload binsec-core proof receipt
         uses: actions/upload-artifact@v4
         with:
-          name: audit-receipt-binsec
-          path: receipts/audit-receipt-binsec.json
+          name: audit-receipt-binsec-core
+          path: receipts/audit-receipt-binsec-core.json
+          retention-days: 7
+
+  formal-binsec-conservative:
+    name: Formal Verification (Binsec/Rel Live Binary CT - Conservative Shard)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 30
+    env:
+      BINSEC_IMAGE: binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+
+      - name: Pull pinned Binsec container image and install CLI shim
+        run: |
+          docker pull "$BINSEC_IMAGE"
+          mkdir -p "$HOME/.local/pqc-binsec"
+          cat > "$HOME/.local/pqc-binsec/binsec" <<SH
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm --memory=3g --memory-swap=3g -v "\$PWD:\$PWD" -v /tmp:/tmp -w "\$PWD" "$BINSEC_IMAGE" binsec "\$@"
+          SH
+          chmod 0755 "$HOME/.local/pqc-binsec/binsec"
+
+      - name: Cache Binsec conservative shard verification results
+        id: cache-binsec-conservative-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-binsec-conservative-verified
+          key: binsec-conservative-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/cpu/**', 'internal/keccak/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/frodo/**', 'kem/hqc/**', 'kem/mceliece/**', 'kem/sntrup/**', 'sign/stateful/**') }}
+
+      - name: Run live Binsec/Rel conservative shard verifier (binsec-conservative-ci)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-binsec:$PATH"
+          binsec -version
+          if [ "${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-conservative-verified/report.txt" ]; then
+            echo "Binsec conservative shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-binsec-conservative-verified/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            BINSEC_JOBS=3 make binsec-conservative-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-binsec-conservative-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-binsec-conservative-verified/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-binsec-conservative.json <<EOF
+          {"layer":"binsec-conservative","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload binsec-conservative proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-binsec-conservative
+          path: receipts/audit-receipt-binsec-conservative.json
+          retention-days: 7
+
+  formal-binsec-exp:
+    name: Formal Verification (Binsec/Rel Live Binary CT - Exp Shard)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 30
+    env:
+      BINSEC_IMAGE: binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+
+      - name: Pull pinned Binsec container image and install CLI shim
+        run: |
+          docker pull "$BINSEC_IMAGE"
+          mkdir -p "$HOME/.local/pqc-binsec"
+          cat > "$HOME/.local/pqc-binsec/binsec" <<SH
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm --memory=3g --memory-swap=3g -v "\$PWD:\$PWD" -v /tmp:/tmp -w "\$PWD" "$BINSEC_IMAGE" binsec "\$@"
+          SH
+          chmod 0755 "$HOME/.local/pqc-binsec/binsec"
+
+      - name: Cache Binsec exp shard verification results
+        id: cache-binsec-exp-proofs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pqc-binsec-exp-verified
+          key: binsec-exp-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'sign/exp/faest/**', 'sign/exp/internal/fndsaint/**', 'sign/exp/internal/sigtest/**', 'sign/exp/internal/voleith/**', 'sign/exp/mayo/**', 'sign/exp/sdith/**', 'sign/exp/uov/**') }}
+
+      - name: Run live Binsec/Rel exp shard verifier (binsec-exp-ci)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-binsec:$PATH"
+          binsec -version
+          if [ "${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-exp-verified/report.txt" ]; then
+            echo "Binsec exp shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
+            cat "$HOME/.cache/pqc-binsec-exp-verified/report.txt"
+          else
+            TMP_REPORT="$(mktemp)"
+            trap 'rm -f "$TMP_REPORT"' EXIT
+            BINSEC_JOBS=3 make binsec-exp-ci | tee "$TMP_REPORT"
+            mkdir -p "$HOME/.cache/pqc-binsec-exp-verified"
+            mv "$TMP_REPORT" "$HOME/.cache/pqc-binsec-exp-verified/report.txt"
+          fi
+          mkdir -p receipts
+          cat > receipts/audit-receipt-binsec-exp.json <<EOF
+          {"layer":"binsec-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}"}
+          EOF
+
+      - name: Upload binsec-exp proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-binsec-exp
+          path: receipts/audit-receipt-binsec-exp.json
+          retention-days: 7
+
+  formal-ctaudit:
+    name: Formal Verification (ctaudit 4-Target Binary CT, Zeroize, MemSafe Gate & Declassify)
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: setup-go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            tools/ctaudit/go.sum
+
+      - name: Run full ctaudit suite, fail-closed MemSafe gate, and regression tests
+        run: |
+          set -euo pipefail
+          make ctaudit
+          (cd tools/ctaudit && CGO_ENABLED=0 go run . memsafe-gate ../..)
+          (cd tools/ctaudit && CGO_ENABLED=0 go test -count=1 ./...)
+          mkdir -p receipts
+          cat > receipts/audit-receipt-ctaudit.json <<EOF
+          {"layer":"ctaudit","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"ctaudit-4target-memsafe-gate-dit-declassify","memsafe_mode":"zero-boundary-panic-plus-ssa-ratchet","cache_hit":"false"}
+          EOF
+
+      - name: Upload ctaudit proof receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-receipt-ctaudit
+          path: receipts/audit-receipt-ctaudit.json
           retention-days: 7
 
   audit-gate:
-    name: Formal Audit Gate (All 7 Layers LIVE_PROVED)
+    name: Formal Audit Gate (All 7 Layers + ctaudit LIVE_PROVED)
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 5
     needs:
@@ -1026,9 +1184,12 @@ jobs:
       - formal-gobra-cascade-exp
       - formal-pqctv-and-audit
       - formal-cryptoline
-      - formal-binsec
+      - formal-binsec-core
+      - formal-binsec-conservative
+      - formal-binsec-exp
       - formal-proverif
       - formal-cryptoverif
+      - formal-ctaudit
     steps:
       - name: Download all formal layer proof receipts
         uses: actions/download-artifact@v4
@@ -1037,7 +1198,7 @@ jobs:
           path: receipts
           merge-multiple: true
 
-      - name: Validate all 7 formal layers reported LIVE_PROVED for this commit
+      - name: Validate all 7 formal layers and ctaudit reported LIVE_PROVED for this commit
         run: |
           python3 - "${{ github.sha }}" <<'PY'
           import json, sys
@@ -1051,9 +1212,12 @@ jobs:
               "gobra-cascade-exp",
               "pqctv",
               "cryptoline",
-              "binsec",
+              "binsec-core",
+              "binsec-conservative",
+              "binsec-exp",
               "proverif",
               "cryptoverif",
+              "ctaudit",
           )
           base = Path("receipts")
           summary = []
@@ -1069,7 +1233,7 @@ jobs:
               if data.get("commit_sha") != want_sha:
                   raise SystemExit(f"audit-gate FAIL: commit_sha mismatch in {p}: {data.get('commit_sha')} != {want_sha}")
               summary.append(data)
-          print("AUDIT-GATE PASS: all 7 formal layers (9 receipts) LIVE_PROVED:")
+          print("AUDIT-GATE PASS: all 7 formal layers + ctaudit (12 receipts) LIVE_PROVED:")
           for item in summary:
               print(f"  - {item['layer']}: {item['status']} ({item['tool']}, cache_hit={item.get('cache_hit')})")
           PY

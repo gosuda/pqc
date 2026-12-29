@@ -28,9 +28,7 @@ var (
 	commitPinRe      = regexp.MustCompile(`^([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?)$`)
 	envExprRe        = regexp.MustCompile(`\$\{\{\s*env\.([A-Za-z0-9_]+)\s*\}\}`)
 	pqctvKVRe        = regexp.MustCompile(`(?m)^\s*(?:-\s*)?(go_pkg|pkg|spec_smt|c_harness):\s*([^\n#]+)`)
-	commentLineRe    = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
 	binsecSymPkgRe   = regexp.MustCompile(`gosuda\.org/pqc/([A-Za-z0-9_/-]+)\.`)
-	binsecScriptRe   = regexp.MustCompile(`gosuda\.org/pqc/([A-Za-z0-9_/-]+)\.|run_pkg_targets\s+\S+\s+"?\./([A-Za-z0-9_/-]+)"?|cd\s+"\$ROOT"\s+&&[^\n]*?\bgo\s+test\b[^\n]*?\s\./([A-Za-z0-9_/-]+)`)
 	smtAsmPkgRe      = regexp.MustCompile(`gosuda\.org/pqc/([A-Za-z0-9_/-]+)`)
 	globMetaReplacer = strings.NewReplacer(`/\*\*/`, `/(?:.*/)?`, `\*\*/`, `(?:.*/)?`, `/\*\*`, `/.+`, `\*\*`, `.+`, `\*`, `[^/]*`, `\?`, `[^/]`)
 	skippedWalkDirs  = map[string]bool{".git": true, ".lake": true, "__pycache__": true, ".mypy_cache": true, ".pytest_cache": true}
@@ -41,11 +39,10 @@ var (
 		{"cascade_exp", "cache-gobra-cascade-exp-proofs", []string{"spec/lean4/Spec/ExportBitopsRoot.lean"}},
 	}
 	fixedCacheInputs = map[string]cacheInputs{
-		"cache-proverif-proofs":    {files: []string{"Makefile", "internal/cascade/cascade_gen.go", "cascade/protocol_gen.go", "hpke/domains_gen.go", "kem/hybrid/xwing/domains_gen.go", "kem/hybrid/mlkemecdh/domains_gen.go", "sign/hybrid/mldsaed25519/domains_gen.go", "sign/hybrid/mldsaed448/domains_gen.go", "aead/aegis256/domains_gen.go", "aead/xaes256gcm/domains_gen.go", "aead/aesgcmsiv/domains_gen.go", "internal/boxaead/domains_gen.go", "authbox/domains_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/proverif"}},
+		"cache-proverif-proofs":    {files: []string{"go.mod", "go.sum", "Makefile", "internal/cascade/cascade_gen.go", "cascade/protocol_gen.go", "hpke/domains_gen.go", "kem/hybrid/xwing/domains_gen.go", "kem/hybrid/mlkemecdh/domains_gen.go", "sign/hybrid/mldsaed25519/domains_gen.go", "sign/hybrid/mldsaed448/domains_gen.go", "aead/aegis256/domains_gen.go", "aead/xaes256gcm/domains_gen.go", "aead/aesgcmsiv/domains_gen.go", "internal/boxaead/domains_gen.go", "authbox/domains_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/proverif"}},
 		"cache-cryptoverif-proofs": {files: []string{"go.work", "go.mod", "go.sum", "Makefile", "cascade/protocol_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/cryptoverif"}},
 		"cache-cryptoline-proofs":  {files: []string{"Makefile", "go.work", "go.mod", "go.sum", "spec/generated/simd_contracts.json"}, globs: []string{"spec/generated/*.cl"}, dirs: []string{"verify/cryptoline"}, pkgDirs: []string{"internal/kernels"}, envVar: "CRYPTOLINE_COMMIT"},
 	}
-	statefulBinsecPkgs = map[string]bool{"kem/sntrup": true, "kem/hqc": true, "kem/frodo": true, "kem/mceliece": true, "kem/hybrid/openssh": true}
 )
 
 type (
@@ -130,7 +127,7 @@ func checkCICacheWithYAML(repoRoot, ciYAML string) error {
 }
 
 func validateCacheStepIDs(steps map[string]formalCacheStep) error {
-	binsecIDs := []string{"cache-binsec-core-proofs", "cache-binsec-stateful-proofs", "cache-binsec-cascade-exp-proofs"}
+	binsecIDs := []string{"cache-binsec-core-proofs", "cache-binsec-conservative-proofs", "cache-binsec-exp-proofs"}
 	unknown := slices.DeleteFunc(slices.Collect(maps.Keys(steps)), func(id string) bool {
 		return slices.Contains(requiredFixedIDs, id) || id == "cache-binsec-proofs" || slices.Contains(binsecIDs, id) || strings.HasPrefix(id, "cache-lean4-")
 	})
@@ -144,7 +141,7 @@ func validateCacheStepIDs(steps map[string]formalCacheStep) error {
 	}
 	if _, ok := steps["cache-binsec-proofs"]; !ok {
 		if m := missingStepIDs(steps, binsecIDs); len(m) == 3 {
-			missing = append(missing, "cache-binsec-proofs (or sharded cache-binsec-{core,stateful,cascade-exp}-proofs)")
+			missing = append(missing, "cache-binsec-proofs (or sharded cache-binsec-{core,conservative,exp}-proofs)")
 		} else {
 			missing = append(missing, m...)
 		}
@@ -442,7 +439,7 @@ func verifyCacheInputs(repoRoot string, step formalCacheStep, in cacheInputs) er
 	}
 	if err == nil && len(in.pkgDirs) > 0 {
 		var pf []string
-		pf, err = resolveTransitivePkgFiles(repoRoot, in.pkgDirs)
+		pf, err = resolveTransitivePkgFiles(repoRoot, in.pkgDirs, false)
 		req = append(req, pf...)
 	}
 	if err == nil {
@@ -451,12 +448,13 @@ func verifyCacheInputs(repoRoot string, step formalCacheStep, in cacheInputs) er
 	return err
 }
 
-func resolveTransitivePkgFiles(repoRoot string, directPkgs []string) ([]string, error) {
+func resolveTransitivePkgFiles(repoRoot string, directPkgs []string, includeTests bool) ([]string, error) {
 	seen, q, fset, files := make(map[string]bool), dedupSortedPaths(directPkgs), token.NewFileSet(), []string(nil)
+	directCount := len(q)
 	for i := 0; i < len(q); i++ {
 		if !seen[q[i]] {
 			seen[q[i]] = true
-			pFiles, deps, err := scanGoPkgDir(fset, repoRoot, q[i])
+			pFiles, deps, err := scanGoPkgDir(fset, repoRoot, q[i], includeTests && i < directCount)
 			if err != nil {
 				return nil, err
 			}
@@ -466,7 +464,7 @@ func resolveTransitivePkgFiles(repoRoot string, directPkgs []string) ([]string, 
 	return files, nil
 }
 
-func scanGoPkgDir(fset *token.FileSet, repoRoot, pkgDir string) (files, deps []string, err error) {
+func scanGoPkgDir(fset *token.FileSet, repoRoot, pkgDir string, includeTests bool) (files, deps []string, err error) {
 	dirPath := filepath.Join(repoRoot, filepath.FromSlash(pkgDir))
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
@@ -475,7 +473,7 @@ func scanGoPkgDir(fset *token.FileSet, repoRoot, pkgDir string) (files, deps []s
 	for _, e := range entries {
 		if n := e.Name(); !e.IsDir() && isPkgSrc(n) {
 			files = append(files, normalizeRelPath(pkgDir+"/"+n))
-			if deps, err = appendFileRepoImports(deps, fset, dirPath, n); err != nil {
+			if deps, err = appendFileRepoImports(deps, fset, filepath.Join(dirPath, n), includeTests); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -486,11 +484,10 @@ func scanGoPkgDir(fset *token.FileSet, repoRoot, pkgDir string) (files, deps []s
 	return files, deps, nil
 }
 
-func appendFileRepoImports(dst []string, fset *token.FileSet, dirPath, name string) ([]string, error) {
-	if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+func appendFileRepoImports(dst []string, fset *token.FileSet, filePath string, includeTests bool) ([]string, error) {
+	if !strings.HasSuffix(filePath, ".go") || (!includeTests && strings.HasSuffix(filePath, "_test.go")) {
 		return dst, nil
 	}
-	filePath := filepath.Join(dirPath, name)
 	f, err := parser.ParseFile(fset, filePath, nil, parser.ImportsOnly)
 	if err != nil {
 		return nil, fmt.Errorf("parse imports in %s: %w", filePath, err)
@@ -724,14 +721,14 @@ func verifyBinsecCaches(repoRoot string, steps map[string]formalCacheStep) error
 	if err != nil {
 		return err
 	}
-	for _, shard := range []string{"", "core", "stateful", "cascade_exp"} {
-		id, pkgs := "cache-binsec-proofs", slices.Concat(byShard["core"], byShard["stateful"], byShard["cascade_exp"])
+	for _, shard := range []string{"", "core", "conservative", "exp"} {
+		id, pkgs := "cache-binsec-proofs", slices.Concat(byShard["core"], byShard["conservative"], byShard["exp"])
 		if shard != "" {
-			id, pkgs = "cache-binsec-"+strings.ReplaceAll(shard, "_", "-")+"-proofs", byShard[shard]
+			id, pkgs = "cache-binsec-"+shard+"-proofs", byShard[shard]
 		}
 		if step, ok := steps[id]; ok && err == nil {
 			var pkgFiles []string
-			if pkgFiles, err = resolveTransitivePkgFiles(repoRoot, dedupSortedPaths(pkgs)); err == nil {
+			if pkgFiles, err = resolveTransitivePkgFiles(repoRoot, dedupSortedPaths(pkgs), true); err == nil {
 				err = verifyCacheInputs(repoRoot, step, cacheInputs{files: slices.Concat([]string{"Makefile", "go.work", "go.mod", "go.sum"}, pkgFiles), dirs: []string{"verify/binsec"}, envVar: "BINSEC_IMAGE", isImg: true})
 			}
 		}
@@ -739,58 +736,50 @@ func verifyBinsecCaches(repoRoot string, steps map[string]formalCacheStep) error
 	return err
 }
 
-func packageShard(pkgDir string) string {
-	n := normalizeRelPath(pkgDir)
-	if matchesPkgPrefix(n, "cascade") || matchesPkgPrefix(n, "sign/exp") {
-		return "cascade_exp"
-	}
-	if matchesPkgPrefix(n, "sign/stateful") || matchesPkgPrefix(n, "suites") || statefulBinsecPkgs[n] {
-		return "stateful"
-	}
-	return "core"
-}
-
 func loadBinsecPackages(repoRoot string) (map[string][]string, error) {
-	res := make(map[string][]string)
-	for _, shard := range []string{"core", "stateful", "cascade_exp"} {
+	res := make(map[string][]string, len(binsecShardNames))
+	for _, shard := range binsecShardNames {
 		rel := "verify/binsec/shards/" + shard + ".txt"
-		if raw, err := readRepoFile(repoRoot, rel); err == nil {
-			if res[shard] = extractBinsecShardTxtPackages(string(raw)); len(res[shard]) == 0 {
-				return nil, fmt.Errorf("%s contains 0 package entries", rel)
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
+		raw, err := readRepoFile(repoRoot, rel)
+		if err != nil {
 			return nil, err
 		}
-	}
-	raw, err := readRepoFile(repoRoot, "verify/binsec/run_binsec.sh")
-	if err != nil {
-		return nil, err
-	}
-	var pkgs []string
-	for _, m := range binsecScriptRe.FindAllStringSubmatch(commentLineRe.ReplaceAllString(string(raw), ""), -1) {
-		pkgs = append(pkgs, m[1], m[2], m[3])
-	}
-	if pkgs = dedupSortedPaths(pkgs); len(pkgs) == 0 {
-		return nil, errors.New("verify/binsec/run_binsec.sh referenced 0 Go packages")
-	}
-	for _, pkg := range pkgs {
-		res[packageShard(pkg)] = append(res[packageShard(pkg)], pkg)
+		pkgs := extractBinsecShardTxtPackages(string(raw))
+		if len(pkgs) == 0 {
+			return nil, fmt.Errorf("%s contains 0 package entries", rel)
+		}
+		res[shard] = pkgs
 	}
 	return res, nil
+}
+
+func appendBinsecShardLinePkgs(dst []string, line string) []string {
+	tr := strings.TrimSpace(strings.SplitN(line, "#", 2)[0])
+	if tr == "" {
+		return dst
+	}
+	if parts := strings.Split(tr, "|"); len(parts) == 5 {
+		if norm := modulePathToRepoDir(parts[1]); norm != "" && norm != "." {
+			dst = append(dst, norm)
+		}
+		if m := binsecSymPkgRe.FindStringSubmatch(parts[3]); m != nil {
+			dst = append(dst, m[1])
+		}
+		return dst
+	}
+	if m := binsecSymPkgRe.FindStringSubmatch(tr); m != nil {
+		return append(dst, m[1])
+	}
+	if norm := modulePathToRepoDir(strings.SplitN(strings.Fields(tr)[0], "|", 2)[0]); norm != "" && norm != "." {
+		return append(dst, norm)
+	}
+	return dst
 }
 
 func extractBinsecShardTxtPackages(content string) []string {
 	var pkgs []string
 	for line := range strings.SplitSeq(content, "\n") {
-		tr := strings.TrimSpace(strings.SplitN(line, "#", 2)[0])
-		if tr == "" {
-			continue
-		}
-		if m := binsecSymPkgRe.FindStringSubmatch(tr); m != nil {
-			pkgs = append(pkgs, m[1])
-		} else if norm := modulePathToRepoDir(strings.SplitN(strings.Fields(tr)[0], "|", 2)[0]); norm != "" && norm != "." {
-			pkgs = append(pkgs, norm)
-		}
+		pkgs = appendBinsecShardLinePkgs(pkgs, line)
 	}
 	return dedupSortedPaths(pkgs)
 }

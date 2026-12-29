@@ -573,6 +573,17 @@ func (spec paramSpec) decapsRecover(dk, ct []byte, out *decapsSeeds) {
 }
 
 /*@
+requires acc(ssOut) && acc(kBar, 1/4) && acc(kPrime, 1/8)
+ensures  acc(ssOut) && acc(kBar, 1/4) && acc(kPrime, 1/8)
+@*/
+
+func foSelectKey32(ssOut, kBar, kPrime *[SharedKeySize]byte, diff uint8) {
+	eq := subtleext.IsZeroU8(diff)
+	copy(ssOut[:], kBar[:] /*@, perm(1/4) @*/)
+	subtleext.Copy32(eq, ssOut, kPrime)
+}
+
+/*@
 requires validDKLayout(spec, len(dk)) && validPKESpec(spec) && (spec.eta1 == 2 || spec.eta1 == 3)
 requires spec.ctSize == 32*spec.du*spec.k+32*spec.dv && spec.ctSize <= MLKEM1024CiphertextSize
 requires len(dk) == spec.dkSize && len(ct) == spec.ctSize && acc(ssOut)
@@ -603,9 +614,7 @@ func decapsInternal(spec paramSpec, dk, ct []byte, ssOut *[SharedKeySize]byte) {
 	ctPrime := sliceRange(ctPrimeBuf[:], 0, spec.ctSize)
 	spec.kpkeEncrypt(sliceRange(dk, spec.dkPKELen, hOff), &seeds.m, &seeds.rPrime, ctPrime)
 
-	eq := subtleext.IsZeroU8(ctDiffBytes(ct, ctPrime))
-	copy(ssOut[:], kBar[:] /*@, perm(1/4) @*/)
-	subtleext.Copy32(eq, ssOut, &seeds.kPrime)
+	foSelectKey32(ssOut, &kBar, &seeds.kPrime, ctDiffBytes(ct, ctPrime))
 	subtleext.Clear32(&seeds.m)
 	subtleext.Clear32(&seeds.kPrime)
 	subtleext.Clear32(&seeds.rPrime)

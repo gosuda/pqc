@@ -98,9 +98,10 @@ verify_one() {
   echo "proverif PASS: $fname ($trues/$expected true)"
 
   # Reachability sanity check: ensure terminal acceptance events are genuinely reachable (non-vacuous).
-  local tmp_reach
-  tmp_reach="$(mktemp /tmp/pqc-pv-reach-XXXXXX.pv)"
-  trap 'rm -f "$tmp_reach"' RETURN
+  local tmp_reach_dir tmp_reach
+  tmp_reach_dir="$(mktemp -d /tmp/pqc-pv-reach-XXXXXX)"
+  tmp_reach="$tmp_reach_dir/reach.pv"
+  trap 'rm -rf "$tmp_reach_dir"' RETURN
   local reach_expected
   reach_expected="$(python3 - "$GEN_DIR/$fname" "$tmp_reach" <<'PY'
 import re, sys
@@ -120,19 +121,48 @@ if not matches:
     print(0)
     raise SystemExit(0)
 
-# Strip original security queries (query, weaksecret, noninterf) and insert reachability queries.
+# Strip original security queries (query, weaksecret, noninterf) and insert a combined reachability query.
+# For equational-DH models, check phase-0 reachability (replacing `(phase 1; ...)` with `0`):
+# any concrete trace reaching acceptance events in phase 0 is strictly stronger (honest reachability
+# prior to static-key compromise) and valid in the full process, avoiding equational phase-1 blowup.
 stripped = re.sub(r"(?ms)^(?:query|weaksecret|noninterf)\b.*?\.\s*$", "", no_comments)
+m_top_proc = re.search(r"(?m)^process\b", stripped)
+if m_top_proc and "equation forall" in stripped:
+    proc_tail = stripped[m_top_proc.start() :]
+    buf, i, n = [], 0, len(proc_tail)
+    while i < n:
+        if re.match(r"\(\s*phase\s+1\b", proc_tail[i:]):
+            depth, j = 1, i + 1
+            while j < n and depth > 0:
+                if proc_tail[j] == "(":
+                    depth += 1
+                elif proc_tail[j] == ")":
+                    depth -= 1
+                j += 1
+            buf.append("0")
+            i = j
+        else:
+            buf.append(proc_tail[i])
+            i += 1
+    stripped = stripped[: m_top_proc.start()] + "".join(buf)
+binders = []
 queries = []
-for ev_name, raw_types in matches:
+for idx, (ev_name, raw_types) in enumerate(matches):
     types = [t.strip() for t in raw_types.split(",") if t.strip()]
     if types:
-        binders = ", ".join(f"rx{i} : {t}" for i, t in enumerate(types))
-        args = ", ".join(f"rx{i}" for i in range(len(types)))
-        queries.append(f"query {binders}; event({ev_name}({args})).")
+        args = []
+        for j, t in enumerate(types):
+            vn = f"rx{idx}_{j}"
+            binders.append(f"{vn} : {t}")
+            args.append(vn)
+        queries.append(f"event({ev_name}({', '.join(args)}))")
     else:
-        queries.append(f"query event({ev_name}()).")
+        queries.append(f"event({ev_name}())")
 
-insert_block = "\n" + "\n".join(queries) + "\n\n"
+if binders:
+    insert_block = "\nquery " + ", ".join(binders) + ";\n  " + ";\n  ".join(queries) + ".\n\n"
+else:
+    insert_block = "\nquery\n  " + ";\n  ".join(queries) + ".\n\n"
 m_proc = re.search(r"(?m)^(?:let\s+|process\b)", stripped)
 if not m_proc:
     raise SystemExit(f"could not locate let/process in {src_path}")

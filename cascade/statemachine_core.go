@@ -270,7 +270,7 @@ func initHandshakeCore(pattern uint8, initiator bool) (res pqsHandshakeStep) {
 
 /*@
 requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && res.Next.Failed && !res.Next.Finished && !res.Next.SplitDone && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed
+ensures  validHandshakeCore(res.Next) && res.Next.Failed && !res.Next.Finished && !res.Next.SplitDone && res.Next.EphemeralSKConsumed == st.EphemeralSKConsumed && res.Next.Block3AAuthed == st.Block3AAuthed && res.Next.Block3AFailures == st.Block3AFailures && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed
 @*/
 
 func failHandshakeCore(st pqsHandshakeState) (res pqsHandshakeStep) {

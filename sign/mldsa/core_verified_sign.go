@@ -231,6 +231,23 @@ func (sc *signScratch) computeWAndPack(yHat *[maxL]poly, w1Packed []byte) {
 }
 
 /*@
+requires acc(yRow, 1/8) && acc(cs1, 1/8) && acc(zOut)
+requires 0 <= spec.beta && spec.beta < spec.gamma1 && spec.gamma1 < 8380417
+requires forall m int :: 0 <= m && m < 256 ==> -8380416 <= yRow[m] && yRow[m] <= 8380416 && -8380417 < cs1[m] && cs1[m] < 8380417
+ensures  acc(yRow, 1/8) && acc(cs1, 1/8) && acc(zOut)
+@*/
+
+func (spec paramSpec) checkZRowNorm(yRow, cs1, zOut *poly) uint32 {
+	//@ invariant 0 <= n && n <= 256 && acc(yRow, 1/8) && acc(cs1, 1/8) && acc(zOut)
+	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380416 <= yRow[m] && yRow[m] <= 8380416 && -8380417 < cs1[m] && cs1[m] < 8380417
+	for n := 0; n < 256; {
+		zOut[n] = kernels.MLDSAReduce32(yRow[n] + cs1[n])
+		n++
+	}
+	return polyCheckNormMask(zOut, spec.gamma1-spec.beta)
+}
+
+/*@
 requires acc(c, 1/8) && acc(s1Row, 1/8) && acc(yRow, 1/8) && acc(zOut)
 requires 0 <= spec.beta && spec.beta < spec.gamma1 && spec.gamma1 < 8380417
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= c[n] && c[n] <= 75423753 && -75423753 <= s1Row[n] && s1Row[n] <= 75423753 && -8380416 <= yRow[n] && yRow[n] <= 8380416
@@ -242,13 +259,7 @@ func (spec paramSpec) computeZRow(c, s1Row, yRow, zOut *poly) uint32 {
 	kernels.MLDSAPointwiseMontAccum((*[256]int32)(&cs1), (*[256]int32)(c), (*[256]int32)(s1Row))
 	polyReduce32(&cs1)
 	kernels.MLDSAINTT((*[256]int32)(&cs1))
-	//@ invariant 0 <= n && n <= 256 && acc(yRow, 1/8) && acc(&cs1) && acc(zOut)
-	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380416 <= yRow[m] && yRow[m] <= 8380416 && -8380417 < cs1[m] && cs1[m] < 8380417
-	for n := 0; n < 256; {
-		zOut[n] = kernels.MLDSAReduce32(yRow[n] + cs1[n])
-		n++
-	}
-	mask := polyCheckNormMask(zOut, spec.gamma1-spec.beta)
+	mask := spec.checkZRowNorm(yRow, &cs1, zOut)
 	clearPoly(&cs1)
 	return mask
 }
@@ -334,7 +345,7 @@ func (sc *signScratch) tryAttempt(kappa uint16, sigOut []byte) bool {
 
 	zBadMask := sc.computeZBadMask(&y)
 	clearPolyL(&y)
-	if subtleext.DeclassifyBool(zBadMask != 0, "mldsa_reject_check") {
+	if subtleext.DeclassifyBool(zBadMask != 0, "mldsa_reject_check") { // pqc:declassify=mldsa_z_rejection_independent
 		return false
 	}
 	return sc.finishAttempt(sigOut)
@@ -358,12 +369,15 @@ func (sc *signScratch) finishAttempt(sigOut []byte) bool {
 		return false
 	}
 	var rMinusCS2 /*@ @ @*/ [maxK]poly
-	if subtleext.DeclassifyBool(sc.computeR0BadMask(&rMinusCS2) != 0, "mldsa_reject_check") {
+	if subtleext.DeclassifyBool(sc.computeR0BadMask(&rMinusCS2) != 0, "mldsa_reject_check") { // pqc:declassify=mldsa_r0_lowbits_boundary_and_invariance
 		clearPolyK(&rMinusCS2)
 		return false
 	}
 	var hints /*@ @ @*/ [maxK][256]uint8
-	if subtleext.DeclassifyBool(sc.computeHintsBadMask(&rMinusCS2, &hints) != 0, "mldsa_reject_check") {
+	ct0BadMask, hintBadMask := sc.computeHintsBadMask(&rMinusCS2, &hints)
+	ct0Bad := subtleext.DeclassifyBool(ct0BadMask != 0, "mldsa_ct0_reject_check")    // pqc:declassify=mldsa65_87_ct0_never_rejects
+	hintBad := subtleext.DeclassifyBool(hintBadMask != 0, "mldsa_hint_reject_check") // pqc:declassify=mldsa_hint_soundness_and_public_reconstruct
+	if ct0Bad || hintBad {
 		clearPolyK(&rMinusCS2)
 		clearHints(&hints)
 		return false
@@ -402,6 +416,27 @@ func (sc *signScratch) encodeSignature(sigOut []byte, hints *[maxK][256]uint8) {
 }
 
 /*@
+requires acc(wRow, 1/16) && acc(cs2, 1/16) && acc(rOut) && acc(r0Out)
+requires (spec.gamma2 == 95232 || spec.gamma2 == 261888) && 0 <= spec.beta && spec.beta < spec.gamma2
+requires forall m int :: 0 <= m && m < 256 ==> -8380416 <= wRow[m] && wRow[m] <= 8380416 && -8380417 < cs2[m] && cs2[m] < 8380417
+ensures  acc(wRow, 1/16) && acc(cs2, 1/16) && acc(rOut) && acc(r0Out)
+ensures  forall m int :: 0 <= m && m < 256 ==> -6283009 <= rOut[m] && rOut[m] <= 6283008
+@*/
+
+func (spec paramSpec) checkR0RowNorm(wRow, cs2, rOut, r0Out *poly) uint32 {
+	//@ invariant 0 <= n && n <= 256 && acc(wRow, 1/16) && acc(cs2, 1/16) && acc(rOut) && acc(r0Out)
+	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380416 <= wRow[m] && wRow[m] <= 8380416 && -8380417 < cs2[m] && cs2[m] < 8380417
+	//@ invariant forall m int :: 0 <= m && m < n ==> -6283009 <= rOut[m] && rOut[m] <= 6283008
+	for n := 0; n < 256; {
+		v := kernels.MLDSAReduce32(wRow[n] - cs2[n])
+		rOut[n] = v
+		_, r0Out[n] = decomposeCoeff(kernels.MLDSAFreeze(v), spec.gamma2)
+		n++
+	}
+	return polyCheckNormMask(r0Out, spec.gamma2-spec.beta)
+}
+
+/*@
 requires acc(c, 1/16) && acc(s2Row, 1/16) && acc(wRow, 1/16) && acc(rOut)
 requires (spec.gamma2 == 95232 || spec.gamma2 == 261888) && 0 <= spec.beta && spec.beta < spec.gamma2
 requires forall n int :: 0 <= n && n < 256 ==> -75423753 <= c[n] && c[n] <= 75423753 && -75423753 <= s2Row[n] && s2Row[n] <= 75423753 && -8380416 <= wRow[n] && wRow[n] <= 8380416
@@ -415,16 +450,7 @@ func (spec paramSpec) computeR0Row(c, s2Row, wRow, rOut *poly) uint32 {
 	kernels.MLDSAPointwiseMontAccum((*[256]int32)(&cs2), (*[256]int32)(c), (*[256]int32)(s2Row))
 	polyReduce32(&cs2)
 	kernels.MLDSAINTT((*[256]int32)(&cs2))
-	//@ invariant 0 <= n && n <= 256 && acc(wRow, 1/16) && acc(&cs2) && acc(rOut) && acc(&r0Poly)
-	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380416 <= wRow[m] && wRow[m] <= 8380416 && -8380417 < cs2[m] && cs2[m] < 8380417
-	//@ invariant forall m int :: 0 <= m && m < n ==> -6283009 <= rOut[m] && rOut[m] <= 6283008
-	for n := 0; n < 256; {
-		v := kernels.MLDSAReduce32(wRow[n] - cs2[n])
-		rOut[n] = v
-		_, r0Poly[n] = decomposeCoeff(kernels.MLDSAFreeze(v), spec.gamma2)
-		n++
-	}
-	mask := polyCheckNormMask(&r0Poly, spec.gamma2-spec.beta)
+	mask := spec.checkR0RowNorm(wRow, &cs2, rOut, &r0Poly)
 	clearPoly(&cs2)
 	clearPoly(&r0Poly)
 	return mask
@@ -457,6 +483,35 @@ func (sc *signScratch) computeR0BadMask(rMinusCS2 *[maxK]poly) uint32 {
 	return badMask
 }
 
+type hintRowScratch struct {
+	negCT0 poly
+	wPrime poly
+}
+
+/*@
+requires acc(ct0) && acc(rRow, 1/16) && acc(hs) && acc(hOut)
+requires spec.gamma2 == 95232 || spec.gamma2 == 261888
+requires forall m int :: 0 <= m && m < 256 ==> -8380417 < ct0[m] && ct0[m] < 8380417 && -6283009 <= rRow[m] && rRow[m] <= 6283008
+ensures  acc(ct0) && acc(rRow, 1/16) && acc(hs) && acc(hOut)
+ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= hOut[n] && hOut[n] <= 1
+@*/
+
+func (spec paramSpec) checkHintsRowMask(ct0, rRow *poly, hs *hintRowScratch, hOut *[256]uint8) (uint32, int) {
+	//@ invariant 0 <= n && n <= 256 && acc(ct0) && acc(rRow, 1/16) && acc(hs)
+	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380417 < ct0[m] && ct0[m] < 8380417 && -6283009 <= rRow[m] && rRow[m] <= 6283008
+	//@ invariant forall m int :: 0 <= m && m < n ==> hs.wPrime[m] <= 12566017 && hs.wPrime[m]+hs.negCT0[m] <= 18849026
+	for n := 0; n < 256; {
+		v := kernels.MLDSAReduce32(ct0[n])
+		ct0[n] = v
+		hs.negCT0[n] = -v
+		hs.wPrime[n] = rRow[n] + v
+		n++
+	}
+	mask := polyCheckNormMask(ct0, spec.gamma2)
+	cnt := makePolyHints(hOut, &hs.negCT0, &hs.wPrime, spec.gamma2)
+	return mask, cnt
+}
+
 /*@
 requires acc(c, 1/16) && acc(t0Row, 1/16) && acc(rRow, 1/16) && acc(hOut)
 requires spec.gamma2 == 95232 || spec.gamma2 == 261888
@@ -467,26 +522,14 @@ ensures  forall n int :: 0 <= n && n < 256 ==> 0 <= hOut[n] && hOut[n] <= 1
 
 func (spec paramSpec) computeHintsRow(c, t0Row, rRow *poly, hOut *[256]uint8) (uint32, int) {
 	var ct0 /*@ @ @*/ poly
-	var negCT0 /*@ @ @*/ poly
-	var wPrime /*@ @ @*/ poly
+	var hs /*@ @ @*/ hintRowScratch
 	kernels.MLDSAPointwiseMontAccum((*[256]int32)(&ct0), (*[256]int32)(c), (*[256]int32)(t0Row))
 	polyReduce32(&ct0)
 	kernels.MLDSAINTT((*[256]int32)(&ct0))
-	//@ invariant 0 <= n && n <= 256 && acc(rRow, 1/16) && acc(&ct0) && acc(&negCT0) && acc(&wPrime)
-	//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380417 < ct0[m] && ct0[m] < 8380417 && -6283009 <= rRow[m] && rRow[m] <= 6283008
-	//@ invariant forall m int :: 0 <= m && m < n ==> wPrime[m] <= 12566017 && wPrime[m]+negCT0[m] <= 18849026
-	for n := 0; n < 256; {
-		v := kernels.MLDSAReduce32(ct0[n])
-		ct0[n] = v
-		negCT0[n] = -v
-		wPrime[n] = rRow[n] + v
-		n++
-	}
-	mask := polyCheckNormMask(&ct0, spec.gamma2)
-	cnt := makePolyHints(hOut, &negCT0, &wPrime, spec.gamma2)
+	mask, cnt := spec.checkHintsRowMask(&ct0, rRow, &hs, hOut)
 	clearPoly(&ct0)
-	clearPoly(&negCT0)
-	clearPoly(&wPrime)
+	clearPoly(&hs.negCT0)
+	clearPoly(&hs.wPrime)
 	return mask, cnt
 }
 
@@ -499,11 +542,11 @@ ensures  acc(&sc.spec, 1/8) && acc(&sc.c, 1/8) && acc(&sc.t0Hat, 1/8) && acc(rMi
 ensures  forall i int, n int :: 0 <= i && i < sc.spec.k && 0 <= n && n < 256 ==> 0 <= hints[i][n] && hints[i][n] <= 1
 @*/
 
-func (sc *signScratch) computeHintsBadMask(rMinusCS2 *[maxK]poly, hints *[maxK][256]uint8) uint32 {
+func (sc *signScratch) computeHintsBadMask(rMinusCS2 *[maxK]poly, hints *[maxK][256]uint8) (uint32, uint32) {
 	spec := sc.spec
 	k := spec.k
 	if k > maxK {
-		return 1
+		return 1, 1
 	}
 	var ct0BadMask uint32
 	hintCount := 0
@@ -519,5 +562,5 @@ func (sc *signScratch) computeHintsBadMask(rMinusCS2 *[maxK]poly, hints *[maxK][
 	}
 	// Sign bit of (spec.omega - hintCount) is 1 iff hintCount > spec.omega.
 	hintBadMask := uint32((int32(spec.omega) - int32(hintCount)) >> 31) //nolint:gosec // hintCount <= 256*8
-	return ct0BadMask | hintBadMask
+	return ct0BadMask, hintBadMask
 }

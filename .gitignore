@@ -34,3 +34,7 @@ go.work.sum
 
 __pycache__/
 *.pyc
+
+# Lean 4 / Lake build artifacts
+spec/lean4/.lake/
+spec/lean4/lake-manifest.json

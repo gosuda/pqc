@@ -4,166 +4,48 @@ export PYTHONDONTWRITEBYTECODE=1
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 REQUIRE_TOOLS=0
+SHARD="all"
 
-for arg in "$@"; do
-  case "$arg" in
-    --require-tools) REQUIRE_TOOLS=1 ;;
-    *) echo "unknown option: $arg" >&2; exit 2 ;;
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --require-tools)
+      REQUIRE_TOOLS=1
+      shift
+      ;;
+    --shard)
+      if [ "$#" -lt 2 ]; then
+        echo "missing value for --shard (expected core, conservative, exp, or all)" >&2
+        exit 2
+      fi
+      SHARD="$2"
+      shift 2
+      ;;
+    --shard=*)
+      SHARD="${1#--shard=}"
+      shift
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
   esac
 done
 
+case "$SHARD" in
+  core|conservative|exp)
+    SHARDS=("$SHARD")
+    ;;
+  all)
+    SHARDS=("core" "conservative" "exp")
+    ;;
+  *)
+    echo "unknown shard: $SHARD (expected core, conservative, exp, or all)" >&2
+    exit 2
+    ;;
+esac
+
 TMP="$(mktemp -d /tmp/pqc-binsec-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
-
-SCALAR_KERNELS=(
-  "gosuda.org/pqc/internal/kernels.MontgomeryReduce"
-  "gosuda.org/pqc/internal/kernels.BarrettReduce"
-  "gosuda.org/pqc/internal/kernels.MLKEMCanonicalize"
-  "gosuda.org/pqc/internal/kernels.MLKEMPack12Pair"
-  "gosuda.org/pqc/internal/kernels.Compress1"
-  "gosuda.org/pqc/internal/kernels.Decompress1"
-  "gosuda.org/pqc/internal/kernels.Compress4"
-  "gosuda.org/pqc/internal/kernels.Decompress4"
-  "gosuda.org/pqc/internal/kernels.Compress5"
-  "gosuda.org/pqc/internal/kernels.Decompress5"
-  "gosuda.org/pqc/internal/kernels.Compress10"
-  "gosuda.org/pqc/internal/kernels.Decompress10"
-  "gosuda.org/pqc/internal/kernels.Compress11"
-  "gosuda.org/pqc/internal/kernels.Decompress11"
-  "gosuda.org/pqc/internal/kernels.MLDSAMontgomeryReduce"
-  "gosuda.org/pqc/internal/kernels.MLDSAReduce32"
-  "gosuda.org/pqc/internal/kernels.MLDSAFreeze"
-  "gosuda.org/pqc/internal/kernels.MLDSAPower2RoundPacked"
-  "gosuda.org/pqc/internal/kernels.MLDSADecompose95232Packed"
-  "gosuda.org/pqc/internal/kernels.MLDSADecompose261888Packed"
-  "gosuda.org/pqc/internal/kernels.MLDSAUseHint95232"
-  "gosuda.org/pqc/internal/kernels.MLDSAUseHint261888"
-  "gosuda.org/pqc/internal/kernels.X448CarryStep|S,S,S"
-)
-
-# Buffer targets use "symbol|arg_spec" where arg_spec is comma-separated:
-#   "S:<bytes>" = symbolic secret buffer (tainted for -checkct relational verification)
-#   "P:<bytes>" = symbolic public buffer
-#   "C:<bytes>" = concrete public buffer (zero-initialized so public rejection loops like
-#                 ML-KEM sampleNTT(rho) terminate deterministically without symbolic path explosion)
-# matching exact Go ABIInternal flat pointer register parameters:
-# amd64: rax, rbx, rcx, rdi, rsi, r8, r9, r10, r11; arm64: x0..x8.
-PTR_KERNELS=(
-  "gosuda.org/pqc/internal/kernels.MLKEMPolyEncode12|P:384,S:512"
-  "gosuda.org/pqc/internal/kernels.MLKEMPolyDecode12|P:512,S:384"
-  "gosuda.org/pqc/internal/kernels.GF2XorBlock8|S:64,S:64"
-  "gosuda.org/pqc/internal/kernels.X448FeMulPureGo|P:64,S:64,S:64"
-  "gosuda.org/pqc/internal/kernels.X448FeSqrPureGo|P:64,S:64"
-)
-
-# Modular ML-KEM decapsulation CT leaves (avoiding monolithic symbolic 24-round Keccak explosion):
-# covers innerProdINTT + polySub + encodeMsg, constant-time FO implicit rejection, and poly compress.
-MLKEM_TARGETS=(
-  "gosuda.org/pqc/kem/mlkem.binsecEncodeMsg|P:32,S:512"
-  "gosuda.org/pqc/kem/mlkem.binsecMLKEMDecryptCore|P:32,S:2048,P:2048,P:512"
-  "gosuda.org/pqc/kem/mlkem.binsecMLKEMFOSelect|P:32,S:832,P:768"
-  "gosuda.org/pqc/kem/mlkem.binsecMLKEMCompressV4|P:128,S:512"
-)
-
-# Modular ML-DSA signing rejection-check CT leaves (z-norm, r0-norm, and ct0/hint checks),
-# each with explicit relational DeclassifyBool verification.
-MLDSA_TARGETS=(
-  "gosuda.org/pqc/sign/mldsa.binsecSignZCheck|S:1024,S:1024"
-  "gosuda.org/pqc/sign/mldsa.binsecSignR0Check|S:1024,S:1024,P:1024"
-  "gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck|S:1024,S:1024,P:256"
-)
-
-# Default-build (non-purego) scalar assembly (ABI0 stack args) and Tier B unsafe GF2XorBlock8.
-DEFAULT_ASM_KERNELS=(
-  "gosuda.org/pqc/internal/kernels.x448FeMulAsm|P:64,S:64,S:64"
-  "gosuda.org/pqc/internal/kernels.x448FeSqrAsm|P:64,S:64"
-)
-DEFAULT_ROOT_PTR_KERNELS=(
-  "gosuda.org/pqc/internal/kernels.GF2XorBlock8|S:64,S:64"
-)
-
-# Bounded single-step CT leaf targets across AEAD, Ed448, X448, HQC, Frodo, and McEliece.
-# Hash-based signatures (SLH-DSA, LMS, XMSS) are excluded because WOTS+ chain counts are
-# public message-derived values with no secret-dependent chain-masking branch.
-AEGIS_TARGETS=(
-  "gosuda.org/pqc/aead/aegis256.binsecAegisUpdate|S:96,S:16"
-  "gosuda.org/pqc/aead/aegis256.binsecAegisTagVerify|S:32,S:32"
-)
-GCMSIV_TARGETS=(
-  "gosuda.org/pqc/aead/aesgcmsiv.binsecPolyvalMulHalf|P:16,S:16,S:16,S:8"
-)
-XAES_TARGETS=(
-  "gosuda.org/pqc/aead/xaes256gcm.binsecXAESCMACSubkey|P:32,S:16,S:16,S:12"
-  "gosuda.org/pqc/aead/xaes256gcm.binsecXAESCTXTagEq|S:48,S:48"
-)
-ED448_TARGETS=(
-  "gosuda.org/pqc/internal/ed448.binsecEd448FeCMov|S:64,S:64,S:1"
-  "gosuda.org/pqc/internal/ed448.binsecEd448PointCMov|S:192,S:192,S:1"
-  "gosuda.org/pqc/internal/ed448.binsecEd448WindowLookup|P:192,S:3072,S:1"
-  "gosuda.org/pqc/internal/ed448.binsecEd448CombLookup|P:192,P:1,S:1,S:1"
-  "gosuda.org/pqc/internal/ed448.binsecEd448RecodeMLSB|P:64,S:56"
-  "gosuda.org/pqc/internal/ed448.binsecEd448FeIsNegative|P:1,S:64"
-  "gosuda.org/pqc/internal/ed448.binsecEd448ScReduceWide|P:56,S:112"
-)
-DECAF448_TARGETS=(
-  "gosuda.org/pqc/curve/decaf448.binsecDecafInvSqrtSelect|P:1,P:64,S:64,S:64,S:64"
-  "gosuda.org/pqc/curve/decaf448.binsecDecafEncodeFixup|P:56,S:64"
-  "gosuda.org/pqc/curve/decaf448.binsecDecafDecodeCheck|P:1,S:192,S:64,S:1,S:1,P:1"
-  "gosuda.org/pqc/curve/decaf448.binsecDecafElligatorSelect|P:64,P:64,S:64,S:64,S:1"
-)
-X448_TARGETS=(
-  "gosuda.org/pqc/curve/x448.binsecX448CSwap|S:1,S:64,S:64"
-  "gosuda.org/pqc/curve/x448.binsecX448LadderStep|S:328"
-)
-HQC_TARGETS=(
-  "gosuda.org/pqc/kem/hqc.binsecHQCRMDecodeStep|S:256"
-  "gosuda.org/pqc/kem/hqc.binsecHQCFOSelect|P:32,S:32,S:32,S:1"
-)
-FRODO_TARGETS=(
-  "gosuda.org/pqc/kem/frodo.binsecFrodoFOSelect|P:32,S:32,S:32,S:1"
-)
-MCELIECE_TARGETS=(
-  "gosuda.org/pqc/kem/mceliece.binsecMcElieceBenesSwap|S:2,S:2,S:1"
-  "gosuda.org/pqc/kem/mceliece.binsecMcElieceBMStep|S:2,S:2,S:4,S:4"
-)
-
-# Phase 2 scalar kernels with explicit per-symbol ABIInternal register taint specs
-# ("S" = secret register, "P" = public register) and sntrup_recip_check (relational DeclassifyBool).
-PHASE2_SCALAR_KERNELS=(
-  "gosuda.org/pqc/internal/kernels.F3Freeze|S"
-  "gosuda.org/pqc/internal/kernels.FqFreeze4591|S"
-  "gosuda.org/pqc/internal/kernels.FqFreeze7177|S"
-  "gosuda.org/pqc/internal/kernels.FqFreeze7879|S"
-  "gosuda.org/pqc/internal/kernels.DivStepInner|S,S"
-  "gosuda.org/pqc/internal/kernels.HQCGFMul|S,S"
-  "gosuda.org/pqc/internal/kernels.HQCBarrettReduce17669|S"
-  "gosuda.org/pqc/internal/kernels.HQCBarrettReduce35851|S"
-  "gosuda.org/pqc/internal/kernels.HQCBarrettReduce57637|S"
-  "gosuda.org/pqc/internal/kernels.HQCRMHadamardStep|S,S"
-  "gosuda.org/pqc/internal/kernels.HQCCTDupCheckStep|S,S,S"
-  "gosuda.org/pqc/internal/kernels.FrodoMAC4x8Lane|S,P,S,P,S,P,S,P,S"
-)
-
-PHASE3_SNTRUP_SCALAR_KERNELS=(
-  "gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_4591|S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_7177|S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPFqReduce64_7879|S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPNTTMontMul|S,S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPNTTReduce2P|S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPNTTSub2P|S,S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPNTTCanon|S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPNTTFromI16|S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPNTTToI64|S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombPos|S,S,S,S,S,S,S,S"
-  "gosuda.org/pqc/internal/kernels.SNTRUPR3LinCombNeg|S,S,S,S,S,S,S,S"
-)
-
-SNTRUP_TARGETS=(
-  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPRecipCheck|S:4"
-  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPJumpDivStep|S:1928,S:4"
-  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPNTTButterfly|S:8,S:8,P:8"
-  "gosuda.org/pqc/kem/sntrup.binsecSNTRUPR3DivStepBit|S:1280,S:4"
-)
 
 HAS_BINSEC=0
 if command -v binsec >/dev/null 2>&1; then
@@ -175,9 +57,82 @@ fi
 
 BINSEC_JOBS="${BINSEC_JOBS:-2}"
 BINSEC_TIMEOUT="${BINSEC_TIMEOUT:-120}"
-BINSEC_SEQ=0
 BINSEC_QUEUE="$TMP/binsec_jobs.txt"
 : > "$BINSEC_QUEUE"
+
+MANIFEST_FLAT="$TMP/manifest_flat.tsv"
+BUILD_UNITS="$TMP/build_units.tsv"
+
+# Parse and strictly validate selected shard manifest(s).
+python3 - "$ROOT" "$MANIFEST_FLAT" "$BUILD_UNITS" "${SHARDS[@]}" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+flat_out = Path(sys.argv[2])
+units_out = Path(sys.argv[3])
+shards = sys.argv[4:]
+
+valid_build_modes = {"purego", "default"}
+valid_target_modes = {"scalar", "ptr", "abi0_ptr"}
+scalar_tok_re = re.compile(r"^[SP]$")
+ptr_tok_re = re.compile(r"^[SPC]:([1-9][0-9]*)$")
+
+rows: list[tuple[str, str, str, str, str, str]] = []
+seen_keys: set[tuple[str, str, str]] = set()
+seen_units: list[tuple[str, str]] = []
+seen_unit_set: set[tuple[str, str]] = set()
+
+for shard in shards:
+    manifest = root / "verify" / "binsec" / "shards" / f"{shard}.txt"
+    if not manifest.is_file():
+        raise SystemExit(f"binsec FAIL: missing shard manifest {manifest}")
+    shard_count = 0
+    for lineno, raw in enumerate(manifest.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("|")
+        if len(parts) != 5 or any(not p for p in parts):
+            raise SystemExit(
+                f"binsec FAIL: {manifest}:{lineno}: expected 5 non-empty '|'-delimited fields, got {raw!r}"
+            )
+        build_mode, pkg, target_mode, sym, arg_spec = parts
+        if build_mode not in valid_build_modes:
+            raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: invalid build_mode {build_mode!r}")
+        if not pkg.startswith("./") or ".." in pkg.split("/"):
+            raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: invalid pkg {pkg!r}")
+        if target_mode not in valid_target_modes:
+            raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: invalid target_mode {target_mode!r}")
+        if not sym.startswith("gosuda.org/pqc/") or "." not in sym[len("gosuda.org/pqc/"):]:
+            raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: invalid symbol {sym!r}")
+        tokens = arg_spec.split(",")
+        if not tokens or len(tokens) > 9:
+            raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: invalid arg_spec count in {arg_spec!r}")
+        if target_mode == "scalar":
+            if any(not scalar_tok_re.match(tok) for tok in tokens):
+                raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: invalid scalar arg_spec {arg_spec!r}")
+        else:
+            if any(not ptr_tok_re.match(tok) for tok in tokens):
+                raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: invalid ptr arg_spec {arg_spec!r}")
+        key = (build_mode, pkg, sym)
+        if key in seen_keys:
+            raise SystemExit(f"binsec FAIL: {manifest}:{lineno}: duplicate entry {key}")
+        seen_keys.add(key)
+        unit = (build_mode, pkg)
+        if unit not in seen_unit_set:
+            seen_unit_set.add(unit)
+            seen_units.append(unit)
+        rows.append((shard, build_mode, pkg, target_mode, sym, arg_spec))
+        shard_count += 1
+    if shard_count == 0:
+        raise SystemExit(f"binsec FAIL: shard manifest {manifest} is empty")
+
+flat_out.write_text("\n".join("\t".join(r) for r in rows) + "\n", encoding="utf-8")
+units_out.write_text("\n".join("\t".join(u) for u in seen_units) + "\n", encoding="utf-8")
+print(f"binsec: loaded {len(rows)} target(s) across {len(seen_units)} build unit(s) for shard={','.join(shards)}")
+PY
 
 run_one_binsec_job() {
   local sym="$1"
@@ -203,8 +158,13 @@ run_one_binsec_job() {
     printf 'binsec FAIL [%s on linux/%s]: failed assert, cut/unknown paths, or uninterpreted instruction:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
     return 1
   fi
-  if printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+0([^0-9]|$)|0 visited path'; then
-    printf 'binsec FAIL [%s on linux/%s]: 0 completed paths (vacuous):\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+  if printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+[0-9]+/0*[1-9]'; then
+    printf 'binsec FAIL [%s on linux/%s]: non-zero cut paths reported:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
+    return 1
+  fi
+  if printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+0([^0-9]|$)|0 visited path' || \
+     ! printf '%s\n' "$out" | grep -qiE 'completed/cut paths[[:space:]]+[1-9][0-9]*/0([^0-9]|$)'; then
+    printf 'binsec FAIL [%s on linux/%s]: 0 completed paths or missing completed/0-cut path summary:\n%s\n' "$sym" "$arch" "$(printf '%s\n' "$out" | tail -n 30)" >&2
     return 1
   fi
   printf 'binsec PASS [%s on linux/%s (%s)]\n' "$sym" "$arch" "$addr"
@@ -212,23 +172,55 @@ run_one_binsec_job() {
 export -f run_one_binsec_job
 export BINSEC_TIMEOUT
 
-run_pkg_targets() {
-  local arch="$1"
-  local pkg="$2"
-  local mode="$3"
-  local elf="$4"
-  shift 4
-  local targets=("$@")
-  local nm_out="$TMP/nm_${arch}_$(basename "$pkg")_${mode}.txt"
-  python3 - "$elf" "$nm_out" <<'PY'
-import struct, sys
+UNIT_SEQ=0
+for arch in amd64 arm64; do
+  while IFS=$'\t' read -r build_mode pkg; do
+    [ -n "$build_mode" ] || continue
+    UNIT_SEQ=$((UNIT_SEQ + 1))
+    pkg_slug="$(echo "${pkg#./}" | tr '/' '_')"
+    elf="$TMP/elf_${UNIT_SEQ}_${arch}_${build_mode}_${pkg_slug}.test"
+    if [ "$build_mode" = "purego" ]; then
+      (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$elf" "$pkg")
+    else
+      (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$elf" "$pkg")
+    fi
+
+    objdump_out="$TMP/objdump_${UNIT_SEQ}_${arch}_${build_mode}_${pkg_slug}.txt"
+    go tool objdump -s '^gosuda\.org/pqc/' "$elf" > "$objdump_out"
+
+    python3 - "$ROOT" "$TMP" "$arch" "$build_mode" "$pkg" "$elf" "$objdump_out" "$MANIFEST_FLAT" "$BINSEC_QUEUE" "$HAS_BINSEC" "$UNIT_SEQ" <<'PY'
+import collections
+import re
+import struct
+import sys
 from pathlib import Path
-# Pure-Python ELF64 symbol table reader (works regardless of host binutils/go tool nm availability).
-data = Path(sys.argv[1]).read_bytes()
+
+(
+    root_s,
+    tmp_s,
+    arch,
+    build_mode,
+    pkg,
+    elf_s,
+    objdump_s,
+    manifest_s,
+    queue_s,
+    has_binsec_s,
+    unit_seq_s,
+) = sys.argv[1:]
+
+root = Path(root_s)
+tmp = Path(tmp_s)
+elf_path = Path(elf_s)
+objdump_path = Path(objdump_s)
+has_binsec = int(has_binsec_s) == 1
+
+# 1. Pure-Python ELF64 symbol table reader (independent of host binutils/nm).
+data = elf_path.read_bytes()
 e_shoff = struct.unpack_from("<Q", data, 40)[0]
 e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
 secs = [struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize) for i in range(e_shnum)]
-lines = []
+sym_addrs: dict[str, str] = {}
 for sh_name, sh_type, sh_flags, sh_addr, sh_off, sh_size, sh_link, sh_info, sh_align, sh_entsize in secs:
     if sh_type != 2 or sh_entsize == 0:
         continue
@@ -238,233 +230,312 @@ for sh_name, sh_type, sh_flags, sh_addr, sh_off, sh_size, sh_link, sh_info, sh_a
         st_name, st_info, st_other, st_shndx, st_val, st_sz = struct.unpack_from("<IBBHQQ", data, off)
         end = strs.find(b"\x00", st_name)
         name = strs[st_name:end].decode("utf-8", errors="ignore")
-        if name and st_val:
-            lines.append(f"{st_val:016x} T {name}")
-Path(sys.argv[2]).write_text("\n".join(lines) + "\n", encoding="utf-8")
-PY
+        if name and st_val and name not in sym_addrs:
+            sym_addrs[name] = f"0x{st_val:016x}"
 
-  local declass_addr=""
-  if [ "$pkg" = "./sign/mldsa" ] || [ "$pkg" = "./kem/sntrup" ]; then
-    declass_addr="$(awk '$3 == "gosuda.org/pqc/internal/subtleext.DeclassifyBool" { print "0x"$1; exit }' "$nm_out")"
-    if [ -z "$declass_addr" ]; then
-      echo "binsec FAIL: gosuda.org/pqc/internal/subtleext.DeclassifyBool symbol missing in $elf ($arch)" >&2
-      exit 1
-    fi
-  fi
+declass_sym = "gosuda.org/pqc/internal/subtleext.DeclassifyBool"
+declass_addr = sym_addrs.get(declass_sym, "")
+known_declass_pkgs = {
+    "./sign/mldsa",
+    "./kem/sntrup",
+    "./kem/mceliece",
+    "./kem/hqc",
+    "./sign/exp/sdith",
+    "./sign/exp/mayo",
+    "./sign/exp/uov",
+    "./sign/exp/internal/fndsaint",
+}
+if pkg in known_declass_pkgs and not declass_addr:
+    raise SystemExit(f"binsec FAIL: {declass_sym} symbol missing in {elf_path} ({arch})")
 
-  for entry in "${targets[@]}"; do
-    local sym="${entry%%|*}"
-    local argspec=""
-    if [[ "$entry" == *"|"* ]]; then
-      argspec="${entry#*|}"
-    fi
-    local addr
-    if [ "$mode" = "abi0_ptr" ]; then
-      addr="$(awk -v s="${sym}.abi0" '$3 == s { print "0x"$1; exit }' "$nm_out")"
-      if [ -z "$addr" ]; then
-        addr="$(awk -v s="$sym" '$3 == s { print "0x"$1; exit }' "$nm_out")"
-      fi
-    else
-      addr="$(awk -v s="$sym" '$3 == s { print "0x"$1; exit }' "$nm_out")"
-    fi
-    if [ -z "$addr" ]; then
-      echo "binsec FAIL: symbol $sym not found in $elf ($arch)" >&2
-      exit 1
-    fi
-    BINSEC_SEQ=$((BINSEC_SEQ + 1))
-    local script="$TMP/checkct_${BINSEC_SEQ}_${arch}_${mode}_$(echo "$sym" | tr -cs 'A-Za-z0-9' '_').ini"
-    python3 - "$ROOT/verify/binsec/checkct_${arch}.ini" "$script" "$arch" "$mode" "$addr" "$argspec" "$pkg" "$declass_addr" <<'PY'
-import sys
-from pathlib import Path
+# 2. Parse go tool objdump output into per-symbol instruction lists and intra-ELF call graph.
+text_hdr_re = re.compile(r"^TEXT\s+(\S+)\(SB\)")
+inst_line_re = re.compile(r"^\s+\S+\s+0x[0-9a-f]+\s+[0-9a-f]+\s+([A-Z0-9._]+)(?:\s+(.*))?$")
+call_target_re = re.compile(r"^(\S+)\(SB\)$")
 
-tpl_path, out_path, arch, mode, addr, argspec, pkg, declass_addr = sys.argv[1:]
+func_insts: dict[str, list[tuple[str, str]]] = {}
+func_calls: dict[str, set[str]] = {}
+cur_sym: str | None = None
+for raw_line in objdump_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    m_hdr = text_hdr_re.match(raw_line)
+    if m_hdr:
+        cur_sym = m_hdr.group(1)
+        func_insts[cur_sym] = []
+        func_calls[cur_sym] = set()
+        continue
+    if cur_sym is None:
+        continue
+    m_inst = inst_line_re.match(raw_line)
+    if not m_inst:
+        continue
+    op = m_inst.group(1)
+    rest = (m_inst.group(2) or "").strip()
+    func_insts[cur_sym].append((op, rest))
+    if op in ("CALL", "JMP", "B", "BL"):
+        tok = rest.split()[0] if rest else ""
+        m_cal = call_target_re.match(tok)
+        if m_cal:
+            func_calls[cur_sym].add(m_cal.group(1))
+
+# 3. Offline ISA hygiene regexes per architecture.
+if arch == "amd64":
+    div_re = re.compile(r"^I?DIV[BWLQ]?$")
+    crypto_re = re.compile(r"^(?:V?AES(?:ENC|ENCLAST|DEC|DECLAST|IMC|KEYGENASSIST)|SHA(?:1|256)[A-Z0-9]*|V?PCLMULQDQ)$")
+    fp_re = re.compile(
+        r"^(?:(?:ADD|SUB|MUL|DIV|SQRT|MIN|MAX|ROUND|U?COMI|MOV)S[SD]|CVT[A-Z0-9]+S[SD]|CVTS[SD]2[A-Z0-9]+|F(?:ADD|SUB|MUL|DIV|LD|ST|CHS|ABS|SQRT)[A-Z0-9]*)$"
+    )
+    vec_re = re.compile(r"^V(?:MOV|P[A-Z]|ADD|SUB|MUL|XOR|AND|OR|BROADCAST|PERM|SHUF|EXTRACT|INSERT|ZERO)[A-Z0-9]*$")
+else:
+    div_re = re.compile(r"^[SU]DIVW?$")
+    crypto_re = re.compile(r"^(?:AESE|AESD|AESMC|AESIMC|SHA(?:1|256|512|3)[A-Z0-9]*|EOR3|RAX1|XAR|BCAX|PMULL2?)$")
+    fp_re = re.compile(
+        r"^(?:F(?:ADD|SUB|MUL|NMUL|DIV|SQRT|CMP|CMPE|CVT|MOV[SD]|MADD|MSUB|NMADD|NMSUB|NEG|ABS|MAX|MIN|RINT|SEL)[A-Z0-9]*|[SU]CVTF[A-Z0-9]*)$"
+    )
+    vec_re = re.compile(r"^V(?:LD|ST|ADD|SUB|MUL|EOR|AND|ORR|BIC|DUP|MOV|TBL|SHL|SHR|USHR|SSHR|EXT|ZIP|UZP|TRN|REV)[A-Z0-9.]*$")
+
+alloc_calls = {
+    "runtime.newobject",
+    "runtime.makeslice",
+    "runtime.growslice",
+    "runtime.mallocgc",
+    "runtime.convT",
+    "runtime.convTslice",
+    "runtime.convTstring",
+    "runtime.convT64",
+    "runtime.convT32",
+    "runtime.convT16",
+}
+
+div_calls = {
+    "runtime.udiv",
+    "runtime.uint64div",
+    "runtime.int64div",
+    "runtime.uint64mod",
+    "runtime.int64mod",
+    "math/bits.Div",
+    "math/bits.Div32",
+    "math/bits.Div64",
+    "math/bits.Rem",
+    "math/bits.Rem32",
+    "math/bits.Rem64",
+}
+
+known_declass_targets = {
+    "gosuda.org/pqc/sign/mldsa.binsecSignZCheck",
+    "gosuda.org/pqc/sign/mldsa.binsecSignR0Check",
+    "gosuda.org/pqc/sign/mldsa.binsecSignR0Check261888",
+    "gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck",
+    "gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck261888",
+    "gosuda.org/pqc/kem/sntrup.binsecSNTRUPRecipCheck",
+}
+
+def reachable_closure(entry_sym: str) -> tuple[set[str], set[str]]:
+    visited: set[str] = set()
+    external_calls: set[str] = set()
+    q = collections.deque([entry_sym])
+    while q:
+        s = q.popleft()
+        if s in visited:
+            continue
+        visited.add(s)
+        for callee in func_calls.get(s, ()):
+            if callee in func_insts:
+                if callee not in visited:
+                    q.append(callee)
+            else:
+                external_calls.add(callee)
+    return visited, external_calls
+
+# Collect targets belonging to this (build_mode, pkg) unit.
+targets: list[tuple[str, str, str]] = []
+for raw_row in Path(manifest_s).read_text(encoding="utf-8").splitlines():
+    if not raw_row:
+        continue
+    _, r_build, r_pkg, r_mode, r_sym, r_argspec = raw_row.split("\t")
+    if r_build == build_mode and r_pkg == pkg:
+        targets.append((r_mode, r_sym, r_argspec))
+
 regs = (
     ("rax", "rbx", "rcx", "rdi", "rsi", "r8", "r9", "r10", "r11")
     if arch == "amd64"
     else ("x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8")
 )
-decl_lines = []
-secret_names: list[str] = []
-public_names: list[str] = []
-expected_secret_bytes = 0
-tainted_bytes = 0
+tpl_text = (root / "verify" / "binsec" / f"checkct_{arch}.ini").read_text(encoding="utf-8")
+for ph in ("@TARGET_ADDR@", "@INPUT_DECLS@", "@DECLASSIFY_HOOK@"):
+    if tpl_text.count(ph) != 1:
+        raise SystemExit(f"expected exactly 1 occurrence of {ph} in checkct_{arch}.ini")
 
-if mode == "scalar":
-    specs = [s for s in argspec.split(",") if s] if argspec else ["S", "S"]
-    if len(specs) > len(regs):
-        raise SystemExit(f"too many scalar args ({len(specs)}) for ABIInternal register window")
-    for idx, kind in enumerate(specs):
-        if kind == "S":
-            vname = f"s_arg{idx}"
-            decl_lines.append(f"{regs[idx]}<64> := secret as {vname}")
-            secret_names.append(vname)
-        elif kind == "P":
-            vname = f"p_arg{idx}"
-            decl_lines.append(f"{regs[idx]}<64> := public as {vname}")
-            public_names.append(vname)
-        else:
-            raise SystemExit(f"unsupported scalar arg_spec kind {kind!r} in {argspec!r}")
-else:
-    specs = [s for s in argspec.split(",") if s]
-    if len(specs) > len(regs):
-        raise SystemExit(f"too many pointer args ({len(specs)}) for ABIInternal register window")
-    base_addr = 0x50000000
-    for idx, sp in enumerate(specs):
-        kind, nbytes_s = sp.split(":")
-        nbytes = int(nbytes_s)
-        buf_addr = base_addr + idx * 0x10000
-        if mode == "abi0_ptr":
-            sp_reg = "rsp" if arch == "amd64" else "sp"
-            decl_lines.append(f"@[{sp_reg} + {8 + idx * 8}, 8] := {buf_addr:#x}")
-        else:
-            decl_lines.append(f"{regs[idx]}<64> := {buf_addr:#x}")
-        # Initialize the FULL exact buffer byte length (8-byte chunks + 1-byte tail).
-        off = 0
-        if kind == "C":
+queue_lines: list[str] = []
+declass_hooked = 0
+
+for idx_t, (mode, sym, argspec) in enumerate(targets, start=1):
+    # Resolve symbol name & address (abi0_ptr prefers .abi0).
+    resolved_sym = sym
+    if mode == "abi0_ptr" and f"{sym}.abi0" in sym_addrs:
+        resolved_sym = f"{sym}.abi0"
+    addr = sym_addrs.get(resolved_sym, "")
+    if not addr:
+        raise SystemExit(f"binsec FAIL: symbol {sym} not found in {elf_path} ({arch})")
+
+    obj_sym = resolved_sym if resolved_sym in func_insts else sym
+    if obj_sym not in func_insts or not func_insts[obj_sym]:
+        raise SystemExit(f"binsec FAIL: go tool objdump found no disassembly for {sym} in {elf_path} ({arch})")
+
+    # Offline ISA hygiene gate across target symbol and its reachable gosuda.org/pqc/ callees.
+    closure_syms, ext_calls = reachable_closure(obj_sym)
+    is_binsec_wrapper = sym.rsplit(".", 1)[-1].startswith("binsec")
+    for check_sym in sorted(closure_syms):
+        for op, rest in func_insts[check_sym]:
+            if div_re.match(op):
+                raise SystemExit(
+                    f"binsec FAIL: forbidden hardware DIV instruction {op} in {check_sym} (reachable from {sym}) on linux/{arch}"
+                )
+            if build_mode == "purego":
+                if crypto_re.match(op):
+                    raise SystemExit(
+                        f"binsec FAIL: forbidden hardware crypto instruction {op} in {check_sym} (reachable from {sym}) on linux/{arch}"
+                    )
+                if fp_re.match(op):
+                    raise SystemExit(
+                        f"binsec FAIL: forbidden floating-point instruction {op} in {check_sym} (reachable from {sym}) on linux/{arch}"
+                    )
+                if vec_re.match(op):
+                    raise SystemExit(
+                        f"binsec FAIL: forbidden vector instruction {op} in {check_sym} (reachable from {sym}) on linux/{arch}"
+                    )
+    bad_divs = sorted(c for c in ext_calls if c in div_calls)
+    if bad_divs:
+        raise SystemExit(
+            f"binsec FAIL: forbidden software DIV call(s) {bad_divs} reachable from {sym} on linux/{arch}"
+        )
+    if is_binsec_wrapper:
+        bad_allocs = sorted(c for c in ext_calls if c in alloc_calls)
+        if bad_allocs:
+            raise SystemExit(
+                f"binsec FAIL: heap allocation call(s) {bad_allocs} reachable from {sym} on linux/{arch}"
+            )
+
+    # Generalized DeclassifyBool hooking: hook whenever DeclassifyBool is reachable from target.
+    uses_declass = declass_sym in closure_syms or declass_sym in ext_calls
+    if sym in known_declass_targets and not uses_declass:
+        raise SystemExit(f"binsec FAIL: expected {declass_sym} to be reachable from {sym} on linux/{arch}")
+    if uses_declass and not declass_addr:
+        raise SystemExit(f"binsec FAIL: {sym} references {declass_sym} but symbol address missing in {elf_path} ({arch})")
+
+    decl_lines: list[str] = []
+    expected_secret_bytes = 0
+    tainted_bytes = 0
+
+    if mode == "scalar":
+        specs = [s for s in argspec.split(",") if s]
+        if len(specs) > len(regs):
+            raise SystemExit(f"too many scalar args ({len(specs)}) for ABIInternal register window")
+        for idx, kind in enumerate(specs):
+            if kind == "S":
+                decl_lines.append(f"{regs[idx]}<64> := secret as s_arg{idx}")
+            elif kind == "P":
+                decl_lines.append(f"{regs[idx]}<64> := public as p_arg{idx}")
+            else:
+                raise SystemExit(f"unsupported scalar arg_spec kind {kind!r} in {argspec!r}")
+    else:
+        specs = [s for s in argspec.split(",") if s]
+        if len(specs) > len(regs):
+            raise SystemExit(f"too many pointer args ({len(specs)}) for ABIInternal register window")
+        base_addr = 0x50000000
+        for idx, sp in enumerate(specs):
+            kind, nbytes_s = sp.split(":")
+            nbytes = int(nbytes_s)
+            buf_addr = base_addr + idx * 0x10000
+            if mode == "abi0_ptr":
+                sp_reg = "rsp" if arch == "amd64" else "sp"
+                decl_lines.append(f"@[{sp_reg} + {8 + idx * 8}, 8] := {buf_addr:#x}")
+            else:
+                decl_lines.append(f"{regs[idx]}<64> := {buf_addr:#x}")
+            off = 0
+            if kind == "C":
+                while off + 8 <= nbytes:
+                    decl_lines.append(f"@[{buf_addr + off:#x}, 8] := 0<64>")
+                    off += 8
+                while off < nbytes:
+                    decl_lines.append(f"@[{buf_addr + off:#x}, 1] := 0<8>")
+                    off += 1
+                continue
+            if kind not in ("S", "P"):
+                raise SystemExit(f"unsupported arg_spec kind {kind!r} in {argspec!r}")
+            if kind == "S":
+                expected_secret_bytes += nbytes
+            prefix = "s" if kind == "S" else "p"
+            sec_kw = "secret" if kind == "S" else "public"
             while off + 8 <= nbytes:
-                decl_lines.append(f"@[{buf_addr + off:#x}, 8] := 0<64>")
+                vname = f"{prefix}_b{idx}_{off}"
+                decl_lines.append(f"@[{buf_addr + off:#x}, 8] := {sec_kw} as {vname}")
+                if kind == "S":
+                    tainted_bytes += 8
                 off += 8
             while off < nbytes:
-                decl_lines.append(f"@[{buf_addr + off:#x}, 1] := 0<8>")
+                vname = f"{prefix}_b{idx}_{off}"
+                decl_lines.append(f"@[{buf_addr + off:#x}, 1] := {sec_kw} as {vname}")
+                if kind == "S":
+                    tainted_bytes += 1
                 off += 1
-            continue
-        if kind not in ("S", "P"):
-            raise SystemExit(f"unsupported arg_spec kind {kind!r} in {argspec!r}")
-        if kind == "S":
-            expected_secret_bytes += nbytes
-        prefix = "s" if kind == "S" else "p"
-        sec_kw = "secret" if kind == "S" else "public"
-        target_list = secret_names if kind == "S" else public_names
-        while off + 8 <= nbytes:
-            vname = f"{prefix}_b{idx}_{off}"
-            decl_lines.append(f"@[{buf_addr + off:#x}, 8] := {sec_kw} as {vname}")
-            target_list.append(vname)
-            if kind == "S":
-                tainted_bytes += 8
-            off += 8
-        while off < nbytes:
-            vname = f"{prefix}_b{idx}_{off}"
-            decl_lines.append(f"@[{buf_addr + off:#x}, 1] := {sec_kw} as {vname}")
-            target_list.append(vname)
-            if kind == "S":
-                tainted_bytes += 1
-            off += 1
 
-hook_lines = []
-if pkg in ("./sign/mldsa", "./kem/sntrup"):
-    if not declass_addr:
-        raise SystemExit(f"binsec FAIL: missing DeclassifyBool address for {pkg}")
-    # Model each DeclassifyBool invocation with relational declassification: draw an independent
-    # public symbolic bit d_bit from a 64-byte public stream at 0x61000000 (indexed by counter
-    # @[0x61001000, 8]), fail closed with assert (d_idx <u 64<64>) instead of silently wrapping,
-    # assume the incoming secret bool argument equals d_bit (constraining
-    # trace1_cond == d_bit == trace2_cond while exploring both 0 and 1 across all call sites),
-    # and return d_bit using standard Binsec DBA concatenation (0<56> :: d_bit).
-    hook_lines.append("@[0x61001000, 8] := 0<64>")
-    for slot in range(64):
-        vname = f"pub_declass_{slot}"
-        hook_lines.append(f"@[{0x61000000 + slot:#x}, 1] := public as {vname}")
-    hook_lines.append(f"replace {declass_addr} by")
-    hook_lines.append("  d_idx<64> := @[0x61001000, 8]")
-    hook_lines.append("  assert (d_idx <u 64<64>)")
-    hook_lines.append("  d_bit<8> := @[0x61000000 + d_idx, 1] & 1<8>")
-    hook_lines.append("  @[0x61001000, 8] := d_idx + 1<64>")
-    if arch == "amd64":
-        hook_lines.append("  assume ((rax & 1<64>) = (0<56> :: d_bit))")
-        hook_lines.append("  rax<64> := 0<56> :: d_bit")
-        hook_lines.append("  tmp_ret<64> := @[rsp, 8]")
-        hook_lines.append("  rsp<64> := rsp + 8<64>")
-        hook_lines.append("  jump at tmp_ret")
-    else:
-        hook_lines.append("  assume ((x0 & 1<64>) = (0<56> :: d_bit))")
-        hook_lines.append("  x0<64> := 0<56> :: d_bit")
-        hook_lines.append("  jump at x30")
-    hook_lines.append("end")
+    hook_lines: list[str] = []
+    if uses_declass:
+        declass_hooked += 1
+        hook_lines.append("@[0x61001000, 8] := 0<64>")
+        for slot in range(64):
+            hook_lines.append(f"@[{0x61000000 + slot:#x}, 1] := public as pub_declass_{slot}")
+        hook_lines.append(f"replace {declass_addr} by")
+        hook_lines.append("  d_idx<64> := @[0x61001000, 8]")
+        hook_lines.append("  assert (d_idx <u 64<64>)")
+        hook_lines.append("  d_bit<8> := @[0x61000000 + d_idx, 1] & 1<8>")
+        hook_lines.append("  @[0x61001000, 8] := d_idx + 1<64>")
+        if arch == "amd64":
+            hook_lines.append("  assume ((rax & 1<64>) = (0<56> :: d_bit))")
+            hook_lines.append("  rax<64> := 0<56> :: d_bit")
+            hook_lines.append("  tmp_ret<64> := @[rsp, 8]")
+            hook_lines.append("  rsp<64> := rsp + 8<64>")
+            hook_lines.append("  jump at tmp_ret")
+        else:
+            hook_lines.append("  assume ((x0 & 1<64>) = (0<56> :: d_bit))")
+            hook_lines.append("  x0<64> := 0<56> :: d_bit")
+            hook_lines.append("  jump at x30")
+        hook_lines.append("end")
 
-text = Path(tpl_path).read_text(encoding="utf-8")
-for ph in ("@TARGET_ADDR@", "@INPUT_DECLS@", "@DECLASSIFY_HOOK@"):
-    if text.count(ph) != 1:
-        raise SystemExit(f"expected exactly 1 occurrence of {ph} in {tpl_path}, got {text.count(ph)}")
-text = (
-    text.replace("@TARGET_ADDR@", addr)
-    .replace("@INPUT_DECLS@", "\n".join(decl_lines))
-    .replace("@DECLASSIFY_HOOK@", "\n".join(hook_lines))
-)
-# Self-check generated DBA script soundness and BINSEC -sse -checkct syntax.
-for forbidden in ("; ret end", "assume (al<8> = 0<8>)", "assume (x0<64> = 0<64>)", "uext64"):
-    if forbidden in text:
-        raise SystemExit(f"invalid DBA hook construct {forbidden!r} emitted in {out_path}")
-for line in text.splitlines():
-    if (line.startswith("secret global ") or line.startswith("public global ")) and "<" in line:
-        raise SystemExit(f"invalid sized global declaration in {out_path}: {line}")
-if "explore all" not in text:
-    raise SystemExit(f"missing 'explore all' directive in {out_path}")
-if mode != "scalar" and expected_secret_bytes > 0 and tainted_bytes != expected_secret_bytes:
-    raise SystemExit(f"taint byte count mismatch in {out_path}: got {tainted_bytes}, want {expected_secret_bytes}")
+    text = (
+        tpl_text.replace("@TARGET_ADDR@", addr)
+        .replace("@INPUT_DECLS@", "\n".join(decl_lines))
+        .replace("@DECLASSIFY_HOOK@", "\n".join(hook_lines))
+    )
+    for forbidden in ("; ret end", "assume (al<8> = 0<8>)", "assume (x0<64> = 0<64>)", "uext64"):
+        if forbidden in text:
+            raise SystemExit(f"invalid DBA hook construct {forbidden!r} emitted for {sym}")
+    for line in text.splitlines():
+        if (line.startswith("secret global ") or line.startswith("public global ")) and "<" in line:
+            raise SystemExit(f"invalid sized global declaration for {sym}: {line}")
+    if "explore all" not in text:
+        raise SystemExit(f"missing 'explore all' directive for {sym}")
+    if mode != "scalar" and expected_secret_bytes > 0 and tainted_bytes != expected_secret_bytes:
+        raise SystemExit(f"taint byte count mismatch for {sym}: got {tainted_bytes}, want {expected_secret_bytes}")
 
-Path(out_path).write_text(text, encoding="utf-8")
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", sym)
+    script_path = tmp / f"checkct_{unit_seq_s}_{idx_t}_{arch}_{mode}_{slug}.ini"
+    script_path.write_text(text, encoding="utf-8")
+    if has_binsec:
+        queue_lines.append(f"{sym}\t{arch}\t{addr}\t{script_path}\t{elf_path}")
+
+if queue_lines:
+    with Path(queue_s).open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(queue_lines) + "\n")
+
+extra = f" ({declass_hooked} DeclassifyBool-hooked)" if declass_hooked else ""
+print(f"binsec: verified {len(targets)} target(s) [{build_mode}] in {pkg} on linux/{arch}{extra}")
 PY
-    if [ "$HAS_BINSEC" -eq 1 ]; then
-      printf '%s\t%s\t%s\t%s\t%s\n' "$sym" "$arch" "$addr" "$script" "$elf" >> "$BINSEC_QUEUE"
-    fi
-  done
-  echo "binsec: verified ${#targets[@]} resolved $mode targets in $pkg on linux/$arch"
-}
-
-for arch in amd64 arm64; do
-  ELF_K="$TMP/kernels_${arch}.test"
-  ELF_K_DEF="$TMP/kernels_def_${arch}.test"
-  ELF_KEM="$TMP/mlkem_${arch}.test"
-  ELF_DSA="$TMP/mldsa_${arch}.test"
-  ELF_AEGIS="$TMP/aegis256_${arch}.test"
-  ELF_SIV="$TMP/aesgcmsiv_${arch}.test"
-  ELF_XAES="$TMP/xaes256gcm_${arch}.test"
-  ELF_ED448="$TMP/ed448_${arch}.test"
-  ELF_DECAF448="$TMP/decaf448_${arch}.test"
-  ELF_X448="$TMP/x448_${arch}.test"
-  ELF_SNT="$TMP/sntrup_${arch}.test"
-  ELF_HQC="$TMP/hqc_${arch}.test"
-  ELF_FRODO="$TMP/frodo_${arch}.test"
-  ELF_MCEL="$TMP/mceliece_${arch}.test"
-  # Build production scalar ELFs with -tags=purego and default-build ELFs (non-purego) for
-  # ABI0 scalar assembly (x448FeMulAsm/x448FeSqrAsm) and Tier B unsafe GF2XorBlock8.
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_K" ./internal/kernels)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$ELF_K_DEF" ./internal/kernels)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_KEM" ./kem/mlkem)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_DSA" ./sign/mldsa)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_AEGIS" ./aead/aegis256)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SIV" ./aead/aesgcmsiv)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_XAES" ./aead/xaes256gcm)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_ED448" ./internal/ed448)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_DECAF448" ./curve/decaf448)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_X448" ./curve/x448)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_SNT" ./kem/sntrup)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_HQC" ./kem/hqc)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_FRODO" ./kem/frodo)
-  (cd "$ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -tags=purego -c -o "$ELF_MCEL" ./kem/mceliece)
-
-  run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_K" "${SCALAR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_K" "${PHASE2_SCALAR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./internal/kernels" "scalar" "$ELF_SNT" "${PHASE3_SNTRUP_SCALAR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K" "${PTR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./internal/kernels" "abi0_ptr" "$ELF_K_DEF" "${DEFAULT_ASM_KERNELS[@]}"
-  run_pkg_targets "$arch" "./internal/kernels" "ptr" "$ELF_K_DEF" "${DEFAULT_ROOT_PTR_KERNELS[@]}"
-  run_pkg_targets "$arch" "./kem/mlkem" "ptr" "$ELF_KEM" "${MLKEM_TARGETS[@]}"
-  run_pkg_targets "$arch" "./sign/mldsa" "ptr" "$ELF_DSA" "${MLDSA_TARGETS[@]}"
-  run_pkg_targets "$arch" "./aead/aegis256" "ptr" "$ELF_AEGIS" "${AEGIS_TARGETS[@]}"
-  run_pkg_targets "$arch" "./aead/aesgcmsiv" "ptr" "$ELF_SIV" "${GCMSIV_TARGETS[@]}"
-  run_pkg_targets "$arch" "./aead/xaes256gcm" "ptr" "$ELF_XAES" "${XAES_TARGETS[@]}"
-  run_pkg_targets "$arch" "./internal/ed448" "ptr" "$ELF_ED448" "${ED448_TARGETS[@]}"
-  run_pkg_targets "$arch" "./curve/decaf448" "ptr" "$ELF_DECAF448" "${DECAF448_TARGETS[@]}"
-  run_pkg_targets "$arch" "./curve/x448" "ptr" "$ELF_X448" "${X448_TARGETS[@]}"
-  run_pkg_targets "$arch" "./kem/sntrup" "ptr" "$ELF_SNT" "${SNTRUP_TARGETS[@]}"
-  run_pkg_targets "$arch" "./kem/hqc" "ptr" "$ELF_HQC" "${HQC_TARGETS[@]}"
-  run_pkg_targets "$arch" "./kem/frodo" "ptr" "$ELF_FRODO" "${FRODO_TARGETS[@]}"
-  run_pkg_targets "$arch" "./kem/mceliece" "ptr" "$ELF_MCEL" "${MCELIECE_TARGETS[@]}"
+  done < "$BUILD_UNITS"
 done
 
 if [ "$HAS_BINSEC" -eq 1 ]; then
-  xargs -P "$BINSEC_JOBS" -d '\n' -I{} bash -c 'IFS=$'\''\t'\'' read -r sym arch addr script elf <<< "$1"; run_one_binsec_job "$sym" "$arch" "$addr" "$script" "$elf"' _ {} < "$BINSEC_QUEUE"
+  tr '\n' '\0' < "$BINSEC_QUEUE" | xargs -0 -P "$BINSEC_JOBS" -I{} bash -c 'IFS=$'\''\t'\'' read -r sym arch addr script elf <<< "$1"; [ -n "$sym" ] || exit 0; run_one_binsec_job "$sym" "$arch" "$addr" "$script" "$elf"' _ {}
 fi
 
-echo "binsec harness check PASS"
+echo "binsec harness check PASS (shard=$SHARD)"

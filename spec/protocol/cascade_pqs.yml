@@ -66,6 +66,7 @@ security_scenarios:
   - cascade_v2_xx_crqc_stage0
   - cascade_v2_xx_pq1_broken
   - cascade_v2_xx_weakpsk
+  - cascade_v2_xx_weakpsk_active
   - cascade_v2_xx_auth_before_decaps
   - cascade_v2_ik_normal_fs
   - cascade_v2_ik_crqc_stage0
