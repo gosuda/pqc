@@ -68,10 +68,11 @@ type vectorFile struct {
 	count int
 }
 
+// runVectors reports whether the test filter selected every case in the file.
 func runVectors[G, T any, P interface {
 	*T
 	metadata() *testCase
-}](t *testing.T, vectors vectorFile, cases func(*G) []T, check func(*testing.T, *G, *T)) {
+}](t *testing.T, vectors vectorFile, cases func(*G) []T, check func(*testing.T, *G, *T)) bool {
 	t.Helper()
 	file, count := vectors.name, vectors.count
 	raw, err := fs.ReadFile(wycheproof.TestVectors, file)
@@ -86,6 +87,7 @@ func runVectors[G, T any, P interface {
 		t.Fatalf("%s: %v", file, err)
 	}
 	seen := make(map[int]bool, count)
+	executed := 0
 	for i := range suite.TestGroups {
 		group := &suite.TestGroups[i]
 		tests := cases(group)
@@ -99,10 +101,12 @@ func runVectors[G, T any, P interface {
 			t.Run(file+"/"+strconv.Itoa(meta.TcID), func(t *testing.T) {
 				meta.validate(t, file)
 				check(t, group, tc)
+				executed++
 			})
 		}
 	}
 	if len(seen) != count || suite.NumberOfTests != count {
 		t.Fatalf("%s: read %d cases, header declares %d, want %d", file, len(seen), suite.NumberOfTests, count)
 	}
+	return executed == count
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"slices"
-	"strconv"
 	"testing"
 
 	"gosuda.org/pqc"
@@ -136,17 +135,12 @@ func TestHPKESequence(t *testing.T) {
 					t.Fatalf("NewRecipient: %v", err)
 				}
 				defer r.Destroy()
+				// Earlier messages advance the recipient state needed by later ones.
 				for i, msg := range tc.Decryptions {
-					t.Run(strconv.Itoa(i), func(t *testing.T) {
-						switch msg.Result {
-						case "valid":
-							checkHPKEOpen(t, r, msg.hpkeMessage, true)
-						case "invalid":
-							checkHPKEOpen(t, r, msg.hpkeMessage, false)
-						default:
-							t.Fatalf("unknown decryption result %q", msg.Result)
-						}
-					})
+					if msg.Result != "valid" && msg.Result != "invalid" {
+						t.Fatalf("decryption %d: unknown result %q", i, msg.Result)
+					}
+					checkHPKEOpen(t, r, msg.hpkeMessage, msg.Result == "valid")
 				}
 			})
 	}

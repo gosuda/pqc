@@ -32,7 +32,7 @@ func TestHPKEEncap(t *testing.T) {
 func TestHPKEDecryptReencapsulation(t *testing.T) {
 	for _, fixture := range hpkeFixtures() {
 		var reproduced int
-		runVectors(t, vectorFile{fixture.prefix + "_decrypt_test.json", fixture.decrypt}, hpkeCases[hpkeSingleCase],
+		full := runVectors(t, vectorFile{fixture.prefix + "_decrypt_test.json", fixture.decrypt}, hpkeCases[hpkeSingleCase],
 			func(t *testing.T, g *hpkeGroup[hpkeSingleCase], tc *hpkeSingleCase) {
 				if tc.Result != "valid" {
 					return
@@ -47,7 +47,7 @@ func TestHPKEDecryptReencapsulation(t *testing.T) {
 				checkHPKEEncap(t, g.algorithms(t, fixture.kemID), tc)
 				reproduced++
 			})
-		if reproduced != fixture.reproducible {
+		if full && reproduced != fixture.reproducible {
 			t.Errorf("%s decrypt re-encapsulation: reproduced %d cases, want %d", fixture.prefix, reproduced, fixture.reproducible)
 		}
 	}

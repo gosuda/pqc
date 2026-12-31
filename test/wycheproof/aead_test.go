@@ -30,7 +30,7 @@ type aeadGroup struct {
 
 func TestAESGCMSIVVectors(t *testing.T) {
 	active := 0
-	runVectors(t, vectorFile{"aes_gcm_siv_test.json", 202}, func(g *aeadGroup) []aeadCase { return g.Tests },
+	full := runVectors(t, vectorFile{"aes_gcm_siv_test.json", 202}, func(g *aeadGroup) []aeadCase { return g.Tests },
 		func(t *testing.T, g *aeadGroup, tc *aeadCase) {
 			if g.KeySize != aesgcmsiv.KeySize*8 {
 				return
@@ -38,7 +38,7 @@ func TestAESGCMSIVVectors(t *testing.T) {
 			active++
 			checkAESGCMSIV(t, tc)
 		})
-	if active != 103 {
+	if full && active != 103 {
 		t.Fatalf("executed %d AES-256-GCM-SIV vectors, want 103", active)
 	}
 }
@@ -98,13 +98,13 @@ func TestAESGCMSIVInvalidNonceSize(t *testing.T) {
 
 func TestAEGIS256Vectors(t *testing.T) {
 	zeroized := false
-	runVectors(t, vectorFile{"aegis256_test.json", 472}, func(g *aeadGroup) []aeadCase { return g.Tests },
+	full := runVectors(t, vectorFile{"aegis256_test.json", 472}, func(g *aeadGroup) []aeadCase { return g.Tests },
 		func(t *testing.T, g *aeadGroup, tc *aeadCase) {
 			if checkAEGIS256(t, g.TagSize, tc) {
 				zeroized = true
 			}
 		})
-	if !zeroized {
+	if full && !zeroized {
 		t.Fatal("no invalid AEGIS-256 vector verified zeroization of nonempty plaintext")
 	}
 }

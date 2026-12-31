@@ -41,12 +41,37 @@ func checkWorkspaceIsolation(ctx context.Context, repoRoot string) error {
 	if err := checkWorkspaceManifest(ctx, repoRoot); err != nil {
 		return err
 	}
+	if err := checkWorkspaceGraph(ctx, repoRoot); err != nil {
+		return err
+	}
 	if err := requireIsolationDir(filepath.Join(repoRoot, "test")); err != nil {
 		return err
 	}
 	for _, mod := range isolatedTestModules {
 		if err := checkExternalTestModule(ctx, filepath.Join(repoRoot, mod.dir)); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// A dependency can be recorded in a member's go.sum without appearing in go.work.sum.
+func checkWorkspaceGraph(ctx context.Context, root string) error {
+	work, err := filepath.Abs(filepath.Join(root, "go.work"))
+	if err != nil {
+		return err
+	}
+	cmd := isolationGoCommand(ctx, root, "list", "-m", "-f", "{{.Path}}{{with .Replace}} {{.Path}}{{end}}", "all")
+	cmd.Env = append(cmd.Env, "GOWORK="+work, "GOPROXY=off")
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("isolation workspace graph: %w%s", err, isolationGoStderr(err))
+	}
+	for path := range strings.FieldsSeq(string(out)) {
+		for _, mod := range isolatedTestModules {
+			if matchesPkgPrefix(path, mod.dependency) {
+				return fmt.Errorf("isolation violation: workspace depends on isolated module %s", path)
+			}
 		}
 	}
 	return nil

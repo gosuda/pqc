@@ -66,6 +66,17 @@ func TestWorkspaceIsolation(t *testing.T) {
 		})
 	}
 
+	t.Run("tool dependency absent from workspace checksum", func(t *testing.T) {
+		root := newIsolationWorkspaceFixture(t)
+		writeIsolationFile(t, root, "tools/pqcgen/go.mod", `module example.org/tools/pqcgen
+
+go 1.26.0
+require github.com/c2sp/wycheproof v0.0.0
+replace github.com/c2sp/wycheproof => ../../test/wycheproof
+`)
+		writeIsolationFile(t, root, "test/wycheproof/go.mod", "module github.com/c2sp/wycheproof\n\ngo 1.26.0\n")
+		wantIsolationError(t, checkWorkspaceIsolation(t.Context(), root), "workspace depends on isolated module github.com/c2sp/wycheproof")
+	})
 	t.Run("empty external module", func(t *testing.T) {
 		root := newIsolationWorkspaceFixture(t)
 		goFile := filepath.Join(root, "test/wycheproof/vectors_test.go")
@@ -243,6 +254,10 @@ func newIsolationWorkspaceFixture(t *testing.T) string {
 	root := t.TempDir()
 	writeIsolationFile(t, root, "go.work", isolationWorkspaceFixture)
 	writeIsolationFile(t, root, "go.work.sum", "")
+	for _, dir := range workspaceModules {
+		name := filepath.ToSlash(filepath.Join("example.org/pqc", dir))
+		writeIsolationFile(t, root, filepath.Join(dir, "go.mod"), "module "+name+"\n\ngo 1.26.0\n")
+	}
 	writeIsolationFile(t, root, "test/circlinterop/circl_test.go", "package circlinterop\n")
 	writeIsolationFile(t, root, "test/wycheproof/vectors_test.go", "package wycheproof\n")
 	return root
