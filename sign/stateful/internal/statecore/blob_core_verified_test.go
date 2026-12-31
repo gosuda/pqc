@@ -2,11 +2,32 @@ package statecore
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"errors"
 	"testing"
 
 	"gosuda.org/pqc"
 )
+
+func TestFIPS140OnlyContract(t *testing.T) {
+	if !fips140.Enforced() {
+		t.Skip("requires GODEBUG=fips140=only")
+	}
+	var wrapKey [WrapKeySize]byte
+	// An invalid scheme or malformed wire blob must not precede runtime rejection.
+	if _, err := SealKeyBlob(wrapKey[:], BlobHeader{}, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Errorf("SealKeyBlob: err = %v, want ErrUnsupportedSuite", err)
+	}
+	if _, err := SealKeyBlob(nil, BlobHeader{}, nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Errorf("SealKeyBlob without wrap key: err = %v, want ErrInvalidInput", err)
+	}
+	if _, _, _, err := OpenKeyBlob(nil, wrapKey[:], SchemeLMS); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Errorf("OpenKeyBlob: err = %v, want ErrUnsupportedSuite", err)
+	}
+	if _, _, _, err := OpenKeyBlob(nil, nil, SchemeLMS); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Errorf("OpenKeyBlob without wrap key: err = %v, want ErrInvalidKey", err)
+	}
+}
 
 func TestBlobCoreSealOpenRoundTrip(t *testing.T) {
 	wrapKey := bytes.Repeat([]byte{0x42}, WrapKeySize)

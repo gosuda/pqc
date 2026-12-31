@@ -101,7 +101,10 @@ func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad
 	if err != nil {
 		return nil, err
 	}
-	if err := validateAuthStreamReaderArgs(r, sender, sk); err != nil {
+	if r == nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	if err := validateOpenKeys(sender, sk); err != nil {
 		return nil, err
 	}
 	spec := sk.suite.prof.Spec
@@ -145,22 +148,6 @@ func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad
 		chain:     computeStreamChain0(hFinal, sk.pub.raw.PKHash, sender.rawBytes, aad),
 		chunkSize: res.ChunkSize,
 	}, nil
-}
-
-func validateAuthStreamReaderArgs(r io.Reader, senderVK *VerifyKey, recipSK *RecipientPrivateKey) error {
-	if r == nil {
-		return pqc.ErrInvalidInput
-	}
-	if senderVK == nil || !senderVK.suite.valid() || senderVK.raw == nil {
-		return pqc.ErrInvalidKey
-	}
-	if err := recipSK.checkAlive(); err != nil {
-		return err
-	}
-	if senderVK.suite.prof.Spec.ID != recipSK.suite.prof.Spec.ID {
-		return pqc.ErrSuiteMismatch
-	}
-	return nil
 }
 
 // Read authenticates AEAD and chunk signatures before copying decrypted plaintext into p.

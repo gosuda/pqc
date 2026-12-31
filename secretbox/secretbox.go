@@ -354,7 +354,7 @@ func (k *Key) Seal(plaintext, aad []byte) ([]byte, error) {
 func (k *Key) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
-	spec, err := k.snapshot(&raw)
+	spec, err := k.snapshotForOperation(&raw)
 	if err != nil {
 		return nil, err
 	}
@@ -407,6 +407,14 @@ func (k *Key) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
 	return sealed, nil
 }
 
+func (k *Key) snapshotForOperation(raw *[KeySize]byte) (pqc.SuiteSpec, error) {
+	spec, err := k.snapshot(raw)
+	if err != nil {
+		return pqc.SuiteSpec{}, err
+	}
+	return spec, boxaead.CheckRuntimeSupport(spec.AEAD)
+}
+
 // Open verifies and decrypts a single-shot secretbox packet produced by Seal or AppendSeal.
 func (k *Key) Open(ciphertext, aad []byte) ([]byte, error) {
 	return k.AppendOpen(nil, ciphertext, aad)
@@ -417,7 +425,7 @@ func (k *Key) Open(ciphertext, aad []byte) ([]byte, error) {
 func (k *Key) AppendOpen(dst, ciphertext, aad []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
-	spec, err := k.snapshot(&raw)
+	spec, err := k.snapshotForOperation(&raw)
 	if err != nil {
 		return nil, err
 	}

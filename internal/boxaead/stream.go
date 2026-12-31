@@ -65,6 +65,9 @@ func InitStreamState(cfg StreamConfig) (*StreamState, error) {
 	if !supported {
 		return nil, pqc.ErrUnsupportedSuite
 	}
+	if err := CheckRuntimeSupport(cfg.AEADID); err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, pqc.ErrInvalidInput
 	}

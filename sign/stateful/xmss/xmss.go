@@ -5,6 +5,7 @@ package xmss
 import (
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
@@ -114,6 +115,9 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	if !params.valid() || store == nil || len(wrapKey) != stateful.WrapKeySize {
 		return nil, nil, pqc.ErrInvalidInput
 	}
+	if fips140.Enforced() {
+		return nil, nil, pqc.ErrUnsupportedSuite
+	}
 	var skSeed, skPRF, pubSeed [32]byte
 	_, _ = rand.Read(skSeed[:])
 	_, _ = rand.Read(skPRF[:])
@@ -121,30 +125,12 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	defer subtleext.Clear32(&skSeed)
 	defer subtleext.Clear32(&skPRF)
 
-	kctx := xmssCtx{p: params, skSeed: &skSeed, pubSeed: &pubSeed}
-	var topTree [][32]byte
-	secretmem.Do(func() {
-		topTree = kctx.buildSubtree(uint32((params.layers-1)&0xFF), 0)
-	})
-	tree := topTree
-	if len(tree) < 2 {
+	topTree, pub := buildTopTreeAndPub(params, &skSeed, &pubSeed)
+	if pub == nil {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	pub := &PublicKey{params: params, root: tree[1], pubSeed: pubSeed, ok: true}
-	binary.BigEndian.PutUint32(pub.raw[0:4], params.oid)
-	copy(pub.raw[4:36], pub.root[:])
-	copy(pub.raw[36:68], pub.pubSeed[:])
 
 	keyID := computeKeyID(params, &pub.raw)
-	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
-		subtleext.Clear32Slice(topTree)
-		return nil, nil, err
-	}
-	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
-	if err != nil {
-		subtleext.Clear32Slice(topTree)
-		return nil, nil, err
-	}
 
 	var plain [96]byte
 	copy(plain[0:32], skSeed[:])
@@ -162,11 +148,38 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 		subtleext.Clear32Slice(topTree)
 		return nil, nil, sealErr
 	}
+	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
+		subtleext.Clear32Slice(topTree)
+		return nil, nil, err
+	}
+	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
+	if err != nil {
+		subtleext.Clear32Slice(topTree)
+		return nil, nil, err
+	}
+
 	sk := &PrivateKey{
 		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
 		store: store, leaseID: leaseID, skSeed: skSeed, skPRF: skPRF, topTree: topTree, pub: pub,
 	}
 	return blob, sk, nil
+}
+
+func buildTopTreeAndPub(params Parameters, skSeed, pubSeed *[32]byte) ([][32]byte, *PublicKey) {
+	kctx := xmssCtx{p: params, skSeed: skSeed, pubSeed: pubSeed}
+	var topTree [][32]byte
+	secretmem.Do(func() {
+		topTree = kctx.buildSubtree(uint32((params.layers-1)&0xFF), 0)
+	})
+	tree := topTree
+	if len(tree) < 2 {
+		return nil, nil
+	}
+	pub := &PublicKey{params: params, root: tree[1], pubSeed: *pubSeed, ok: true}
+	binary.BigEndian.PutUint32(pub.raw[0:4], params.oid)
+	copy(pub.raw[4:36], pub.root[:])
+	copy(pub.raw[36:68], pub.pubSeed[:])
+	return tree, pub
 }
 
 // OpenPrivateKey decrypts sealedBlob, requires keyID to already exist in store, and acquires a fencing lease.
@@ -205,19 +218,10 @@ func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.State
 	copy(skPRF[:], plainBytes[32:64])
 	copy(pubSeed[:], plainBytes[64:96])
 
-	kctx := xmssCtx{p: params, skSeed: &skSeed, pubSeed: &pubSeed}
-	var topTree [][32]byte
-	secretmem.Do(func() {
-		topTree = kctx.buildSubtree(uint32((params.layers-1)&0xFF), 0)
-	})
-	tree := topTree
-	if len(tree) < 2 {
+	topTree, pub := buildTopTreeAndPub(params, &skSeed, &pubSeed)
+	if pub == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	pub := &PublicKey{params: params, root: tree[1], pubSeed: pubSeed, ok: true}
-	binary.BigEndian.PutUint32(pub.raw[0:4], params.oid)
-	copy(pub.raw[4:36], pub.root[:])
-	copy(pub.raw[36:68], pub.pubSeed[:])
 
 	return &PrivateKey{
 		params: params, keyID: keyID, createdPID: int64(os.Getpid()),

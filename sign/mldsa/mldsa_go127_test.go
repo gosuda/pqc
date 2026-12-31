@@ -76,7 +76,7 @@ func verifyMLDSAParityRound(t *testing.T, tc mldsaParityCase, seed []byte, round
 	}
 	sample := mldsaParitySample{pk: ourSK.PublicKey(), msg: msg, ctx: ctxStr, sig: stdSig}
 	compareMLDSAParitySig(t, tc.p, ourSK, sample)
-	verifyMLDSAPureAndMu(t, sample)
+	verifyMLDSAPureAndMu(t, sample, wantExtendedVerifyError(ourSK, nil))
 }
 
 func compareMLDSAParitySig(t *testing.T, p mldsa.Parameters, ourSK *mldsa.PrivateKey, s mldsaParitySample) {
@@ -106,7 +106,7 @@ type mldsaParitySample struct {
 	sig []byte
 }
 
-func verifyMLDSAPureAndMu(t *testing.T, s mldsaParitySample) {
+func verifyMLDSAPureAndMu(t *testing.T, s mldsaParitySample, wantMuErr error) {
 	t.Helper()
 	if err := mldsa.Verify(s.pk, s.msg, s.sig, &pqc.SignOptions{Context: s.ctx}); err != nil {
 		t.Fatalf("Verify failed: %v", err)
@@ -122,8 +122,8 @@ func verifyMLDSAPureAndMu(t *testing.T, s mldsaParitySample) {
 	_, _ = mXof.Write(s.msg)
 	var mu [mldsa.MuSize]byte
 	_, _ = mXof.Read(mu[:])
-	if err := mldsa.Verify(s.pk, mu[:], s.sig, &pqc.SignOptions{ExternalMu: true}); err != nil {
-		t.Fatalf("cleanroom ExternalMu Verify failed: %v", err)
+	if err := mldsa.Verify(s.pk, mu[:], s.sig, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, wantMuErr) {
+		t.Fatalf("ExternalMu Verify: err = %v, want %v", err, wantMuErr)
 	}
 }
 
@@ -141,8 +141,9 @@ func TestMLDSAStdlibCryptoMLDSAMuOption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign(crypto.MLDSAMu): %v", err)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), mu[:], sig, &pqc.SignOptions{ExternalMu: true}); err != nil {
-		t.Fatalf("Verify(crypto.MLDSAMu sig): %v", err)
+	want := wantExtendedVerifyError(sk, nil)
+	if err := mldsa.Verify(sk.PublicKey(), mu[:], sig, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, want) {
+		t.Fatalf("Verify(crypto.MLDSAMu sig): err = %v, want %v", err, want)
 	}
 	verifySignOptionsMLDSAMu(t, sk, mu[:])
 }
@@ -154,8 +155,9 @@ func verifySignOptionsMLDSAMu(t *testing.T, sk *mldsa.PrivateKey, mu []byte) {
 	if err != nil {
 		t.Fatalf("SignDeterministic(Hash: crypto.MLDSAMu): %v", err)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), mu, sigOpt, optsMu); err != nil {
-		t.Fatalf("Verify(Hash: crypto.MLDSAMu): %v", err)
+	want := wantExtendedVerifyError(sk, nil)
+	if err := mldsa.Verify(sk.PublicKey(), mu, sigOpt, optsMu); !errors.Is(err, want) {
+		t.Fatalf("Verify(Hash: crypto.MLDSAMu): err = %v, want %v", err, want)
 	}
 	if err := mldsa.VerifyDigest(sk.PublicKey(), mu, sigOpt, optsMu); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("VerifyDigest(Hash: crypto.MLDSAMu) err = %v, want ErrInvalidInput", err)

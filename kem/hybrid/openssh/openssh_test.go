@@ -2,6 +2,7 @@ package openssh_test
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"errors"
 	"testing"
 
@@ -70,6 +71,47 @@ func checkOpenSSHLowOrderX25519PKs(t *testing.T, sk *openssh.PrivateKey) {
 		copy(badPK[len(badPK)-32:], pt[:])
 		if _, err := openssh.NewPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
 			t.Fatalf("low-order X25519 pk #%d err = %v, want ErrInvalidKey", i, err)
+		}
+	}
+}
+
+func TestFIPS140OnlyContract(t *testing.T) {
+	if !fips140.Enforced() {
+		t.Skip("requires GODEBUG=fips140=only")
+	}
+	checkFIPS140OnlyOpenSSHConstructors(t)
+	checkFIPS140OnlyOpenSSHInvalidKeys(t)
+}
+
+func checkFIPS140OnlyOpenSSHConstructors(t *testing.T) {
+	t.Helper()
+	if sk, err := openssh.GenerateKey(); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("GenerateKey: err = %v, want ErrUnsupportedSuite and no key", err)
+	}
+	for _, seed := range [][]byte{nil, make([]byte, openssh.SeedSize)} {
+		if sk, err := openssh.NewPrivateKey(seed); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("NewPrivateKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(seed), err)
+		}
+	}
+	for _, raw := range [][]byte{nil, make([]byte, openssh.PublicKeySize)} {
+		if pk, err := openssh.NewPublicKey(raw); pk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("NewPublicKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(raw), err)
+		}
+	}
+}
+
+func checkFIPS140OnlyOpenSSHInvalidKeys(t *testing.T) {
+	t.Helper()
+	var ss [openssh.SharedKeySize]byte
+	var ct [openssh.CiphertextSize]byte
+	for _, pk := range []*openssh.PublicKey{nil, {}} {
+		if err := pk.EncapsulateTo(ss[:], ct[:]); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Errorf("EncapsulateTo (nil key: %t): err = %v, want ErrInvalidKey", pk == nil, err)
+		}
+	}
+	for _, sk := range []*openssh.PrivateKey{nil, {}} {
+		if err := sk.DecapsulateTo(ss[:], ct[:]); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Errorf("DecapsulateTo (nil key: %t): err = %v, want ErrInvalidKey", sk == nil, err)
 		}
 	}
 }

@@ -161,12 +161,9 @@ func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamR
 	}
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
-	spec, err := k.snapshot(&raw)
+	spec, err := k.snapshotStreamOpenKey(&raw)
 	if err != nil {
 		return nil, err
-	}
-	if !spec.SupportsMode(pqc.ModeStream) {
-		return nil, pqc.ErrUnsupportedSuite
 	}
 	hdr, res, err := boxaead.ReadValidatedStreamHeader(r, pqc.ModeStream, spec)
 	if err != nil {
@@ -182,6 +179,17 @@ func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamR
 		return nil, err
 	}
 	return &StreamReader{cr: boxaead.NewChunkReader(r, st)}, nil
+}
+
+func (k *Key) snapshotStreamOpenKey(raw *[KeySize]byte) (pqc.SuiteSpec, error) {
+	spec, err := k.snapshot(raw)
+	if err != nil {
+		return pqc.SuiteSpec{}, err
+	}
+	if !spec.SupportsMode(pqc.ModeStream) {
+		return pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
+	}
+	return spec, boxaead.CheckRuntimeSupport(spec.AEAD)
 }
 
 // Read authenticates frames and copies decrypted plaintext into p.

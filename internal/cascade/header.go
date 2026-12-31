@@ -162,11 +162,18 @@ func SealHeader(pub *PublicKey, params HeaderParams) (SealResult, error) {
 	if pub == nil {
 		return SealResult{}, pqc.ErrInvalidKey
 	}
-	prof := pub.Profile
-	nonceLen, err := boxaead.NonceSize(prof.AEAD)
+	if err := boxaead.CheckRuntimeSupport(pub.Profile.AEAD); err != nil {
+		return SealResult{}, err
+	}
+	nonceLen, err := boxaead.NonceSize(pub.Profile.AEAD)
 	if err != nil {
 		return SealResult{}, err
 	}
+	return sealHeader(pub, params, nonceLen)
+}
+
+func sealHeader(pub *PublicKey, params HeaderParams, nonceLen int) (SealResult, error) {
+	prof := pub.Profile
 	sm := initCascadeStageState(len(prof.Stages) == 2, len(params.PSK) > 0)
 	epk0, ss0, err := stage0Encap(pub)
 	tr0 := stepCascadeStage0(sm, err == nil, true)
@@ -312,6 +319,9 @@ func openThreeStage2(ctx openStageCtx, ct2 []byte) ([32]byte, []byte, error) {
 func validateOpenHeader(sk *PrivateKey, enc []byte) (int, error) {
 	if sk == nil || sk.destroyed {
 		return 0, pqc.ErrKeyDestroyed
+	}
+	if err := boxaead.CheckRuntimeSupport(sk.Profile.AEAD); err != nil {
+		return 0, err
 	}
 	if len(enc) != sk.Profile.Spec.EncOrSaltSize {
 		return 0, pqc.ErrOpenFailed

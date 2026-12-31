@@ -360,12 +360,11 @@ func (pk *PublicKey) appendSeal(dst []byte, args sealOpArgs) ([]byte, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	spec := pk.suite.prof.Spec
-	overhead := wire.StartHeaderSize + spec.EncOrSaltSize + spec.TagSize
-	if len(args.plaintext) > math.MaxInt-overhead {
-		return nil, pqc.ErrMessageTooLarge
+	if err := boxaead.CheckRuntimeSupport(spec.AEAD); err != nil {
+		return nil, err
 	}
-	needed := overhead + len(args.plaintext)
-	if err := boxaead.CheckAEADLimits(spec.AEAD, uint64(len(args.plaintext)), 32); err != nil {
+	needed, err := singleSealSize(spec, args.plaintext)
+	if err != nil {
 		return nil, err
 	}
 	if err := checkAppendAlias(dst, needed, args.plaintext, args.aad); err != nil {
@@ -402,6 +401,17 @@ func (pk *PublicKey) appendSeal(dst []byte, args sealOpArgs) ([]byte, error) {
 		return nil, err
 	}
 	return sealed, nil
+}
+
+func singleSealSize(spec pqc.SuiteSpec, plaintext []byte) (int, error) {
+	overhead := wire.StartHeaderSize + spec.EncOrSaltSize + spec.TagSize
+	if len(plaintext) > math.MaxInt-overhead {
+		return 0, pqc.ErrMessageTooLarge
+	}
+	if err := boxaead.CheckAEADLimits(spec.AEAD, uint64(len(plaintext)), 32); err != nil {
+		return 0, err
+	}
+	return overhead + len(plaintext), nil
 }
 
 // Seal encrypts plaintext anonymously to pk using ModeSingle (0x0).
@@ -591,14 +601,13 @@ func (sk *PrivateKey) appendOpen(dst []byte, args openOpArgs) ([]byte, error) {
 		return nil, err
 	}
 	spec := sk.suite.prof.Spec
-	if _, _, err := wire.DecodeStartHeaderFor(args.ciphertext, args.mode, spec.ID); err != nil {
+	if err := boxaead.CheckRuntimeSupport(spec.AEAD); err != nil {
 		return nil, err
 	}
-	headerLen := wire.StartHeaderSize + spec.EncOrSaltSize
-	if len(args.ciphertext) < headerLen+spec.TagSize {
-		return nil, pqc.ErrOpenFailed
+	headerLen, ptLen, err := singleOpenSizes(spec, args.mode, args.ciphertext)
+	if err != nil {
+		return nil, err
 	}
-	ptLen := len(args.ciphertext) - headerLen - spec.TagSize
 	if err := checkAppendAlias(dst, ptLen, args.ciphertext, args.aad); err != nil {
 		return nil, err
 	}
@@ -638,6 +647,17 @@ func (sk *PrivateKey) appendOpen(dst []byte, args openOpArgs) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+func singleOpenSizes(spec pqc.SuiteSpec, mode pqc.Mode, ciphertext []byte) (headerLen, ptLen int, err error) {
+	if _, _, err := wire.DecodeStartHeaderFor(ciphertext, mode, spec.ID); err != nil {
+		return 0, 0, err
+	}
+	headerLen = wire.StartHeaderSize + spec.EncOrSaltSize
+	if len(ciphertext) < headerLen+spec.TagSize {
+		return 0, 0, pqc.ErrOpenFailed
+	}
+	return headerLen, len(ciphertext) - headerLen - spec.TagSize, nil
 }
 
 // Open decrypts and authenticates an anonymous single-shot sealbox ciphertext (ModeSingle = 0x0).

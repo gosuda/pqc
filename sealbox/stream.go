@@ -257,6 +257,9 @@ func (sk *PrivateKey) newReader(args readerInitArgs) (*StreamReader, error) {
 		return nil, err
 	}
 	spec := sk.suite.prof.Spec
+	if err := boxaead.CheckRuntimeSupport(spec.AEAD); err != nil {
+		return nil, err
+	}
 	hdr, res, err := boxaead.ReadValidatedStreamHeader(args.r, args.mode, spec)
 	if err != nil {
 		return nil, err

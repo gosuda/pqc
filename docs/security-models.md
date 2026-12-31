@@ -138,23 +138,40 @@ RFC 10073 composite signatures (`sign/hybrid/mldsaed25519` and `sign/hybrid/mlds
 
 `kem/hqc` tracks HQC Specification v5.1 (reference `v5.1.1`: `HQC-1`, `HQC-3`, `HQC-5` over `GF(2^8)` mod `0x11b`, `alpha = 0x03`, compressed 32-byte `dk_KEM`). Every suite that includes `HQC-5` (`0x0031`, `0x0032`, `0x0044`, `0x0045`, `0x0084`, `0x0085`) stays provisional until NIST publishes final FIPS 207. `kem/frodo` and `kem/mceliece` follow ISO/IEC 18033-2:2006/Amd 2:2026 and back the frozen ISO `sealbox` suites `0x0046..0x0048`.
 
-## FIPS 140 delegation (`GODEBUG=fips140=on`)
+## FIPS 140 runtime modes
 
-By default (`fips140=off`), ML-KEM, ML-DSA, and SHA-3/SHAKE run our cleanroom cores so private keys stay in buffers audited by `ctaudit zeroize` and wiped by `Destroy()`. Setting `GODEBUG=fips140=on` or `GODEBUG=fips140=only` switches FIPS-approved primitives over to Go's FIPS 140 module when keys or contexts are created.
+A suite named `FIPS()` can delegate its primitives to Go's FIPS module and still fail under `GODEBUG=fips140=only`. For example, the box formats supply their own GCM nonces, which Go forbids in strict mode. Conversely, Go doesn't block independent implementations such as AEGIS-256. Check `Security().FIPS` against your policy before selecting a suite. `pqc.FIPSDelegated` describes delegation with `fips140=on`, not a guarantee that every operation works in strict mode.
 
-| Primitive or suite | Default (`fips140=off`) | `GODEBUG=fips140=on` / `only` |
-| --- | --- | --- |
-| `kem/mlkem` (768, 1024) | Cleanroom verified core | Go stdlib `crypto/mlkem` |
-| `kem/mlkem` (512) | Cleanroom verified core | Cleanroom core (not in stdlib) |
-| `sign/mldsa` (44, 65, 87) | Cleanroom verified core | Go 1.27+: `GenerateKey`, `NewPrivateKey`, and signing delegate directly to `crypto/mldsa`. Expanded-only keys and custom `io.Reader` signing fail closed with `pqc.ErrUnsupportedSuite`, matching `kem/mlkem`. `ExternalMu` and `HashML-DSA` verification stay on the cleanroom verifier. Cleanroom on Go 1.26 |
-| `P-521`, `AES-256-GCM`, `SHA-512`, `SHA-512/256`, `HKDF-SHA-512` | Go stdlib | Go stdlib FIPS 140 module |
-| `SHA-3` / `SHAKE256` (boxes, `authbox`, `hpke`) | Cleanroom core | Go stdlib `crypto/sha3` |
-| `aead/xaes256gcm` (`XAES-256-GCM-CTX`) | Stdlib AES-CBC (for CMAC) + AES-GCM + SHA-512/256 | Full FIPS 140 delegation |
-| `secretbox.FIPS()` (`0x0002`) | Stdlib AES + SHA-512/256 | Full FIPS 140 delegation |
-| `sealbox.FIPS()` (`0x0042`) | Cleanroom ML-KEM + SHAKE | Full FIPS 140 delegation |
-| `authbox.FIPS()` (`0x0082`) | Cleanroom ML-KEM + ML-DSA-87 + SHAKE | Full FIPS 140 delegation on Go 1.27+ (non-FIPS on Go 1.26) |
-| `suites.AuthBoxHybridFIPS()` (`0x0083`) | Cleanroom ML-KEM + ML-DSA-87 + Ed448 | Hybrid FIPS on Go 1.27+ (Ed448 stays cleanroom) |
-| `cascade.FIPS()` (`0x0011`) | Cleanroom ML-KEM + stdlib P-521/HKDF/AES-GCM | Full FIPS 140 delegation |
-| `suites.CascadeHybridAES()` (`0x0012`) | Cleanroom Decaf448 + ML-KEM + stdlib AES-GCM | Hybrid FIPS (Decaf448 CPace stays cleanroom) |
-| `hpke` (standard IDs) | Local cleanroom | Go stdlib `crypto/hpke` |
-| Everything else (`curve/*`, `aead/aegis256`, `aead/aesgcmsiv`, `XChaCha20-CTX`, non-NIST KEMs, `slhdsa`, `stateful/*`, `sign/exp/*`) | Cleanroom core | Cleanroom core (not FIPS-approved) |
+| Primitive or operation | Default (`fips140=off`) | `GODEBUG=fips140=on` | `GODEBUG=fips140=only` |
+| --- | --- | --- | --- |
+| ML-KEM-768 and ML-KEM-1024 with seed keys | Cleanroom | `crypto/mlkem` | `crypto/mlkem` |
+| ML-KEM-512 | Cleanroom | Cleanroom | Still runs locally |
+| Pure ML-DSA with seed keys | Cleanroom | `crypto/mldsa` on Go 1.27+, cleanroom on Go 1.26 | Same as `on` |
+| ML-DSA `ExternalMu` and HashML-DSA on Go 1.27+ | Cleanroom | Delegated signing, local verification | Delegated signing, verification rejected |
+| P-521, SHA-512, SHA-512/256 and HKDF-SHA-512 | Go standard library | Go FIPS module | Go FIPS module with input restrictions |
+| SHA-3 and SHAKE in boxes, HPKE and ML-DSA/Ed25519 seed expansion | Cleanroom | `crypto/sha3` | `crypto/sha3` |
+| XAES-256-GCM and XAES-256-GCM-CTX | Standard library AES and GCM | Delegated | Constructors rejected |
+| `secretbox.FIPS()`, `sealbox.FIPS()`, `authbox.FIPS()` | Local box formats | Delegated primitives (ML-DSA requires Go 1.27+) | Seal, open and streams rejected |
+| `suites.AuthBoxHybridFIPS()` | Local hybrid | Ed448 stays local | Seal, open and streams rejected |
+| `secretbox.XChaCha()` | XChaCha20-Poly1305 | Same as default | Seal, open and streams rejected |
+| `cascade.FIPS()` and `suites.CascadeHybridAES()` | AES-GCM with P-521 or Decaf448 | Delegated AES-GCM, Decaf448 stays local | Handshake constructors rejected |
+| `cascade.Default()`, AEGIS-256 and AES-GCM-SIV | Local | Local | Still run, without FIPS approval |
+| X-Wing and OpenSSH hybrid KEMs | X25519 hybrid | X25519 hybrid | Key generation and import rejected |
+| LMS and XMSS private key storage | AES-GCM key blobs | Delegated AES-GCM | Key generation and opening rejected |
+| HPKE base mode with standard NIST suites | Local | `crypto/hpke` | Delegated AES-GCM or `ExportOnly` |
+| HPKE with X-Wing or ChaCha20-Poly1305 | Local | Local or delegated | Rejected, including X-Wing key derivation |
+| Other local HPKE paths, including PSK mode | Local | Local | Only `ExportOnly` runs |
+
+For example, switching a working HPKE sender from base mode to PSK mode moves AES-GCM out of `crypto/hpke`. Strict mode then rejects the sender even if the key and cipher haven't changed. Delegation requires ML-KEM-768, ML-KEM-1024, ML-KEM-768/P-256 or ML-KEM-1024/P-384 with HKDF-SHA-256/384/512 or SHAKE128/256.
+
+### Where strict mode returns an error
+
+Box keys and Cascade identities can still be generated, serialized and parsed. After basic key and suite checks, an unsupported operation returns `pqc.ErrUnsupportedSuite` before processing packet lengths, headers or tags, reading or writing a stream, or starting a key exchange. HPKE checks for destroyed keys first and rejects unsupported suites before inspecting PSK arguments or ciphertext lengths. LMS and XMSS check the wrapping key length first and leave the `StateStore` untouched on rejection. Public signature verification remains available.
+
+Cascade requires at least 32 bytes of high-entropy PSK material outside CPace. Strict mode applies that minimum even to CPace passwords, covering Go's 14-byte HKDF minimum. A short static PSK returns `pqc.ErrInvalidKey`. If a resolver returns a short PSK where the minimum applies, the server substitutes a random 32-byte PSK and completes Flight 1. The client sees `pqc.ErrOpenFailed` on Flight 2, just as it would for a wrong PSK.
+
+### Key formats and signature verification
+
+Prefer seed-only ML-KEM and ML-DSA keys for strict deployments. Even with delegation enabled, `NewPrivateKeyFromExpanded` decodes locally. Comparing a standard-library seed key with an expanded key using `Equal` can rederive key material with the cleanroom Keccak implementation. `x509key.ParsePKCS8PrivateKey` also makes that comparison for the RFC 9881 and RFC 9935 `both` encodings.
+
+On Go 1.27+, delegated ML-DSA signing rejects expanded-only keys and custom randomness readers. With a supported seed key, `Sign`, `SignMessage` and `SignDeterministic` can sign an external or prehashed representative through `crypto.MLDSAMu`. Go's `crypto/mldsa.Verify` only supports pure ML-DSA. `Verify` and `VerifyDigest` therefore use the local verifier for these other modes with `fips140=on` and return `pqc.ErrUnsupportedSuite` with `fips140=only`. Use pure ML-DSA if the same strict process needs to verify its signatures.

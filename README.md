@@ -278,7 +278,7 @@ Experimental signers (`ConstantTime: false`):
 
 ## Docs
 
-- [Security models](docs/security-models.md): compromise tables and `GODEBUG=fips140=on`
+- [Security models](docs/security-models.md): compromise tables and [FIPS 140 runtime restrictions](docs/security-models.md#fips-140-runtime-modes)
 - [Wire spec](docs/wire-spec.md): `WireVersion = 0x02` packets, keys, and stateful key storage
 - [CascadePQS spec](docs/cascade-pqs-spec.md): interactive session protocol
 - [SECURITY.md](SECURITY.md): operational hazards, formal verification TCBs, and vulnerability reporting
