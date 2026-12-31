@@ -5,6 +5,7 @@ All notable changes to `gosuda.org/pqc` are documented in this file.
 ## [0.2.0]
 
 ### Breaking Changes
+- With `GODEBUG=fips140=only`, unsupported operations now return `pqc.ErrUnsupportedSuite` before processing packets or writing persistent signing state. On Go 1.27, use pure ML-DSA if the same process must sign and verify. See [FIPS 140 runtime modes](docs/security-models.md#fips-140-runtime-modes) for the affected suites.
 - Consolidated the separate `conservative` and `exp` sub-modules into the single Go module `gosuda.org/pqc` (zero `init()` registration and binary isolation enforced by `ctaudit isolation`), organizing packages under `curve/*`, `aead/*`, `kem/*`, `sign/stateful/*`, `sign/exp/*`, `suites`, `cascade`, and `registry`.
 - Cut over wire packets and serialized keys to `WireVersion = 0x02`, replacing 9-byte and 8-byte ASCII-magic headers with 2-byte `StartHeader` and `KeyHeader` prefixes across 23 immutable `SuiteSpec` entries and 9 `KeyKind` tags.
 - Migrated `secretbox`, `sealbox`, `authbox`, and `cascade` to key-method APIs; folded PSK encryption (`ModeSinglePSK` and `ModeStreamPSK` with early pre-PQ rejection) into `sealbox` and removed `authbox/psk` and `pqc.StageKEM`.

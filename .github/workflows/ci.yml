@@ -221,7 +221,8 @@ jobs:
           go test -count=1 ./kem/mlkem ./aead/aesgcmsiv ./kem/hybrid/mlkemecdh ./x509key
           go test -count=1 -run '^TestFIPS140OnlyContract' \
             ./aead/xaes256gcm ./secretbox ./sealbox ./authbox ./suites ./cascade ./hpke \
-            ./kem/hybrid/xwing ./kem/hybrid/openssh ./sign/stateful/lms ./sign/stateful/xmss
+            ./kem/hybrid/xwing ./kem/hybrid/openssh ./sign/stateful/internal/statecore \
+            ./sign/stateful/lms ./sign/stateful/xmss
           if [ "${{ matrix.go-version }}" = "1.27.x" ]; then
             go test -count=1 ./sign/mldsa ./sign/mldsa/stdinterop ./sign/hybrid/mldsaed25519
           fi
