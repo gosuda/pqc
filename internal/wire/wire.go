@@ -6,19 +6,19 @@ import (
 	"gosuda.org/pqc"
 )
 
-// StartHeader is the fixed 2-byte v2 prefix bound into cascade transcripts and AEAD AAD.
+// StartHeader is the fixed 2-byte v3 prefix bound into cascade transcripts and AEAD AAD.
 type StartHeader struct {
 	Version uint8
 	Mode    pqc.Mode
 	SuiteID pqc.SuiteID
 }
 
-// EncodeStartHeader packs h into a 2-byte v2 StartHeader array.
+// EncodeStartHeader packs h into a 2-byte v3 StartHeader array.
 func EncodeStartHeader(h StartHeader) [StartHeaderSize]byte {
 	return encodeStartHeaderBytes(h.Version, uint8(h.Mode), uint16(h.SuiteID))
 }
 
-// DecodeStartHeader parses and validates the 2-byte v2 StartHeader prefix of b.
+// DecodeStartHeader parses and validates the 2-byte v3 StartHeader prefix of b.
 func DecodeStartHeader(b []byte) (StartHeader, pqc.SuiteSpec, error) {
 	info, err := pqc.InspectPacket(b)
 	if err != nil {
@@ -31,7 +31,7 @@ func DecodeStartHeader(b []byte) (StartHeader, pqc.SuiteSpec, error) {
 	}, info.Spec, nil
 }
 
-// DecodeStartHeaderFor parses a 2-byte v2 StartHeader and verifies it matches expectedMode and expectedSuite.
+// DecodeStartHeaderFor parses a 2-byte v3 StartHeader and verifies it matches expectedMode and expectedSuite.
 func DecodeStartHeaderFor(b []byte, expectedMode pqc.Mode, expectedSuite pqc.SuiteID) (StartHeader, pqc.SuiteSpec, error) {
 	h, spec, err := DecodeStartHeader(b)
 	if err != nil {
@@ -43,7 +43,7 @@ func DecodeStartHeaderFor(b []byte, expectedMode pqc.Mode, expectedSuite pqc.Sui
 	return h, spec, nil
 }
 
-// DecodeStartHeaderForModes parses a 2-byte v2 StartHeader and verifies expectedSuite
+// DecodeStartHeaderForModes parses a 2-byte v3 StartHeader and verifies expectedSuite
 // plus membership of h.Mode in allowedModes.
 func DecodeStartHeaderForModes(b []byte, expectedSuite pqc.SuiteID, allowedModes ...pqc.Mode) (StartHeader, pqc.SuiteSpec, error) {
 	h, spec, err := DecodeStartHeader(b)
@@ -59,7 +59,7 @@ func DecodeStartHeaderForModes(b []byte, expectedSuite pqc.SuiteID, allowedModes
 	return h, spec, nil
 }
 
-// ValidateSingleHeader parses a single-shot v2 StartHeader and enforces ModeSingle and expectedSuite.
+// ValidateSingleHeader parses a single-shot v3 StartHeader and enforces ModeSingle and expectedSuite.
 func ValidateSingleHeader(b []byte, expectedSuite pqc.SuiteID) (StartHeader, pqc.SuiteSpec, error) {
 	if _, ok := pqc.LookupSuiteSpec(expectedSuite); !ok {
 		return StartHeader{}, pqc.SuiteSpec{}, pqc.ErrUnsupportedSuite
@@ -67,19 +67,19 @@ func ValidateSingleHeader(b []byte, expectedSuite pqc.SuiteID) (StartHeader, pqc
 	return DecodeStartHeaderFor(b, pqc.ModeSingle, expectedSuite)
 }
 
-// KeyHeader is the fixed 2-byte v2 prefix of a serialized key.
+// KeyHeader is the fixed 2-byte v3 prefix of a serialized key.
 type KeyHeader struct {
 	Version uint8
 	KeyKind pqc.KeyKind
 	SuiteID pqc.SuiteID
 }
 
-// EncodeKeyHeader packs kh into a 2-byte v2 KeyHeader array.
+// EncodeKeyHeader packs kh into a 2-byte v3 KeyHeader array.
 func EncodeKeyHeader(kh KeyHeader) [KeyHeaderSize]byte {
 	return encodeKeyHeaderBytes(kh.Version, uint8(kh.KeyKind), uint16(kh.SuiteID))
 }
 
-// DecodeKeyHeader validates a 2-byte v2 KeyHeader and returns a subslice of b containing the raw key bytes.
+// DecodeKeyHeader validates a 2-byte v3 KeyHeader and returns a subslice of b containing the raw key bytes.
 func DecodeKeyHeader(b []byte, expectedKind pqc.KeyKind, expectedSuite pqc.SuiteID) ([]byte, error) {
 	off, code := validateKeyHeaderCore(b, pqc.WireVersion, uint8(expectedKind), uint16(expectedSuite))
 	if code != wireErrOK {
@@ -120,7 +120,7 @@ type StreamHeaderResult struct {
 	TotalLen  int
 }
 
-// ValidateStreamHeader validates a v2 StreamHeader [StartHeader(2B) | EncOrSalt | ChunkSize(4B BE)].
+// ValidateStreamHeader validates a v3 StreamHeader [StartHeader(2B) | EncOrSalt | ChunkSize(4B BE)].
 // The returned EncOrSalt slice aliases b; callers must copy it if b is mutated later.
 func ValidateStreamHeader(b []byte) (StreamHeaderResult, error) {
 	h, spec, err := DecodeStartHeader(b)
@@ -130,7 +130,7 @@ func ValidateStreamHeader(b []byte) (StreamHeaderResult, error) {
 	return validateDecodedStreamHeader(b, h, spec)
 }
 
-// ValidateStreamHeaderFor validates a v2 StreamHeader and enforces expectedMode and expectedSuite.
+// ValidateStreamHeaderFor validates a v3 StreamHeader and enforces expectedMode and expectedSuite.
 func ValidateStreamHeaderFor(b []byte, expectedMode pqc.Mode, expectedSuite pqc.SuiteID) (StreamHeaderResult, error) {
 	h, spec, err := DecodeStartHeaderFor(b, expectedMode, expectedSuite)
 	if err != nil {

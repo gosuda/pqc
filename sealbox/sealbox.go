@@ -43,19 +43,19 @@ func builtInSuite(id pqc.SuiteID) Suite {
 	}
 }
 
-// Default returns the default sealbox suite 0x41 (X448 -> ML-KEM-1024 -> AEGIS-256-CMT).
+// Default returns the default sealbox suite 0x31 (X448 -> ML-KEM-1024 -> AEGIS-256-CMT).
 func Default() Suite { return builtInSuite(pqc.SuiteSealBoxX448MLKEM1024AEGIS256) }
 
-// FIPS returns the FIPS-delegated sealbox suite 0x42 (P-521 -> ML-KEM-1024 -> XAES-256-GCM-CTX).
-func FIPS() Suite { return builtInSuite(pqc.SuiteSealBoxP521MLKEM1024XAES256GCM) }
+// NIST returns the NIST-oriented sealbox suite 0x32 (P-521 -> ML-KEM-1024 -> XAES-256-GCM-CTX).
+func NIST() Suite { return builtInSuite(pqc.SuiteSealBoxP521MLKEM1024XAES256GCM) }
 
-// SuiteByID looks up a baseline serial cascaded sealbox suite (0x41 or 0x42) by SuiteID.
+// SuiteByID looks up a baseline serial cascaded sealbox suite (0x31 or 0x32) by SuiteID.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
 	switch id {
 	case pqc.SuiteSealBoxX448MLKEM1024AEGIS256:
 		return Default(), nil
 	case pqc.SuiteSealBoxP521MLKEM1024XAES256GCM:
-		return FIPS(), nil
+		return NIST(), nil
 	default:
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
@@ -76,6 +76,9 @@ func NewCascadedSuite(id pqc.SuiteID, stages ...pqc.KEM) (Suite, error) {
 	}
 	if err := cascade.ValidateProfile(prof); err != nil {
 		return Suite{}, err
+	}
+	if !wire.MatchesKEMStages(spec, prof.Stages) {
+		return Suite{}, pqc.ErrSuiteMismatch
 	}
 	return Suite{prof: prof}, nil
 }
@@ -130,7 +133,7 @@ func (s Suite) GenerateKey() (*PrivateKey, error) {
 	}, nil
 }
 
-// UnmarshalPublicKey parses a v2 KeyHeader-encoded sealbox public key for suite s.
+// UnmarshalPublicKey parses a v3 KeyHeader-encoded sealbox public key for suite s.
 func (s Suite) UnmarshalPublicKey(encoded []byte) (*PublicKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -146,7 +149,7 @@ func (s Suite) UnmarshalPublicKey(encoded []byte) (*PublicKey, error) {
 	return &PublicKey{suite: s, raw: raw}, nil
 }
 
-// UnmarshalPrivateKey parses a 34-byte v2 KeyHeader-encoded master-seed sealbox private key for suite s.
+// UnmarshalPrivateKey parses a 34-byte v3 KeyHeader-encoded master-seed sealbox private key for suite s.
 func (s Suite) UnmarshalPrivateKey(encoded []byte) (*PrivateKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -166,7 +169,7 @@ func (s Suite) UnmarshalPrivateKey(encoded []byte) (*PrivateKey, error) {
 	}, nil
 }
 
-// GenerateKey generates a fresh sealbox recipient keypair for the Default() suite (0x41).
+// GenerateKey generates a fresh sealbox recipient keypair for the Default() suite (0x31).
 func GenerateKey() (*PrivateKey, error) {
 	return Default().GenerateKey()
 }
@@ -292,12 +295,12 @@ func (pk *PublicKey) Security() pqc.Security {
 	return pk.suite.Security()
 }
 
-// MarshalBinary encodes pk in v2 KeyHeader-tagged binary format (KeyKindSealPK = 0x2).
+// MarshalBinary encodes pk in v3 KeyHeader-tagged binary format (KeyKindSealPK = 0x2).
 func (pk *PublicKey) MarshalBinary() ([]byte, error) {
 	return pk.AppendBinary(nil)
 }
 
-// AppendBinary appends the v2 KeyHeader-tagged binary encoding of pk to dst.
+// AppendBinary appends the v3 KeyHeader-tagged binary encoding of pk to dst.
 func (pk *PublicKey) AppendBinary(dst []byte) ([]byte, error) {
 	if pk == nil || !pk.suite.valid() || pk.raw == nil {
 		return nil, pqc.ErrInvalidKey
@@ -492,12 +495,12 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// MarshalBinary encodes sk in 34-byte v2 KeyHeader master-seed format (KeyKindSealSK = 0x3).
+// MarshalBinary encodes sk in 34-byte v3 KeyHeader master-seed format (KeyKindSealSK = 0x3).
 func (sk *PrivateKey) MarshalBinary() ([]byte, error) {
 	return sk.AppendBinary(nil)
 }
 
-// AppendBinary appends the 34-byte v2 KeyHeader master-seed encoding of sk to dst.
+// AppendBinary appends the 34-byte v3 KeyHeader master-seed encoding of sk to dst.
 func (sk *PrivateKey) AppendBinary(dst []byte) ([]byte, error) {
 	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey

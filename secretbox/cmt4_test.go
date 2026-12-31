@@ -120,8 +120,8 @@ func buildSingleAADForTest(header, aad []byte) []byte {
 	return append(out, aad...)
 }
 
-func computeCTXTagV2ForTest(key, nonce, aadIn, origTag []byte) [32]byte {
-	const dom = "gosuda.pqc.ctx.xaes256gcm.v2"
+func computeCTXTagV3ForTest(key, nonce, aadIn, origTag []byte) [32]byte {
+	const dom = "gosuda.pqc.ctx.xaes256gcm.v3"
 	h := sha512.New512_256()
 	var u16 [2]byte
 	var u64 [8]byte
@@ -163,12 +163,12 @@ func gcmParams(t *testing.T, key [32]byte, nonce [12]byte) (cipher.AEAD, gf128, 
 // GCM tag that simultaneously opens cleanly under two distinct keys (k1, k2) in raw XAES-256-GCM,
 // then proves secretbox.FIPS() (XAES-256-GCM-CTX) opens it under k1 and rejects it under k2.
 func TestCMT4RealTwoKeyXAESGCMCollisionRejected(t *testing.T) {
-	k1, err := secretbox.FIPS().GenerateKey()
+	k1, err := secretbox.NIST().GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey k1: %v", err)
 	}
 	defer k1.Destroy()
-	k2, err := secretbox.FIPS().GenerateKey()
+	k2, err := secretbox.NIST().GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey k2: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestCMT4RealTwoKeyXAESGCMCollisionRejected(t *testing.T) {
 	sub2 := deriveXAESSubKeyForTest(t, k2Bytes, wireNonce[:12])
 	collidingCT, tag1, pt1 := solveTwoKeyAESGCMCollision(t, [2][32]byte{sub1, sub2}, [2][12]byte{n2, n2}, aadIn)
 
-	ctxTag := computeCTXTagV2ForTest(k1Bytes, wireNonce, aadIn, tag1[:])
+	ctxTag := computeCTXTagV3ForTest(k1Bytes, wireNonce, aadIn, tag1[:])
 	env := concatBytes(hdr, collidingCT, tag1[:], ctxTag[:])
 	gotPT, err := k1.Open(env, userAAD)
 	if err != nil || !bytes.Equal(gotPT, pt1) {
@@ -279,7 +279,7 @@ func verifySecretStreamCloseAndCrossSuite(t *testing.T) {
 	t.Helper()
 	k1, _ := secretbox.Default().GenerateKey()
 	defer k1.Destroy()
-	k2, _ := secretbox.FIPS().GenerateKey()
+	k2, _ := secretbox.NIST().GenerateKey()
 	defer k2.Destroy()
 
 	var fullBuf bytes.Buffer
@@ -324,11 +324,11 @@ func (w *failAfterHeaderWriter) Write(p []byte) (int, error) {
 }
 
 func TestSecretStreamWriterPoisonOnBodyIOError(t *testing.T) {
-	k, _ := secretbox.FIPS().GenerateKey()
+	k, _ := secretbox.NIST().GenerateKey()
 	defer k.Destroy()
 
 	ioErr := errors.New("connection reset")
-	fw := &failAfterHeaderWriter{hdrBytes: 2 + secretbox.FIPS().Spec().EncOrSaltSize + 4, err: ioErr}
+	fw := &failAfterHeaderWriter{hdrBytes: 2 + secretbox.NIST().Spec().EncOrSaltSize + 4, err: ioErr}
 	sw, err := k.NewWriter(fw, []byte("aad"), secretbox.WithChunkSize(1024))
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

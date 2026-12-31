@@ -605,9 +605,9 @@ func binaryIsolationProbes() []binaryProbeSpec {
 		{name: "secretbox", forbidden: append([]string{"/mldsa.", "/slhdsa.", "/mlkem.", "/cascade."}, baseForbidden...), mainGo: secretboxProbeMainGo},
 		{name: "xwing", forbidden: append([]string{"/mldsa.", "/slhdsa.", "/cascade."}, baseForbidden...), mainGo: xwingProbeMainGo},
 		{name: "sealbox", forbidden: noPublicCascade, mainGo: sealboxProbeMainGo},
-		{name: "authbox", forbidden: noPublicCascade, mainGo: authboxProbeMainGo},
+		{name: "authbox", forbidden: append([]string{"/slhdsa."}, noPublicCascade...), mainGo: authboxProbeMainGo},
 		{name: "cascade", forbidden: baseForbidden, mainGo: cascadeProbeMainGo},
-		{name: "registry", forbidden: baseForbidden, mainGo: registryProbeMainGo},
+		{name: "registry", forbidden: append([]string{"/slhdsa."}, baseForbidden...), mainGo: registryProbeMainGo},
 	}
 }
 

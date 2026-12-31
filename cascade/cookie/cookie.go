@@ -1,5 +1,5 @@
 // Package cookie implements a stateless-challenge UDP admission guard for
-// CascadePQS v2 Flight 1 messages, defending servers against spoofed-source
+// CascadePQS v3 Flight 1 messages, defending servers against spoofed-source
 // handshake DoS and UDP reflection amplification before any DH or PQ KEM work.
 package cookie
 
@@ -39,8 +39,8 @@ const (
 	f1HashTruncSize = 8
 	retryHeaderSize = 1 + bucketSize + mac2Size
 
-	domainCookie = "cascade.v2.cookie"
-	domainMAC2   = "cascade.v2.mac2"
+	domainCookie = "cascade.v3.cookie"
+	domainMAC2   = "cascade.v3.mac2"
 )
 
 type guardConfig struct {
@@ -117,7 +117,7 @@ func (r *replaySet) destroy() {
 }
 
 // CookieGuard verifies source-address reachability and suppresses Flight 1 replays
-// for framed UDP transports carrying CascadePQS v2 handshakes.
+// for framed UDP transports carrying CascadePQS v3 handshakes.
 type CookieGuard struct {
 	mu sync.Mutex
 	// +checklocks:mu

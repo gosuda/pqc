@@ -1,4 +1,5 @@
 import Std.Tactic.BVDecide
+import Spec.WireV3
 
 namespace Spec.BoxProtocols
 
@@ -509,29 +510,30 @@ structure ConsSuiteSpec where
   deriving Repr, BEq, DecidableEq
 
 def conservativeSuiteIDs : List Nat :=
-  [18, 34, 49, 50, 67, 68, 69, 70, 71, 72, 131, 132, 133]
+  [0x23, 0x24, 0x25, 0x26, 0x33, 0x34, 0x35, 0x43, 0x44, 0x45, 0x46]
 
 def lookupConsSuiteSpec (id : Nat) : Option ConsSuiteSpec :=
   match id with
-  | 18  => some { suiteID := 18,  family := 2, stageCount := 2, classicalPKSize := 56,  kemPKSize := 1624,   encOrSaltSize := 0,     tagSize := 16, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 34  => some { suiteID := 34,  family := 2, stageCount := 2, classicalPKSize := 56,  kemPKSize := 2123,   encOrSaltSize := 0,     tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 49  => some { suiteID := 49,  family := 2, stageCount := 3, classicalPKSize := 56,  kemPKSize := 8861,   encOrSaltSize := 0,     tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 50  => some { suiteID := 50,  family := 2, stageCount := 3, classicalPKSize := 56,  kemPKSize := 9360,   encOrSaltSize := 0,     tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 67  => some { suiteID := 67,  family := 3, stageCount := 2, classicalPKSize := 56,  kemPKSize := 2123,   encOrSaltSize := 1935,  tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 68  => some { suiteID := 68,  family := 3, stageCount := 3, classicalPKSize := 56,  kemPKSize := 8861,   encOrSaltSize := 16109, tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 69  => some { suiteID := 69,  family := 3, stageCount := 3, classicalPKSize := 56,  kemPKSize := 9360,   encOrSaltSize := 16388, tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 70  => some { suiteID := 70,  family := 3, stageCount := 2, classicalPKSize := 56,  kemPKSize := 15688,  encOrSaltSize := 15880, tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 71  => some { suiteID := 71,  family := 3, stageCount := 3, classicalPKSize := 56,  kemPKSize := 16846,  encOrSaltSize := 16951, tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 72  => some { suiteID := 72,  family := 3, stageCount := 2, classicalPKSize := 56,  kemPKSize := 524216, encOrSaltSize := 244,   tagSize := 32, sigPKSize := 0,    sigSKSize := 0,  sigSize := 0,    isAuthBox := false }
-  | 131 => some { suiteID := 131, family := 4, stageCount := 2, classicalPKSize := 133, kemPKSize := 1701,   encOrSaltSize := 1749,  tagSize := 48, sigPKSize := 2649, sigSKSize := 32, sigSize := 4741, isAuthBox := true }
-  | 132 => some { suiteID := 132, family := 4, stageCount := 3, classicalPKSize := 56,  kemPKSize := 8861,   encOrSaltSize := 16109, tagSize := 32, sigPKSize := 2649, sigSKSize := 32, sigSize := 4741, isAuthBox := true }
-  | 133 => some { suiteID := 133, family := 4, stageCount := 3, classicalPKSize := 56,  kemPKSize := 9360,   encOrSaltSize := 16388, tagSize := 32, sigPKSize := 2649, sigSKSize := 32, sigSize := 4741, isAuthBox := true }
-  | _   => none
+  | 0x23 => some ⟨0x23, 2, 2, 56, 2123, 0, 32, 0, 0, 0, false⟩
+  | 0x24 => some ⟨0x24, 2, 3, 56, 8861, 0, 16, 0, 0, 0, false⟩
+  | 0x25 => some ⟨0x25, 2, 3, 56, 9360, 0, 32, 0, 0, 0, false⟩
+  | 0x26 => some ⟨0x26, 2, 2, 56, 1624, 0, 16, 0, 0, 0, false⟩
+  | 0x33 => some ⟨0x33, 3, 2, 56, 2123, 1935, 32, 0, 0, 0, false⟩
+  | 0x34 => some ⟨0x34, 3, 3, 56, 8861, 16141, 48, 0, 0, 0, false⟩
+  | 0x35 => some ⟨0x35, 3, 3, 56, 9360, 16388, 32, 0, 0, 0, false⟩
+  | 0x43 => some ⟨0x43, 4, 2, 56, 2123, 1935, 32, 2649, 32, 4741, true⟩
+  | 0x44 => some ⟨0x44, 4, 3, 56, 8861, 16141, 48, 64, 96, 29792, true⟩
+  | 0x45 => some ⟨0x45, 4, 3, 56, 9360, 16388, 32, 64, 96, 29792, true⟩
+  | 0x46 => some ⟨0x46, 4, 2, 133, 1701, 1749, 48, 2649, 32, 4741, true⟩
+  | _ => none
+
+def cascadeDatagramHeaderSize : Nat := 9
+def cascadeDatagramFrameTypeSize : Nat := 1
 
 def consSuiteOverheadSpec (m : ConsSuiteSpec) : Nat × Nat :=
   let hdr := 2 + m.encOrSaltSize
   let overhead :=
-    if m.family == 2 then 10 + m.tagSize
+    if m.family == 2 then cascadeDatagramHeaderSize + cascadeDatagramFrameTypeSize + m.tagSize
     else if m.isAuthBox then hdr + m.tagSize + m.sigSize
     else hdr + m.tagSize
   (hdr, overhead)
@@ -541,9 +543,10 @@ private def allPairwiseDistinct : List Nat → Bool
   | x :: xs => !(xs.contains x) && allPairwiseDistinct xs
 
 theorem conservativeSuiteIDs_unique_and_valid_wire_bytes :
-    conservativeSuiteIDs.length = 13 ∧
+    conservativeSuiteIDs.length = 11 ∧
       allPairwiseDistinct conservativeSuiteIDs = true ∧
-      conservativeSuiteIDs.all (fun id => decide (1 ≤ id) && decide (id ≤ 239)) = true := by
+      conservativeSuiteIDs.all (fun id =>
+        decide (1 ≤ id ∧ id ≤ 239) && (Spec.WireV3.suiteHeaderRules id).isSome) = true := by
   decide
 
 #print axioms Spec.BoxProtocols.conservativeSuiteIDs_unique_and_valid_wire_bytes
@@ -556,8 +559,12 @@ theorem conservativeSuites_all_metadata_consistent :
         (m.suiteID == id) &&
         ((m.stageCount == 2) || (m.stageCount == 3)) &&
         decide (m.classicalPKSize < m.kemPKSize) &&
-        (if m.isAuthBox then (m.family == 4) && (m.sigPKSize == 2649) && (m.sigSize == 4741)
-         else (m.sigPKSize == 0) && (m.sigSize == 0))) = true := by
+        (m.family == id / 16) &&
+        (if m.isAuthBox then
+           (m.family == 4) &&
+             (if id == 0x44 || id == 0x45 then (m.sigPKSize, m.sigSKSize, m.sigSize) == (64, 96, 29792)
+              else (m.sigPKSize, m.sigSKSize, m.sigSize) == (2649, 32, 4741))
+         else (m.family == 2 || m.family == 3) && (m.sigPKSize, m.sigSKSize, m.sigSize) == (0, 0, 0))) = true := by
   decide
 
 #print axioms Spec.BoxProtocols.conservativeSuites_all_metadata_consistent

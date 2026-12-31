@@ -68,7 +68,7 @@ type StreamWriter struct {
 	cw     *boxaead.ChunkWriter
 }
 
-// NewWriter writes the v2 stream header to w and returns a streaming writer bound to k.
+// NewWriter writes the v3 stream header to w and returns a streaming writer bound to k.
 func (k *Key) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
 	if w == nil {
 		return nil, pqc.ErrInvalidInput
@@ -149,7 +149,7 @@ type StreamReader struct {
 	cr     *boxaead.ChunkReader
 }
 
-// NewReader reads and validates the v2 stream header from r and returns a streaming reader bound to k.
+// NewReader reads and validates the v3 stream header from r and returns a streaming reader bound to k.
 // If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
 func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamReader, error) {
 	if r == nil {

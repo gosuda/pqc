@@ -14,8 +14,8 @@ func BenchmarkSecretBox(b *testing.B) {
 		s    secretbox.Suite
 	}{
 		{"AEGIS256CMT", secretbox.Default()},
-		{"XAES256GCMCTX", secretbox.FIPS()},
-		{"XChaCha20CTX", secretbox.XChaCha()},
+		{"XAES256GCMCTX", secretbox.NIST()},
+		{"XChaCha20CTX", secretbox.Alternative()},
 	}
 	for _, tc := range suites {
 		k, _ := tc.s.GenerateKey()

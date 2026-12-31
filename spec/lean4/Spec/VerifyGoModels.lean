@@ -1,6 +1,7 @@
 import Spec.GoModel.Runtime
 import Spec.GoModel.StdCrypto
 import Spec.GoModel
+import Spec.BoxProtocols
 
 open Spec.GoModel.Runtime
 open Spec.GoModel.StdCrypto
@@ -303,12 +304,70 @@ private def checkExpSigKATs : Except String Unit := do
         throw s!"SDitH Barrett independent division oracle failed at m={d}, x={x}"
   pure ()
 
--- Units 27..39: Wire, BoxAEAD, AuthBox, BoxCascade, CascadeV2, HPKE, XWing, MLKEMECDH, OpenSSH, MLDSAEd25519, MLDSAEd448, Suites, X509Key
+private def checkPresetLayout (m : Spec.GoModel.Suites.consSuiteMeta)
+    (s : Spec.BoxProtocols.ConsSuiteSpec) : Except String Unit := do
+  let st1 : Spec.GoModel.Suites.consStageDims :=
+    if [0x23, 0x25, 0x33, 0x35, 0x43, 0x45].contains s.suiteID then
+      { SeedSize := 32, PKSize := 2067, CTSize := 1847, SSSize := 32 }
+    else
+      { SeedSize := 64, PKSize := 1568, CTSize := 1568, SSSize := 32 }
+  let hqc5 : Spec.GoModel.Suites.consStageDims :=
+    { SeedSize := 32, PKSize := 7237, CTSize := 14421, SSSize := 32 }
+  let (lay, ok) :=
+    if s.stageCount == 2 then Spec.GoModel.Suites.validateCons2StageLayoutCore m st1
+    else Spec.GoModel.Suites.validateCons3StageLayoutCore m st1 hqc5
+  if !ok || lay.PKTotal != Int.ofNat s.kemPKSize || lay.EncTotal != Int.ofNat s.encOrSaltSize then
+    throw s!"Suites stage layout mismatch at ID {s.suiteID}"
+
+private def checkPresetHeaders (id : UInt8) (m : Spec.GoModel.Suites.consSuiteMeta)
+    (s : Spec.BoxProtocols.ConsSuiteSpec) : Except String Unit := do
+  for mode in List.range 16 do
+    let hdr : Spec.GoModel.Suites.consHeaderCheck :=
+      { Version := 3, SuiteID := id.toUInt16, Family := UInt8.ofNat s.family, Mode := UInt8.ofNat mode }
+    if Spec.GoModel.Suites.validateConsHeaderCore m hdr !=
+         Spec.WireV3.acceptsStartHeader (0x30 + mode) id.toNat ||
+       Spec.GoModel.Suites.validateConsHeaderCore m { hdr with Version := 2 } then
+      throw s!"Suites header validation mismatch at ID {id.toNat}, mode {mode}"
+
+private def checkWireAndPresets : Except String Unit := do
+  let hdr := Spec.GoModel.Wire.encodeStartHeaderBytes 3 2 0x34
+  if hdr != #[0x32, 0x34] then
+    throw "Wire v3 start header encoding mismatch"
+  let key := Spec.GoModel.Wire.encodeKeyHeaderBytes 3 5 0x45
+  if key != #[0x35, 0x45] ||
+     Spec.GoModel.Wire.validateKeyHeaderCore (sliceOf key) 3 5 0x45 != (2, 0) ||
+     Spec.GoModel.Wire.validateKeyHeaderCore (sliceOf #[0x25, 0x45]) 3 5 0x45 != (0, 1) then
+    throw "Wire v3 key header encoding or version check mismatch"
+  if Spec.GoModel.Suites.consWireVersion.toNat != Spec.WireV3.wireVersionV3 ||
+     Spec.GoModel.Suites.consCascadeDatagramHdrSz != Int.ofNat Spec.BoxProtocols.cascadeDatagramHeaderSize ||
+     Spec.GoModel.Suites.consCascadeDatagramTypeSz != Int.ofNat Spec.BoxProtocols.cascadeDatagramFrameTypeSize then
+    throw "Suites wire version or datagram layout mismatch"
+  for n in List.range 256 do
+    let id := UInt8.ofNat n
+    let (m, ok) := Spec.GoModel.Suites.lookupConservativeSuiteCore id.toUInt16
+    match Spec.BoxProtocols.lookupConsSuiteSpec n with
+    | none =>
+      if ok || Spec.GoModel.Suites.isConservativeSuiteIDCore id.toUInt16 then
+        throw s!"Suites accepted unassigned preset ID {n}"
+    | some s =>
+      if !ok || !Spec.GoModel.Suites.validConsSuiteMetaCore m ||
+         m.SuiteID.toNat != s.suiteID || m.Family.toNat != s.family ||
+         m.StageCount != Int.ofNat s.stageCount || m.ClassicalPKSize != Int.ofNat s.classicalPKSize ||
+         m.KEMPKSize != Int.ofNat s.kemPKSize || m.EncOrSaltSize != Int.ofNat s.encOrSaltSize ||
+         m.TagSize != Int.ofNat s.tagSize || m.SigPKSize != Int.ofNat s.sigPKSize ||
+         m.SigSKSize != Int.ofNat s.sigSKSize || m.SigSize != Int.ofNat s.sigSize ||
+         m.IsAuthBox != s.isAuthBox then
+        throw s!"Suites metadata mismatch at ID {n}"
+      let (start, overhead) := Spec.BoxProtocols.consSuiteOverheadSpec s
+      if Spec.GoModel.Suites.computeConsSuiteOverheadCore m !=
+           (Int.ofNat start, Int.ofNat overhead, Int.ofNat overhead, true) then
+        throw s!"Suites overhead mismatch at ID {n}"
+      checkPresetHeaders id m s
+      checkPresetLayout m s
+
+-- Units 27..39: Wire, BoxAEAD, AuthBox, BoxCascade, CascadeV3, HPKE, XWing, MLKEMECDH, OpenSSH, MLDSAEd25519, MLDSAEd448, Suites, X509Key
 private def checkProtocolHybridCodecKATs : Except String Unit := do
-  -- Wire v2 compact 2-byte header encode
-  let hdr := Spec.GoModel.Wire.encodeStartHeaderBytes 0x02 0x01 0x0101
-  if hdr != #[0x21, 0x01] then
-    throw "Wire v2 start header encoding mismatch"
+  checkWireAndPresets
   -- BoxAEAD stream frame header roundtrip
   let (fhBuf, fhOk) := Spec.GoModel.BoxAEAD.encodeStreamFrameHeaderCore (mkArr 5 0) 1024 1
   let (fhDec, fhDecOk) := Spec.GoModel.BoxAEAD.decodeStreamFrameHeaderCore fhBuf
@@ -331,9 +390,9 @@ private def checkProtocolHybridCodecKATs : Except String Unit := do
   let trFin := Spec.GoModel.BoxCascade.stepCascadeFinalize tr1.Next true
   if !Spec.GoModel.BoxCascade.canUseCascadeDEM trFin.Next then
     throw "BoxCascade rejected DEM after valid stage0 -> stage1 -> finalize"
-  -- CascadeV2 session state machine
-  if Spec.GoModel.CascadeV2.canAcceptRatchetInitRecv default 0 then
-    throw "CascadeV2.canAcceptRatchetInitRecv accepted zero-initialized session"
+  -- CascadeV3 session state machine
+  if Spec.GoModel.CascadeV3.canAcceptRatchetInitRecv default 0 then
+    throw "CascadeV3.canAcceptRatchetInitRecv accepted zero-initialized session"
   -- HPKE sequence state
   let (_, hpkeCanStep) := Spec.GoModel.HPKE.canStepHPKESeqCore { NonceLen := 12 }
   if !hpkeCanStep then
@@ -356,9 +415,6 @@ private def checkProtocolHybridCodecKATs : Except String Unit := do
   let (c448OK1, _) := Spec.GoModel.MLDSAEd448.validateComposite448SeedsCore 32 57 0
   if !c448OK1 then
     throw "MLDSAEd448.validateComposite448SeedsCore mismatch"
-  -- Suites preset ID validation
-  if Spec.GoModel.Suites.isAuthBoxPresetIDCore 0 then
-    throw "Suites.isAuthBoxPresetIDCore accepted ID 0"
   -- X509Key DER length encoding
   let (derBuf, derN, derOk) := Spec.GoModel.X509Key.encodeDERLengthCore (mkArr 5 0) 300
   if !derOk || derN != 3 || derBuf.getD 0 0 != 0x82 || derBuf.getD 1 0 != 0x01 || derBuf.getD 2 0 != 0x2c then

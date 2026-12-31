@@ -93,7 +93,7 @@ func (s *Session) acquireStreamRole(isWriter bool) error {
 	return nil
 }
 
-// StreamWriter encrypts a byte stream over a CascadePQS v2 Session in OAE2 stream mode.
+// StreamWriter encrypts a byte stream over a CascadePQS v3 Session in OAE2 stream mode.
 type StreamWriter struct {
 	s         *Session // zeroize:borrowed
 	w         io.Writer
@@ -263,7 +263,7 @@ func (sw *StreamWriter) sealStreamFrameLocked(seq uint64, frameType uint8, paylo
 	return sw.s.send.seg.seal(out, inner, aad, seq%segSizeCore)
 }
 
-// StreamReader authenticates and decrypts an OAE2 stream from a CascadePQS v2 Session.
+// StreamReader authenticates and decrypts an OAE2 stream from a CascadePQS v3 Session.
 type StreamReader struct {
 	s            *Session // zeroize:borrowed
 	r            io.Reader

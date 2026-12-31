@@ -51,8 +51,8 @@ func seedSecretboxCorpus(f *testing.F, key *secretbox.Key, detKey *secretbox.Det
 	f.Helper()
 	f.Add([]byte(nil))
 	f.Add([]byte{})
-	// Truncated v2 StartHeader.
-	f.Add([]byte{0x20})
+	// Truncated v3 StartHeader.
+	f.Add([]byte{0x30})
 	// Invalid version and suite.
 	f.Add([]byte{0x10, 0xff, 0x00, 0x01})
 	// Oversized stream chunkSize header.

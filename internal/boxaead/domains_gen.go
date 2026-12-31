@@ -5,10 +5,10 @@ package boxaead
 
 // Domain separation constants generated verbatim from spec/protocol/aead_commit.yml.
 const (
-	domCTXChaCha   = "gosuda.pqc.ctx.xchacha20.v2"
-	domCTXXAES     = "gosuda.pqc.ctx.xaes256gcm.v2"
-	domCTXGCMSIV   = "gosuda.pqc.ctx.aesgcmsiv.v2"
-	domStreamInit  = "gosuda.pqc.stream.init.v2"
-	domStreamCTX   = "gosuda.pqc.stream.ctx.v2"
-	domStreamRekey = "gosuda.pqc.stream.rekey.v2"
+	domCTXChaCha   = "gosuda.pqc.ctx.xchacha20.v3"
+	domCTXXAES     = "gosuda.pqc.ctx.xaes256gcm.v3"
+	domCTXGCMSIV   = "gosuda.pqc.ctx.aesgcmsiv.v3"
+	domStreamInit  = "gosuda.pqc.stream.init.v3"
+	domStreamCTX   = "gosuda.pqc.stream.ctx.v3"
+	domStreamRekey = "gosuda.pqc.stream.rekey.v3"
 )

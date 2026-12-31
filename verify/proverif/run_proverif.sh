@@ -19,21 +19,26 @@ if [ ! -f "$MANIFEST" ]; then
 fi
 
 COUNT=0
+QUERIES=0
 while IFS= read -r line; do
   case "$line" in
     ""|\#*) continue ;;
   esac
-  fname="${line%% *}"
-  expected="${line#* }"
+  read -r fname expected extra <<< "$line"
+  if [ -z "${fname:-}" ] || [[ ! "$expected" =~ ^[1-9][0-9]*$ ]] || [ -n "$extra" ]; then
+    echo "proverif FAIL: malformed manifest line: $line" >&2
+    exit 1
+  fi
   if [ ! -s "$GEN_DIR/$fname" ]; then
     echo "proverif FAIL: missing or empty model $fname" >&2
     exit 1
   fi
   COUNT=$((COUNT + 1))
+  QUERIES=$((QUERIES + expected))
 done < "$MANIFEST"
 
-if [ "$COUNT" -lt 36 ]; then
-  echo "proverif FAIL: expected >= 36 generated models, found $COUNT" >&2
+if [ "$COUNT" -ne 37 ] || [ "$QUERIES" -ne 112 ]; then
+  echo "proverif FAIL: expected 37 generated models and 112 manifest queries, found $COUNT and $QUERIES" >&2
   exit 1
 fi
 
@@ -67,8 +72,8 @@ fi
 
 verify_one() {
   local line="$1"
-  local fname="${line%% *}"
-  local expected="${line#* }"
+  local fname expected
+  read -r fname expected <<< "$line"
   local out
   if command -v timeout >/dev/null 2>&1; then
     out="$(timeout 120 proverif "$GEN_DIR/$fname" 2>&1)" || {

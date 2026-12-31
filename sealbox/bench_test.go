@@ -11,7 +11,7 @@ func BenchmarkSealBox(b *testing.B) {
 	aad := []byte("sealbox-bench")
 	psk, _ := sealbox.GeneratePSK()
 	defer psk.Destroy()
-	for _, s := range []sealbox.Suite{sealbox.Default(), sealbox.FIPS()} {
+	for _, s := range []sealbox.Suite{sealbox.Default(), sealbox.NIST()} {
 		sk, _ := s.GenerateKey()
 		pk := sk.PublicKey()
 		ct, _ := pk.Seal(pt, aad)

@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const pvV2XXWeakPSKTemplate = `%s
+const pvV3XXWeakPSKTemplate = `%s
 (* Threat-model scope: Passive HNDL CRQC offline-dictionary resistance for Pattern XX.
    All classical static and ephemeral discrete logs (is0, rs0, x_i, e_i, x_r, e_r) are
    leaked and CPace is broken by the CRQC (cpace_dh_crqc). Under a CRQC without static
@@ -14,7 +14,7 @@ const pvV2XXWeakPSKTemplate = `%s
    deferred until after the ephemeral PQ KEM shared secret ss_ei is mixed into ck1.
    Active classical-CPace offline-dictionary resistance (where the active adversary can
    replace ek_i in Flight 1 while classical CPace holds) is proved separately in
-   cascade_v2_xx_weakpsk_active.pv. *)
+   cascade_v3_xx_weakpsk_active.pv. *)
 (* Domain constants encoded from spec/protocol/cascade_pqs.yml *)
 __CONST_DECL__
 
@@ -122,7 +122,7 @@ process
   out(c, aead_enc(kr2i_r, TAG_TR_R2I, m_r2i))
 `
 
-const pvV2XXWeakPSKActiveTemplate = `%s
+const pvV3XXWeakPSKActiveTemplate = `%s
 (* Threat-model scope: Active classical-CPace offline-dictionary resistance for Pattern XX.
    Initiator and Responder communicate over the public Dolev-Yao channel c so an active
    MITM adversary can intercept and replace Flight 1 (y_i, ek_i) with an attacker-chosen
@@ -247,7 +247,7 @@ process
   (Initiator(is0, is1, pk_dh(rs0), kem_pk_of(rs1)) | Responder(rs0, rs1, pk_dh(is0), kem_pk_of(is1)))
 `
 
-const pvV2DowngradeTemplate = `%s
+const pvV3DowngradeTemplate = `%s
 (* Threat-model scope: Cross-pattern (XX vs IK) and cross-mode (PSK vs NoPSK) downgrade
    resistance under the strictly stronger CRQC adversary (all classical DH and CPace discrete
    logs broken via dh_pub / cpace_dh_crqc) with identical public ZERO_PSK in BOTH MODE_PSK
@@ -494,7 +494,7 @@ process
   )
 `
 
-func emitCascadeV2XXWeakPSKModel(doms ProtocolDomainSet, dhDecl, cpaceDecl, tmpl string) func(string) (ProVerifArtifact, error) {
+func emitCascadeV3XXWeakPSKModel(doms ProtocolDomainSet, dhDecl, cpaceDecl, tmpl string) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS, "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "psk_salt", "cpace", "sym", "cpace_ci", "cpace_ad", "tr_i2r", "tr_r2i")
 		if err != nil {
@@ -508,8 +508,8 @@ func emitCascadeV2XXWeakPSKModel(doms ProtocolDomainSet, dhDecl, cpaceDecl, tmpl
 			"LBL_XX_F2", "LBL_XX_F2C", "LBL_XX_F3A", "LBL_XX_F3B", "LBL_XX_F4",
 			"ROLE_R1", "ROLE_I1", "ROLE_R2",
 		)
-		aeadDecl := pvV2AEADHSDecl + pvV2AEAD3CFDecl + pvV2AEAD2CFDecl + pvV2AEAD1CFDecl
-		hdr := pvV2Header(dhDecl, "", aeadDecl, cpaceDecl)
+		aeadDecl := pvV3AEADHSDecl + pvV3AEAD3CFDecl + pvV3AEAD2CFDecl + pvV3AEAD1CFDecl
+		hdr := pvV3Header(dhDecl, "", aeadDecl, cpaceDecl)
 		body := strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
 			"__DOM_H0__", dc["h0"],
@@ -530,20 +530,20 @@ func emitCascadeV2XXWeakPSKModel(doms ProtocolDomainSet, dhDecl, cpaceDecl, tmpl
 	}
 }
 
-func emitCascadeV2XXWeakPSK(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
-	return emitCascadeV2XXWeakPSKModel(doms, pvDHCRQCDecl, pvV2CPaceCRQCDecl, pvV2XXWeakPSKTemplate)
+func emitCascadeV3XXWeakPSK(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
+	return emitCascadeV3XXWeakPSKModel(doms, pvDHCRQCDecl, pvV3CPaceCRQCDecl, pvV3XXWeakPSKTemplate)
 }
 
-func emitCascadeV2XXWeakPSKActive(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
-	return emitCascadeV2XXWeakPSKModel(
+func emitCascadeV3XXWeakPSKActive(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
+	return emitCascadeV3XXWeakPSKModel(
 		doms,
 		pvDHStandardDecl,
-		pvV2CPaceDecl+"nounif g : cpace_g, x : dh_sk; attacker(cpace_pub(g, x)).\n",
-		pvV2XXWeakPSKActiveTemplate,
+		pvV3CPaceDecl+"nounif g : cpace_g, x : dh_sk; attacker(cpace_pub(g, x)).\n",
+		pvV3XXWeakPSKActiveTemplate,
 	)
 }
 
-func emitCascadeV2Downgrade(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
+func emitCascadeV3Downgrade(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS, "id", "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "psk_salt", "cpace", "sym", "cpace_ci", "cpace_ad", "tr_i2r", "tr_r2i")
 		if err != nil {
@@ -562,8 +562,8 @@ func emitCascadeV2Downgrade(doms ProtocolDomainSet) func(string) (ProVerifArtifa
 			"LBL_IK_F2A", "LBL_IK_F2PRE", "LBL_IK_F2S", "LBL_IK_F2POST", "LBL_IK_F2C",
 			"ROLE_R1", "ROLE_I1", "ROLE_R2",
 		)
-		aeadDecl := pvV2AEADHSDecl + pvV2AEADCFDecl + pvV2AEAD3CFDecl + pvV2AEAD2CFDecl + pvV2AEAD1CFDecl
-		hdr := pvV2Header(pvDHCRQCDecl, "", aeadDecl, pvV2CPaceCRQCDecl)
+		aeadDecl := pvV3AEADHSDecl + pvV3AEADCFDecl + pvV3AEAD3CFDecl + pvV3AEAD2CFDecl + pvV3AEAD1CFDecl
+		hdr := pvV3Header(pvDHCRQCDecl, "", aeadDecl, pvV3CPaceCRQCDecl)
 		body := strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
 			"__DOM_ID__", dc["id"],
@@ -580,7 +580,7 @@ func emitCascadeV2Downgrade(doms ProtocolDomainSet) func(string) (ProVerifArtifa
 			"__DOM_CPACE_AD__", dc["cpace_ad"],
 			"__DOM_TR_I2R__", dc["tr_i2r"],
 			"__DOM_TR_R2I__", dc["tr_r2i"],
-		).Replace(fmt.Sprintf(pvV2DowngradeTemplate, hdr))
+		).Replace(fmt.Sprintf(pvV3DowngradeTemplate, hdr))
 		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 6}, nil
 	}
 }

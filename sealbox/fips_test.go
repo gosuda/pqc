@@ -14,7 +14,7 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	if !fips140.Enforced() {
 		t.Skip("requires GODEBUG=fips140=only")
 	}
-	s := sealbox.FIPS()
+	s := sealbox.NIST()
 	sk, err := s.GenerateKey()
 	if err != nil {
 		t.Fatal(err)

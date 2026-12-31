@@ -19,6 +19,7 @@ if [ ! -f "$MANIFEST" ]; then
 fi
 
 COUNT=0
+QUERIES=0
 while IFS= read -r line; do
   case "$line" in
     ""|\#*) continue ;;
@@ -32,14 +33,8 @@ while IFS= read -r line; do
     echo "cryptoverif FAIL: unsupported library $lib for $fname (want pq or default)" >&2
     exit 1
   fi
-  case "$expected" in
-    ''|*[!0-9]*)
-      echo "cryptoverif FAIL: invalid expected query count $expected for $fname" >&2
-      exit 1
-      ;;
-  esac
-  if [ "$expected" -lt 1 ]; then
-    echo "cryptoverif FAIL: expected query count must be >= 1 for $fname" >&2
+  if [[ ! "$expected" =~ ^[1-9][0-9]*$ ]]; then
+    echo "cryptoverif FAIL: invalid expected query count $expected for $fname" >&2
     exit 1
   fi
   if [ ! -s "$GEN_DIR/$fname" ]; then
@@ -51,10 +46,11 @@ while IFS= read -r line; do
     exit 1
   fi
   COUNT=$((COUNT + 1))
+  QUERIES=$((QUERIES + expected))
 done < "$MANIFEST"
 
-if [ "$COUNT" -lt 5 ]; then
-  echo "cryptoverif FAIL: expected >= 5 generated models, found $COUNT" >&2
+if [ "$COUNT" -ne 5 ] || [ "$QUERIES" -ne 30 ]; then
+  echo "cryptoverif FAIL: expected 5 generated models and 30 manifest queries, found $COUNT and $QUERIES" >&2
   exit 1
 fi
 

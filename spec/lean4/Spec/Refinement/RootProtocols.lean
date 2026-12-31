@@ -1,5 +1,5 @@
 import Std.Tactic.BVDecide
-import Spec.WireV2
+import Spec.WireV3
 import Spec.HPKE
 import Spec.HybridKEM
 import Spec.HybridSign
@@ -9,7 +9,7 @@ import Spec.GoModel.Wire
 import Spec.GoModel.BoxAEAD
 import Spec.GoModel.AuthBox
 import Spec.GoModel.BoxCascade
-import Spec.GoModel.CascadeV2
+import Spec.GoModel.CascadeV3
 import Spec.GoModel.HPKE
 import Spec.GoModel.XWing
 import Spec.GoModel.MLKEMECDH
@@ -615,30 +615,30 @@ private theorem u16_and255 (v : UInt16) :
   exact Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide))
 
 -- =============================================================================
--- 1. Wire (internal/wire) <-> Spec.WireV2
+-- 1. Wire (internal/wire) <-> Spec.WireV3
 -- =============================================================================
 
--- Theorem 1.1: Wire StartHeader & KeyHeader encode/decode/validate refine Spec.WireV2.
+-- Theorem 1.1: Wire StartHeader & KeyHeader encode/decode/validate refine Spec.WireV3.
 theorem wire_startHeader_and_keyHeader_refines_spec
     (ver mode kind s : UInt8) (suiteID : UInt16)
-    (hv : Spec.WireV2.validNibble ver.toNat)
-    (hm : Spec.WireV2.validNibble mode.toNat)
-    (hk : Spec.WireV2.validKeyKind kind.toNat)
-    (hs : Spec.WireV2.validSuiteByte suiteID.toNat) :
+    (hv : Spec.WireV3.validNibble ver.toNat)
+    (hm : Spec.WireV3.validNibble mode.toNat)
+    (hk : Spec.WireV3.validKeyKind kind.toNat)
+    (hs : Spec.WireV3.validSuiteByte suiteID.toNat) :
     let sh := Spec.GoModel.Wire.encodeStartHeaderBytes ver mode suiteID
     let kh := Spec.GoModel.Wire.encodeKeyHeaderBytes ver kind suiteID
     ((getArr sh 0).toNat, (getArr sh 1).toNat) =
-      Spec.WireV2.encodeStartHeader ver.toNat mode.toNat suiteID.toNat ∧
-    Spec.WireV2.decodeStartHeader (getArr sh 0).toNat (getArr sh 1).toNat =
+      Spec.WireV3.encodeStartHeader ver.toNat mode.toNat suiteID.toNat ∧
+    Spec.WireV3.decodeStartHeader (getArr sh 0).toNat (getArr sh 1).toNat =
       (ver.toNat, mode.toNat, suiteID.toNat) ∧
     ((getArr kh 0).toNat, (getArr kh 1).toNat) =
-      Spec.WireV2.encodeKeyHeader ver.toNat kind.toNat suiteID.toNat ∧
+      Spec.WireV3.encodeKeyHeader ver.toNat kind.toNat suiteID.toNat ∧
     Spec.GoModel.Wire.validateKeyHeaderCore (sliceOf kh) ver kind suiteID = (2, 0) ∧
-    (Spec.GoModel.Wire.validSuiteByteCore s = true ↔ Spec.WireV2.validSuiteByte s.toNat) ∧
-    (Spec.GoModel.Wire.validKeyKindByteCore s = true ↔ Spec.WireV2.validKeyKind s.toNat) := by
-  unfold Spec.WireV2.validNibble at hv hm
-  unfold Spec.WireV2.validKeyKind at hk
-  unfold Spec.WireV2.validSuiteByte at hs
+    (Spec.GoModel.Wire.validSuiteByteCore s = true ↔ Spec.WireV3.validSuiteByte s.toNat) ∧
+    (Spec.GoModel.Wire.validKeyKindByteCore s = true ↔ Spec.WireV3.validKeyKind s.toNat) := by
+  unfold Spec.WireV3.validNibble at hv hm
+  unfold Spec.WireV3.validKeyKind at hk
+  unfold Spec.WireV3.validSuiteByte at hs
   have hpack : ∀ (a b : UInt8), a.toNat < 16 → b.toNat < 16 →
       ((remU8 a 16 * 16 + remU8 b 16) : UInt8).toNat = a.toNat * 16 + b.toNat := by
     intro a b ha hb
@@ -660,16 +660,16 @@ theorem wire_startHeader_and_keyHeader_refines_spec
   dsimp only
   have hsh : ((getArr (Spec.GoModel.Wire.encodeStartHeaderBytes ver mode suiteID) 0).toNat,
               (getArr (Spec.GoModel.Wire.encodeStartHeaderBytes ver mode suiteID) 1).toNat) =
-      Spec.WireV2.encodeStartHeader ver.toNat mode.toNat suiteID.toNat := by
-    unfold Spec.GoModel.Wire.encodeStartHeaderBytes Spec.WireV2.encodeStartHeader
+      Spec.WireV3.encodeStartHeader ver.toNat mode.toNat suiteID.toNat := by
+    unfold Spec.GoModel.Wire.encodeStartHeaderBytes Spec.WireV3.encodeStartHeader
     rw [getArr_setArr_ne _ 1 0 _ (by omega),
         getArr_setArr_same _ 0 _ (by omega) (by rw [size_mkArr]; omega),
         getArr_setArr_same _ 1 _ (by omega) (by rw [size_setArr, size_mkArr]; omega),
         hpack ver mode hv hm, hsuite]
   have hkh : ((getArr (Spec.GoModel.Wire.encodeKeyHeaderBytes ver kind suiteID) 0).toNat,
               (getArr (Spec.GoModel.Wire.encodeKeyHeaderBytes ver kind suiteID) 1).toNat) =
-      Spec.WireV2.encodeKeyHeader ver.toNat kind.toNat suiteID.toNat := by
-    unfold Spec.GoModel.Wire.encodeKeyHeaderBytes Spec.WireV2.encodeKeyHeader
+      Spec.WireV3.encodeKeyHeader ver.toNat kind.toNat suiteID.toNat := by
+    unfold Spec.GoModel.Wire.encodeKeyHeaderBytes Spec.WireV3.encodeKeyHeader
     rw [getArr_setArr_ne _ 1 0 _ (by omega),
         getArr_setArr_same _ 0 _ (by omega) (by rw [size_mkArr]; omega),
         getArr_setArr_same _ 1 _ (by omega) (by rw [size_setArr, size_mkArr]; omega),
@@ -679,7 +679,7 @@ theorem wire_startHeader_and_keyHeader_refines_spec
     have h2 := congrArg Prod.snd hsh
     dsimp only at h1 h2
     rw [h1, h2]
-    exact Spec.WireV2.decodeStartHeader_encodeStartHeader ver.toNat mode.toNat suiteID.toNat hv hm hs
+    exact Spec.WireV3.decodeStartHeader_encodeStartHeader ver.toNat mode.toNat suiteID.toNat hv hm hs
   · let kh := Spec.GoModel.Wire.encodeKeyHeaderBytes ver kind suiteID
     have hsz : kh.size = 2 := by
       dsimp only [kh]; unfold Spec.GoModel.Wire.encodeKeyHeaderBytes; simp [size_setArr, size_mkArr]
@@ -727,17 +727,31 @@ theorem wire_startHeader_and_keyHeader_refines_spec
       change (sGet (sliceOf kh) 1).toNat = suiteID.toNat
       exact hg1
     simp [hdivEq, hremEq, hkindOK, hsuiteOK, hsuiteEq]
-  · unfold Spec.GoModel.Wire.validSuiteByteCore Spec.WireV2.validSuiteByte
+  · unfold Spec.GoModel.Wire.validSuiteByteCore Spec.WireV3.validSuiteByte
     simp only [Bool.and_eq_true, decide_eq_true_eq, UInt8.le_iff_toNat_le]; rfl
-  · unfold Spec.GoModel.Wire.validKeyKindByteCore Spec.WireV2.validKeyKind
+  · unfold Spec.GoModel.Wire.validKeyKindByteCore Spec.WireV3.validKeyKind
     simp only [Bool.and_eq_true, decide_eq_true_eq, UInt8.le_iff_toNat_le]; rfl
 
 #print axioms Spec.Refinement.RootProtocols.wire_startHeader_and_keyHeader_refines_spec
 
--- Theorem 1.2: Wire.encodeLP64Header refines Spec.WireV2.u64be and roundtrips via decodeU64be.
+theorem wire_validateKeyHeader_rejects_v2 (b : GoSlice UInt8) (kind : UInt8) (id : UInt16)
+    (hv : divU8 (sGet b 0) 16 = 2) :
+    Spec.GoModel.Wire.validateKeyHeaderCore b 3 kind id = (0, 1) ∧
+    Spec.WireV3.acceptsKeyHeader (sGet b 0).toNat (sGet b 1).toNat = false := by
+  constructor
+  · unfold Spec.GoModel.Wire.validateKeyHeaderCore
+    split <;> simp [hv]
+  · have hn : (sGet b 0).toNat / 16 = 2 := by
+      have h := congrArg UInt8.toNat hv
+      simpa [divU8, UInt8.toNat_div] using h
+    exact (Spec.WireV3.rejects_v2_headers _ _ hn).2
+
+#print axioms Spec.Refinement.RootProtocols.wire_validateKeyHeader_rejects_v2
+
+-- Theorem 1.2: Wire.encodeLP64Header refines Spec.WireV3.u64be and roundtrips via decodeU64be.
 theorem wire_encodeLP64Header_refines_u64be (n : UInt64) :
-    arrBytes (Spec.GoModel.Wire.encodeLP64Header n) 8 = Spec.WireV2.u64be n.toNat ∧
-    Spec.WireV2.decodeU64be (arrBytes (Spec.GoModel.Wire.encodeLP64Header n) 8) = n.toNat := by
+    arrBytes (Spec.GoModel.Wire.encodeLP64Header n) 8 = Spec.WireV3.u64be n.toNat ∧
+    Spec.WireV3.decodeU64be (arrBytes (Spec.GoModel.Wire.encodeLP64Header n) 8) = n.toNat := by
   have hdiv : ∀ x : UInt64, (divU64 x 256).toNat = x.toNat / 256 := fun x => by
     unfold divU64
     simp only [show ((256 : UInt64) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte, UInt64.toNat_div]
@@ -748,8 +762,8 @@ theorem wire_encodeLP64Header_refines_u64be (n : UInt64) :
       UInt64.toUInt8, Nat.toUInt8, UInt8.toNat_ofNat, UInt64.toNat_mod]
     have h256 : (256 : UInt64).toNat = 256 := rfl
     rw [h256, Nat.mod_eq_of_lt (Nat.mod_lt _ (by decide))]
-  have hbytes : arrBytes (Spec.GoModel.Wire.encodeLP64Header n) 8 = Spec.WireV2.u64be n.toNat := by
-    unfold Spec.GoModel.Wire.encodeLP64Header Spec.WireV2.u64be
+  have hbytes : arrBytes (Spec.GoModel.Wire.encodeLP64Header n) 8 = Spec.WireV3.u64be n.toNat := by
+    unfold Spec.GoModel.Wire.encodeLP64Header Spec.WireV3.u64be
     dsimp only
     rw [forDown_7_0]
     dsimp only
@@ -783,10 +797,10 @@ theorem wire_encodeLP64Header_refines_u64be (n : UInt64) :
         hlo.2.2.2.2.2 5 (by omega) (by omega) (by omega) (by omega), hhi.2.2.2.1,
         hlo.2.2.2.2.2 6 (by omega) (by omega) (by omega) (by omega), hhi.2.2.1,
         hlo.2.2.2.2.2 7 (by omega) (by omega) (by omega) (by omega), hhi.2.1]
-    simp only [hrem, ← hr1, ← hr2, ← hr3, ← hr4, ← hr5, ← hr6, ← hr7, hdiv, Spec.WireV2.encodeBEAux]
+    simp only [hrem, ← hr1, ← hr2, ← hr3, ← hr4, ← hr5, ← hr6, ← hr7, hdiv, Spec.WireV3.encodeBEAux]
   refine ⟨hbytes, ?_⟩
   rw [hbytes]
-  exact Spec.WireV2.decodeU64be_u64be n.toNat n.toBitVec.isLt
+  exact Spec.WireV3.decodeU64be_u64be n.toNat n.toBitVec.isLt
 
 #print axioms Spec.Refinement.RootProtocols.wire_encodeLP64Header_refines_u64be
 
@@ -802,7 +816,7 @@ theorem wire_streamHeaderBounds_and_lp16_refines_spec
       r.1 = 2 ∧ r.2.1 = 2 + p.encOrSaltSize ∧ r.2.2.1 = 6 + p.encOrSaltSize ∧
       r.2.2.1 ≤ sLen b ∧ Spec.GoModel.Wire.isValidBoxStreamModeCore p.family p.hdrMode = true ∧
       Spec.GoModel.Wire.validStreamChunkSize p.isAuthStream r.2.2.2.1 = true ∧
-      Spec.WireV2.wireVersionV2 = 2) := by
+      Spec.WireV3.wireVersionV3 = 3) := by
   have hvalid : Spec.GoModel.Wire.validLP16Len n = true := by
     unfold Spec.GoModel.Wire.validLP16Len; simp [hn0, hnMax]
   have hlp : (Spec.GoModel.Wire.encodeLP16Header n).2 = true := by
@@ -1797,10 +1811,10 @@ theorem boxcascade_stageProgression_preserves_valid
 #print axioms Spec.Refinement.RootProtocols.boxcascade_stageProgression_preserves_valid
 
 -- =============================================================================
--- 5. CascadeV2 (cascade) <-> Spec.BoxProtocols
+-- 5. CascadeV3 (cascade) <-> Spec.BoxProtocols
 -- =============================================================================
 
-def replayToModel (w : Spec.GoModel.CascadeV2.replayWindow) : Spec.BoxProtocols.ReplayWindowModel :=
+def replayToModel (w : Spec.GoModel.CascadeV3.replayWindow) : Spec.BoxProtocols.ReplayWindowModel :=
   { size := w.size.toNat, initialized := w.initialized, highest := w.highest.toNat,
     bitmap := ((getArr w.bitmap 1).toBitVec.zeroExtend 128 <<< 64) |||
               (getArr w.bitmap 0).toBitVec.zeroExtend 128 }
@@ -1859,11 +1873,11 @@ private theorem bv_one_getLsbD_pos (w k : Nat) (hk : 1 ≤ k) :
   have hd0 : 1 % 2 ^ w / 2 ^ k = 0 := Nat.div_eq_of_lt (by omega)
   rw [hd0]; decide
 
-private theorem cascadev2_replayCheck_aux (u : Spec.GoModel.CascadeV2.replayWindow)
+private theorem cascadev3_replayCheck_aux (u : Spec.GoModel.CascadeV3.replayWindow)
     (counter : UInt64) (husz : u.size.toNat ≤ 128) :
-    Spec.GoModel.CascadeV2.replayWindow_check u counter =
+    Spec.GoModel.CascadeV3.replayWindow_check u counter =
       Spec.BoxProtocols.replayCheckModel (replayToModel u) counter.toNat := by
-  unfold Spec.GoModel.CascadeV2.replayWindow_check Spec.BoxProtocols.replayCheckModel replayToModel
+  unfold Spec.GoModel.CascadeV3.replayWindow_check Spec.BoxProtocols.replayCheckModel replayToModel
   have hlt : decide (u.highest < counter) = decide (u.highest.toNat < counter.toNat) := by
     simp [UInt64.lt_iff_toNat_lt]
   rw [hlt]
@@ -1903,14 +1917,14 @@ private theorem cascadev2_replayCheck_aux (u : Spec.GoModel.CascadeV2.replayWind
         simp only [h64, h64u, decide_false, Bool.false_eq_true, ↓reduceIte, hsub64]
         exact u64_shr_and1_eq_zero _ _ (by omega)
 
-private theorem cascadev2_replayShiftLeft_aux (w : Spec.GoModel.CascadeV2.replayWindow)
+private theorem cascadev3_replayShiftLeft_aux (w : Spec.GoModel.CascadeV3.replayWindow)
     (hw : w.bitmap.size = 2) (sh : UInt64) :
-    let w' := Spec.GoModel.CascadeV2.replayWindow_shiftLeft w sh
+    let w' := Spec.GoModel.CascadeV3.replayWindow_shiftLeft w sh
     w'.bitmap.size = 2 ∧
     (replayToModel w').bitmap =
       if 128 ≤ sh.toNat then BitVec.ofNat 128 0 else (replayToModel w).bitmap <<< sh.toNat := by
   dsimp only
-  unfold Spec.GoModel.CascadeV2.replayWindow_shiftLeft replayToModel
+  unfold Spec.GoModel.CascadeV3.replayWindow_shiftLeft replayToModel
   by_cases h128 : 128 ≤ sh.toNat
   · have h128u : (128 : UInt64) ≤ sh := UInt64.le_iff_toNat_le.mpr h128
     simp only [h128, h128u, decide_true, ↓reduceIte]
@@ -2057,14 +2071,14 @@ private theorem replay_setBitHi_bv_eq (b0 b1 : BitVec 64) (d : Nat) (hd1 : 64 �
               hlt, hsubEq, bv_one_getLsbD_pos 64 (i - d) (by omega),
               bv_one_getLsbD_pos 128 (i - d) (by omega)]
 
-private theorem cascadev2_replayMark_aux (w : Spec.GoModel.CascadeV2.replayWindow)
+private theorem cascadev3_replayMark_aux (w : Spec.GoModel.CascadeV3.replayWindow)
     (hw : w.bitmap.size = 2) (hsz : 1 ≤ w.size.toNat ∧ w.size.toNat ≤ 128)
     (counter : UInt64) :
-    (Spec.GoModel.CascadeV2.replayWindow_mark w counter).bitmap.size = 2 ∧
-    (Spec.GoModel.CascadeV2.replayWindow_mark w counter).size = w.size ∧
-    replayToModel (Spec.GoModel.CascadeV2.replayWindow_mark w counter) =
+    (Spec.GoModel.CascadeV3.replayWindow_mark w counter).bitmap.size = 2 ∧
+    (Spec.GoModel.CascadeV3.replayWindow_mark w counter).size = w.size ∧
+    replayToModel (Spec.GoModel.CascadeV3.replayWindow_mark w counter) =
       Spec.BoxProtocols.replayMarkModel (replayToModel w) counter.toNat := by
-  unfold Spec.GoModel.CascadeV2.replayWindow_mark Spec.BoxProtocols.replayMarkModel
+  unfold Spec.GoModel.CascadeV3.replayWindow_mark Spec.BoxProtocols.replayMarkModel
   by_cases hInit : w.initialized = true
   · simp only [hInit, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     have hInitM : (replayToModel w).initialized = true := hInit
@@ -2080,18 +2094,18 @@ private theorem cascadev2_replayMark_aux (w : Spec.GoModel.CascadeV2.replayWindo
         have h1' : (2 ^ 64 - w.highest.toNat + counter.toNat) % 2 ^ 64 =
             (2 ^ 64 + (counter.toNat - w.highest.toNat)) % 2 ^ 64 := by congr 1; omega
         rw [h1', Nat.add_mod_left, Nat.mod_eq_of_lt (by omega)]
-      rcases cascadev2_replayShiftLeft_aux w hw (counter - w.highest) with ⟨hshSz, hshBv⟩
-      have hwsSz : (Spec.GoModel.CascadeV2.replayWindow_shiftLeft w (counter - w.highest)).size = w.size := by
-        unfold Spec.GoModel.CascadeV2.replayWindow_shiftLeft
+      rcases cascadev3_replayShiftLeft_aux w hw (counter - w.highest) with ⟨hshSz, hshBv⟩
+      have hwsSz : (Spec.GoModel.CascadeV3.replayWindow_shiftLeft w (counter - w.highest)).size = w.size := by
+        unfold Spec.GoModel.CascadeV3.replayWindow_shiftLeft
         split
         · rfl
         · split <;> rfl
-      have hwsInit : (Spec.GoModel.CascadeV2.replayWindow_shiftLeft w (counter - w.highest)).initialized = true := by
-        unfold Spec.GoModel.CascadeV2.replayWindow_shiftLeft
+      have hwsInit : (Spec.GoModel.CascadeV3.replayWindow_shiftLeft w (counter - w.highest)).initialized = true := by
+        unfold Spec.GoModel.CascadeV3.replayWindow_shiftLeft
         split
         · exact hInit
         · split <;> exact hInit
-      generalize Spec.GoModel.CascadeV2.replayWindow_shiftLeft w (counter - w.highest) = ws at hshSz hshBv hwsSz hwsInit ⊢
+      generalize Spec.GoModel.CascadeV3.replayWindow_shiftLeft w (counter - w.highest) = ws at hshSz hshBv hwsSz hwsInit ⊢
       refine ⟨by rw [size_setArr, hshSz], hwsSz, ?_⟩
       unfold replayToModel; dsimp only
       rw [hwsSz, hwsInit]
@@ -2152,21 +2166,21 @@ private theorem cascadev2_replayMark_aux (w : Spec.GoModel.CascadeV2.replayWindo
         getArr_setArr_same _ 0 _ (by omega) (by omega)]
     decide
 
--- Theorem 5.1: CascadeV2 replayWindow (new, check, shiftLeft, mark) universally refines
+-- Theorem 5.1: CascadeV3 replayWindow (new, check, shiftLeft, mark) universally refines
 -- Spec.BoxProtocols.ReplayWindowModel, including duplicate rejection and highest monotonicity.
-theorem cascadev2_replayWindow_refines_spec (w : Spec.GoModel.CascadeV2.replayWindow)
+theorem cascadev3_replayWindow_refines_spec (w : Spec.GoModel.CascadeV3.replayWindow)
     (hw : w.bitmap.size = 2) (hsz : 1 ≤ w.size.toNat ∧ w.size.toNat ≤ 128)
     (sz counter : UInt64) :
-    replayToModel (Spec.GoModel.CascadeV2.newReplayWindow sz) = Spec.BoxProtocols.replayNewModel sz.toNat ∧
-    Spec.GoModel.CascadeV2.replayWindow_check w counter =
+    replayToModel (Spec.GoModel.CascadeV3.newReplayWindow sz) = Spec.BoxProtocols.replayNewModel sz.toNat ∧
+    Spec.GoModel.CascadeV3.replayWindow_check w counter =
       Spec.BoxProtocols.replayCheckModel (replayToModel w) counter.toNat ∧
-    replayToModel (Spec.GoModel.CascadeV2.replayWindow_mark w counter) =
+    replayToModel (Spec.GoModel.CascadeV3.replayWindow_mark w counter) =
       Spec.BoxProtocols.replayMarkModel (replayToModel w) counter.toNat ∧
-    (Spec.GoModel.CascadeV2.replayWindow_check w counter = true →
-      Spec.GoModel.CascadeV2.replayWindow_check (Spec.GoModel.CascadeV2.replayWindow_mark w counter) counter = false) := by
-  have hnew : replayToModel (Spec.GoModel.CascadeV2.newReplayWindow sz) =
+    (Spec.GoModel.CascadeV3.replayWindow_check w counter = true →
+      Spec.GoModel.CascadeV3.replayWindow_check (Spec.GoModel.CascadeV3.replayWindow_mark w counter) counter = false) := by
+  have hnew : replayToModel (Spec.GoModel.CascadeV3.newReplayWindow sz) =
       Spec.BoxProtocols.replayNewModel sz.toNat := by
-    unfold Spec.GoModel.CascadeV2.newReplayWindow Spec.BoxProtocols.replayNewModel replayToModel
+    unfold Spec.GoModel.CascadeV3.newReplayWindow Spec.BoxProtocols.replayNewModel replayToModel
     have h0 : (sz == 0) = (sz.toNat == 0) := by
       cases h : (sz == 0)
       · have hne : sz.toNat ≠ 0 := fun h0 => by
@@ -2179,32 +2193,32 @@ theorem cascadev2_replayWindow_refines_spec (w : Spec.GoModel.CascadeV2.replayWi
     by_cases hcond : ((sz.toNat == 0) || decide (128 < sz.toNat)) = true
     · simp only [hcond, ↓reduceIte]; decide
     · simp only [hcond, Bool.false_eq_true, ↓reduceIte]; congr 1
-  have hmark := cascadev2_replayMark_aux w hw hsz counter
-  refine ⟨hnew, cascadev2_replayCheck_aux w counter hsz.2, hmark.2.2, ?_⟩
+  have hmark := cascadev3_replayMark_aux w hw hsz counter
+  refine ⟨hnew, cascadev3_replayCheck_aux w counter hsz.2, hmark.2.2, ?_⟩
   intro hacc
-  rw [cascadev2_replayCheck_aux (Spec.GoModel.CascadeV2.replayWindow_mark w counter) counter (by rw [hmark.2.1]; exact hsz.2),
+  rw [cascadev3_replayCheck_aux (Spec.GoModel.CascadeV3.replayWindow_mark w counter) counter (by rw [hmark.2.1]; exact hsz.2),
       hmark.2.2]
-  rw [cascadev2_replayCheck_aux w counter hsz.2] at hacc
+  rw [cascadev3_replayCheck_aux w counter hsz.2] at hacc
   exact Spec.BoxProtocols.replayMarkModel_rejects_duplicate (replayToModel w) counter.toNat hsz hacc
 
-#print axioms Spec.Refinement.RootProtocols.cascadev2_replayWindow_refines_spec
+#print axioms Spec.Refinement.RootProtocols.cascadev3_replayWindow_refines_spec
 
--- Theorem 5.2: CascadeV2 handshake state machine refines Spec.BoxProtocols.pqsValidFlightBound
+-- Theorem 5.2: CascadeV3 handshake state machine refines Spec.BoxProtocols.pqsValidFlightBound
 -- and preserves validHandshakeCore across init, flight transitions, Block3A gate, and split.
-theorem cascadev2_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK : Bool)
-    (st : Spec.GoModel.CascadeV2.pqsHandshakeState)
-    (hval : Spec.GoModel.CascadeV2.validHandshakeCore st = true) :
-    Spec.GoModel.CascadeV2.validFlightBound st.Pattern st.Flight =
+theorem cascadev3_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK : Bool)
+    (st : Spec.GoModel.CascadeV3.pqsHandshakeState)
+    (hval : Spec.GoModel.CascadeV3.validHandshakeCore st = true) :
+    Spec.GoModel.CascadeV3.validFlightBound st.Pattern st.Flight =
       Spec.BoxProtocols.pqsValidFlightBound st.Pattern.toNat st.Flight.toNat ∧
     ((pattern = 1 ∨ pattern = 2) →
-      Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.initHandshakeCore pattern initiator).Next = true) ∧
-    Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.stepHandshakeWriteCore st cryptoOK).Next = true ∧
-    Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.stepHandshakeReadF1Core st cryptoOK).Next = true ∧
-    Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.stepHandshakeXXF3ACore st cryptoOK).Next = true ∧
-    Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.stepHandshakeXXF3BCore st cryptoOK).Next = true ∧
-    Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.stepHandshakeXXF4Core st cryptoOK).Next = true ∧
-    Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.stepHandshakeSplitCore st).1.Next = true ∧
-    (Spec.GoModel.CascadeV2.canDecapsXXStaticCore st = true → st.Block3AAuthed = true ∧ st.Flight = 2) := by
+      Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.initHandshakeCore pattern initiator).Next = true) ∧
+    Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.stepHandshakeWriteCore st cryptoOK).Next = true ∧
+    Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.stepHandshakeReadF1Core st cryptoOK).Next = true ∧
+    Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.stepHandshakeXXF3ACore st cryptoOK).Next = true ∧
+    Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.stepHandshakeXXF3BCore st cryptoOK).Next = true ∧
+    Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.stepHandshakeXXF4Core st cryptoOK).Next = true ∧
+    Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.stepHandshakeSplitCore st).1.Next = true ∧
+    (Spec.GoModel.CascadeV3.canDecapsXXStaticCore st = true → st.Block3AAuthed = true ∧ st.Flight = 2) := by
   have hbequ : ∀ a b : UInt8, (a == b) = (a.toNat == b.toNat) := fun a b => by
     cases h : (a == b)
     · have hne : a.toNat ≠ b.toNat := fun heq => by
@@ -2212,103 +2226,103 @@ theorem cascadev2_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
         rw [h1, beq_self_eq_true] at h; cases h
       simp [hne]
     · have h1 := eq_of_beq h; rw [h1]; simp
-  have hfb : Spec.GoModel.CascadeV2.validFlightBound st.Pattern st.Flight =
+  have hfb : Spec.GoModel.CascadeV3.validFlightBound st.Pattern st.Flight =
       Spec.BoxProtocols.pqsValidFlightBound st.Pattern.toNat st.Flight.toNat := by
-    unfold Spec.GoModel.CascadeV2.validFlightBound Spec.BoxProtocols.pqsValidFlightBound
+    unfold Spec.GoModel.CascadeV3.validFlightBound Spec.BoxProtocols.pqsValidFlightBound
     rw [hbequ st.Pattern 1, hbequ st.Pattern 2]
     simp [UInt8.le_iff_toNat_le]
-  have hfail : ∀ s : Spec.GoModel.CascadeV2.pqsHandshakeState,
-      Spec.GoModel.CascadeV2.validHandshakeCore s = true →
-      Spec.GoModel.CascadeV2.validHandshakeCore (Spec.GoModel.CascadeV2.failHandshakeCore s).Next = true := by
+  have hfail : ∀ s : Spec.GoModel.CascadeV3.pqsHandshakeState,
+      Spec.GoModel.CascadeV3.validHandshakeCore s = true →
+      Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.failHandshakeCore s).Next = true := by
     intro s hs
-    unfold Spec.GoModel.CascadeV2.failHandshakeCore Spec.GoModel.CascadeV2.validHandshakeCore
-      Spec.GoModel.CascadeV2.validHandshakeFlags at hs ⊢
+    unfold Spec.GoModel.CascadeV3.failHandshakeCore Spec.GoModel.CascadeV3.validHandshakeCore
+      Spec.GoModel.CascadeV3.validHandshakeFlags at hs ⊢
     simp only [Bool.and_eq_true] at hs ⊢
     exact ⟨hs.1, ⟨⟨⟨by simp, by simp⟩, by simp⟩, hs.2.2⟩⟩
   refine ⟨hfb, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro hp; rcases hp with h | h <;> subst h <;> cases initiator <;> decide
-  · unfold Spec.GoModel.CascadeV2.stepHandshakeWriteCore
-    by_cases ht : Spec.GoModel.CascadeV2.isHandshakeTerminal st = true
+  · unfold Spec.GoModel.CascadeV3.stepHandshakeWriteCore
+    by_cases ht : Spec.GoModel.CascadeV3.isHandshakeTerminal st = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
-      by_cases hd : Spec.GoModel.CascadeV2.isExpectedFlightDirection st.Pattern st.Initiator st.Flight true = true
+      by_cases hd : Spec.GoModel.CascadeV3.isExpectedFlightDirection st.Pattern st.Initiator st.Flight true = true
       · simp only [hd, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
         cases cryptoOK
         · exact hfail st hval
         · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
           have hnf : st.Failed = false := by
-            unfold Spec.GoModel.CascadeV2.isHandshakeTerminal at ht; cases h : st.Failed <;> simp_all
+            unfold Spec.GoModel.CascadeV3.isHandshakeTerminal at ht; cases h : st.Failed <;> simp_all
           have hns : st.SplitDone = false := by
-            unfold Spec.GoModel.CascadeV2.isHandshakeTerminal at ht; cases h : st.SplitDone <;> simp_all
+            unfold Spec.GoModel.CascadeV3.isHandshakeTerminal at ht; cases h : st.SplitDone <;> simp_all
           have hnfin : st.Finished = false := by
-            unfold Spec.GoModel.CascadeV2.isHandshakeTerminal at ht; cases h : st.Finished <;> simp_all
-          unfold Spec.GoModel.CascadeV2.isExpectedFlightDirection Spec.GoModel.CascadeV2.isExpectedIKDirection
-            Spec.GoModel.CascadeV2.isExpectedXXDirection at hd
+            unfold Spec.GoModel.CascadeV3.isHandshakeTerminal at ht; cases h : st.Finished <;> simp_all
+          unfold Spec.GoModel.CascadeV3.isExpectedFlightDirection Spec.GoModel.CascadeV3.isExpectedIKDirection
+            Spec.GoModel.CascadeV3.isExpectedXXDirection at hd
           simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hd
           rcases hd with ⟨hp, hdir⟩ | ⟨hp, hdir⟩
           · rcases hdir with ⟨hf0, _⟩ | ⟨hf1, _⟩
-            · simp only [hp, hf0, show Spec.GoModel.CascadeV2.isFinalFlight 2 (0 + 1) = false by decide,
+            · simp only [hp, hf0, show Spec.GoModel.CascadeV3.isFinalFlight 2 (0 + 1) = false by decide,
                 Bool.false_eq_true, ↓reduceIte]
-              unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-                Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags
-                Spec.GoModel.CascadeV2.isFinalFlight at hval ⊢
+              unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+                Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags
+                Spec.GoModel.CascadeV3.isFinalFlight at hval ⊢
               simp only [hp, hf0, hnf, hnfin, hns, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
               refine ⟨⟨Or.inr trivial, Or.inr ⟨trivial, by decide⟩⟩, ⟨⟨⟨Or.inl rfl, Or.inl rfl⟩, Or.inl rfl⟩, ⟨hval.2.2.1, ?_⟩⟩⟩
               rcases hval.2.2.2 with h | h
               · exact Or.inl h
               · cases h.1.1
-            · simp only [hp, hf1, show Spec.GoModel.CascadeV2.isFinalFlight 2 (1 + 1) = true by decide, ↓reduceIte]
-              unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-                Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags
-                Spec.GoModel.CascadeV2.isFinalFlight at hval ⊢
+            · simp only [hp, hf1, show Spec.GoModel.CascadeV3.isFinalFlight 2 (1 + 1) = true by decide, ↓reduceIte]
+              unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+                Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags
+                Spec.GoModel.CascadeV3.isFinalFlight at hval ⊢
               simp only [hp, hf1, hnf, hnfin, hns, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
               refine ⟨⟨Or.inr trivial, Or.inr ⟨trivial, by decide⟩⟩, ⟨⟨⟨Or.inl rfl, Or.inr (Or.inr ⟨trivial, rfl⟩)⟩, Or.inl rfl⟩, ⟨hval.2.2.1, ?_⟩⟩⟩
               rcases hval.2.2.2 with h | h
               · exact Or.inl h
               · cases h.1.1
           · rcases hdir with ⟨hf | hf, _⟩ | ⟨hf | hf, _⟩
-            · simp only [hp, hf, show Spec.GoModel.CascadeV2.isFinalFlight 1 (0 + 1) = false by decide,
+            · simp only [hp, hf, show Spec.GoModel.CascadeV3.isFinalFlight 1 (0 + 1) = false by decide,
                 Bool.false_eq_true, ↓reduceIte]
-              unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-                Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags
-                Spec.GoModel.CascadeV2.isFinalFlight at hval ⊢
+              unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+                Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags
+                Spec.GoModel.CascadeV3.isFinalFlight at hval ⊢
               simp only [hp, hf, hnf, hnfin, hns, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
               refine ⟨⟨Or.inl trivial, Or.inl ⟨trivial, by decide⟩⟩, ⟨⟨⟨Or.inl rfl, Or.inl rfl⟩, Or.inl rfl⟩, ⟨hval.2.2.1, ?_⟩⟩⟩
               rcases hval.2.2.2 with h | h
               · exact Or.inl h
               · exact absurd h.2 (by decide)
-            · simp only [hp, hf, show Spec.GoModel.CascadeV2.isFinalFlight 1 (2 + 1) = false by decide,
+            · simp only [hp, hf, show Spec.GoModel.CascadeV3.isFinalFlight 1 (2 + 1) = false by decide,
                 Bool.false_eq_true, ↓reduceIte]
-              unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-                Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags
-                Spec.GoModel.CascadeV2.isFinalFlight at hval ⊢
+              unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+                Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags
+                Spec.GoModel.CascadeV3.isFinalFlight at hval ⊢
               simp only [hp, hf, hnf, hnfin, hns, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
               refine ⟨⟨Or.inl trivial, Or.inl ⟨trivial, by decide⟩⟩, ⟨⟨⟨Or.inl rfl, Or.inl rfl⟩, Or.inl rfl⟩, ⟨hval.2.2.1, ?_⟩⟩⟩
               rcases hval.2.2.2 with h | h
               · exact Or.inl h
               · exact Or.inr ⟨h.1, by decide⟩
-            · simp only [hp, hf, show Spec.GoModel.CascadeV2.isFinalFlight 1 (1 + 1) = false by decide,
+            · simp only [hp, hf, show Spec.GoModel.CascadeV3.isFinalFlight 1 (1 + 1) = false by decide,
                 Bool.false_eq_true, ↓reduceIte]
-              unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-                Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags
-                Spec.GoModel.CascadeV2.isFinalFlight at hval ⊢
+              unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+                Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags
+                Spec.GoModel.CascadeV3.isFinalFlight at hval ⊢
               simp only [hp, hf, hnf, hnfin, hns, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
               refine ⟨⟨Or.inl trivial, Or.inl ⟨trivial, by decide⟩⟩, ⟨⟨⟨Or.inl rfl, Or.inl rfl⟩, Or.inl rfl⟩, ⟨hval.2.2.1, ?_⟩⟩⟩
               rcases hval.2.2.2 with h | h
               · exact Or.inl h
               · exact absurd h.2 (by decide)
-            · simp only [hp, hf, show Spec.GoModel.CascadeV2.isFinalFlight 1 (3 + 1) = true by decide, ↓reduceIte]
-              unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-                Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags
-                Spec.GoModel.CascadeV2.isFinalFlight at hval ⊢
+            · simp only [hp, hf, show Spec.GoModel.CascadeV3.isFinalFlight 1 (3 + 1) = true by decide, ↓reduceIte]
+              unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+                Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags
+                Spec.GoModel.CascadeV3.isFinalFlight at hval ⊢
               simp only [hp, hf, hnf, hnfin, hns, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
               refine ⟨⟨Or.inl trivial, Or.inl ⟨trivial, by decide⟩⟩, ⟨⟨⟨Or.inl rfl, Or.inr (Or.inl ⟨trivial, rfl⟩)⟩, Or.inl rfl⟩, ⟨hval.2.2.1, ?_⟩⟩⟩
               rcases hval.2.2.2 with h | h
               · exact Or.inl h
               · exact Or.inr ⟨h.1, by decide⟩
       · simp [hd, hval]
-  · unfold Spec.GoModel.CascadeV2.stepHandshakeReadF1Core
-    by_cases ht : Spec.GoModel.CascadeV2.isHandshakeTerminal st = true
+  · unfold Spec.GoModel.CascadeV3.stepHandshakeReadF1Core
+    by_cases ht : Spec.GoModel.CascadeV3.isHandshakeTerminal st = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
       by_cases hd : (st.Initiator || st.Flight != 0) = true
@@ -2320,11 +2334,11 @@ theorem cascadev2_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
             cases h : (st.Flight == 0)
             · simp [bne, h] at hd
             · exact eq_of_beq h
-          unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-            Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags at hval ⊢
+          unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+            Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags at hval ⊢
           simp only [hf0, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
           have hfin : st.Finished = false := by
-            unfold Spec.GoModel.CascadeV2.isHandshakeTerminal at ht; cases h : st.Finished <;> simp_all
+            unfold Spec.GoModel.CascadeV3.isHandshakeTerminal at ht; cases h : st.Finished <;> simp_all
           have hfb1 : (st.Pattern = 1 ∧ (1 : UInt8) ≤ 4) ∨ (st.Pattern = 2 ∧ (1 : UInt8) ≤ 2) := by
             rcases hval.1.1 with hp | hp
             · exact Or.inl ⟨hp, by decide⟩
@@ -2332,8 +2346,8 @@ theorem cascadev2_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
           exact ⟨⟨hval.1.1, hfb1⟩,
             ⟨⟨⟨hval.2.1.1.1, Or.inl (by simp [hfin])⟩, hval.2.1.2⟩,
              ⟨hval.2.2.1, by rcases hval.2.2.2 with h | h; exact Or.inl h; exfalso; exact (by decide : ¬ ((2 : UInt8) ≤ 0)) h.2⟩⟩⟩
-  · unfold Spec.GoModel.CascadeV2.stepHandshakeXXF3ACore
-    by_cases ht : (Spec.GoModel.CascadeV2.isHandshakeTerminal st || st.Block3AAuthed) = true
+  · unfold Spec.GoModel.CascadeV3.stepHandshakeXXF3ACore
+    by_cases ht : (Spec.GoModel.CascadeV3.isHandshakeTerminal st || st.Block3AAuthed) = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
       by_cases hd : (st.Pattern != 1 || st.Initiator || st.Flight != 2) = true
@@ -2353,13 +2367,13 @@ theorem cascadev2_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
           by_cases h3 : (3 : UInt8) ≤ st.Block3AFailures + 1
           · simp only [h3, decide_true, ↓reduceIte]
             apply hfail
-            unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validHandshakeFlags
-              Spec.GoModel.CascadeV2.validBlock3AFlags at hval ⊢
+            unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validHandshakeFlags
+              Spec.GoModel.CascadeV3.validBlock3AFlags at hval ⊢
             simp only [Bool.and_eq_true] at hval ⊢
             exact ⟨hval.1, ⟨hval.2.1, ⟨rfl, hval.2.2.2⟩⟩⟩
           · simp only [h3, decide_false, Bool.false_eq_true, ↓reduceIte]
-            unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validHandshakeFlags
-              Spec.GoModel.CascadeV2.validBlock3AFlags at hval ⊢
+            unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validHandshakeFlags
+              Spec.GoModel.CascadeV3.validBlock3AFlags at hval ⊢
             simp only [Bool.and_eq_true] at hval ⊢
             have hle3 : st.Block3AFailures + 1 ≤ 3 := by
               have h3n : (3 : UInt8).toNat = 3 := rfl
@@ -2368,26 +2382,26 @@ theorem cascadev2_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
               exact UInt8.le_iff_toNat_le.mpr (by rw [h3n]; omega)
             exact ⟨hval.1, ⟨hval.2.1, ⟨decide_eq_true hle3, hval.2.2.2⟩⟩⟩
         · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-          unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validHandshakeFlags
-            Spec.GoModel.CascadeV2.validBlock3AFlags at hval ⊢
+          unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validHandshakeFlags
+            Spec.GoModel.CascadeV3.validBlock3AFlags at hval ⊢
           simp only [Bool.and_eq_true] at hval ⊢
           exact ⟨hval.1, ⟨hval.2.1, ⟨hval.2.2.1, by simp [hp1, hni, hf2]⟩⟩⟩
-  · unfold Spec.GoModel.CascadeV2.stepHandshakeXXF3BCore
-    by_cases hc : Spec.GoModel.CascadeV2.canDecapsXXStaticCore st = true
+  · unfold Spec.GoModel.CascadeV3.stepHandshakeXXF3BCore
+    by_cases hc : Spec.GoModel.CascadeV3.canDecapsXXStaticCore st = true
     · simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       cases cryptoOK
       · exact hfail st hval
       · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        unfold Spec.GoModel.CascadeV2.canDecapsXXStaticCore Spec.GoModel.CascadeV2.isHandshakeTerminal at hc
+        unfold Spec.GoModel.CascadeV3.canDecapsXXStaticCore Spec.GoModel.CascadeV3.isHandshakeTerminal at hc
         simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_false_iff, beq_iff_eq] at hc
-        unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-          Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags at hval ⊢
+        unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+          Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags at hval ⊢
         simp only [hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2, hc.1.2, hc.2.1.1, hc.2.1.2, hc.2.2,
           Bool.and_eq_true] at hval ⊢
         exact ⟨⟨by decide, rfl⟩, ⟨⟨⟨by decide, by decide⟩, by decide⟩, ⟨hval.2.2.1, rfl⟩⟩⟩
     · simp [hc, hval]
-  · unfold Spec.GoModel.CascadeV2.stepHandshakeXXF4Core
-    by_cases ht : Spec.GoModel.CascadeV2.isHandshakeTerminal st = true
+  · unfold Spec.GoModel.CascadeV3.stepHandshakeXXF4Core
+    by_cases ht : Spec.GoModel.CascadeV3.isHandshakeTerminal st = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
       by_cases hd : (st.Pattern != 1 || !st.Initiator || st.Flight != 3) = true
@@ -2402,59 +2416,59 @@ theorem cascadev2_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
             · exact eq_of_beq h
           have hi : st.Initiator = true := by cases h : st.Initiator <;> simp_all
           have hnf : st.Failed = false := by
-            unfold Spec.GoModel.CascadeV2.isHandshakeTerminal at ht; cases h : st.Failed <;> simp_all
+            unfold Spec.GoModel.CascadeV3.isHandshakeTerminal at ht; cases h : st.Failed <;> simp_all
           have hns : st.SplitDone = false := by
-            unfold Spec.GoModel.CascadeV2.isHandshakeTerminal at ht; cases h : st.SplitDone <;> simp_all
-          unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validFlightBound
-            Spec.GoModel.CascadeV2.validHandshakeFlags Spec.GoModel.CascadeV2.validBlock3AFlags
-            Spec.GoModel.CascadeV2.isFinalFlight at hval ⊢
+            unfold Spec.GoModel.CascadeV3.isHandshakeTerminal at ht; cases h : st.SplitDone <;> simp_all
+          unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validFlightBound
+            Spec.GoModel.CascadeV3.validHandshakeFlags Spec.GoModel.CascadeV3.validBlock3AFlags
+            Spec.GoModel.CascadeV3.isFinalFlight at hval ⊢
           simp only [hp1, hi, hnf, hns, Bool.and_eq_true, Bool.or_eq_true] at hval ⊢
           exact ⟨⟨by decide, Or.inl ⟨rfl, rfl⟩⟩, ⟨⟨⟨by decide, by decide⟩, by decide⟩,
             ⟨hval.2.2.1, by rcases hval.2.2.2 with h | h; exact Or.inl h; simp at h⟩⟩⟩
-  · unfold Spec.GoModel.CascadeV2.stepHandshakeSplitCore
+  · unfold Spec.GoModel.CascadeV3.stepHandshakeSplitCore
     by_cases h1 : (st.Failed || st.SplitDone) = true
     · simp [h1, hval]
     · simp only [h1, Bool.false_eq_true, ↓reduceIte]
       by_cases h2 : st.Finished = true
       · simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        unfold Spec.GoModel.CascadeV2.validHandshakeCore Spec.GoModel.CascadeV2.validHandshakeFlags at hval ⊢
+        unfold Spec.GoModel.CascadeV3.validHandshakeCore Spec.GoModel.CascadeV3.validHandshakeFlags at hval ⊢
         simp only [h2, Bool.and_eq_true] at hval ⊢
         exact ⟨hval.1, ⟨⟨hval.2.1.1, by decide⟩, hval.2.2⟩⟩
       · simp [h2, hval]
   · intro hc
-    unfold Spec.GoModel.CascadeV2.canDecapsXXStaticCore at hc
+    unfold Spec.GoModel.CascadeV3.canDecapsXXStaticCore at hc
     simp only [Bool.and_eq_true, beq_iff_eq] at hc
     exact ⟨hc.1.2, hc.1.1.2⟩
 
-#print axioms Spec.Refinement.RootProtocols.cascadev2_handshake_refines_spec
+#print axioms Spec.Refinement.RootProtocols.cascadev3_handshake_refines_spec
 
--- Theorem 5.3: CascadeV2 session mode exclusivity, epoch slot invariants, ratchet epoch
+-- Theorem 5.3: CascadeV3 session mode exclusivity, epoch slot invariants, ratchet epoch
 -- monotonicity, and datagram/stream sequence monotonicity refine Spec.BoxProtocols.
-theorem cascadev2_session_ratchet_and_stream_refines_spec
-    (st : Spec.GoModel.CascadeV2.pqsSessionCoreState)
-    (hSlots : Spec.GoModel.CascadeV2.validSessionEpochSlotsCore st = true)
-    (hMode : Spec.GoModel.CascadeV2.validSessionModeCore st = true)
+theorem cascadev3_session_ratchet_and_stream_refines_spec
+    (st : Spec.GoModel.CascadeV3.pqsSessionCoreState)
+    (hSlots : Spec.GoModel.CascadeV3.validSessionEpochSlotsCore st = true)
+    (hMode : Spec.GoModel.CascadeV3.validSessionModeCore st = true)
     (isWriter aeadOK confirmOK : Bool) (ratchetID newEpoch : UInt32) (rwSz : UInt64)
-    (sst : Spec.GoModel.CascadeV2.pqsStreamCoreState) (ft : UInt8)
+    (sst : Spec.GoModel.CascadeV3.pqsStreamCoreState) (ft : UInt8)
     (hsstInv : sst.CurSeg.toNat = sst.NextSeq.toNat / 262144) :
-    Spec.GoModel.CascadeV2.validSessionEpochSlotsCore st =
+    Spec.GoModel.CascadeV3.validSessionEpochSlotsCore st =
       Spec.BoxProtocols.pqsEpochSlotsValid st.HasPrevEpoch st.HasPendingRecvEpoch ∧
-    Spec.GoModel.CascadeV2.validSessionModeCore st =
+    Spec.GoModel.CascadeV3.validSessionModeCore st =
       Spec.BoxProtocols.pqsModeSlotsValid st.Mode.toNat st.HasStreamWriter st.HasStreamReader ∧
-    Spec.GoModel.CascadeV2.validSessionModeCore (Spec.GoModel.CascadeV2.stepAcquireDatagramModeCore st).Next = true ∧
-    Spec.GoModel.CascadeV2.validSessionModeCore (Spec.GoModel.CascadeV2.stepAcquireStreamRoleCore st isWriter).Next = true ∧
-    Spec.GoModel.CascadeV2.validSessionEpochSlotsCore (Spec.GoModel.CascadeV2.stepKEMRatchetRespSendCore st ratchetID).Next = true ∧
-    Spec.GoModel.CascadeV2.validSessionEpochSlotsCore (Spec.GoModel.CascadeV2.stepKEMRatchetRespRecvCore st ratchetID newEpoch confirmOK).Next = true ∧
-    Spec.GoModel.CascadeV2.validSessionEpochSlotsCore (Spec.GoModel.CascadeV2.stepDatagramPromotePendingCore st rwSz).Next = true ∧
-    ((Spec.GoModel.CascadeV2.stepDatagramSealCore st aeadOK).Accepted = true →
-      (Spec.GoModel.CascadeV2.stepDatagramSealCore st aeadOK).Next.SendSeq.toNat = st.SendSeq.toNat + 1) ∧
-    ((Spec.GoModel.CascadeV2.stepStreamSendFrameCore sst ft aeadOK).Accepted = true →
-      (Spec.GoModel.CascadeV2.stepStreamSendFrameCore sst ft aeadOK).NoOp = false →
+    Spec.GoModel.CascadeV3.validSessionModeCore (Spec.GoModel.CascadeV3.stepAcquireDatagramModeCore st).Next = true ∧
+    Spec.GoModel.CascadeV3.validSessionModeCore (Spec.GoModel.CascadeV3.stepAcquireStreamRoleCore st isWriter).Next = true ∧
+    Spec.GoModel.CascadeV3.validSessionEpochSlotsCore (Spec.GoModel.CascadeV3.stepKEMRatchetRespSendCore st ratchetID).Next = true ∧
+    Spec.GoModel.CascadeV3.validSessionEpochSlotsCore (Spec.GoModel.CascadeV3.stepKEMRatchetRespRecvCore st ratchetID newEpoch confirmOK).Next = true ∧
+    Spec.GoModel.CascadeV3.validSessionEpochSlotsCore (Spec.GoModel.CascadeV3.stepDatagramPromotePendingCore st rwSz).Next = true ∧
+    ((Spec.GoModel.CascadeV3.stepDatagramSealCore st aeadOK).Accepted = true →
+      (Spec.GoModel.CascadeV3.stepDatagramSealCore st aeadOK).Next.SendSeq.toNat = st.SendSeq.toNat + 1) ∧
+    ((Spec.GoModel.CascadeV3.stepStreamSendFrameCore sst ft aeadOK).Accepted = true →
+      (Spec.GoModel.CascadeV3.stepStreamSendFrameCore sst ft aeadOK).NoOp = false →
       ft ≠ 6 →
-      sst.CurSeg.toNat ≤ (Spec.GoModel.CascadeV2.stepStreamSendFrameCore sst ft aeadOK).Next.CurSeg.toNat) := by
-  have hmEq : Spec.GoModel.CascadeV2.validSessionModeCore st =
+      sst.CurSeg.toNat ≤ (Spec.GoModel.CascadeV3.stepStreamSendFrameCore sst ft aeadOK).Next.CurSeg.toNat) := by
+  have hmEq : Spec.GoModel.CascadeV3.validSessionModeCore st =
       Spec.BoxProtocols.pqsModeSlotsValid st.Mode.toNat st.HasStreamWriter st.HasStreamReader := by
-    unfold Spec.GoModel.CascadeV2.validSessionModeCore Spec.BoxProtocols.pqsModeSlotsValid
+    unfold Spec.GoModel.CascadeV3.validSessionModeCore Spec.BoxProtocols.pqsModeSlotsValid
     have hbeq : ∀ c : UInt8, (st.Mode == c) = (st.Mode.toNat == c.toNat) := fun c => by
       cases h : (st.Mode == c)
       · have hne : st.Mode.toNat ≠ c.toNat := fun heq => by
@@ -2463,28 +2477,28 @@ theorem cascadev2_session_ratchet_and_stream_refines_spec
         simp [hne]
       · have h1 := eq_of_beq h; rw [h1]; simp
     rw [hbeq 0, hbeq 1, hbeq 2]; rfl
-  refine ⟨by unfold Spec.GoModel.CascadeV2.validSessionEpochSlotsCore Spec.BoxProtocols.pqsEpochSlotsValid; rfl,
+  refine ⟨by unfold Spec.GoModel.CascadeV3.validSessionEpochSlotsCore Spec.BoxProtocols.pqsEpochSlotsValid; rfl,
           hmEq, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · unfold Spec.GoModel.CascadeV2.stepAcquireDatagramModeCore
+  · unfold Spec.GoModel.CascadeV3.stepAcquireDatagramModeCore
     by_cases hf : st.Failed = true
     · simp [hf, hMode]
     · by_cases hm2 : (st.Mode == 2) = true
       · simp [hf, hm2, hMode]
       · simp only [hf, hm2, Bool.false_eq_true, ↓reduceIte]
-        unfold Spec.GoModel.CascadeV2.validSessionModeCore at hMode ⊢
+        unfold Spec.GoModel.CascadeV3.validSessionModeCore at hMode ⊢
         simp only [hm2, Bool.false_and, Bool.or_false, Bool.or_eq_true, Bool.and_eq_true] at hMode ⊢
         rcases hMode with ⟨⟨_, hnw⟩, hnr⟩ | ⟨⟨_, hnw⟩, hnr⟩
         · exact Or.inl (Or.inr ⟨⟨rfl, hnw⟩, hnr⟩)
         · exact Or.inl (Or.inr ⟨⟨rfl, hnw⟩, hnr⟩)
-  · unfold Spec.GoModel.CascadeV2.stepAcquireStreamRoleCore
+  · unfold Spec.GoModel.CascadeV3.stepAcquireStreamRoleCore
     by_cases hf : st.Failed = true
     · simp [hf, hMode]
     · by_cases hc : ((st.Mode == 1) || (isWriter && st.HasStreamWriter) || (!isWriter && st.HasStreamReader)) = true
       · simp [hf, hc, hMode]
       · simp only [hf, hc, Bool.false_eq_true, ↓reduceIte]
-        unfold Spec.GoModel.CascadeV2.validSessionModeCore
+        unfold Spec.GoModel.CascadeV3.validSessionModeCore
         cases isWriter <;> simp
-  · unfold Spec.GoModel.CascadeV2.stepKEMRatchetRespSendCore
+  · unfold Spec.GoModel.CascadeV3.stepKEMRatchetRespSendCore
     by_cases hf : st.Failed = true
     · simp [hf, hSlots]
     · by_cases hm : (st.Mode != 1) = true
@@ -2493,8 +2507,8 @@ theorem cascadev2_session_ratchet_and_stream_refines_spec
         · simp [hf, hm, hr, hSlots]
         · by_cases ho : (4294967295 : UInt32) ≤ st.CurEpoch
           · simp [hf, hm, hr, ho, hSlots]
-          · simp [hf, hm, hr, ho, Spec.GoModel.CascadeV2.validSessionEpochSlotsCore]
-  · unfold Spec.GoModel.CascadeV2.stepKEMRatchetRespRecvCore
+          · simp [hf, hm, hr, ho, Spec.GoModel.CascadeV3.validSessionEpochSlotsCore]
+  · unfold Spec.GoModel.CascadeV3.stepKEMRatchetRespRecvCore
     by_cases hf : st.Failed = true
     · simp [hf, hSlots]
     · by_cases hm : (st.Mode != 1) = true
@@ -2503,18 +2517,18 @@ theorem cascadev2_session_ratchet_and_stream_refines_spec
         · simp [hf, hm, hr, hSlots]
         · by_cases hc : ((ratchetID != st.OutboundRatchetID) || (newEpoch != st.CurEpoch + 1) || !confirmOK) = true
           · simp [hf, hm, hr, hc, hSlots]
-          · simp [hf, hm, hr, hc, Spec.GoModel.CascadeV2.validSessionEpochSlotsCore]
-  · unfold Spec.GoModel.CascadeV2.stepDatagramPromotePendingCore
+          · simp [hf, hm, hr, hc, Spec.GoModel.CascadeV3.validSessionEpochSlotsCore]
+  · unfold Spec.GoModel.CascadeV3.stepDatagramPromotePendingCore
     by_cases hf : st.Failed = true
     · simp [hf, hSlots]
     · by_cases hm : (st.Mode != 1) = true
       · simp [hf, hm, hSlots]
       · by_cases hp : st.HasPendingRecvEpoch = true
         · simp only [hf, hm, hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-          cases st.PendingSwitchSend <;> simp [Spec.GoModel.CascadeV2.validSessionEpochSlotsCore]
+          cases st.PendingSwitchSend <;> simp [Spec.GoModel.CascadeV3.validSessionEpochSlotsCore]
         · simp [hf, hm, hp, hSlots]
   · intro hacc
-    unfold Spec.GoModel.CascadeV2.stepDatagramSealCore at hacc ⊢
+    unfold Spec.GoModel.CascadeV3.stepDatagramSealCore at hacc ⊢
     by_cases hf : st.Failed = true
     · simp [hf] at hacc
     · by_cases hm : (st.Mode != 1) = true
@@ -2532,24 +2546,24 @@ theorem cascadev2_session_ratchet_and_stream_refines_spec
           have h1 : (1 : UInt64).toNat = 1 := rfl
           rw [h1, Nat.mod_eq_of_lt (by omega)]
   · intro hacc hnoop hne6
-    unfold Spec.GoModel.CascadeV2.stepStreamSendFrameCore at hacc hnoop ⊢
+    unfold Spec.GoModel.CascadeV3.stepStreamSendFrameCore at hacc hnoop ⊢
     by_cases h1 : (sst.Failed || sst.Closed) = true
     · simp [h1] at hacc
     · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hacc hnoop ⊢
-      by_cases h2 : Spec.GoModel.CascadeV2.isAllowedStreamFrameCore ft = true
+      by_cases h2 : Spec.GoModel.CascadeV3.isAllowedStreamFrameCore ft = true
       · simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hacc hnoop ⊢
         by_cases h3 : ((ft == 3) && sst.LastWasRekey) = true
         · simp [h3] at hnoop
         · simp only [h3, Bool.false_eq_true, ↓reduceIte] at hacc hnoop ⊢
           cases aeadOK
-          · simp [Spec.GoModel.CascadeV2.failStreamCore] at hacc
+          · simp [Spec.GoModel.CascadeV3.failStreamCore] at hacc
           · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hacc ⊢
-            unfold Spec.GoModel.CascadeV2.commitStreamFrameCore at hacc ⊢
+            unfold Spec.GoModel.CascadeV3.commitStreamFrameCore at hacc ⊢
             by_cases hf3 : ft = 3
             · subst hf3
               simp only [beq_self_eq_true, ↓reduceIte] at hacc ⊢
               by_cases hov : (70368744177663 : UInt64) ≤ sst.CurSeg
-              · simp [hov, Spec.GoModel.CascadeV2.failStreamCore] at hacc
+              · simp [hov, Spec.GoModel.CascadeV3.failStreamCore] at hacc
               · simp only [hov, decide_false, Bool.false_eq_true, ↓reduceIte]
                 have hlt : sst.CurSeg.toNat < 70368744177663 := by
                   have hnot : ¬ (70368744177663 ≤ sst.CurSeg.toNat) := fun h => hov (UInt64.le_iff_toNat_le.mpr h)
@@ -2561,7 +2575,7 @@ theorem cascadev2_session_ratchet_and_stream_refines_spec
               have hb6 : (ft == 6) = false := Bool.eq_false_iff.mpr (fun h => hne6 (eq_of_beq h))
               simp only [hb3, hb6, Bool.false_eq_true, ↓reduceIte] at hacc ⊢
               by_cases hov : (18446744073709551615 : UInt64) ≤ sst.NextSeq
-              · simp [hov, Spec.GoModel.CascadeV2.failStreamCore] at hacc
+              · simp [hov, Spec.GoModel.CascadeV3.failStreamCore] at hacc
               · simp only [hov, decide_false, Bool.false_eq_true, ↓reduceIte]
                 have hlt : sst.NextSeq.toNat < 18446744073709551615 := by
                   have hnot : ¬ (18446744073709551615 ≤ sst.NextSeq.toNat) := fun h => hov (UInt64.le_iff_toNat_le.mpr h)
@@ -2578,7 +2592,7 @@ theorem cascadev2_session_ratchet_and_stream_refines_spec
                 omega
       · simp [h2] at hacc
 
-#print axioms Spec.Refinement.RootProtocols.cascadev2_session_ratchet_and_stream_refines_spec
+#print axioms Spec.Refinement.RootProtocols.cascadev3_session_ratchet_and_stream_refines_spec
 
 -- =============================================================================
 -- 6. HPKE (RFC 9180 / 9180bis) <-> Spec.HPKE
@@ -4210,79 +4224,65 @@ private def consSuiteToSpec (m : Spec.GoModel.Suites.consSuiteMeta) : Spec.BoxPr
     sigPKSize := m.SigPKSize.toNat, sigSKSize := m.SigSKSize.toNat,
     sigSize := m.SigSize.toNat, isAuthBox := m.IsAuthBox }
 
--- Theorem 12.1: Suites registry family disjointness and complete 13-suite lookup refinement
--- against Spec.BoxProtocols.lookupConsSuiteSpec and conservativeSuiteIDs.
+-- Theorem 12.1: Family disjointness and lookup refinement over all UInt16 IDs.
 theorem suites_registry_disjointness_and_lookup_refines_spec (id : UInt16) :
     let c := Spec.GoModel.Suites.isCascadePresetIDCore id
-    let sn := Spec.GoModel.Suites.isSealBoxNonNISTIDCore id
-    let si := Spec.GoModel.Suites.isSealBoxISOIDCore id
+    let se := Spec.GoModel.Suites.isSealBoxNonNISTIDCore id
     let ab := Spec.GoModel.Suites.isAuthBoxPresetIDCore id
     let (m, ok) := Spec.GoModel.Suites.lookupConservativeSuiteCore id
-    ((c && sn) = false ∧ (c && si) = false ∧ (c && ab) = false ∧
-     (sn && si) = false ∧ (sn && ab) = false ∧ (si && ab) = false) ∧
+    ((c && se) = false ∧ (c && ab) = false ∧ (se && ab) = false) ∧
     (if ok then some (consSuiteToSpec m) else none) = Spec.BoxProtocols.lookupConsSuiteSpec id.toNat ∧
     Spec.BoxProtocols.conservativeSuiteIDs.all (fun sid =>
       let r := Spec.GoModel.Suites.lookupConservativeSuiteCore (UInt16.ofNat sid)
       r.2 && Spec.GoModel.Suites.validConsSuiteMetaCore r.1) = true := by
   dsimp only
-  have hu : ∀ k : Nat, k < 65536 → ((id == UInt16.ofNat k) = true ↔ id.toNat = k) := fun k hk => by
-    constructor
-    · intro h; have := eq_of_beq h; subst this; rw [UInt16.toNat_ofNat, Nat.mod_eq_of_lt hk]
-    · intro h; apply beq_iff_eq.mpr; apply UInt16.toBitVec_inj.mp; apply BitVec.eq_of_toNat_eq
-      change id.toNat = (UInt16.ofNat k).toNat; rw [UInt16.toNat_ofNat, Nat.mod_eq_of_lt hk, h]
-  have h13 : Spec.BoxProtocols.conservativeSuiteIDs.all (fun sid =>
-      let r := Spec.GoModel.Suites.lookupConservativeSuiteCore (UInt16.ofNat sid)
-      r.2 && Spec.GoModel.Suites.validConsSuiteMetaCore r.1) = true := by decide
-  refine ⟨?_, ?_, h13⟩
+  have hu : ∀ k : Nat, k < 65536 → id.toNat = k → id = UInt16.ofNat k := by
+    intro k hk h
+    apply UInt16.toBitVec_inj.mp; apply BitVec.eq_of_toNat_eq
+    change id.toNat = (UInt16.ofNat k).toNat
+    rw [UInt16.toNat_ofNat, Nat.mod_eq_of_lt hk, h]
+  refine ⟨?_, ?_, by decide⟩
   · unfold Spec.GoModel.Suites.isCascadePresetIDCore Spec.GoModel.Suites.isSealBoxNonNISTIDCore
-      Spec.GoModel.Suites.isSealBoxISOIDCore Spec.GoModel.Suites.isAuthBoxPresetIDCore
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-    · apply Bool.eq_false_iff.mpr; intro h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-      rcases h with ⟨hL, hR⟩; rcases hL with ((h | h) | h) | h <;> subst h <;> simp at hR
-    · apply Bool.eq_false_iff.mpr; intro h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-      rcases h with ⟨hL, hR⟩; rcases hL with ((h | h) | h) | h <;> subst h <;> simp at hR
-    · apply Bool.eq_false_iff.mpr; intro h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-      rcases h with ⟨hL, hR⟩; rcases hL with ((h | h) | h) | h <;> subst h <;> simp at hR
-    · apply Bool.eq_false_iff.mpr; intro h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-      rcases h with ⟨hL, hR⟩; rcases hL with (h | h) | h <;> subst h <;> simp at hR
-    · apply Bool.eq_false_iff.mpr; intro h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-      rcases h with ⟨hL, hR⟩; rcases hL with (h | h) | h <;> subst h <;> simp at hR
-    · apply Bool.eq_false_iff.mpr; intro h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-      rcases h with ⟨hL, hR⟩; rcases hL with (h | h) | h <;> subst h <;> simp at hR
+      Spec.GoModel.Suites.isAuthBoxPresetIDCore Spec.GoModel.Suites.isConsSLHAuthIDCore
+    refine ⟨?_, ?_, ?_⟩ <;>
+      apply Bool.eq_false_iff.mpr <;> intro h <;>
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+    · rcases h with ⟨((h | h) | h) | h, hR⟩ <;> subst id <;> simp at hR
+    · rcases h with ⟨((h | h) | h) | h, hR⟩ <;> subst id <;> simp at hR
+    · rcases h with ⟨(h | h) | h, hR⟩ <;> subst id <;> simp at hR
   · by_cases hmem : id.toNat ∈ Spec.BoxProtocols.conservativeSuiteIDs
-    · unfold Spec.BoxProtocols.conservativeSuiteIDs at hmem
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem
-      rcases hmem with h | h | h | h | h | h | h | h | h | h | h | h | h
-      · have hid : id = 18 := eq_of_beq ((hu 18 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 34 := eq_of_beq ((hu 34 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 49 := eq_of_beq ((hu 49 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 50 := eq_of_beq ((hu 50 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 67 := eq_of_beq ((hu 67 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 68 := eq_of_beq ((hu 68 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 69 := eq_of_beq ((hu 69 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 70 := eq_of_beq ((hu 70 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 71 := eq_of_beq ((hu 71 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 72 := eq_of_beq ((hu 72 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 131 := eq_of_beq ((hu 131 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 132 := eq_of_beq ((hu 132 (by omega)).mpr h); rw [hid]; decide
-      · have hid : id = 133 := eq_of_beq ((hu 133 (by omega)).mpr h); rw [hid]; decide
+    · simp only [Spec.BoxProtocols.conservativeSuiteIDs, List.mem_cons, List.not_mem_nil, or_false] at hmem
+      rcases hmem with h | h | h | h | h | h | h | h | h | h | h <;> rw [hu _ (by omega) h] <;> decide
     · unfold Spec.GoModel.Suites.lookupConservativeSuiteCore Spec.GoModel.Suites.lookupCascadePresetCore
-        Spec.GoModel.Suites.lookupSealBoxNonNISTCore Spec.GoModel.Suites.lookupSealBoxISOCore
-        Spec.GoModel.Suites.lookupAuthBoxPresetCore Spec.GoModel.Suites.isCascadePresetIDCore
-        Spec.GoModel.Suites.isSealBoxNonNISTIDCore Spec.GoModel.Suites.isSealBoxISOIDCore
-        Spec.BoxProtocols.lookupConsSuiteSpec consSuiteToSpec
-      unfold Spec.BoxProtocols.conservativeSuiteIDs at hmem
-      have hne : ∀ c : UInt16, c.toNat ∈ [18, 34, 49, 50, 67, 68, 69, 70, 71, 72, 131, 132, 133] → (id == c) = false :=
+        Spec.GoModel.Suites.lookupSealBoxNonNISTCore Spec.GoModel.Suites.lookupAuthBoxPresetCore
+        Spec.GoModel.Suites.isCascadePresetIDCore Spec.GoModel.Suites.isSealBoxNonNISTIDCore
+        Spec.BoxProtocols.lookupConsSuiteSpec
+      have hne : ∀ c : UInt16, c.toNat ∈ Spec.BoxProtocols.conservativeSuiteIDs → (id == c) = false :=
         fun c hc => Bool.eq_false_iff.mpr (fun q => hmem (by rw [eq_of_beq q]; exact hc))
-      simp only [hne 18 (by decide), hne 34 (by decide), hne 49 (by decide), hne 50 (by decide),
-        hne 67 (by decide), hne 68 (by decide), hne 69 (by decide), hne 70 (by decide),
-        hne 71 (by decide), hne 72 (by decide), hne 131 (by decide), hne 132 (by decide),
-        hne 133 (by decide), Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-      split <;> first | rfl | (exfalso; apply hmem; simp [*])
+      simp only [hne 0x23 (by decide), hne 0x24 (by decide), hne 0x25 (by decide),
+        hne 0x26 (by decide), hne 0x33 (by decide), hne 0x34 (by decide), hne 0x35 (by decide),
+        hne 0x43 (by decide), hne 0x44 (by decide), hne 0x45 (by decide), hne 0x46 (by decide),
+        Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+      split <;> first | rfl | (exfalso; apply hmem; simp [Spec.BoxProtocols.conservativeSuiteIDs, *])
 
 #print axioms Spec.Refinement.RootProtocols.suites_registry_disjointness_and_lookup_refines_spec
 
--- Theorem 12.2: Suites overhead computation, Wire v2 header validation, and 2/3-stage layout
+-- The 16 modes of the low nibble are checked for every registered preset.
+theorem suites_preset_header_modes_refine_wire_v3 :
+    Spec.BoxProtocols.conservativeSuiteIDs.all (fun id =>
+      let (m, found) := Spec.GoModel.Suites.lookupConservativeSuiteCore (UInt16.ofNat id)
+      found && (List.range 16).all (fun mode =>
+        let hdr : Spec.GoModel.Suites.consHeaderCheck :=
+          { Version := 3, SuiteID := UInt16.ofNat id, Family := UInt8.ofNat (id / 16),
+            Mode := UInt8.ofNat mode }
+        (Spec.GoModel.Suites.validateConsHeaderCore m hdr ==
+          Spec.WireV3.acceptsStartHeader (0x30 + mode) id) &&
+        !(Spec.GoModel.Suites.validateConsHeaderCore m { hdr with Version := 2 }))) = true := by
+  decide
+
+#print axioms Spec.Refinement.RootProtocols.suites_preset_header_modes_refine_wire_v3
+
+-- Theorem 12.2: Suites overhead computation, Wire v3 header validation, and 2/3-stage layout
 -- containment invariants refine Spec.BoxProtocols.consSuiteOverheadSpec.
 theorem suites_overhead_header_and_stageLayout_refines_spec
     (m : Spec.GoModel.Suites.consSuiteMeta) (hval : Spec.GoModel.Suites.validConsSuiteMetaCore m = true)
@@ -4291,7 +4291,7 @@ theorem suites_overhead_header_and_stageLayout_refines_spec
      let sp := Spec.BoxProtocols.consSuiteOverheadSpec (consSuiteToSpec m)
      ov.2.2.2 = true ∧ ov.1.toNat = sp.1 ∧ ov.2.1.toNat = sp.2 ∧ ov.2.2.1 = ov.2.1) ∧
     (Spec.GoModel.Suites.validateConsHeaderCore m hdr = true →
-      hdr.Version = 2 ∧ hdr.SuiteID = m.SuiteID ∧ hdr.Family = m.Family) ∧
+      hdr.Version = 3 ∧ hdr.SuiteID = m.SuiteID ∧ hdr.Family = m.Family) ∧
     ((Spec.GoModel.Suites.validateCons2StageLayoutCore m st1).2 = true →
       let lay := (Spec.GoModel.Suites.validateCons2StageLayoutCore m st1).1
       lay.PKTotal = m.KEMPKSize ∧ lay.Stage1PKOff = m.ClassicalPKSize ∧
@@ -4304,14 +4304,18 @@ theorem suites_overhead_header_and_stageLayout_refines_spec
     unfold Spec.GoModel.Suites.validConsSuiteMetaCore Spec.GoModel.Suites.validConsSuiteFamilyCore
       Spec.GoModel.Suites.validConsAuthMetaCore Spec.GoModel.Suites.validConsSealMetaCore
       Spec.GoModel.Suites.validConsCascadeMetaCore Spec.GoModel.Suites.validConsSuiteSizesCore
-      Spec.GoModel.Suites.validConsBoxSizesCore Spec.GoModel.Suites.validConsCascadeSizesCore at hval
+      Spec.GoModel.Suites.validConsBoxSizesCore Spec.GoModel.Suites.validConsCascadeSizesCore
+      Spec.GoModel.Suites.validConsBoxClassicalSizeCore at hval
     simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval
     have hsig : 0 ≤ m.SigSize := by
-      rcases hval.1.2 with ⟨_, _, h⟩ | ⟨_, h | h⟩ <;> omega
-    rcases hval.2.2 with ⟨⟨_, ⟨h1, h2⟩ | ⟨⟨h1, h2⟩, _⟩⟩, h3⟩ | ⟨⟨⟨_, h1⟩, h2 | h2⟩, h3⟩ <;> omega
+      have hfam := hval.1.2
+      omega
+    have hsizes := hval.2.2
+    omega
   refine ⟨?_, ?_, ?_, ?_⟩
   · dsimp only
     unfold Spec.GoModel.Suites.computeConsSuiteOverheadCore Spec.BoxProtocols.consSuiteOverheadSpec consSuiteToSpec
+      Spec.BoxProtocols.cascadeDatagramHeaderSize Spec.BoxProtocols.cascadeDatagramFrameTypeSize
     simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     have hf2 : (m.Family == 2) = (m.Family.toNat == 2) := by
       cases h : (m.Family == 2)
@@ -4326,11 +4330,11 @@ theorem suites_overhead_header_and_stageLayout_refines_spec
     · simp only [↓reduceIte]; exact ⟨trivial, by omega, by omega, trivial⟩
   · intro h
     unfold Spec.GoModel.Suites.validateConsHeaderCore at h
-    by_cases hb : (!Spec.GoModel.Suites.validConsSuiteMetaCore m || (hdr.Version != 2) ||
+    by_cases hb : (!Spec.GoModel.Suites.validConsSuiteMetaCore m || (hdr.Version != 3) ||
         (hdr.SuiteID != m.SuiteID) || (hdr.Family != m.Family)) = true
     · simp [hb] at h
-    · have hv : hdr.Version = 2 := by
-        cases q : (hdr.Version == 2)
+    · have hv : hdr.Version = 3 := by
+        cases q : (hdr.Version == 3)
         · simp [bne, q] at hb
         · exact eq_of_beq q
       have hs : hdr.SuiteID = m.SuiteID := by
@@ -4382,6 +4386,19 @@ theorem suites_overhead_header_and_stageLayout_refines_spec
           · simp only [h3, Bool.false_eq_true, ↓reduceIte]; exact ⟨heq, trivial, trivial⟩
 
 #print axioms Spec.Refinement.RootProtocols.suites_overhead_header_and_stageLayout_refines_spec
+
+theorem suites_preset_datagram_overheads_match :
+    Spec.GoModel.Suites.consCascadeDatagramHdrSz.toNat =
+      Spec.BoxProtocols.cascadeDatagramHeaderSize ∧
+    Spec.GoModel.Suites.consCascadeDatagramTypeSz.toNat =
+      Spec.BoxProtocols.cascadeDatagramFrameTypeSize ∧
+    ([0x23, 0x24, 0x25, 0x26] : List UInt16).map (fun id =>
+      let (m, found) := Spec.GoModel.Suites.lookupConservativeSuiteCore id
+      let (_, overhead, _, valid) := Spec.GoModel.Suites.computeConsSuiteOverheadCore m
+      (overhead, found && valid)) = [(42, true), (26, true), (42, true), (26, true)] := by
+  decide
+
+#print axioms Spec.Refinement.RootProtocols.suites_preset_datagram_overheads_match
 
 -- =============================================================================
 -- 13. X509Key (x509key) <-> Spec.BoxProtocols (ITU-T X.690 DER Canonical TLV)

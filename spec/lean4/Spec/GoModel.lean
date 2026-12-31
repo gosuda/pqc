@@ -26,11 +26,11 @@ import Spec.GoModel.MLDSAEd448
 import Spec.GoModel.X509Key
 import Spec.GoModel.BoxCascade
 import Spec.GoModel.AuthBox
-import Spec.GoModel.CascadeV2
-import Spec.GoModel.Frodo
+import Spec.GoModel.CascadeV3
 import Spec.GoModel.HQC
-import Spec.GoModel.McEliece
 import Spec.GoModel.Suites
+import Spec.GoModel.Frodo
+import Spec.GoModel.McEliece
 import Spec.GoModel.StateCore
 import Spec.GoModel.LMS
 import Spec.GoModel.XMSS

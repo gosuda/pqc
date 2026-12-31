@@ -449,7 +449,7 @@ func computeRatchetKeys(rRoot *[64]byte, in ratchetKeyInput) (ratchetStepKeys, e
 }
 `
 
-// CascadePQSGo emits cascade/protocol_gen.go from the declarative CascadePQS v2 spec.
+// CascadePQSGo emits cascade/protocol_gen.go from the declarative CascadePQS v3 spec.
 func CascadePQSGo(specDomains map[string]string) ([]byte, error) {
 	req := []string{
 		"ctx_handshake",

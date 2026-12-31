@@ -93,7 +93,7 @@ func checkAuthStreamReaderHeaderOpts(cfg resolvedAuthStreamConfig, res wire.Stre
 	return nil
 }
 
-// NewReaderFrom reads and validates a v2 authstream header (ModeStream = 0x1 or ModeStreamDelegate = 0x2) from r.
+// NewReaderFrom reads and validates a v3 authstream header (ModeStream = 0x1 or ModeStreamDelegate = 0x2) from r.
 // If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
 // If WithEphemeralDelegate() is supplied, non-delegated headers (ModeStream) are rejected with pqc.ErrInvalidInput.
 func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad []byte, opts ...StreamOption) (*StreamReader, error) {
@@ -283,7 +283,7 @@ func (sr *StreamReader) handleDelegateLocked(inner []byte) error {
 	}
 	spec := sr.senderVK.suite.prof.Spec
 	sig := sr.senderVK.suite.sig
-	// Enforce exact suite-level signature algorithm match (no downgrade from hybrid to pure ML-DSA).
+	// Delegation must use the suite's exact signature algorithm.
 	ephPKBytes, sigDeleg, ok := parseDelegatePayload(inner, spec.SigAlgID, spec.SigPKSize, spec.SigSize)
 	if !ok {
 		sr.sm, _, _ = stepDelegateFrame(sr.sm, true, false)

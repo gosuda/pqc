@@ -772,7 +772,7 @@ func verifyKeyCoreSymbolsPresent(t *testing.T, outDir string) {
 		"Kernels.lean":    {"def MLKEMNTT", "def MLDSANTT", "def KeccakF1600Round", "def AEGISXTime"},
 		"FNDSAInt.lean":   {"def NTTForward", "def NTTInverse", "def VerifyNormBound"},
 		"VoleITH.lean":    {"def Field_Mul", "def GF256Inv"},
-		"CascadeV2.lean":  {"def replayWindow_mark", "def replayWindow_check"},
+		"CascadeV3.lean":  {"def replayWindow_mark", "def replayWindow_check"},
 		"XAES256GCM.lean": {"def cmacDeriveK1", "def xaesPrepareKDFBlocks"},
 		"SubtleExt.lean":  {"def Copy32", "def EqualBytes", "def SelectMaskU8"},
 		"Ed448.lean": {

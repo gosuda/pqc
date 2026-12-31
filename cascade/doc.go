@@ -1,7 +1,7 @@
-// Package cascade implements CascadePQS v2, an interactive post-quantum hybrid
+// Package cascade implements CascadePQS v3, an interactive post-quantum hybrid
 // authenticated key exchange and transport protocol with Sans-I/O byte-slice APIs.
 //
-// CascadePQS v2 supports two handshake patterns over HKDF-SHA-512 and SHA-512:
+// CascadePQS v3 supports two handshake patterns over HKDF-SHA-512 and SHA-512:
 //   - PatternXX (2-RTT, 4 flights): mutual static authentication when the
 //     responder's static key is unknown in advance, with Block3A authentication
 //     gating static PQ decapsulation.
@@ -18,5 +18,5 @@
 //
 // This baseline package imports only baseline primitives (CPace-decaf448,
 // ML-KEM-1024, AEGIS-256-CMT, and Go stdlib P-521/AES-256-GCM/HKDF-SHA-512)
-// so binaries using Default() or FIPS() never link heavy conservative KEMs.
+// so binaries using Default() or NIST() never link heavy conservative KEMs.
 package cascade

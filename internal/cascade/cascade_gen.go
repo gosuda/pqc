@@ -14,17 +14,17 @@ import (
 
 // Domain separation constants generated verbatim from spec/protocol/cascade_ies.yml.
 const (
-	DomainPKHash     = "gosuda.org/pqc/pkhash/v2"
-	DomainH0         = "gosuda.org/pqc/cascade/h0/v2"
-	DomainCK0        = "gosuda.org/pqc/cascade/ck0/v2"
-	DomainCK0PSK     = "gosuda.org/pqc/cascade/ck0-psk/v2"
-	DomainHi         = "gosuda.org/pqc/cascade/hi/v2"
-	DomainStep       = "gosuda.org/pqc/cascade/step/v2"
-	DomainPSKFinal   = "gosuda.org/pqc/cascade/psk-final/v2"
-	DomainStream     = "gosuda.org/pqc/cascade/stream/v2"
-	DomainKeygen     = "gosuda.org/pqc/keygen/v2"
-	DomainAuthBoxSig = "gosuda.org/pqc/authbox/sig/v2"
-	DomainAuthBoxCtx = "gosuda.org/pqc/authbox/v2"
+	DomainPKHash     = "gosuda.org/pqc/pkhash/v3"
+	DomainH0         = "gosuda.org/pqc/cascade/h0/v3"
+	DomainCK0        = "gosuda.org/pqc/cascade/ck0/v3"
+	DomainCK0PSK     = "gosuda.org/pqc/cascade/ck0-psk/v3"
+	DomainHi         = "gosuda.org/pqc/cascade/hi/v3"
+	DomainStep       = "gosuda.org/pqc/cascade/step/v3"
+	DomainPSKFinal   = "gosuda.org/pqc/cascade/psk-final/v3"
+	DomainStream     = "gosuda.org/pqc/cascade/stream/v3"
+	DomainKeygen     = "gosuda.org/pqc/keygen/v3"
+	DomainAuthBoxSig = "gosuda.org/pqc/authbox/sig/v3"
+	DomainAuthBoxCtx = "gosuda.org/pqc/authbox/v3"
 )
 
 // State tracks the RFC 9370-inspired sequential chaining key ck_i and cumulative

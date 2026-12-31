@@ -1,6 +1,6 @@
 package cascade
 
-// Layer 1 Gobra-subset pure state machine for CascadePQS v2: XX/IK flights,
+// Layer 1 Gobra-subset pure state machine for CascadePQS v3: XX/IK flights,
 // single-use ephemeral decapsulation, XX Block3A static-decapsulation gating,
 // split-only-when-finished, irreversible mode lock, Responder PeerConfirmed/NextPSK
 // gating, stream FrameRekey segment-jump, bilateral KEM ratchet + tie-break,

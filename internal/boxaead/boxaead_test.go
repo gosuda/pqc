@@ -71,14 +71,14 @@ func TestStreamStateRekeyEmptyAndErrors(t *testing.T) {
 		verifyStreamAEAD(t, id)
 	}
 	if _, err := InitStreamState(StreamConfig{
-		AEADID: pqc.AEADAES256GCMSIVDetCTX, StreamHeader: []byte{0x20, 0x05},
+		AEADID: pqc.AEADAES256GCMSIVDetCTX, StreamHeader: []byte{0x30, 0x1A},
 		StreamKey: make([]byte, 32), MaxFramePayload: 1024,
 	}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("det stream init err = %v, want ErrUnsupportedSuite", err)
 	}
 }
 
-func makeV2StreamHeader(mode pqc.Mode, suiteID pqc.SuiteID, chunkSize uint32) []byte {
+func makeStreamHeader(mode pqc.Mode, suiteID pqc.SuiteID, chunkSize uint32) []byte {
 	spec, _ := pqc.LookupSuiteSpec(suiteID)
 	sh := wire.EncodeStartHeader(wire.StartHeader{Version: pqc.WireVersion, Mode: mode, SuiteID: suiteID})
 	hdr := make([]byte, wire.StartHeaderSize+spec.EncOrSaltSize+4)
@@ -95,7 +95,7 @@ func verifyStreamAEAD(t *testing.T, id pqc.AEADID) {
 	} else if id == pqc.AEADXChaCha20Poly1305CTX {
 		suiteID = pqc.SuiteSecretBoxXChaCha20CTX
 	}
-	hdr := makeV2StreamHeader(pqc.ModeStream, suiteID, 1024)
+	hdr := makeStreamHeader(pqc.ModeStream, suiteID, 1024)
 	key := make([]byte, 32)
 	key[0] = 0x55
 	cfg := StreamConfig{AEADID: id, StreamHeader: hdr, StreamKey: key, UserAAD: []byte("stream-aad"), MaxFramePayload: 1024}
@@ -193,7 +193,7 @@ type zeroProgressReader struct{}
 func (zeroProgressReader) Read([]byte) (int, error) { return 0, nil }
 
 func TestStreamFailClosedGuardsAndLimits(t *testing.T) {
-	hdr := makeV2StreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxXAES256GCMCTX, 1024)
+	hdr := makeStreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxXAES256GCMCTX, 1024)
 	key := make([]byte, 32)
 	key[0] = 0x77
 	cfg := StreamConfig{
@@ -331,7 +331,7 @@ func verifyEpochOverflowAndTrailing(t *testing.T, cfg StreamConfig) {
 
 func TestReadValidatedStreamHeader(t *testing.T) {
 	spec, _ := pqc.LookupSuiteSpec(pqc.SuiteSecretBoxXAES256GCMCTX)
-	hdr := makeV2StreamHeader(pqc.ModeStream, spec.ID, 4096)
+	hdr := makeStreamHeader(pqc.ModeStream, spec.ID, 4096)
 	raw, res, err := ReadValidatedStreamHeader(bytes.NewReader(hdr), pqc.ModeStream, spec)
 	if err != nil || !bytes.Equal(raw, hdr) || res.ChunkSize != 4096 || len(res.EncOrSalt) != 24 {
 		t.Fatalf("ReadValidatedStreamHeader valid failed: (%x, %+v, %v)", raw, res, err)
@@ -341,14 +341,14 @@ func TestReadValidatedStreamHeader(t *testing.T) {
 		t.Fatalf("cross-suite stream header err = %v, want ErrSuiteMismatch", err)
 	}
 	authSpec, _ := pqc.LookupSuiteSpec(pqc.SuiteAuthBoxMLDSA87P521MLKEM1024)
-	authHdr := makeV2StreamHeader(pqc.ModeStreamDelegate, authSpec.ID, 65536)
+	authHdr := makeStreamHeader(pqc.ModeStreamDelegate, authSpec.ID, 65536)
 	if _, _, err := ReadValidatedStreamHeaderModes(bytes.NewReader(authHdr), authSpec, pqc.ModeStream, pqc.ModeStreamDelegate); err != nil {
 		t.Fatalf("ReadValidatedStreamHeaderModes auth delegate failed: %v", err)
 	}
 }
 
 func TestWriteFrameInvalidInputBeforeAutoRekey(t *testing.T) {
-	hdr := makeV2StreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxXAES256GCMCTX, 1024)
+	hdr := makeStreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxXAES256GCMCTX, 1024)
 	key := make([]byte, 32)
 	key[0] = 0x33
 	cfg := StreamConfig{
@@ -377,7 +377,7 @@ func TestWriteFrameInvalidInputBeforeAutoRekey(t *testing.T) {
 }
 
 func TestChunkWriterBackToBackRekeyNonPoisoning(t *testing.T) {
-	hdr := makeV2StreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxAEGIS256CMT, 1024)
+	hdr := makeStreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxAEGIS256CMT, 1024)
 	key := make([]byte, 32)
 	key[0] = 0x44
 	cfg := StreamConfig{
@@ -416,7 +416,7 @@ func TestChunkWriterBackToBackRekeyNonPoisoning(t *testing.T) {
 }
 
 func TestStreamMaxUint64SaturationFailsBeforeWrite(t *testing.T) {
-	hdr := makeV2StreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxAEGIS256CMT, 1024)
+	hdr := makeStreamHeader(pqc.ModeStream, pqc.SuiteSecretBoxAEGIS256CMT, 1024)
 	key := make([]byte, 32)
 	key[0] = 0x88
 	cfg := StreamConfig{

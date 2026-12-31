@@ -445,12 +445,23 @@ units:
     required_core_symbols:
       - isCascadePresetIDCore
       - isSealBoxNonNISTIDCore
-      - isSealBoxISOIDCore
+      - validConsAuthMetaCore
       - isAuthBoxPresetIDCore
       - isConservativeSuiteIDCore
       - validConsSuiteFamilyCore
+      - validConsFamilyIDCore
+      - validConsSuiteMetaCore
+      - validConsStageDimsCore
+      - isConsSLHAuthIDCore
+      - lookupConservativeSuiteCore
+      - computeConsSuiteOverheadCore
+      - validConsHeaderModeCore
+      - validateConsHeaderCore
+      - validateCons2StageLayoutCore
+      - validateCons3StageLayoutCore
+      - validateConsStagesSliceCore
 
-  - name: CascadeV2
+  - name: CascadeV3
     go_pkg: gosuda.org/pqc/cascade
     files: [statemachine_core.go, replay.go]
     required_core_symbols:
@@ -903,9 +914,9 @@ excluded_files:
   - path: authbox/stream_reader.go
     reason: sync.Mutex and io.Reader wrapper; pure state machine extracted in AuthBox unit
   - path: cascade/session.go
-    reason: sync.RWMutex and sync/atomic session wrapper; pure state machine and replay window extracted in CascadeV2 unit
+    reason: sync.RWMutex and sync/atomic session wrapper; pure state machine and replay window extracted in CascadeV3 unit
   - path: cascade/handshake.go
-    reason: sync.Mutex handshake wrapper; pure state machine extracted in CascadeV2 unit
+    reason: sync.Mutex handshake wrapper; pure state machine extracted in CascadeV3 unit
   - path: cascade/stream.go
     reason: io.Reader/io.Writer stream wrapper
   - path: kem/sntrup/sntrup.go

@@ -11,6 +11,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
 	"gosuda.org/pqc/kem/mlkem"
+	"gosuda.org/pqc/kem/sntrup"
 	"gosuda.org/pqc/sealbox"
 )
 
@@ -50,7 +51,7 @@ type authActors struct {
 func TestBaselineSuitesRoundTripKeySeparationAndAttacks(t *testing.T) {
 	suites := []authbox.Suite{
 		authbox.Default(),
-		authbox.FIPS(),
+		authbox.NIST(),
 	}
 	for _, s := range suites {
 		t.Run(s.Name(), func(t *testing.T) {
@@ -63,11 +64,17 @@ func TestBaselineSuitesRoundTripKeySeparationAndAttacks(t *testing.T) {
 			t.Fatalf("SuiteByID(%#02x) = (%v, %v)", uint16(s.ID()), got, err)
 		}
 	}
+}
+
+func TestOptInMLDSAConstructor(t *testing.T) {
 	if _, err := authbox.SuiteByID(pqc.SuiteAuthBoxMLDSA87Ed448P521MLKEM1024); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("SuiteByID(non-baseline) = %v, want ErrUnsupportedSuite", err)
 	}
+	if _, err := authbox.NewCascadedSuite(pqc.SuiteAuthBoxMLDSA87Ed448X448SNTRUP1277, sntrup.SNTRUP1277()); err != nil {
+		t.Fatalf("NewCascadedSuite(0x43): %v", err)
+	}
 	if _, err := authbox.NewCascadedSuite(pqc.SuiteAuthBoxMLDSA87Ed448P521MLKEM1024, mlkem.MLKEM1024()); err != nil {
-		t.Fatalf("NewCascadedSuite(0x83): %v", err)
+		t.Fatalf("NewCascadedSuite(0x46): %v", err)
 	}
 	if _, err := authbox.NewCascadedSuite(pqc.SuiteSealBoxX448MLKEM1024AEGIS256, mlkem.MLKEM1024()); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("NewCascadedSuite(sealbox) = %v, want ErrUnsupportedSuite", err)
@@ -166,7 +173,7 @@ func roundTripAuthSigningKeys(t *testing.T, s authbox.Suite, alice *authbox.Sign
 		t.Fatalf("sk MarshalBinary: %v", err)
 	}
 	if len(skBin) != 34 {
-		t.Fatalf("v2 signing key len = %d, want 34", len(skBin))
+		t.Fatalf("v3 signing key len = %d, want 34", len(skBin))
 	}
 	vk2, err := s.UnmarshalVerifyKey(vkBin)
 	if err != nil || !vk2.Equal(alice.VerifyKey()) {
@@ -182,7 +189,7 @@ func roundTripAuthSigningKeys(t *testing.T, s authbox.Suite, alice *authbox.Sign
 func verifyRecipientKeyDomainSeparation(t *testing.T, s authbox.Suite, rpkBin, rskBin []byte) {
 	t.Helper()
 	if len(rskBin) != 34 {
-		t.Fatalf("v2 recipient private key len = %d, want 34", len(rskBin))
+		t.Fatalf("v3 recipient private key len = %d, want 34", len(rskBin))
 	}
 	if _, err := s.UnmarshalVerifyKey(rpkBin); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("recip PK accepted as VerifyKey: %v", err)
@@ -240,7 +247,7 @@ func verifyAuthHeaderDowngrades(t *testing.T, a authActors, ct, aad []byte) {
 		t.Fatalf("tampered SuiteID unexpectedly opened")
 	}
 	badVer := append([]byte(nil), ct...)
-	badVer[0] = (0x01 << 4) | byte(pqc.ModeSingle)
+	badVer[0] = 0x20
 	if _, err := a.bob.OpenFrom(a.alice.VerifyKey(), badVer, aad); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("tampered Version err = %v, want ErrUnsupportedSuite", err)
 	}
@@ -259,8 +266,8 @@ func TestAuthStreamModesAndAttacks(t *testing.T) {
 	}{
 		{"Default_direct", authbox.Default(), false},
 		{"Default_ephemeral_delegate", authbox.Default(), true},
-		{"FIPS_direct", authbox.FIPS(), false},
-		{"FIPS_ephemeral_delegate", authbox.FIPS(), true},
+		{"NIST_direct", authbox.NIST(), false},
+		{"NIST_ephemeral_delegate", authbox.NIST(), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -491,7 +498,7 @@ func (r *authErrAfterHeaderReader) Read(p []byte) (int, error) {
 
 func TestAuthStreamFailClosedLifecycleAndIOErrors(t *testing.T) {
 	s1 := authbox.Default()
-	s2 := authbox.FIPS()
+	s2 := authbox.NIST()
 	alice1, _ := s1.GenerateSigningKey()
 	defer alice1.Destroy()
 	bob1, _ := s1.GenerateRecipientKey()

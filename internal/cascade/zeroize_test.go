@@ -28,11 +28,11 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GeneratePrivateKey: %v", err)
 	}
-	sr, err := SealHeader(sk.PublicKey(), HeaderParams{Header2: []byte{0x20, 0x41}})
+	sr, err := SealHeader(sk.PublicKey(), HeaderParams{Header2: []byte{0x30, 0x31}})
 	if err != nil {
 		t.Fatalf("SealHeader: %v", err)
 	}
-	or, err := OpenHeader(sk, sr.Enc, HeaderParams{Header2: []byte{0x20, 0x41}})
+	or, err := OpenHeader(sk, sr.Enc, HeaderParams{Header2: []byte{0x30, 0x31}})
 	if err != nil {
 		t.Fatalf("OpenHeader: %v", err)
 	}

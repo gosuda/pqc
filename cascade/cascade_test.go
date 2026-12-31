@@ -2,105 +2,43 @@ package cascade_test
 
 import (
 	"crypto/fips140"
-	"crypto/sha512"
 	"errors"
 	"sync"
 	"testing"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/cascade"
+	"gosuda.org/pqc/kem/hqc"
 	"gosuda.org/pqc/kem/mlkem"
 )
-
-// paddedStage2KEM is a lightweight test-only pqc.KEM matching HQC-5's public key
-// size (7237B) so 3-stage CascadePQS v2 suites (0x31) can be exhaustively tested
-// without importing conservative heavy KEM packages into baseline cascade tests.
-type paddedStage2KEM struct {
-	inner pqc.KEM
-}
-
-const testStage2PKSize = 7237
-
-func (k paddedStage2KEM) Name() string           { return "Test-MLKEM1024-Padded7237" }
-func (k paddedStage2KEM) Security() pqc.Security { return k.inner.Security() }
-func (k paddedStage2KEM) SeedSize() int          { return k.inner.SeedSize() }
-func (k paddedStage2KEM) PublicKeySize() int     { return testStage2PKSize }
-func (k paddedStage2KEM) CiphertextSize() int    { return k.inner.CiphertextSize() }
-func (k paddedStage2KEM) SharedKeySize() int     { return 64 }
-
-func (k paddedStage2KEM) ValidatePublicKey(pk []byte) error {
-	if len(pk) != testStage2PKSize {
-		return pqc.ErrInvalidKey
-	}
-	innerLen := k.inner.PublicKeySize()
-	for _, b := range pk[innerLen:] {
-		if b != 0 {
-			return pqc.ErrInvalidKey
-		}
-	}
-	return k.inner.ValidatePublicKey(pk[:innerLen])
-}
-
-func (k paddedStage2KEM) GenerateKey() (pqc.KEMDecapsulator, error) {
-	dk, err := k.inner.GenerateKey()
-	if err != nil {
-		return nil, err
-	}
-	return &paddedStage2DK{inner: dk}, nil
-}
-
-func (k paddedStage2KEM) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
-	dk, err := k.inner.ExpandPrivateKey(seed)
-	if err != nil {
-		return nil, err
-	}
-	return &paddedStage2DK{inner: dk}, nil
-}
-
-func (k paddedStage2KEM) Encapsulate(pk []byte) ([]byte, []byte, error) {
-	if err := k.ValidatePublicKey(pk); err != nil {
-		return nil, nil, err
-	}
-	ss, ct, err := k.inner.Encapsulate(pk[:k.inner.PublicKeySize()])
-	if err != nil {
-		return nil, nil, err
-	}
-	h := sha512.Sum512(ss)
-	return h[:], ct, nil
-}
-
-type paddedStage2DK struct {
-	inner pqc.KEMDecapsulator
-}
-
-func (d *paddedStage2DK) PublicKey() []byte {
-	out := make([]byte, testStage2PKSize)
-	copy(out, d.inner.PublicKey())
-	return out
-}
-
-func (d *paddedStage2DK) Decapsulate(ct []byte) ([]byte, error) {
-	ss, err := d.inner.Decapsulate(ct)
-	if err != nil {
-		return nil, err
-	}
-	h := sha512.Sum512(ss)
-	return h[:], nil
-}
-
-func (d *paddedStage2DK) Destroy() { d.inner.Destroy() }
 
 func testThreeStageSuite(t *testing.T) cascade.Suite {
 	t.Helper()
 	s, err := cascade.NewSuite(
-		pqc.SuiteCascadeDecaf448MLKEM1024HQC5AEGIS256,
+		pqc.SuiteCascadeDecaf448MLKEM1024HQC5AES256GCM,
 		mlkem.MLKEM1024(),
-		paddedStage2KEM{inner: mlkem.MLKEM1024()},
+		hqc.HQC5(),
 	)
 	if err != nil {
-		t.Fatalf("NewSuite 0x31: %v", err)
+		t.Fatalf("NewSuite 0x24: %v", err)
 	}
 	return s
+}
+
+type mislabeledKEM struct{ pqc.KEM }
+
+func (mislabeledKEM) Name() string { return "other" }
+
+func TestCascadeRequiresRegisteredStages(t *testing.T) {
+	for _, stages := range [][]pqc.KEM{
+		{hqc.HQC5(), mlkem.MLKEM1024()},
+		{mislabeledKEM{mlkem.MLKEM1024()}, hqc.HQC5()},
+		{mlkem.MLKEM1024(), nil},
+	} {
+		if _, err := cascade.NewSuite(pqc.SuiteCascadeDecaf448MLKEM1024HQC5AES256GCM, stages...); !errors.Is(err, pqc.ErrInvalidInput) {
+			t.Fatalf("unregistered KEM sequence: %v", err)
+		}
+	}
 }
 
 func mustIdentity(t *testing.T, s cascade.Suite) *cascade.Identity {
@@ -247,7 +185,7 @@ func verifyIdentitySeedAndPKRoundTrip(t *testing.T, s cascade.Suite, id *cascade
 func TestCascadeAllSuitesXXAndIK(t *testing.T) {
 	suites := []cascade.Suite{
 		cascade.Default(),
-		cascade.FIPS(),
+		cascade.NIST(),
 		testThreeStageSuite(t),
 	}
 	for _, s := range suites {
@@ -279,6 +217,7 @@ func TestCascadeAllSuitesXXAndIK(t *testing.T) {
 				t.Fatalf("IK resumption info unexpected: %+v / %+v", spIK.iInfo, spIK.rInfo)
 			}
 			verifyDatagramAndConfirmation(t, spIK, false)
+			runSingleKEMRatchet(t, spIK.iSess, spIK.rSess, []byte("resumed-session"))
 		})
 	}
 }
@@ -287,7 +226,7 @@ func testCPaceAESGCMSuite(t *testing.T) cascade.Suite {
 	t.Helper()
 	s, err := cascade.NewSuite(pqc.SuiteCascadeDecaf448MLKEM1024AES256GCM, mlkem.MLKEM1024())
 	if err != nil {
-		t.Fatalf("NewSuite 0x12: %v", err)
+		t.Fatalf("NewSuite 0x26: %v", err)
 	}
 	return s
 }
@@ -324,7 +263,7 @@ func TestCascadeLowEntropyPSKAndFIPSMinPSK(t *testing.T) {
 		t.Fatal("AES-GCM CPace suite must accept short PSKs and preserve AttrPAKE")
 	}
 
-	sFIPS := cascade.FIPS()
+	sFIPS := cascade.NIST()
 	fAlice := mustIdentity(t, sFIPS)
 	fBob := mustIdentity(t, sFIPS)
 	if _, err := cascade.NewClient(&cascade.Config{Suite: sFIPS, LocalIdentity: fAlice, PSK: shortPSK}); !errors.Is(err, pqc.ErrInvalidKey) {

@@ -5,10 +5,10 @@ package authbox
 
 // Domain separation constants generated verbatim from spec/protocol/authbox_stream.yml.
 const (
-	domAuthStreamInit        = "gosuda.pqc.authstream.v1.init"
-	domAuthStreamDelegate    = "gosuda.pqc.authstream.v1.delegate"
-	domAuthStreamDelegateSig = "gosuda.pqc.authstream.v1.delegate.sig"
-	domAuthStreamChunkMsg    = "gosuda.pqc.authstream.v1.chunk.msg"
-	domAuthStreamChunkSig    = "gosuda.pqc.authstream.v1.chunk.sig"
-	domAuthStreamChain       = "gosuda.pqc.authstream.v1.chain"
+	domAuthStreamInit        = "gosuda.pqc.authstream.v3.init"
+	domAuthStreamDelegate    = "gosuda.pqc.authstream.v3.delegate"
+	domAuthStreamDelegateSig = "gosuda.pqc.authstream.v3.delegate.sig"
+	domAuthStreamChunkMsg    = "gosuda.pqc.authstream.v3.chunk.msg"
+	domAuthStreamChunkSig    = "gosuda.pqc.authstream.v3.chunk.sig"
+	domAuthStreamChain       = "gosuda.pqc.authstream.v3.chain"
 )

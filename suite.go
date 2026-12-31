@@ -1,7 +1,7 @@
 package pqc
 
-// WireVersion is the canonical binary format version for v2 StartHeader and KeyHeader prefixes.
-const WireVersion uint8 = 0x02
+// WireVersion is the format version for v3 StartHeader and KeyHeader prefixes.
+const WireVersion uint8 = 0x03
 
 const (
 	startHeaderSize = 2
@@ -13,7 +13,7 @@ const (
 // Family identifies the protocol family of a registered SuiteSpec.
 type Family uint8
 
-// Protocol family constants for registered v2 suites.
+// Protocol family constants for registered v3 suites.
 const (
 	FamilySecretBox Family = 1
 	FamilyCascade   Family = 2
@@ -27,7 +27,7 @@ type Mode uint8
 // Wire mode nibble constants scoped by protocol Family.
 const (
 	ModeSingle         Mode = 0x0 // SecretBox, SealBox (anonymous), AuthBox
-	ModeStream         Mode = 0x1 // SecretBox (rejected on 0x05), SealBox (anonymous), AuthBox
+	ModeStream         Mode = 0x1 // SecretBox (rejected on 0x1A), SealBox (anonymous), AuthBox
 	ModeSinglePSK      Mode = 0x2 // SealBox PSK single-shot
 	ModeStreamPSK      Mode = 0x3 // SealBox PSK OAE2 stream
 	ModeStreamDelegate Mode = 0x2 // AuthBox OAE2 stream with ephemeral signing delegation
@@ -35,10 +35,10 @@ const (
 	ModeIK             Mode = 0x1 // Cascade IK (1-RTT and XX resumption)
 )
 
-// KeyKind identifies the purpose of a serialized v2 key in the low nibble of KeyHeader Byte 0.
+// KeyKind identifies the purpose of a serialized v3 key in the low nibble of KeyHeader Byte 0.
 type KeyKind uint8
 
-// KeyKind constants for serialized v2 keys.
+// KeyKind constants for serialized v3 keys.
 const (
 	KeyKindSymKey          KeyKind = 0x1
 	KeyKindSealPK          KeyKind = 0x2
@@ -54,38 +54,33 @@ const (
 // SuiteID uniquely identifies an immutable cryptographic profile.
 type SuiteID uint16
 
-// Registered v2 SuiteID constants (wire-encoded in 0x01..0xEF).
+// Registered v3 suites use a Family nibble and a profile nibble. Only the
+// combinations listed here are assigned; resolve them with LookupSuiteSpec.
 const (
-	// Symmetric secretbox suites (0x01..0x05).
-	SuiteSecretBoxAEGIS256CMT        SuiteID = 0x0001
-	SuiteSecretBoxXAES256GCMCTX      SuiteID = 0x0002
-	SuiteSecretBoxXChaCha20CTX       SuiteID = 0x0003
-	SuiteSecretBoxAES256GCMSIVDetCTX SuiteID = 0x0005
+	SuiteSecretBoxAEGIS256CMT        SuiteID = 0x11
+	SuiteSecretBoxXAES256GCMCTX      SuiteID = 0x12
+	SuiteSecretBoxXChaCha20CTX       SuiteID = 0x13
+	SuiteSecretBoxAES256GCMSIVDetCTX SuiteID = 0x1A
 
-	// Interactive CascadePQS v2 session suites (0x11..0x32).
-	SuiteCascadeP521MLKEM1024AES256GCM         SuiteID = 0x0011
-	SuiteCascadeDecaf448MLKEM1024AES256GCM     SuiteID = 0x0012
-	SuiteCascadeDecaf448MLKEM1024AEGIS256      SuiteID = 0x0021
-	SuiteCascadeDecaf448SNTRUP1277AEGIS256     SuiteID = 0x0022
-	SuiteCascadeDecaf448MLKEM1024HQC5AEGIS256  SuiteID = 0x0031
-	SuiteCascadeDecaf448SNTRUP1277HQC5AEGIS256 SuiteID = 0x0032
+	SuiteCascadeDecaf448MLKEM1024AEGIS256      SuiteID = 0x21
+	SuiteCascadeP521MLKEM1024AES256GCM         SuiteID = 0x22
+	SuiteCascadeDecaf448SNTRUP1277AEGIS256     SuiteID = 0x23
+	SuiteCascadeDecaf448MLKEM1024HQC5AES256GCM SuiteID = 0x24
+	SuiteCascadeDecaf448SNTRUP1277HQC5AEGIS256 SuiteID = 0x25
+	SuiteCascadeDecaf448MLKEM1024AES256GCM     SuiteID = 0x26
 
-	// Serial cascaded sealbox suites (0x41..0x48).
-	SuiteSealBoxX448MLKEM1024AEGIS256   SuiteID = 0x0041
-	SuiteSealBoxP521MLKEM1024XAES256GCM SuiteID = 0x0042
-	SuiteSealBoxX448SNTRUP1277AEGIS256  SuiteID = 0x0043
-	SuiteSealBoxX448MLKEM1024HQC5       SuiteID = 0x0044
-	SuiteSealBoxX448SNTRUP1277HQC5      SuiteID = 0x0045
-	SuiteSealBoxX448Frodo976            SuiteID = 0x0046
-	SuiteSealBoxX448SNTRUP761Frodo976   SuiteID = 0x0047
-	SuiteSealBoxX448McEliece460896      SuiteID = 0x0048
+	SuiteSealBoxX448MLKEM1024AEGIS256   SuiteID = 0x31
+	SuiteSealBoxP521MLKEM1024XAES256GCM SuiteID = 0x32
+	SuiteSealBoxX448SNTRUP1277AEGIS256  SuiteID = 0x33
+	SuiteSealBoxX448MLKEM1024HQC5       SuiteID = 0x34
+	SuiteSealBoxX448SNTRUP1277HQC5      SuiteID = 0x35
 
-	// Serial cascaded authbox suites (0x81..0x85).
-	SuiteAuthBoxMLDSA87Ed448X448MLKEM1024      SuiteID = 0x0081
-	SuiteAuthBoxMLDSA87P521MLKEM1024           SuiteID = 0x0082
-	SuiteAuthBoxMLDSA87Ed448P521MLKEM1024      SuiteID = 0x0083
-	SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5  SuiteID = 0x0084
-	SuiteAuthBoxMLDSA87Ed448X448SNTRUP1277HQC5 SuiteID = 0x0085
+	SuiteAuthBoxMLDSA87Ed448X448MLKEM1024        SuiteID = 0x41
+	SuiteAuthBoxMLDSA87P521MLKEM1024             SuiteID = 0x42
+	SuiteAuthBoxMLDSA87Ed448X448SNTRUP1277       SuiteID = 0x43
+	SuiteAuthBoxSLHDSASHAKE256sX448MLKEM1024HQC5 SuiteID = 0x44
+	SuiteAuthBoxSLHDSASHA2256sX448SNTRUP1277HQC5 SuiteID = 0x45
+	SuiteAuthBoxMLDSA87Ed448P521MLKEM1024        SuiteID = 0x46
 )
 
 // AEADID identifies the symmetric AEAD construction bound to a suite.
@@ -212,7 +207,7 @@ type SuiteSpec struct {
 	KEMPKSize     int
 	KEMSKSize     int
 	SigPKSize     int
-	SigSKSize     int
+	SigSKSize     int // Serialized signing seed length, excluding KeyHeader.
 	SigSize       int
 	TagSize       int
 	Security      Security
@@ -234,7 +229,7 @@ func (s SuiteSpec) SupportsMode(m Mode) bool {
 	}
 }
 
-// PacketInfo summarizes the validated 2-byte v2 StartHeader of a wire packet.
+// PacketInfo summarizes the validated 2-byte v3 StartHeader of a wire packet.
 type PacketInfo struct {
 	Version uint8
 	Family  Family
@@ -243,7 +238,7 @@ type PacketInfo struct {
 	Spec    SuiteSpec
 }
 
-// KeyInfo summarizes the validated 2-byte v2 KeyHeader of a serialized key.
+// KeyInfo summarizes the validated 2-byte v3 KeyHeader of a serialized key.
 type KeyInfo struct {
 	Version uint8
 	Family  Family
@@ -252,7 +247,7 @@ type KeyInfo struct {
 	Spec    SuiteSpec
 }
 
-// InspectPacket parses and validates the 2-byte v2 StartHeader prefix of wireBytes
+// InspectPacket parses and validates the 2-byte v3 StartHeader prefix of wireBytes
 // without decrypting or linking any suite algorithm code.
 func InspectPacket(wireBytes []byte) (PacketInfo, error) {
 	if len(wireBytes) < startHeaderSize {
@@ -285,7 +280,7 @@ func InspectPacket(wireBytes []byte) (PacketInfo, error) {
 	}, nil
 }
 
-// InspectKey parses and validates the 2-byte v2 KeyHeader prefix of keyBytes
+// InspectKey parses and validates the 2-byte v3 KeyHeader prefix of keyBytes
 // without linking any suite algorithm code.
 func InspectKey(keyBytes []byte) (KeyInfo, error) {
 	if len(keyBytes) < keyHeaderSize {
@@ -296,9 +291,6 @@ func InspectKey(keyBytes []byte) (KeyInfo, error) {
 	suiteByte := keyBytes[1]
 
 	if ver != WireVersion {
-		return KeyInfo{}, ErrInvalidKey
-	}
-	if kind < KeyKindSymKey || kind > KeyKindCascadeStaticSK {
 		return KeyInfo{}, ErrInvalidKey
 	}
 	if suiteByte < minSuiteByte || suiteByte > maxSuiteByte {
@@ -345,8 +337,8 @@ const (
 	cascadeAEGISAttrs   = cascadePAKEAESAttrs | AttrCMT4
 )
 
-var suiteTable = [23]SuiteSpec{
-	// Symmetric secretbox suites (0x01..0x05).
+var suiteTable = [...]SuiteSpec{
+	// Symmetric secretbox suites.
 	{
 		ID: SuiteSecretBoxAEGIS256CMT, Name: "SecretBox-AEGIS256-CMT",
 		Family: FamilySecretBox, AEAD: AEADAEGIS256CMT,
@@ -385,13 +377,13 @@ var suiteTable = [23]SuiteSpec{
 		Family: FamilySecretBox, AEAD: AEADAES256GCMSIVDetCTX,
 		SymKeySize: 32, EncOrSaltSize: 0, TagSize: 48,
 		Security: Security{
-			Category: Category5, IND: INDCCA3, Reject: RejectExplicit,
+			Category: Category5, IND: INDNone, Reject: RejectExplicit,
 			ClassicalBits: 256, SymmetricBits: 256, CommitBits: 128,
 			ConstantTime: true, FIPS: FIPSNone, Status: StatusFinal,
 			Assumptions: AssumptionSymmetric, Attrs: detBoxAttrs,
 		},
 	},
-	// Interactive CascadePQS v2 session suites (0x11..0x32).
+	// Interactive CascadePQS v3 session suites. TagSize is the transport tag.
 	{
 		ID: SuiteCascadeP521MLKEM1024AES256GCM, Name: "Cascade-P521-MLKEM1024-AES256GCM",
 		Family: FamilyCascade, ClassicalKEM: ClassicalKEMP521, StageCount: 2,
@@ -445,16 +437,16 @@ var suiteTable = [23]SuiteSpec{
 		},
 	},
 	{
-		ID: SuiteCascadeDecaf448MLKEM1024HQC5AEGIS256, Name: "Cascade-Decaf448-MLKEM1024-HQC5-AEGIS256-CMT",
+		ID: SuiteCascadeDecaf448MLKEM1024HQC5AES256GCM, Name: "Cascade-Decaf448-MLKEM1024-HQC5-AES256GCM",
 		Family: FamilyCascade, ClassicalKEM: ClassicalKEMDecaf448, StageCount: 3,
-		KDFAlgID: KDFIDHKDFSHA512, AEAD: AEADAEGIS256CMT,
-		SymKeySize: 32, KEMPKSize: 8861, KEMSKSize: 32, TagSize: 32,
+		KDFAlgID: KDFIDHKDFSHA512, AEAD: AEADAES256GCM,
+		SymKeySize: 32, KEMPKSize: 8861, KEMSKSize: 32, TagSize: 16,
 		Security: Security{
 			Category: Category5, IND: INDCCA3, Reject: RejectExplicit,
-			ClassicalBits: 224, SymmetricBits: 256, CommitBits: 128,
+			ClassicalBits: 224, SymmetricBits: 256, CommitBits: 0,
 			ConstantTime: true, FIPS: FIPSNone, Status: StatusProvisional,
 			Assumptions: AssumptionECC | AssumptionStructuredLattice | AssumptionCode | AssumptionSymmetric,
-			Attrs:       cascadeAEGISAttrs,
+			Attrs:       cascadePAKEAESAttrs,
 		},
 	},
 	{
@@ -470,7 +462,7 @@ var suiteTable = [23]SuiteSpec{
 			Attrs:       cascadeAEGISAttrs,
 		},
 	},
-	// Serial cascaded sealbox suites (0x41..0x48).
+	// Serial cascaded sealbox suites.
 	{
 		ID: SuiteSealBoxX448MLKEM1024AEGIS256, Name: "SealBox-X448-MLKEM1024-AEGIS256-CMT",
 		Family: FamilySealBox, ClassicalKEM: ClassicalKEMX448, StageCount: 2,
@@ -511,10 +503,10 @@ var suiteTable = [23]SuiteSpec{
 		},
 	},
 	{
-		ID: SuiteSealBoxX448MLKEM1024HQC5, Name: "SealBox-X448-MLKEM1024-HQC5-AEGIS256-CMT",
+		ID: SuiteSealBoxX448MLKEM1024HQC5, Name: "SealBox-X448-MLKEM1024-HQC5-XAES256GCM-CTX",
 		Family: FamilySealBox, ClassicalKEM: ClassicalKEMX448, StageCount: 3,
-		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
-		EncOrSaltSize: 16109, KEMPKSize: 8861, KEMSKSize: 32, TagSize: 32,
+		KDFAlgID: KDFIDSHAKE256, AEAD: AEADXAES256GCMCTX,
+		EncOrSaltSize: 16141, KEMPKSize: 8861, KEMSKSize: 32, TagSize: 48,
 		Security: Security{
 			Category: Category5, IND: INDCCA3, Reject: RejectExplicit,
 			ClassicalBits: 224, SymmetricBits: 256, CommitBits: 128,
@@ -536,46 +528,7 @@ var suiteTable = [23]SuiteSpec{
 			Attrs:       boxAttrs,
 		},
 	},
-	{
-		ID: SuiteSealBoxX448Frodo976, Name: "SealBox-X448-FrodoKEM976SHAKE-AEGIS256-CMT",
-		Family: FamilySealBox, ClassicalKEM: ClassicalKEMX448, StageCount: 2,
-		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
-		EncOrSaltSize: 15880, KEMPKSize: 15688, KEMSKSize: 32, TagSize: 32,
-		Security: Security{
-			Category: Category3, IND: INDCCA3, Reject: RejectExplicit,
-			ClassicalBits: 192, SymmetricBits: 256, CommitBits: 128,
-			ConstantTime: true, FIPS: FIPSNone, Status: StatusFinal,
-			Assumptions: AssumptionECC | AssumptionUnstructuredLattice | AssumptionSymmetric,
-			Attrs:       boxAttrs,
-		},
-	},
-	{
-		ID: SuiteSealBoxX448SNTRUP761Frodo976, Name: "SealBox-X448-SNTRUP761-FrodoKEM976SHAKE-AEGIS256-CMT",
-		Family: FamilySealBox, ClassicalKEM: ClassicalKEMX448, StageCount: 3,
-		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
-		EncOrSaltSize: 16951, KEMPKSize: 16846, KEMSKSize: 32, TagSize: 32,
-		Security: Security{
-			Category: Category3, IND: INDCCA3, Reject: RejectExplicit,
-			ClassicalBits: 128, SymmetricBits: 256, CommitBits: 128,
-			ConstantTime: true, FIPS: FIPSNone, Status: StatusFinal,
-			Assumptions: AssumptionECC | AssumptionStructuredLattice | AssumptionUnstructuredLattice | AssumptionSymmetric,
-			Attrs:       boxAttrs,
-		},
-	},
-	{
-		ID: SuiteSealBoxX448McEliece460896, Name: "SealBox-X448-McEliece460896-AEGIS256-CMT",
-		Family: FamilySealBox, ClassicalKEM: ClassicalKEMX448, StageCount: 2,
-		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
-		EncOrSaltSize: 244, KEMPKSize: 524216, KEMSKSize: 32, TagSize: 32,
-		Security: Security{
-			Category: Category3, IND: INDCCA3, Reject: RejectExplicit,
-			ClassicalBits: 192, SymmetricBits: 256, CommitBits: 128,
-			ConstantTime: true, FIPS: FIPSNone, Status: StatusFinal,
-			Assumptions: AssumptionECC | AssumptionCode | AssumptionSymmetric,
-			Attrs:       boxAttrs,
-		},
-	},
-	// Serial cascaded authbox suites (0x81..0x85).
+	// Serial cascaded authbox suites.
 	{
 		ID: SuiteAuthBoxMLDSA87Ed448X448MLKEM1024, Name: "AuthBox-MLDSA87Ed448-X448-MLKEM1024-AEGIS256-CMT",
 		Family: FamilyAuthBox, ClassicalKEM: ClassicalKEMX448, StageCount: 2,
@@ -622,33 +575,48 @@ var suiteTable = [23]SuiteSpec{
 		},
 	},
 	{
-		ID: SuiteAuthBoxMLDSA87Ed448X448MLKEM1024HQC5, Name: "AuthBox-MLDSA87Ed448-X448-MLKEM1024-HQC5-AEGIS256-CMT",
-		Family: FamilyAuthBox, ClassicalKEM: ClassicalKEMX448, StageCount: 3,
+		ID: SuiteAuthBoxMLDSA87Ed448X448SNTRUP1277, Name: "AuthBox-MLDSA87Ed448-X448-SNTRUP1277-AEGIS256-CMT",
+		Family: FamilyAuthBox, ClassicalKEM: ClassicalKEMX448, StageCount: 2,
 		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
 		SigAlgID:      SigIDMLDSA87Ed448,
-		EncOrSaltSize: 16109, KEMPKSize: 8861, KEMSKSize: 32,
+		EncOrSaltSize: 1935, KEMPKSize: 2123, KEMSKSize: 32,
 		SigPKSize: 2649, SigSKSize: 32, SigSize: 4741, TagSize: 32,
 		Security: Security{
 			Category: Category5, IND: INDCCA3, Reject: RejectExplicit,
 			ClassicalBits: 224, SymmetricBits: 256, CommitBits: 128,
-			ConstantTime: true, FIPS: FIPSNone, Status: StatusProvisional,
-			Assumptions: AssumptionECC | AssumptionStructuredLattice | AssumptionCode | AssumptionSymmetric,
+			ConstantTime: true, FIPS: FIPSNone, Status: StatusFinal,
+			Assumptions: AssumptionECC | AssumptionStructuredLattice | AssumptionSymmetric,
 			Attrs:       authBoxAttrs,
 		},
 	},
 	{
-		ID: SuiteAuthBoxMLDSA87Ed448X448SNTRUP1277HQC5, Name: "AuthBox-MLDSA87Ed448-X448-SNTRUP1277-HQC5-AEGIS256-CMT",
+		ID: SuiteAuthBoxSLHDSASHAKE256sX448MLKEM1024HQC5, Name: "AuthBox-SLH-DSA-SHAKE-256s-X448-MLKEM1024-HQC5-XAES256GCM-CTX",
 		Family: FamilyAuthBox, ClassicalKEM: ClassicalKEMX448, StageCount: 3,
-		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
-		SigAlgID:      SigIDMLDSA87Ed448,
-		EncOrSaltSize: 16388, KEMPKSize: 9360, KEMSKSize: 32,
-		SigPKSize: 2649, SigSKSize: 32, SigSize: 4741, TagSize: 32,
+		KDFAlgID: KDFIDSHAKE256, AEAD: AEADXAES256GCMCTX,
+		SigAlgID:      SigIDSLHDSASHAKE256s,
+		EncOrSaltSize: 16141, KEMPKSize: 8861, KEMSKSize: 32,
+		SigPKSize: 64, SigSKSize: 96, SigSize: 29792, TagSize: 48,
 		Security: Security{
 			Category: Category5, IND: INDCCA3, Reject: RejectExplicit,
 			ClassicalBits: 224, SymmetricBits: 256, CommitBits: 128,
 			ConstantTime: true, FIPS: FIPSNone, Status: StatusProvisional,
-			Assumptions: AssumptionECC | AssumptionStructuredLattice | AssumptionCode | AssumptionSymmetric,
-			Attrs:       authBoxAttrs,
+			Assumptions: AssumptionECC | AssumptionStructuredLattice | AssumptionCode | AssumptionHash | AssumptionSymmetric,
+			Attrs:       authBoxAttrs &^ AttrKCIResistant,
+		},
+	},
+	{
+		ID: SuiteAuthBoxSLHDSASHA2256sX448SNTRUP1277HQC5, Name: "AuthBox-SLH-DSA-SHA2-256s-X448-SNTRUP1277-HQC5-AEGIS256-CMT",
+		Family: FamilyAuthBox, ClassicalKEM: ClassicalKEMX448, StageCount: 3,
+		KDFAlgID: KDFIDSHAKE256, AEAD: AEADAEGIS256CMT,
+		SigAlgID:      SigIDSLHDSASHA2256s,
+		EncOrSaltSize: 16388, KEMPKSize: 9360, KEMSKSize: 32,
+		SigPKSize: 64, SigSKSize: 96, SigSize: 29792, TagSize: 32,
+		Security: Security{
+			Category: Category5, IND: INDCCA3, Reject: RejectExplicit,
+			ClassicalBits: 224, SymmetricBits: 256, CommitBits: 128,
+			ConstantTime: true, FIPS: FIPSNone, Status: StatusProvisional,
+			Assumptions: AssumptionECC | AssumptionStructuredLattice | AssumptionCode | AssumptionHash | AssumptionSymmetric,
+			Attrs:       authBoxAttrs &^ AttrKCIResistant,
 		},
 	},
 }

@@ -61,7 +61,7 @@ func stripPVConstsAndComments(content []byte) string {
 }
 
 func shouldAuditDeadProVerifConsts(filename string) bool {
-	return strings.HasPrefix(filename, "cascade_v2_") ||
+	return strings.HasPrefix(filename, "cascade_v3_") ||
 		strings.HasPrefix(filename, "hpke_") ||
 		strings.HasPrefix(filename, "hybrid_kem_") ||
 		strings.HasPrefix(filename, "hybrid_sign_") ||
@@ -322,7 +322,7 @@ func buildPropagationCases(base loadedProtocolSet) []propagationCase {
 			goPaths: []string{"sign/hybrid/mldsaed25519/domains_gen.go", "sign/hybrid/mldsaed448/domains_gen.go"},
 			pvFiles: []string{"hybrid_sign_classical_broken.pv", "hybrid_sign_pq_broken.pv"},
 		},
-		// aead_commit.yml (7/7)
+		// aead_commit.yml (9/9)
 		{
 			name: "aead_commit/aegis256_cmt_ad", orig: base.aeadCommitSpec.Domains["aegis256_cmt_ad"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["aegis256_cmt_ad"] = v },
@@ -330,15 +330,25 @@ func buildPropagationCases(base loadedProtocolSet) []propagationCase {
 			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "aead_cmt4_sealbox_authbox.pv"},
 		},
 		{
+			name: "aead_commit/standalone_ctx_xaes", orig: base.aeadCommitSpec.Domains["standalone_ctx_xaes"],
+			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["standalone_ctx_xaes"] = v },
+			goPaths: []string{"aead/xaes256gcm/domains_gen.go"},
+		},
+		{
+			name: "aead_commit/standalone_ctx_gcmsiv", orig: base.aeadCommitSpec.Domains["standalone_ctx_gcmsiv"],
+			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["standalone_ctx_gcmsiv"] = v },
+			goPaths: []string{"aead/aesgcmsiv/domains_gen.go"},
+		},
+		{
 			name: "aead_commit/ctx_xaes", orig: base.aeadCommitSpec.Domains["ctx_xaes"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["ctx_xaes"] = v },
-			goPaths: []string{"internal/boxaead/domains_gen.go", "aead/xaes256gcm/domains_gen.go"},
+			goPaths: []string{"internal/boxaead/domains_gen.go"},
 			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
 		},
 		{
 			name: "aead_commit/ctx_gcmsiv", orig: base.aeadCommitSpec.Domains["ctx_gcmsiv"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["ctx_gcmsiv"] = v },
-			goPaths: []string{"internal/boxaead/domains_gen.go", "aead/aesgcmsiv/domains_gen.go"},
+			goPaths: []string{"internal/boxaead/domains_gen.go"},
 			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
 		},
 		{
@@ -581,8 +591,9 @@ func TestProtocolFailClosedValidation(t *testing.T) {
 		if _, err := emitAllProtocolGoFiles(missing); err == nil {
 			t.Fatalf("emitAllProtocolGoFiles unexpectedly succeeded with empty %s", tc.name)
 		}
-		if _, err := emit.ProVerifModels(missing.scenarios, missing.domainSet()); err == nil {
-			t.Fatalf("ProVerifModels unexpectedly succeeded with empty %s", tc.name)
+		_, err := emit.ProVerifModels(missing.scenarios, missing.domainSet())
+		if (err != nil) != (len(tc.pvFiles) != 0) {
+			t.Fatalf("ProVerifModels with empty %s: unexpected error result %v", tc.name, err)
 		}
 	}
 	assertProtocolMetadataFailClosed(t, specDir, base)
@@ -755,43 +766,43 @@ func pqsPropagationCase(base loadedProtocolSet, key string, pvFiles ...string) p
 
 func buildCascadePQSPropagationCases(base loadedProtocolSet) []propagationCase {
 	return []propagationCase{
-		pqsPropagationCase(base, "ctx_handshake", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "h", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "k", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "confirm", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "psk_salt", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_downgrade.pv"),
-		pqsPropagationCase(base, "cpace", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv", "cascade_v2_downgrade.pv"),
-		pqsPropagationCase(base, "sym", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_downgrade.pv", "cascade_v2_xx_to_ik_resume.pv"),
-		pqsPropagationCase(base, "cpace_ci", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv", "cascade_v2_downgrade.pv"),
-		pqsPropagationCase(base, "cpace_ad", "cascade_v2_xx_weakpsk.pv", "cascade_v2_xx_weakpsk_active.pv", "cascade_v2_xx_auth_before_decaps.pv", "cascade_v2_ik_weakpsk.pv", "cascade_v2_downgrade.pv"),
-		pqsPropagationCase(base, "h0", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
-		pqsPropagationCase(base, "ck0", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
-		pqsPropagationCase(base, "id", "cascade_v2_xx_normal_fs.pv", "cascade_v2_ik_normal_fs.pv", "cascade_v2_3stage.pv"),
-		pqsPropagationCase(base, "tr_i2r", "cascade_v2_xx_normal_fs.pv", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "tr_r2i", "cascade_v2_xx_normal_fs.pv", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "hp_i2r", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "hp_r2i", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_0", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "psk_next", "cascade_v2_xx_to_ik_resume.pv"),
-		pqsPropagationCase(base, "psk_id", "cascade_v2_xx_to_ik_resume.pv"),
-		pqsPropagationCase(base, "seg_k", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "seg_iv", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "seg_nxt", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_h", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_confirm", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_c_i2r", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_c_r2i", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_hp_i2r", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_hp_r2i", "cascade_v2_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "ratchet_root", "cascade_v2_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ctx_handshake", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "h", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "k", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "confirm", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
+		pqsPropagationCase(base, "psk_salt", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_downgrade.pv"),
+		pqsPropagationCase(base, "cpace", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv"),
+		pqsPropagationCase(base, "sym", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_downgrade.pv", "cascade_v3_xx_to_ik_resume.pv"),
+		pqsPropagationCase(base, "cpace_ci", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv"),
+		pqsPropagationCase(base, "cpace_ad", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv"),
+		pqsPropagationCase(base, "h0", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv"),
+		pqsPropagationCase(base, "ck0", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv"),
+		pqsPropagationCase(base, "id", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv"),
+		pqsPropagationCase(base, "tr_i2r", "cascade_v3_xx_normal_fs.pv", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "tr_r2i", "cascade_v3_xx_normal_fs.pv", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "hp_i2r", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "hp_r2i", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_0", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "psk_next", "cascade_v3_xx_to_ik_resume.pv"),
+		pqsPropagationCase(base, "psk_id", "cascade_v3_xx_to_ik_resume.pv"),
+		pqsPropagationCase(base, "seg_k", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "seg_iv", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "seg_nxt", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_h", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_confirm", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_c_i2r", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_c_r2i", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_hp_i2r", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_hp_r2i", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "ratchet_root", "cascade_v3_pcs_2epoch.pv"),
 	}
 }
 
-func TestCascadePQSV2PropagationAndScenarios(t *testing.T) {
+func TestCascadePQSV3PropagationAndScenarios(t *testing.T) {
 	base := loadPropagationBaseline(t)
 	cases := buildCascadePQSPropagationCases(base.specs)
 	if len(cases) != 29 || len(base.specs.pqsSpec.Domains) != 29 {
-		t.Fatalf("expected 29 CascadePQS v2 domains, got spec=%d cases=%d", len(base.specs.pqsSpec.Domains), len(cases))
+		t.Fatalf("expected 29 CascadePQS v3 domains, got spec=%d cases=%d", len(base.specs.pqsSpec.Domains), len(cases))
 	}
 	if len(base.pvMap) != 37 {
 		t.Fatalf("expected 37 total ProVerif models, got %d", len(base.pvMap))

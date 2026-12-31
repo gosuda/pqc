@@ -55,6 +55,7 @@ process
 `
 
 const pvSealBox3StageTemplate = `%s
+(* Abstract three-stage Sealbox model for profiles 0x34 and 0x35. *)
 free payload : bitstring [private].
 free aad : bitstring.
 
@@ -120,13 +121,14 @@ process
   new r_sk1 : kem_sk;
   new r_sk2 : kem_sk;
   out(c, (pk_dh(r_sk0), kem_pk_of(r_sk1), kem_pk_of(r_sk2)));
-  (* Both Stage 0 classical (static+ephemeral) AND Stage 1 PQ (static+ephemeral) are compromised; Stage 2 Cat. 5 PQ remains honest *)
+  (* Classical and first PQ stages are compromised; the second PQ stage remains honest. *)
   out(c, r_sk0);
   out(c, r_sk1);
   ((!Sender(pk_dh(r_sk0), kem_pk_of(r_sk1), kem_pk_of(r_sk2))) | (!Recipient(r_sk0, r_sk1, r_sk2)))
 `
 
 const pvAuthBox2StageTemplate = `%s
+(* Abstract two-stage Authbox model, including profile 0x43. *)
 free payload : bitstring [private].
 free aad : bitstring.
 
@@ -186,6 +188,8 @@ process
 `
 
 const pvAuthBox3StageTemplate = `%s
+(* Abstract three-stage Authbox model for profiles 0x44 and 0x45.
+   The signature constructor abstracts the signer; it is not an SLH-DSA proof. *)
 free payload : bitstring [private].
 free aad : bitstring.
 

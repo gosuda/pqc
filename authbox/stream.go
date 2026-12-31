@@ -210,7 +210,7 @@ type StreamWriter struct {
 	err error
 }
 
-// NewWriterTo writes the v2 authstream header (and Delegate frame if WithEphemeralDelegate is set) to w.
+// NewWriterTo writes the v3 authstream header (and Delegate frame if WithEphemeralDelegate is set) to w.
 func (sk *SigningKey) NewWriterTo(w io.Writer, recip *RecipientPublicKey, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
 	if err := validateWriterKeys(w, sk, recip); err != nil {
 		return nil, err
@@ -456,7 +456,7 @@ func (sw *StreamWriter) checkWritableLocked() error {
 	return nil
 }
 
-// Write buffers plaintext and emits signed Data frames whenever full chunks accumulate.
+// Write buffers plaintext and emits signed Data frames when more input follows a full chunk.
 func (sw *StreamWriter) Write(p []byte) (int, error) {
 	if sw == nil {
 		return 0, pqc.ErrInvalidInput
