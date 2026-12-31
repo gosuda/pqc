@@ -20,6 +20,7 @@ const (
 	binsecModulePrefix    = "gosuda.org/pqc"
 	maxBinsecHarnessStmts = 16
 	maxBinsecArgs         = 9
+	maxBinsecPtrBytes     = 0x10000
 )
 
 var binsecShardNames = []string{"core", "conservative", "exp"}
@@ -40,44 +41,32 @@ type binsecManifestEntry struct {
 	line       int
 }
 
-type binsecParamKind uint8
-
-const (
-	binsecParamOther binsecParamKind = iota
-	binsecParamScalar
-	binsecParamPtr
-)
-
 type binsecHarnessDecl struct {
 	pkg         string
 	symbol      string
-	funcName    string
 	relFile     string
 	line        int
 	stmtCount   int
 	hasNoInline bool
-	callsProd   bool
-	params      []binsecParamKind
 }
 
-type pkgProdSymbols struct {
-	funcs   map[string]bool
-	methods map[string]bool
-}
-
-// CheckBinsecHarnesses audits the sharded Binsec/Rel manifests under verify/binsec/shards/
-// and every binsec* test harness function across the root module. It enforces:
-//  1. Non-empty core, conservative, and exp shard manifests with valid 5-column entries and no duplicates.
-//  2. Zero duplication: every binsec* harness carries //go:noinline, stays within the bounded
-//     thin-wrapper statement limit, and calls at least one production function or method defined
-//     in its own package.
-//  3. 1:1 parity between binsec* harness functions in *_test.go files and manifest registrations,
-//     including AST parameter arity and pointer-vs-scalar target_mode matching.
+// CheckBinsecHarnesses checks manifest parity, linux/amd64 ABI and flat memory
+// layout, and direct local flow from each secret to an unconditional production
+// call. Binsec/Rel itself checks bounded noninterference on the linked ELF and
+// can pass vacuously if secrets never reach the intended code. Its arm64 runs
+// and the assembly audit cover the arm64 stubs, not this source gate.
+//
+// The source gate does not track pointer/slice aliases, indirect overwrites
+// through pointer fields/elements, zeroing individual fields/elements, or
+// algebraic cancellation. Those and the FNDSA return exception need review.
 func CheckBinsecHarnesses(ctx context.Context, repoRoot string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cleanRoot := filepath.Clean(repoRoot)
+	cleanRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return err
+	}
 	entries, err := parseAllBinsecShards(cleanRoot)
 	if err != nil {
 		return err
@@ -89,10 +78,19 @@ func CheckBinsecHarnesses(ctx context.Context, repoRoot string) error {
 	if err := validateBinsecHarnessDecls(decls); err != nil {
 		return err
 	}
-	return checkBinsecManifestParity(cleanRoot, entries, decls)
+	if err := checkBinsecManifestParity(entries, decls); err != nil {
+		return err
+	}
+	return checkBinsecTypedEntries(ctx, cleanRoot, entries)
 }
 
 func parseAllBinsecShards(cleanRoot string) ([]binsecManifestEntry, error) {
+	if err := requireBinsecPath(cleanRoot, fs.ModeDir); err != nil {
+		return nil, fmt.Errorf("ctaudit binsec-harness: %w", err)
+	}
+	if err := requireBinsecDirs(cleanRoot, "verify/binsec/shards"); err != nil {
+		return nil, fmt.Errorf("ctaudit binsec-harness: %w", err)
+	}
 	var all []binsecManifestEntry
 	seen := make(map[string]string)
 	for _, shard := range binsecShardNames {
@@ -108,6 +106,9 @@ func parseAllBinsecShards(cleanRoot string) ([]binsecManifestEntry, error) {
 func parseBinsecShardFile(cleanRoot, shard string, seen map[string]string) ([]binsecManifestEntry, error) {
 	relPath := filepath.Join("verify", "binsec", "shards", shard+".txt")
 	fullPath := filepath.Join(cleanRoot, relPath)
+	if err := requireBinsecPath(fullPath, 0); err != nil {
+		return nil, fmt.Errorf("ctaudit binsec-harness: shard %s: %w", relPath, err)
+	}
 	raw, err := os.ReadFile(fullPath) //nolint:gosec // audited repo shard manifest
 	if err != nil {
 		return nil, fmt.Errorf("ctaudit binsec-harness: read %s: %w", relPath, err)
@@ -164,17 +165,21 @@ func parseBinsecManifestLine(sctx binsecShardCtx, lineNo int, line string) (bins
 }
 
 func validateBinsecManifestEntry(sctx binsecShardCtx, e binsecManifestEntry) error {
-	if e.buildMode != "purego" && e.buildMode != "default" {
-		return fmt.Errorf("ctaudit binsec-harness: %s:%d: invalid build_mode %q", sctx.relPath, e.line, e.buildMode)
+	if err := validateBinsecModes(e); err != nil {
+		return fmt.Errorf("ctaudit binsec-harness: %s:%d: %w", sctx.relPath, e.line, err)
 	}
 	if err := validateBinsecPkgPath(sctx, e.line, e.pkg); err != nil {
 		return err
 	}
-	if e.targetMode != "scalar" && e.targetMode != "ptr" && e.targetMode != "abi0_ptr" {
-		return fmt.Errorf("ctaudit binsec-harness: %s:%d: invalid target_mode %q", sctx.relPath, e.line, e.targetMode)
-	}
-	if _, _, err := splitBinsecSymbol(e.symbol); err != nil {
+	impPath, _, err := splitBinsecSymbol(e.symbol)
+	if err != nil {
 		return fmt.Errorf("ctaudit binsec-harness: %s:%d: %w", sctx.relPath, e.line, err)
+	}
+	symbolPkg := "./" + strings.TrimPrefix(impPath, binsecModulePrefix+"/")
+	if symbolPkg != e.pkg {
+		if err := validateBinsecPkgPath(sctx, e.line, symbolPkg); err != nil {
+			return err
+		}
 	}
 	if err := validateBinsecArgSpec(e.targetMode, e.argSpec); err != nil {
 		return fmt.Errorf("ctaudit binsec-harness: %s:%d: %w", sctx.relPath, e.line, err)
@@ -182,14 +187,52 @@ func validateBinsecManifestEntry(sctx binsecShardCtx, e binsecManifestEntry) err
 	return nil
 }
 
+func validateBinsecModes(e binsecManifestEntry) error {
+	if e.buildMode != "purego" && e.buildMode != "default" {
+		return fmt.Errorf("invalid build_mode %q", e.buildMode)
+	}
+	if e.targetMode != "scalar" && e.targetMode != "ptr" && e.targetMode != "abi0_ptr" {
+		return fmt.Errorf("invalid target_mode %q", e.targetMode)
+	}
+	return nil
+}
+
 func validateBinsecPkgPath(sctx binsecShardCtx, lineNo int, pkg string) error {
-	if !strings.HasPrefix(pkg, "./") || strings.Contains(pkg, "..") {
+	rel, ok := strings.CutPrefix(pkg, "./")
+	if !ok || rel == "." || !fs.ValidPath(rel) || strings.Contains(rel, `\`) || strings.Contains(rel, "...") {
 		return fmt.Errorf("ctaudit binsec-harness: %s:%d: invalid pkg %q", sctx.relPath, lineNo, pkg)
 	}
-	dir := filepath.Join(sctx.cleanRoot, filepath.FromSlash(strings.TrimPrefix(pkg, "./")))
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
-		return fmt.Errorf("ctaudit binsec-harness: %s:%d: package directory %q does not exist", sctx.relPath, lineNo, pkg)
+	base, _, _ := strings.Cut(rel, "/")
+	switch base {
+	case "verify", "tools", "test", "spec", "docs", "scripts", "testdata", "vendor":
+		return fmt.Errorf("ctaudit binsec-harness: %s:%d: non-production package %q", sctx.relPath, lineNo, pkg)
+	}
+	if err := requireBinsecDirs(sctx.cleanRoot, rel); err != nil {
+		return fmt.Errorf("ctaudit binsec-harness: %s:%d: package %q: %w", sctx.relPath, lineNo, pkg, err)
+	}
+	return nil
+}
+
+func requireBinsecDirs(root, rel string) error {
+	for part := range strings.SplitSeq(rel, "/") {
+		root = filepath.Join(root, part)
+		if err := requireBinsecPath(root, fs.ModeDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func requireBinsecPath(name string, mode fs.FileMode) error {
+	info, err := os.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("unexpected symbolic link %s", name)
+	}
+	if info.Mode().Type() != mode {
+		return fmt.Errorf("unexpected file type for %s: %v", name, info.Mode().Type())
 	}
 	return nil
 }
@@ -200,7 +243,7 @@ func splitBinsecSymbol(sym string) (impPath, funcName string, err error) {
 	}
 	dot := strings.LastIndexByte(sym, '.')
 	slash := strings.LastIndexByte(sym, '/')
-	if dot <= slash || dot+1 >= len(sym) {
+	if dot <= slash || !token.IsIdentifier(sym[dot+1:]) {
 		return "", "", fmt.Errorf("invalid symbol %q (missing package.func separator)", sym)
 	}
 	return sym[:dot], sym[dot+1:], nil
@@ -211,10 +254,21 @@ func validateBinsecArgSpec(targetMode, argSpec string) error {
 	if len(tokens) == 0 || len(tokens) > maxBinsecArgs {
 		return fmt.Errorf("arg_spec %q must have 1..%d entries", argSpec, maxBinsecArgs)
 	}
+	validate := validatePtrArgSpec
 	if targetMode == "scalar" {
-		return validateScalarArgSpec(tokens, argSpec)
+		validate = validateScalarArgSpec
 	}
-	return validatePtrArgSpec(tokens, argSpec)
+	if err := validate(tokens, argSpec); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(tokens, binsecSecretArg) {
+		return fmt.Errorf("arg_spec %q must have at least one secret argument", argSpec)
+	}
+	return nil
+}
+
+func binsecSecretArg(arg string) bool {
+	return arg == "S" || strings.HasPrefix(arg, "S:")
 }
 
 func validateScalarArgSpec(tokens []string, argSpec string) error {
@@ -229,11 +283,11 @@ func validateScalarArgSpec(tokens []string, argSpec string) error {
 func validatePtrArgSpec(tokens []string, argSpec string) error {
 	for _, tok := range tokens {
 		kind, sizeStr, ok := strings.Cut(tok, ":")
-		if !ok || (kind != "S" && kind != "P" && kind != "C") {
+		if !ok || (kind != "S" && kind != "P") {
 			return fmt.Errorf("invalid pointer arg_spec token %q in %q", tok, argSpec)
 		}
 		n, err := strconv.Atoi(sizeStr)
-		if err != nil || n <= 0 {
+		if err != nil || n < 1 || n > maxBinsecPtrBytes || sizeStr[0] < '1' {
 			return fmt.Errorf("invalid pointer arg_spec size %q in %q", tok, argSpec)
 		}
 	}
@@ -243,14 +297,12 @@ func validatePtrArgSpec(tokens []string, argSpec string) error {
 type binsecScanner struct {
 	fset      *token.FileSet
 	cleanRoot string
-	prodCache map[string]pkgProdSymbols
 }
 
 func scanBinsecHarnesses(ctx context.Context, cleanRoot string) ([]binsecHarnessDecl, error) {
 	sc := &binsecScanner{
 		fset:      token.NewFileSet(),
 		cleanRoot: cleanRoot,
-		prodCache: make(map[string]pkgProdSymbols),
 	}
 	var decls []binsecHarnessDecl
 	seenSym := make(map[string]string)
@@ -261,6 +313,9 @@ func scanBinsecHarnesses(ctx context.Context, cleanRoot string) ([]binsecHarness
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("ctaudit binsec-harness: unexpected symbolic link %s", path)
 		}
 		if d.IsDir() {
 			return skipBinsecWalkDir(cleanRoot, path, d.Name())
@@ -339,36 +394,23 @@ func (sc *binsecScanner) scanTestFile(filePath string) ([]binsecHarnessDecl, err
 		return nil, fmt.Errorf("ctaudit binsec-harness: %s declares binsec* harness in external test package %q (must use internal package)",
 			relFile, parsed.Name.Name)
 	}
-	return sc.buildDecls(filePath, relFile, parsed, harnessFns)
+	return sc.buildDecls(relFile, harnessFns), nil
 }
 
-func (sc *binsecScanner) buildDecls(filePath, relFile string, parsed *ast.File, harnessFns []*ast.FuncDecl) ([]binsecHarnessDecl, error) {
-	dir := filepath.Dir(filePath)
-	relDir, err := filepath.Rel(sc.cleanRoot, dir)
-	if err != nil {
-		return nil, err
-	}
-	pkgRel, impPath := relDirToPkgAndImport(filepath.ToSlash(relDir))
-	prodSyms, err := loadPkgProdSymbols(dir, sc.prodCache)
-	if err != nil {
-		return nil, err
-	}
-	imports := collectFileImportMap(parsed)
+func (sc *binsecScanner) buildDecls(relFile string, harnessFns []*ast.FuncDecl) []binsecHarnessDecl {
+	pkgRel, impPath := relDirToPkgAndImport(path.Dir(relFile))
 	out := make([]binsecHarnessDecl, 0, len(harnessFns))
 	for _, fn := range harnessFns {
 		out = append(out, binsecHarnessDecl{
 			pkg:         pkgRel,
 			symbol:      impPath + "." + fn.Name.Name,
-			funcName:    fn.Name.Name,
 			relFile:     relFile,
 			line:        sc.fset.Position(fn.Pos()).Line,
 			stmtCount:   countBodyStmts(fn.Body),
 			hasNoInline: hasGoNoInlineDirective(fn.Doc),
-			callsProd:   bodyCallsProduction(fn.Body, imports, prodSyms),
-			params:      extractBinsecParams(fn),
 		})
 	}
-	return out, nil
+	return out
 }
 
 func relDirToPkgAndImport(relSlash string) (pkgRel, impPath string) {
@@ -376,69 +418,6 @@ func relDirToPkgAndImport(relSlash string) (pkgRel, impPath string) {
 		return ".", binsecModulePrefix
 	}
 	return "./" + relSlash, binsecModulePrefix + "/" + relSlash
-}
-
-func loadPkgProdSymbols(dir string, cache map[string]pkgProdSymbols) (pkgProdSymbols, error) {
-	if cached, ok := cache[dir]; ok {
-		return cached, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return pkgProdSymbols{}, fmt.Errorf("ctaudit binsec-harness: read dir %s: %w", dir, err)
-	}
-	syms := pkgProdSymbols{
-		funcs:   make(map[string]bool),
-		methods: make(map[string]bool),
-	}
-	fset := token.NewFileSet()
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
-		if err != nil {
-			return pkgProdSymbols{}, fmt.Errorf("ctaudit binsec-harness: parse %s: %w", filepath.Join(dir, name), err)
-		}
-		collectProdDecls(parsed, &syms)
-	}
-	cache[dir] = syms
-	return syms, nil
-}
-
-func collectProdDecls(parsed *ast.File, syms *pkgProdSymbols) {
-	for _, decl := range parsed.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name == nil {
-			continue
-		}
-		if fn.Recv == nil {
-			syms.funcs[fn.Name.Name] = true
-		} else {
-			syms.methods[fn.Name.Name] = true
-		}
-	}
-}
-
-func collectFileImportMap(parsed *ast.File) map[string]string {
-	out := make(map[string]string, len(parsed.Imports))
-	for _, imp := range parsed.Imports {
-		impPath, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			continue
-		}
-		var alias string
-		if imp.Name != nil {
-			alias = imp.Name.Name
-		} else {
-			alias = path.Base(impPath)
-		}
-		if alias == "_" || alias == "." {
-			continue
-		}
-		out[alias] = impPath
-	}
-	return out
 }
 
 func hasGoNoInlineDirective(doc *ast.CommentGroup) bool {
@@ -473,100 +452,6 @@ func countBodyStmts(body *ast.BlockStmt) int {
 	return count
 }
 
-func bodyCallsProduction(body *ast.BlockStmt, imports map[string]string, prod pkgProdSymbols) bool {
-	if body == nil {
-		return false
-	}
-	found := false
-	ast.Inspect(body, func(n ast.Node) bool {
-		if found {
-			return false
-		}
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if isProductionCall(call.Fun, imports, prod) {
-			found = true
-			return false
-		}
-		return true
-	})
-	return found
-}
-
-func extractBinsecParams(fn *ast.FuncDecl) []binsecParamKind {
-	if fn == nil || fn.Type == nil || fn.Type.Params == nil {
-		return nil
-	}
-	var out []binsecParamKind
-	for _, field := range fn.Type.Params.List {
-		kind := classifyBinsecParamType(field.Type)
-		count := max(1, len(field.Names))
-		for range count {
-			out = append(out, kind)
-		}
-	}
-	return out
-}
-
-func classifyBinsecParamType(expr ast.Expr) binsecParamKind {
-	switch t := expr.(type) {
-	case *ast.StarExpr:
-		return binsecParamPtr
-	case *ast.Ident:
-		if isBuiltinScalarIdent(t.Name) {
-			return binsecParamScalar
-		}
-		return binsecParamOther
-	default:
-		return binsecParamOther
-	}
-}
-
-func isBuiltinScalarIdent(name string) bool {
-	switch name {
-	case "bool", "byte", "rune",
-		"int", "int8", "int16", "int32", "int64",
-		"uint", "uint8", "uint16", "uint32", "uint64", "uintptr":
-		return true
-	default:
-		return false
-	}
-}
-
-func unwrapCallFun(fun ast.Expr) ast.Expr {
-	switch expr := fun.(type) {
-	case *ast.IndexExpr:
-		return unwrapCallFun(expr.X)
-	case *ast.IndexListExpr:
-		return unwrapCallFun(expr.X)
-	case *ast.ParenExpr:
-		return unwrapCallFun(expr.X)
-	default:
-		return fun
-	}
-}
-
-func isProductionCall(fun ast.Expr, imports map[string]string, prod pkgProdSymbols) bool {
-	switch expr := unwrapCallFun(fun).(type) {
-	case *ast.Ident:
-		return !strings.HasPrefix(expr.Name, "binsec") && prod.funcs[expr.Name]
-	case *ast.SelectorExpr:
-		if strings.HasPrefix(expr.Sel.Name, "binsec") {
-			return false
-		}
-		if pkgID, ok := expr.X.(*ast.Ident); ok {
-			if _, isImp := imports[pkgID.Name]; isImp {
-				return false
-			}
-		}
-		return prod.methods[expr.Sel.Name]
-	default:
-		return false
-	}
-}
-
 func validateBinsecHarnessDecls(decls []binsecHarnessDecl) error {
 	for _, d := range decls {
 		if !d.hasNoInline {
@@ -577,43 +462,39 @@ func validateBinsecHarnessDecls(decls []binsecHarnessDecl) error {
 			return fmt.Errorf("ctaudit binsec-harness: %s:%d (%s): thin-wrapper limit exceeded (%d statements > max %d)",
 				d.relFile, d.line, d.symbol, d.stmtCount, maxBinsecHarnessStmts)
 		}
-		if !d.callsProd {
-			return fmt.Errorf("ctaudit binsec-harness: %s:%d (%s): zero-duplication violation (must call at least one production function or method defined in package %s)",
-				d.relFile, d.line, d.symbol, d.pkg)
-		}
 	}
 	return nil
 }
 
-func checkBinsecManifestParity(cleanRoot string, entries []binsecManifestEntry, decls []binsecHarnessDecl) error {
+func checkBinsecManifestParity(entries []binsecManifestEntry, decls []binsecHarnessDecl) error {
 	declBySym := make(map[string]binsecHarnessDecl, len(decls))
 	for _, d := range decls {
 		declBySym[d.symbol] = d
 	}
-	manifestBinsec, err := indexManifestBinsec(cleanRoot, entries, declBySym)
+	manifestBinsec, err := indexManifestBinsec(entries, declBySym)
 	if err != nil {
 		return err
 	}
 	return checkUnregisteredHarnesses(decls, manifestBinsec)
 }
 
-func indexManifestBinsec(cleanRoot string, entries []binsecManifestEntry, declBySym map[string]binsecHarnessDecl) (map[string]binsecManifestEntry, error) {
+func indexManifestBinsec(entries []binsecManifestEntry, declBySym map[string]binsecHarnessDecl) (map[string]binsecManifestEntry, error) {
 	manifestBinsec := make(map[string]binsecManifestEntry)
 	for _, e := range entries {
 		impPath, funcName, err := splitBinsecSymbol(e.symbol)
 		if err != nil {
 			return nil, err
 		}
-		if strings.HasPrefix(funcName, "binsec") {
-			if err := checkManifestBinsecEntry(e, impPath, declBySym); err != nil {
-				return nil, err
-			}
-			manifestBinsec[e.symbol] = e
+		if !strings.HasPrefix(funcName, "binsec") {
 			continue
 		}
-		if err := checkManifestProdSymbolDir(cleanRoot, e, impPath); err != nil {
+		if err := checkManifestBinsecEntry(e, impPath, declBySym); err != nil {
 			return nil, err
 		}
+		if prev, dup := manifestBinsec[e.symbol]; dup {
+			return nil, fmt.Errorf("ctaudit binsec-harness: duplicate entry for harness %s in %s:%d and %s:%d", e.symbol, prev.shard, prev.line, e.shard, e.line)
+		}
+		manifestBinsec[e.symbol] = e
 	}
 	return manifestBinsec, nil
 }
@@ -643,38 +524,6 @@ func checkManifestBinsecEntry(e binsecManifestEntry, impPath string, declBySym m
 	if !ok || d.pkg != e.pkg {
 		return fmt.Errorf("ctaudit binsec-harness: verify/binsec/shards/%s.txt:%d: registered harness %s not found in %s/*_test.go",
 			e.shard, e.line, e.symbol, e.pkg)
-	}
-	return validateBinsecHarnessParams(e, d)
-}
-
-func validateBinsecHarnessParams(e binsecManifestEntry, d binsecHarnessDecl) error {
-	tokens := strings.Split(e.argSpec, ",")
-	if len(d.params) != len(tokens) {
-		return fmt.Errorf("ctaudit binsec-harness: verify/binsec/shards/%s.txt:%d: arg_spec %q has %d arg(s), but %s (%s:%d) declares %d parameter(s)",
-			e.shard, e.line, e.argSpec, len(tokens), e.symbol, d.relFile, d.line, len(d.params))
-	}
-	wantKind := binsecParamPtr
-	wantDesc := "pointer"
-	if e.targetMode == "scalar" {
-		wantKind = binsecParamScalar
-		wantDesc = "non-pointer scalar"
-	}
-	for i, gotKind := range d.params {
-		if gotKind != wantKind {
-			return fmt.Errorf("ctaudit binsec-harness: verify/binsec/shards/%s.txt:%d: target_mode %q requires %s parameters, but parameter %d of %s (%s:%d) mismatches",
-				e.shard, e.line, e.targetMode, wantDesc, i, e.symbol, d.relFile, d.line)
-		}
-	}
-	return nil
-}
-
-func checkManifestProdSymbolDir(cleanRoot string, e binsecManifestEntry, impPath string) error {
-	relPkg := strings.TrimPrefix(impPath, binsecModulePrefix+"/")
-	dir := filepath.Join(cleanRoot, filepath.FromSlash(relPkg))
-	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
-		return fmt.Errorf("ctaudit binsec-harness: verify/binsec/shards/%s.txt:%d: symbol package dir %q for %s does not exist",
-			e.shard, e.line, relPkg, e.symbol)
 	}
 	return nil
 }

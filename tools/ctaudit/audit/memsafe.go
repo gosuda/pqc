@@ -23,13 +23,9 @@ type memSafeStats struct {
 }
 
 type memSafeReport struct {
-	Stats    memSafeStats
-	Findings []memSafeFinding
-}
-
-type moduleTarget struct {
-	name string
-	dir  string
+	Stats      memSafeStats
+	Findings   []memSafeFinding
+	TargetPkgs map[string]bool
 }
 
 // CheckMemSafe runs Layer 2 SSA memory-safety verification and Gobra boundary precondition
@@ -58,39 +54,26 @@ func runMemSafeAudit(ctx context.Context, repoRoot string) (memSafeReport, error
 	if err != nil {
 		return memSafeReport{}, err
 	}
-	mods, err := discoverAuditModules(absRoot)
+	modPath, err := readModulePathFromGoMod(absRoot)
 	if err != nil {
 		return memSafeReport{}, err
 	}
 	var report memSafeReport
-	report.Stats.Modules = len(mods)
-	goWorkEnv := resolveGoWorkEnv(absRoot)
 	cfg := moduleAuditConfig{
-		absRoot:   absRoot,
-		goWorkEnv: goWorkEnv,
-		gobra:     gobra,
-		report:    &report,
+		absRoot: absRoot,
+		modPath: modPath,
+		gobra:   gobra,
+		report:  &report,
 	}
-	for _, mod := range mods {
-		if err := auditModule(ctx, mod, cfg); err != nil {
-			return report, err
-		}
-	}
-	return report, nil
+	err = auditModule(ctx, cfg)
+	return report, err
 }
 
 type moduleAuditConfig struct {
-	absRoot   string
-	goWorkEnv string
-	gobra     *gobraIndex
-	report    *memSafeReport
-}
-
-func discoverAuditModules(absRoot string) ([]moduleTarget, error) {
-	if _, err := os.Stat(filepath.Join(absRoot, "go.mod")); err != nil {
-		return nil, fmt.Errorf("memsafe root go.mod: %w", err)
-	}
-	return []moduleTarget{{name: "root", dir: absRoot}}, nil
+	absRoot string
+	modPath string
+	gobra   *gobraIndex
+	report  *memSafeReport
 }
 
 func resolveGoWorkEnv(absRoot string) string {
@@ -101,11 +84,12 @@ func resolveGoWorkEnv(absRoot string) string {
 	return "GOWORK=off"
 }
 
-func auditModule(ctx context.Context, mod moduleTarget, cfg moduleAuditConfig) error {
-	loaded, err := loadModulePackages(ctx, mod.dir, cfg.goWorkEnv)
+func auditModule(ctx context.Context, cfg moduleAuditConfig) error {
+	loaded, err := loadModulePackages(ctx, cfg.absRoot, resolveGoWorkEnv(cfg.absRoot))
 	if err != nil {
-		return fmt.Errorf("memsafe load module %s: %w", mod.name, err)
+		return fmt.Errorf("memsafe load module %s: %w", cfg.modPath, err)
 	}
+	cfg.report.Stats.Modules++
 	filtered := filterProductionPackages(loaded)
 	if len(filtered) == 0 {
 		return nil
@@ -113,16 +97,17 @@ func auditModule(ctx context.Context, mod moduleTarget, cfg moduleAuditConfig) e
 	prog, ssaPkgs := ssautil.AllPackages(filtered, ssa.InstantiateGenerics)
 	prog.Build()
 
-	targetPkgs, pkgSyntax := indexLoadedSSAPkgs(filtered, ssaPkgs, &cfg.report.Stats)
-	allFuncs := collectModuleFunctions(prog, targetPkgs)
+	targetPkgs, pkgSyntax := indexLoadedSSAPkgs(filtered, ssaPkgs, cfg)
+	allFuncs := collectModuleFunctions(prog, targetPkgs, cfg.modPath)
 	summaries := buildSummaries(prog, filtered, allFuncs)
 
 	runCtx := &auditRunCtx{
 		repoRoot:     cfg.absRoot,
+		modPath:      cfg.modPath,
 		gobra:        cfg.gobra,
 		summaries:    summaries,
 		pkgSyntax:    pkgSyntax,
-		auditedAnons: make(map[*ssa.Function]bool),
+		auditedAnons: make(map[closureAuditKey]bool),
 		stats:        &cfg.report.Stats,
 		findings:     &cfg.report.Findings,
 	}
@@ -133,17 +118,19 @@ func auditModule(ctx context.Context, mod moduleTarget, cfg moduleAuditConfig) e
 func indexLoadedSSAPkgs(
 	filtered []*packages.Package,
 	ssaPkgs []*ssa.Package,
-	stats *memSafeStats,
+	cfg moduleAuditConfig,
 ) (map[*ssa.Package]bool, map[string]*packages.Package) {
 	pkgSyntax := make(map[string]*packages.Package, len(filtered))
 	targetPkgs := make(map[*ssa.Package]bool, len(ssaPkgs))
+	cfg.report.TargetPkgs = make(map[string]bool, len(ssaPkgs))
 	for i, sp := range ssaPkgs {
 		if sp == nil {
 			continue
 		}
 		targetPkgs[sp] = true
 		pkgSyntax[filtered[i].PkgPath] = filtered[i]
-		stats.Packages++
+		cfg.report.TargetPkgs[memSafePkgKey(filtered[i].PkgPath, cfg.modPath)] = true
+		cfg.report.Stats.Packages++
 	}
 	return targetPkgs, pkgSyntax
 }
@@ -151,12 +138,12 @@ func indexLoadedSSAPkgs(
 func auditTargetFunctions(runCtx *auditRunCtx, allFuncs []*ssa.Function, targetPkgs map[*ssa.Package]bool) {
 	for _, fn := range allFuncs {
 		if targetPkgs[fn.Pkg] && fn.Parent() == nil {
-			runCtx.auditFunction(fn, nil, nil)
+			runCtx.auditFunction(fn, nil, nil, "")
 		}
 	}
 	for _, fn := range allFuncs {
-		if targetPkgs[fn.Pkg] && fn.Parent() != nil && !runCtx.auditedAnons[fn] {
-			runCtx.auditFunction(fn, nil, nil)
+		if targetPkgs[fn.Pkg] && fn.Parent() != nil && !runCtx.auditedAnons[runCtx.closureKey(fn, "")] {
+			runCtx.auditFunction(fn, nil, nil, "")
 		}
 	}
 }
@@ -166,7 +153,7 @@ func loadModulePackages(ctx context.Context, modDir, goWorkEnv string) ([]*packa
 		Context: ctx,
 		Mode:    packages.LoadAllSyntax,
 		Dir:     modDir,
-		Env:     append(os.Environ(), "CGO_ENABLED=0", goWorkEnv),
+		Env:     append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOEXPERIMENT=", "GOFLAGS=", goWorkEnv),
 		Tests:   false,
 	}
 	pkgs, err := packages.Load(cfg, "./...") //nolint:contextcheck // ctx passed via packages.Config.Context
@@ -214,7 +201,7 @@ func isExcludedAuditPkg(p *packages.Package) bool {
 	return false
 }
 
-func collectModuleFunctions(prog *ssa.Program, targetPkgs map[*ssa.Package]bool) []*ssa.Function {
+func collectModuleFunctions(prog *ssa.Program, targetPkgs map[*ssa.Package]bool, modPath string) []*ssa.Function {
 	var funcs []*ssa.Function
 	seen := make(map[*ssa.Function]bool)
 	for fn := range ssautil.AllFunctions(prog) {
@@ -222,7 +209,7 @@ func collectModuleFunctions(prog *ssa.Program, targetPkgs map[*ssa.Package]bool)
 			continue
 		}
 		// Include all target-package functions plus same-repo dependency functions for summaries.
-		if !targetPkgs[fn.Pkg] && !isRepoDependencyPkg(fn.Pkg) {
+		if !targetPkgs[fn.Pkg] && !isRepoDependencyPkg(fn.Pkg, modPath) {
 			continue
 		}
 		if !isAuditedSSAFunc(fn) {
@@ -237,11 +224,16 @@ func collectModuleFunctions(prog *ssa.Program, targetPkgs map[*ssa.Package]bool)
 	return funcs
 }
 
-func isRepoDependencyPkg(sp *ssa.Package) bool {
-	if sp == nil || sp.Pkg == nil {
-		return false
+func isRepoDependencyPkg(sp *ssa.Package, modPath string) bool {
+	return sp != nil && sp.Pkg != nil && matchesPkgPrefix(sp.Pkg.Path(), modPath)
+}
+
+func memSafePkgKey(pkgPath, modPath string) string {
+	if pkgPath == modPath {
+		return "."
 	}
-	return strings.HasPrefix(sp.Pkg.Path(), "gosuda.org/pqc")
+	key, _ := strings.CutPrefix(pkgPath, modPath+"/")
+	return key
 }
 
 func isAuditedSSAFunc(fn *ssa.Function) bool {

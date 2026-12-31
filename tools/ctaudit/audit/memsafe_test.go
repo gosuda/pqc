@@ -4,99 +4,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
 func TestMemSafeRepo(t *testing.T) {
-	ctx := context.Background()
 	root := filepath.Join("..", "..", "..")
-	report, err := runMemSafeAudit(ctx, root)
-	if err != nil {
-		t.Fatalf("runMemSafeAudit error: %v", err)
-	}
-	assertRepoCoverage(t, report.Stats)
-	logAndVerifyRepoFindings(t, report)
-	if len(report.Findings) == 0 {
-		if checkErr := CheckMemSafe(ctx, root); checkErr != nil {
-			t.Fatalf("CheckMemSafe failed despite 0 findings: %v", checkErr)
-		}
-	}
-}
-
-func assertRepoCoverage(t *testing.T, stats memSafeStats) {
-	t.Helper()
-	t.Logf("stats: modules=%d pkgs=%d funcs=%d gobraSkipped=%d sites=%d gobraBoundaryCalls=%d",
-		stats.Modules,
-		stats.Packages,
-		stats.Functions,
-		stats.GobraSkippedFuncs,
-		stats.SitesChecked,
-		stats.GobraBoundaryCalls,
-	)
-	if stats.Modules != 1 {
-		t.Fatalf("expected 1 audited module (root), got %d", stats.Modules)
-	}
-	if stats.Packages < 45 {
-		t.Fatalf("expected >= 45 audited production packages, got %d", stats.Packages)
-	}
-	if stats.GobraBoundaryCalls < 700 {
-		t.Fatalf("expected >= 700 checked Gobra boundary calls, got %d", stats.GobraBoundaryCalls)
-	}
-}
-
-func logAndVerifyRepoFindings(t *testing.T, report memSafeReport) {
-	t.Helper()
-	byKind := make(map[string][]memSafeFinding)
-	for _, f := range report.Findings {
-		byKind[f.kind] = append(byKind[f.kind], f)
-	}
-	mustBeZero := []string{
-		"gobra-precond",
-		"unrecorded-gobra-call",
-		"panic",
-		"slice-to-array-ptr",
-		"type-assert",
-		"div-by-zero",
-		"signed-div-overflow",
-		"make-chan",
-		"nil-deref",
-		"nil-store",
-		"nil-map",
-	}
-	for _, kind := range mustBeZero {
-		if list := byKind[kind]; len(list) > 0 {
-			t.Errorf("unexpected %s findings (%d), first: %s", kind, len(list), list[0].String())
-		}
-	}
-	heuristicRatchet := map[string]int{
-		"make-slice":      35,
-		"nil-array-index": 251,
-		"nil-array-slice": 4,
-		"nil-field":       231,
-		"nil-func-call":   28,
-		"nil-iface-call":  54,
-		"oob-index":       331,
-		"oob-slice":       299,
-	}
-	kinds := make([]string, 0, len(byKind))
-	for k := range byKind {
-		kinds = append(kinds, k)
-	}
-	slices.Sort(kinds)
-	t.Logf("total findings: %d", len(report.Findings))
-	for _, k := range kinds {
-		n := len(byKind[k])
-		t.Logf("  kind %-22s: %d", k, n)
-		limit, ok := heuristicRatchet[k]
-		if !ok {
-			t.Errorf("unallowed finding kind %s (%d), first: %s", k, n, byKind[k][0].String())
-			continue
-		}
-		if n > limit {
-			t.Errorf("heuristic finding regression for %s: got %d > ratchet cap %d (first: %s)", k, n, limit, byKind[k][0].String())
-		}
+	if err := CheckMemSafeGate(context.Background(), root); err != nil {
+		t.Fatal(err)
 	}
 }
 

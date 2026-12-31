@@ -11,6 +11,7 @@ import (
 )
 
 type memSafeFinding struct {
+	pkg    string
 	pos    string
 	fnName string
 	kind   string
@@ -23,10 +24,11 @@ func (f memSafeFinding) String() string {
 
 type auditRunCtx struct {
 	repoRoot     string
+	modPath      string
 	gobra        *gobraIndex
 	summaries    *summaryDB
 	pkgSyntax    map[string]*packages.Package
-	auditedAnons map[*ssa.Function]bool
+	auditedAnons map[closureAuditKey]bool
 	stats        *memSafeStats
 	findings     *[]memSafeFinding
 }
@@ -35,10 +37,25 @@ type siteLoc struct {
 	fset *token.FileSet
 	pos  token.Pos
 	fn   *ssa.Function
+	pkg  string
+}
+
+// A synthetic bound-method wrapper can be shared by callers in different packages.
+type closureAuditKey struct {
+	fn  *ssa.Function
+	pkg string
+}
+
+func (c *auditRunCtx) closureKey(fn *ssa.Function, fallbackPkg string) closureAuditKey {
+	if fn != nil && fn.Pkg != nil && fn.Pkg.Pkg != nil {
+		fallbackPkg = memSafePkgKey(fn.Pkg.Pkg.Path(), c.modPath)
+	}
+	return closureAuditKey{fn: fn, pkg: fallbackPkg}
 }
 
 func (c *auditRunCtx) addFinding(loc siteLoc, kind, detail string) {
 	*c.findings = append(*c.findings, memSafeFinding{
+		pkg:    loc.pkg,
 		pos:    posString(loc.fset, loc.pos, c.repoRoot),
 		fnName: ssaFuncSymbol(loc.fn),
 		kind:   kind,
@@ -46,7 +63,7 @@ func (c *auditRunCtx) addFinding(loc siteLoc, kind, detail string) {
 	})
 }
 
-func (c *auditRunCtx) auditFunction(fn *ssa.Function, closureSt *blockState, fvMap map[ssa.Value]ssa.Value) {
+func (c *auditRunCtx) auditFunction(fn *ssa.Function, closureSt *blockState, fvMap map[ssa.Value]ssa.Value, fallbackPkg string) {
 	if fn == nil || len(fn.Blocks) == 0 {
 		return
 	}
@@ -56,7 +73,7 @@ func (c *auditRunCtx) auditFunction(fn *ssa.Function, closureSt *blockState, fvM
 	}
 	c.stats.Functions++
 	env := analyzeFunction(fn, c.summaries, closureSt, fvMap)
-	fset := fn.Prog.Fset
+	loc := siteLoc{fset: fn.Prog.Fset, fn: fn, pkg: c.closureKey(fn, fallbackPkg).pkg}
 	for _, b := range fn.Blocks {
 		inSt := env.blockIn[b]
 		if inSt == nil || inSt.unreachable {
@@ -64,7 +81,8 @@ func (c *auditRunCtx) auditFunction(fn *ssa.Function, closureSt *blockState, fvM
 		}
 		st := inSt.clone()
 		for _, inst := range b.Instrs {
-			c.checkInstruction(siteLoc{fset: fset, pos: inst.Pos(), fn: fn}, inst, st)
+			loc.pos = inst.Pos()
+			c.checkInstruction(loc, inst, st)
 			st.transferInstr(inst, b)
 		}
 	}
@@ -131,19 +149,23 @@ func (c *auditRunCtx) checkControlInstruction(loc siteLoc, inst ssa.Instruction,
 	case *ssa.Panic:
 		c.checkPanic(loc, x)
 	case *ssa.MakeClosure:
-		c.auditClosureAtSite(x, st)
+		c.auditClosureAtSite(x, st, loc.pkg)
 	default:
 	}
 }
 
-func (c *auditRunCtx) auditClosureAtSite(mc *ssa.MakeClosure, st *blockState) {
+func (c *auditRunCtx) auditClosureAtSite(mc *ssa.MakeClosure, st *blockState, fallbackPkg string) {
 	anon, ok := mc.Fn.(*ssa.Function)
-	if !ok || anon == nil || len(anon.Blocks) == 0 || c.auditedAnons[anon] {
+	if !ok || anon == nil || len(anon.Blocks) == 0 {
 		return
 	}
-	c.auditedAnons[anon] = true
+	key := c.closureKey(anon, fallbackPkg)
+	if c.auditedAnons[key] {
+		return
+	}
+	c.auditedAnons[key] = true
 	fvMap := buildClosureFreeVarMap(anon, mc.Bindings)
-	c.auditFunction(anon, st.clone(), fvMap)
+	c.auditFunction(anon, st.clone(), fvMap, fallbackPkg)
 }
 
 func (c *auditRunCtx) checkSliceToArrayPtr(loc siteLoc, x *ssa.SliceToArrayPointer, st *blockState) {

@@ -205,9 +205,7 @@ jobs:
           CGO_ENABLED=0 go test -bench=. -benchtime=1x -run=^$ ./...
 
       - name: C23/UBSan differential harness tests
-        run: |
-          cd test/diffuzz
-          CGO_ENABLED=1 CC=clang go test -tags=diffuzz,pqckat ./...
+        run: ./scripts/test_diffuzz_cgo.sh
 
       - name: Cloudflare CIRCL bit-level interoperability tests
         run: |
@@ -329,6 +327,11 @@ jobs:
             tools/ctaudit/go.sum
             tools/go2lean/go.sum
 
+      - name: Install clang for C23/UBSan diffuzz
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang
+
       - name: Build and test native arm64 (default + purego + runtimesecret)
         run: |
           go list -m all > /dev/null
@@ -336,6 +339,12 @@ jobs:
           make test
           make test-purego
           GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test ./...
+
+      - name: C23/UBSan differential harness tests
+        run: ./scripts/test_diffuzz_cgo.sh
+
+      - name: Check arm64 Keccak with SIMD enabled
+        run: GOEXPERIMENT=simd CGO_ENABLED=0 go test -count=1 ./internal/keccak
 
   test-windows-amd64:
     name: Test Windows amd64
@@ -480,6 +489,7 @@ jobs:
           clang --version
           if [ "${{ steps.cache-pqctv-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-pqctv-verified/report.txt" ]; then
             echo "pqctv+smt-asm cache hit: inputs unchanged; reusing verified Bitwuzla+Z3+Clang proof report"
+            echo "proof_execution=reused" >> "$GITHUB_ENV"
             cat "$HOME/.cache/pqc-pqctv-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -499,7 +509,7 @@ jobs:
         run: |
           mkdir -p receipts
           cat > receipts/audit-receipt-pqctv.json <<EOF
-          {"layer":"pqctv","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"bitwuzla-0.11.1+z3-5.4.0+clang","cache_hit":"${{ steps.cache-pqctv-proofs.outputs.cache-hit }}"}
+          {"layer":"pqctv","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"bitwuzla-0.11.1+z3-5.4.0+clang","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-pqctv-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload audit bundle manifest
@@ -565,19 +575,19 @@ jobs:
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
-          if [ "${{ steps.cache-lean4-specs-build.outputs.cache-hit }}" = "true" ]; then
-            echo "Lean 4 specs cache hit: verifying incremental build, unconditional live kernel #print axioms, and exported artifacts"
-            ./scripts/lean4_ci.sh --specs --cached-axioms-check
-          else
-            ./scripts/lean4_ci.sh --specs --incremental
+          # Prefix restores also populate the build directory without an exact cache hit.
+          proof_execution=fresh
+          if [ -d spec/lean4/.lake/build ]; then
+            proof_execution=incremental
           fi
+          ./scripts/lean4_ci.sh --specs --incremental
           PYTHONDONTWRITEBYTECODE=1 python3 verify/cryptoline/check_simd_export_parity.py
           git diff --exit-code spec/generated/ verify/gobra/stubs/
           test -z "$(git status --porcelain -- spec/generated/ verify/gobra/stubs/)"
           mkdir -p receipts
           TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
           cat > receipts/audit-receipt-lean4-specs.json <<EOF
-          {"layer":"lean4-specs","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","cache_hit":"${{ steps.cache-lean4-specs-build.outputs.cache-hit }}"}
+          {"layer":"lean4-specs","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-lean4-specs-build.outputs.cache-hit }}"}
           EOF
 
       - name: Upload lean4-specs proof receipt
@@ -622,16 +632,15 @@ jobs:
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
-          if [ "${{ steps.cache-lean4-refinement-build.outputs.cache-hit }}" = "true" ]; then
-            echo "Lean 4 refinement cache hit: verifying non-vacuity gate, incremental build, and unconditional live kernel #print axioms"
-            ./scripts/lean4_ci.sh --refinement --cached-axioms-check
-          else
-            ./scripts/lean4_ci.sh --refinement --incremental
+          proof_execution=fresh
+          if [ -d spec/lean4/.lake/build ]; then
+            proof_execution=incremental
           fi
+          ./scripts/lean4_ci.sh --refinement --incremental
           mkdir -p receipts
           TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
           cat > receipts/audit-receipt-lean4-refinement.json <<EOF
-          {"layer":"lean4-refinement","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","cache_hit":"${{ steps.cache-lean4-refinement-build.outputs.cache-hit }}"}
+          {"layer":"lean4-refinement","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-lean4-refinement-build.outputs.cache-hit }}"}
           EOF
 
       - name: Upload lean4-refinement proof receipt
@@ -697,6 +706,7 @@ jobs:
           test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/)"
           if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
             echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-proverif-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -707,7 +717,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-proverif.json <<EOF
-          {"layer":"proverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"proverif-2.05","cache_hit":"${{ steps.cache-proverif-proofs.outputs.cache-hit }}"}
+          {"layer":"proverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"proverif-2.05","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-proverif-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload proverif proof receipt
@@ -775,6 +785,7 @@ jobs:
           test -z "$(git status --porcelain -- cascade/protocol_gen.go verify/cryptoverif/generated/)"
           if [ "${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoverif/report.txt" ]; then
             echo "CryptoVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-cryptoverif/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -785,7 +796,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-cryptoverif.json <<EOF
-          {"layer":"cryptoverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"cryptoverif-2.09","cache_hit":"${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}"}
+          {"layer":"cryptoverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"cryptoverif-2.09","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload cryptoverif proof receipt
@@ -832,6 +843,7 @@ jobs:
           python3 verify/gobra/validate_and_merge.py --root . --shard core
           if [ "${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-core/report.txt" ]; then
             echo "Gobra core cache hit: verified files and stubs unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-gobra-core/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -842,7 +854,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-gobra-core.json <<EOF
-          {"layer":"gobra-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}"}
+          {"layer":"gobra-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload gobra-core proof receipt
@@ -889,6 +901,7 @@ jobs:
           python3 verify/gobra/validate_and_merge.py --root . --shard stateful
           if [ "${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-stateful/report.txt" ]; then
             echo "Gobra stateful cache hit: verified files and stubs unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-gobra-stateful/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -899,7 +912,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-gobra-stateful.json <<EOF
-          {"layer":"gobra-stateful","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}"}
+          {"layer":"gobra-stateful","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload gobra-stateful proof receipt
@@ -946,6 +959,7 @@ jobs:
           python3 verify/gobra/validate_and_merge.py --root . --shard cascade_exp
           if [ "${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-cascade-exp/report.txt" ]; then
             echo "Gobra cascade-exp cache hit: verified files and stubs unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-gobra-cascade-exp/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -956,7 +970,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-gobra-cascade-exp.json <<EOF
-          {"layer":"gobra-cascade-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","cache_hit":"${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}"}
+          {"layer":"gobra-cascade-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload gobra-cascade-exp proof receipt
@@ -1045,6 +1059,7 @@ jobs:
           cv -help | head -n 20
           if [ "${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoline-verified/report.txt" ]; then
             echo "CryptoLine cache hit: specs, lifters, and kernels unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-cryptoline-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -1055,7 +1070,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-cryptoline.json <<EOF
-          {"layer":"cryptoline","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"cryptoline-${CRYPTOLINE_COMMIT}+bitwuzla-0.11.1+singular","cache_hit":"${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}"}
+          {"layer":"cryptoline","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"cryptoline-${CRYPTOLINE_COMMIT}+bitwuzla-0.11.1+singular","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload cryptoline proof receipt
@@ -1107,6 +1122,7 @@ jobs:
           binsec -version
           if [ "${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-core-verified/report.txt" ]; then
             echo "Binsec core shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-binsec-core-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -1117,7 +1133,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-binsec-core.json <<EOF
-          {"layer":"binsec-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}"}
+          {"layer":"binsec-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload binsec-core proof receipt
@@ -1169,6 +1185,7 @@ jobs:
           binsec -version
           if [ "${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-conservative-verified/report.txt" ]; then
             echo "Binsec conservative shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-binsec-conservative-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -1179,7 +1196,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-binsec-conservative.json <<EOF
-          {"layer":"binsec-conservative","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}"}
+          {"layer":"binsec-conservative","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload binsec-conservative proof receipt
@@ -1231,6 +1248,7 @@ jobs:
           binsec -version
           if [ "${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-exp-verified/report.txt" ]; then
             echo "Binsec exp shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
+            proof_execution=reused
             cat "$HOME/.cache/pqc-binsec-exp-verified/report.txt"
           else
             TMP_REPORT="$(mktemp)"
@@ -1241,7 +1259,7 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-binsec-exp.json <<EOF
-          {"layer":"binsec-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","cache_hit":"${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}"}
+          {"layer":"binsec-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}"}
           EOF
 
       - name: Upload binsec-exp proof receipt
@@ -1274,11 +1292,10 @@ jobs:
         run: |
           set -euo pipefail
           make ctaudit
-          (cd tools/ctaudit && CGO_ENABLED=0 go run . memsafe-gate ../..)
           (cd tools/ctaudit && CGO_ENABLED=0 go test -count=1 ./...)
           mkdir -p receipts
           cat > receipts/audit-receipt-ctaudit.json <<EOF
-          {"layer":"ctaudit","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"ctaudit-4target-memsafe-gate-dit-declassify","memsafe_mode":"zero-boundary-panic-plus-ssa-ratchet","cache_hit":"false"}
+          {"layer":"ctaudit","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"ctaudit-4target-memsafe-gate-dit-declassify","memsafe_mode":"zero-boundary-panic-plus-ssa-ratchet","execution":"fresh","cache_hit":"false"}
           EOF
 
       - name: Upload ctaudit proof receipt
@@ -1349,8 +1366,19 @@ jobs:
                   raise SystemExit(f"audit-gate FAIL: layer {layer} is not LIVE_PROVED: {data}")
               if data.get("commit_sha") != want_sha:
                   raise SystemExit(f"audit-gate FAIL: commit_sha mismatch in {p}: {data.get('commit_sha')} != {want_sha}")
+              if not data.get("tool") or data.get("cache_hit") not in ("", "false", "true"):
+                  raise SystemExit(f"audit-gate FAIL: incomplete provenance for {layer}")
+              execution = data.get("execution")
+              cached = data["cache_hit"] == "true"
+              allowed = {"fresh"}
+              if layer.startswith("lean4-"):
+                  allowed = {"incremental"} if cached else {"fresh", "incremental"}
+              elif cached and layer != "ctaudit":
+                  allowed = {"fresh", "reused"}
+              if execution not in allowed or (layer == "ctaudit" and cached):
+                  raise SystemExit(f"audit-gate FAIL: inconsistent proof execution for {layer}: {execution}")
               summary.append(data)
           print("AUDIT-GATE PASS: all 7 formal layers + ctaudit (13 receipts) LIVE_PROVED:")
           for item in summary:
-              print(f"  - {item['layer']}: {item['status']} ({item['tool']}, cache_hit={item.get('cache_hit')})")
+              print(f"  - {item['layer']}: {item['status']} ({item['tool']}, {item['execution']})")
           PY

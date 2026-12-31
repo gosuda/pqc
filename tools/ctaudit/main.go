@@ -7,24 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"gosuda.org/pqc/tools/ctaudit/audit"
 )
-
-// memSafeHeuristicRatchet bounds benign SSA heuristic findings so ctaudit fails closed on
-// any regression while enforcing strictly zero findings for Gobra boundary, panic, division,
-// cast, and direct-nil kinds.
-var memSafeHeuristicRatchet = map[string]int{
-	"make-slice":      35,
-	"nil-array-index": 251,
-	"nil-array-slice": 4,
-	"nil-field":       231,
-	"nil-func-call":   28,
-	"nil-iface-call":  54,
-	"oob-index":       331,
-	"oob-slice":       299,
-}
 
 func runCommand(ctx context.Context, args []string) error {
 	sub, root := args[0], args[1]
@@ -70,7 +55,7 @@ func runAuditCmd(ctx context.Context, sub, root string) error {
 		"docs":           func() error { return audit.CheckDocs(ctx, root) },
 		"ci-cache":       func() error { return audit.CheckCICache(ctx, root) },
 		"memsafe":        func() error { return audit.CheckMemSafe(ctx, root) },
-		"memsafe-gate":   func() error { return checkMemSafeGate(ctx, root) },
+		"memsafe-gate":   func() error { return audit.CheckMemSafeGate(ctx, root) },
 		"binsec-harness": func() error { return audit.CheckBinsecHarnesses(ctx, root) },
 		"declassify":     func() error { return audit.CheckDeclassify(ctx, root) },
 		"linked-binary":  func() error { return audit.CheckLinkedBinarySmoke(ctx, root) },
@@ -100,7 +85,7 @@ func runAllAudits(ctx context.Context, root string) error {
 		func() error { return audit.CheckNoPanic(ctx, root, pkgs.AllPkgs) },
 		func() error { return audit.CheckDocs(ctx, root) },
 		func() error { return audit.CheckCICache(ctx, root) },
-		func() error { return checkMemSafeGate(ctx, root) },
+		func() error { return audit.CheckMemSafeGate(ctx, root) },
 		func() error { return audit.CheckBinsecHarnesses(ctx, root) },
 		func() error { return audit.CheckDeclassify(ctx, root) },
 		func() error { return audit.CheckLinkedBinarySmoke(ctx, root) },
@@ -132,65 +117,6 @@ func validateAllMetaFiles(root string) error {
 		}
 		return nil
 	})
-}
-
-func checkMemSafeGate(ctx context.Context, root string) error {
-	err := audit.CheckMemSafe(ctx, root)
-	if err == nil {
-		return nil
-	}
-	msg := err.Error()
-	if !strings.HasPrefix(msg, "memsafe violations (") {
-		return err
-	}
-	lines := strings.Split(msg, "\n")
-	if len(lines) < 2 {
-		return fmt.Errorf("memsafe-gate: malformed violation report: %w", err)
-	}
-	counts, err := tallyMemSafeFindings(lines[1:])
-	if err != nil {
-		return err
-	}
-	return enforceMemSafeRatchet(counts)
-}
-
-func tallyMemSafeFindings(lines []string) (map[string]int, error) {
-	counts := make(map[string]int, len(memSafeHeuristicRatchet))
-	for _, line := range lines {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		kind, ok := parseMemSafeFindingKind(line)
-		if !ok {
-			return nil, fmt.Errorf("memsafe-gate: unparseable finding line: %s", line)
-		}
-		if _, allowed := memSafeHeuristicRatchet[kind]; !allowed {
-			return nil, fmt.Errorf("memsafe-gate: forbidden %s violation: %s", kind, line)
-		}
-		counts[kind]++
-	}
-	return counts, nil
-}
-
-func parseMemSafeFindingKind(line string) (string, bool) {
-	_, rest, ok := strings.Cut(line, ": [")
-	if !ok {
-		return "", false
-	}
-	kind, _, ok := strings.Cut(rest, "] ")
-	if !ok || kind == "" {
-		return "", false
-	}
-	return kind, true
-}
-
-func enforceMemSafeRatchet(counts map[string]int) error {
-	for kind, limit := range memSafeHeuristicRatchet {
-		if got := counts[kind]; got > limit {
-			return fmt.Errorf("memsafe-gate: heuristic %s regression (%d > ratchet cap %d)", kind, got, limit)
-		}
-	}
-	return nil
 }
 
 func main() {
