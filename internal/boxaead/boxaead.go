@@ -3,6 +3,8 @@
 package boxaead
 
 import (
+	"crypto/fips140"
+
 	"golang.org/x/crypto/chacha20poly1305"
 
 	"gosuda.org/pqc"
@@ -51,6 +53,14 @@ func TagSize(aeadID pqc.AEADID) (int, error) {
 		return 0, pqc.ErrUnsupportedSuite
 	}
 	return spec.TagSize, nil
+}
+
+// CheckRuntimeSupport rejects box AEADs unavailable in strict FIPS mode.
+func CheckRuntimeSupport(aeadID pqc.AEADID) error {
+	if fips140.Enforced() && (aeadID == pqc.AEADXAES256GCMCTX || aeadID == pqc.AEADXChaCha20Poly1305CTX) {
+		return pqc.ErrUnsupportedSuite
+	}
+	return nil
 }
 
 // CheckAEADLimits enforces per-AEAD message and AAD byte-length ceilings.
@@ -144,6 +154,9 @@ func sealCore(op Op, dst, plaintext []byte) ([]byte, error) {
 	if op.Key == nil {
 		return nil, pqc.ErrInvalidKey
 	}
+	if err := CheckRuntimeSupport(op.AEADID); err != nil {
+		return nil, err
+	}
 	if err := CheckAEADLimits(op.AEADID, uint64(len(plaintext)), uint64(len(op.AAD))); err != nil {
 		return nil, err
 	}
@@ -195,6 +208,9 @@ func sealCTX(op Op, dst, plaintext []byte) ([]byte, error) {
 func openCore(op Op, dst, ciphertext []byte) ([]byte, error) {
 	if op.Key == nil {
 		return nil, pqc.ErrOpenFailed
+	}
+	if err := CheckRuntimeSupport(op.AEADID); err != nil {
+		return nil, err
 	}
 	supported, ctOK, within := validateOpenCiphertextLenCore(uint16(op.AEADID), len(ciphertext), uint64(len(op.AAD)))
 	if !supported || !ctOK {

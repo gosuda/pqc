@@ -2,6 +2,7 @@ package cascade
 
 import (
 	"crypto/ecdh"
+	"crypto/fips140"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -98,11 +99,15 @@ func validateConfig(cfg *Config, isClient bool) (validatedConfig, error) {
 	if err := validateConfigIdentities(cfg, suite); err != nil {
 		return validatedConfig{}, err
 	}
-	if err := validateConfigLimits(cfg, isClient); err != nil {
+	if err := validateConfigPSKFlags(cfg, isClient); err != nil {
 		return validatedConfig{}, err
 	}
 	pskRaw, hasStaticPSK, err := extractConfigPSK(cfg, suite)
 	if err != nil {
+		return validatedConfig{}, err
+	}
+	if err := validateConfigLimits(cfg, suite); err != nil {
+		subtleext.ClearBytes(pskRaw)
 		return validatedConfig{}, err
 	}
 	win := uint64(DefaultReplayWindow)
@@ -147,9 +152,9 @@ func validateConfigIdentities(cfg *Config, suite Suite) error {
 	return nil
 }
 
-func validateConfigLimits(cfg *Config, isClient bool) error {
-	if err := validateConfigPSKFlags(cfg, isClient); err != nil {
-		return err
+func validateConfigLimits(cfg *Config, suite Suite) error {
+	if suite.isAESGCM() && fips140.Enforced() {
+		return pqc.ErrUnsupportedSuite
 	}
 	if len(cfg.Context) > maxContextLen {
 		return pqc.ErrContextTooLong
@@ -184,7 +189,7 @@ func extractConfigPSK(cfg *Config, suite Suite) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	if suite.ID() == pqc.SuiteCascadeP521MLKEM1024AES256GCM && len(raw) < minFIPSPSKSize {
+	if !suite.isCPace() && len(raw) < minFIPSPSKSize {
 		subtleext.ClearBytes(raw)
 		return nil, false, pqc.ErrInvalidKey
 	}

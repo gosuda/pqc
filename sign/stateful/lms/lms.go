@@ -8,6 +8,7 @@ package lms
 import (
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
@@ -204,6 +205,9 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	if m <= 0 || m > 32 || !validGenerateInputs(params, store, wrapKey) {
 		return nil, nil, pqc.ErrInvalidInput
 	}
+	if fips140.Enforced() {
+		return nil, nil, pqc.ErrUnsupportedSuite
+	}
 	var rootSeed [32]byte
 	var rootI [idSize]byte
 	_, _ = rand.Read(rootSeed[:m])
@@ -222,16 +226,6 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 	}
 	keyID := computeKeyID(params, pub.raw)
 
-	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
-		subtleext.ClearBytes(rootTree)
-		return nil, nil, err
-	}
-	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
-	if err != nil {
-		subtleext.ClearBytes(rootTree)
-		return nil, nil, err
-	}
-
 	var plain [idSize + 32]byte
 	copy(plain[:idSize], rootI[:])
 	copy(plain[idSize:idSize+m], seedSlice)
@@ -248,6 +242,16 @@ func GenerateKey(ctx context.Context, params Parameters, store stateful.StateSto
 		subtleext.ClearBytes(rootTree)
 		return nil, nil, sealErr
 	}
+	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
+		subtleext.ClearBytes(rootTree)
+		return nil, nil, err
+	}
+	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
+	if err != nil {
+		subtleext.ClearBytes(rootTree)
+		return nil, nil, err
+	}
+
 	sk := &PrivateKey{
 		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
 		store: store, leaseID: leaseID, rootSeed: rootSeed, rootI: rootI, rootTree: rootTree, pub: pub,

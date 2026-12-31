@@ -1,6 +1,7 @@
 package cascade
 
 import (
+	"crypto/fips140"
 	"crypto/rand"
 	"errors"
 	"sync"
@@ -240,9 +241,10 @@ func GeneratePSK() (*PSK, error) {
 	return &PSK{raw: raw}, nil
 }
 
-// NewPSK copies secret into a new PSK, rejecting empty secrets with pqc.ErrInvalidKey.
+// NewPSK copies secret into a new PSK. It returns pqc.ErrInvalidKey for an
+// empty secret, or for one shorter than 32 bytes under GODEBUG=fips140=only.
 func NewPSK(secret []byte) (*PSK, error) {
-	if len(secret) == 0 {
+	if len(secret) == 0 || (fips140.Enforced() && len(secret) < minFIPSPSKSize) {
 		return nil, pqc.ErrInvalidKey
 	}
 	cp := make([]byte, len(secret))

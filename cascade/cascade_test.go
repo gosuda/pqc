@@ -1,6 +1,7 @@
 package cascade_test
 
 import (
+	"crypto/fips140"
 	"crypto/sha512"
 	"errors"
 	"sync"
@@ -282,7 +283,19 @@ func TestCascadeAllSuitesXXAndIK(t *testing.T) {
 	}
 }
 
+func testCPaceAESGCMSuite(t *testing.T) cascade.Suite {
+	t.Helper()
+	s, err := cascade.NewSuite(pqc.SuiteCascadeDecaf448MLKEM1024AES256GCM, mlkem.MLKEM1024())
+	if err != nil {
+		t.Fatalf("NewSuite 0x12: %v", err)
+	}
+	return s
+}
+
 func TestCascadeLowEntropyPSKAndFIPSMinPSK(t *testing.T) {
+	if fips140.Enforced() {
+		t.Skip("requires fips140=off or fips140=on")
+	}
 	sDef := cascade.Default()
 	alice := mustIdentity(t, sDef)
 	bob := mustIdentity(t, sDef)
@@ -295,38 +308,81 @@ func TestCascadeLowEntropyPSKAndFIPSMinPSK(t *testing.T) {
 		t.Fatal("CPace PSK session must preserve AttrPAKE")
 	}
 
+	sCPaceAES := testCPaceAESGCMSuite(t)
+	aesAlice := mustIdentity(t, sCPaceAES)
+	aesBob := mustIdentity(t, sCPaceAES)
+	sp = runIKHandshake(t,
+		&cascade.Config{Suite: sCPaceAES, LocalIdentity: aesAlice, RemoteStatic: aesBob.PublicKey(), PSK: shortPSK},
+		&cascade.Config{
+			Suite: sCPaceAES, LocalIdentity: aesBob, RequirePSK: true,
+			PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) {
+				return []byte("short-pw"), nil
+			},
+		},
+	)
+	if !sp.iInfo.UsedPSK || !sp.rInfo.UsedPSK || !sp.iSess.Security().Has(pqc.AttrPAKE) {
+		t.Fatal("AES-GCM CPace suite must accept short PSKs and preserve AttrPAKE")
+	}
+
 	sFIPS := cascade.FIPS()
 	fAlice := mustIdentity(t, sFIPS)
+	fBob := mustIdentity(t, sFIPS)
 	if _, err := cascade.NewClient(&cascade.Config{Suite: sFIPS, LocalIdentity: fAlice, PSK: shortPSK}); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("FIPS short PSK err = %v, want ErrInvalidKey", err)
+		t.Fatalf("NewClient with FIPS short PSK = %v, want ErrInvalidKey", err)
 	}
+	if _, err := cascade.NewServer(&cascade.Config{Suite: sFIPS, LocalIdentity: fBob, PSK: shortPSK}); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("NewServer with FIPS short PSK = %v, want ErrInvalidKey", err)
+	}
+	verifyResolverDummyF2(t, dummyPSKCase{suite: sFIPS, alice: fAlice, bob: fBob, resolvedSize: 31})
 }
 
 type dummyPSKCase struct {
-	suite      cascade.Suite
-	alice      *cascade.Identity
-	bob        *cascade.Identity
-	requirePSK bool
-	resErr     error
+	suite        cascade.Suite
+	alice        *cascade.Identity
+	bob          *cascade.Identity
+	requirePSK   bool
+	resolvedSize int
+	resErr       error
 }
 
 func verifyResolverDummyF2(t *testing.T, tc dummyPSKCase) {
 	t.Helper()
-	cliPSK := mustPSK(t, []byte("client-psk"))
-	cli, _ := cascade.NewClient(&cascade.Config{Suite: tc.suite, LocalIdentity: tc.alice, RemoteStatic: tc.bob.PublicKey(), PSK: cliPSK})
-	defer cli.Destroy()
-	srv, _ := cascade.NewServer(&cascade.Config{
-		Suite: tc.suite, LocalIdentity: tc.bob, RequirePSK: tc.requirePSK,
-		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) { return nil, tc.resErr },
+	// A truncated all-zero PSK above the HKDF floor would derive the same
+	// keys as the client's PSK if the server used it instead of a dummy.
+	cliPSK := mustPSK(t, make([]byte, 32))
+	cli, err := cascade.NewClient(&cascade.Config{
+		Suite: tc.suite, LocalIdentity: tc.alice, RemoteStatic: tc.bob.PublicKey(),
+		PSK: cliPSK, PSKHint: []byte("ticket"),
 	})
-	defer srv.Destroy()
-	f1 := mustFlight(t, cli, nil)
-	if _, err := srv.ReadFlight(f1); err != nil {
-		t.Fatalf("server F1 failed under dummy PSK case (require=%v, resErr=%v): %v", tc.requirePSK, tc.resErr, err)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
 	}
+	defer cli.Destroy()
+	srv, err := cascade.NewServer(&cascade.Config{
+		Suite: tc.suite, LocalIdentity: tc.bob, RequirePSK: tc.requirePSK,
+		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) {
+			if tc.resolvedSize != 0 {
+				return make([]byte, tc.resolvedSize), nil
+			}
+			return nil, tc.resErr
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Destroy()
+	mustRead(t, srv, mustFlight(t, cli, nil), "")
 	f2 := mustFlight(t, srv, nil)
 	if _, err := cli.ReadFlight(f2); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("client F2 under dummy PSK = %v, want ErrOpenFailed", err)
+	}
+	sess, info, err := srv.Finish()
+	if err != nil {
+		t.Fatalf("server Finish: %v", err)
+	}
+	defer sess.Destroy()
+	if !info.UsedPSK {
+		t.Fatal("server treated the lookup as a no-PSK handshake")
 	}
 }
 

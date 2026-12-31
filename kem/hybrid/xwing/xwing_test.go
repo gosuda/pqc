@@ -2,6 +2,7 @@ package xwing_test
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"errors"
 	"sync"
 	"testing"
@@ -55,6 +56,47 @@ func TestXWingRejectLowOrderPublicKeysAndCiphertexts(t *testing.T) {
 	overlap := make([]byte, xwing.CiphertextSize)
 	if err := sk.PublicKey().EncapsulateTo(overlap[:xwing.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestFIPS140OnlyContract(t *testing.T) {
+	if !fips140.Enforced() {
+		t.Skip("requires GODEBUG=fips140=only")
+	}
+	checkFIPS140OnlyXWingConstructors(t)
+	checkFIPS140OnlyXWingInvalidKeys(t)
+}
+
+func checkFIPS140OnlyXWingConstructors(t *testing.T) {
+	t.Helper()
+	if sk, err := xwing.GenerateKey(); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("GenerateKey: err = %v, want ErrUnsupportedSuite and no key", err)
+	}
+	for _, seed := range [][]byte{nil, make([]byte, xwing.SeedSize)} {
+		if sk, err := xwing.NewPrivateKey(seed); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("NewPrivateKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(seed), err)
+		}
+	}
+	for _, raw := range [][]byte{nil, make([]byte, xwing.PublicKeySize)} {
+		if pk, err := xwing.NewPublicKey(raw); pk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("NewPublicKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(raw), err)
+		}
+	}
+}
+
+func checkFIPS140OnlyXWingInvalidKeys(t *testing.T) {
+	t.Helper()
+	var ss [xwing.SharedKeySize]byte
+	var ct [xwing.CiphertextSize]byte
+	for _, pk := range []*xwing.PublicKey{nil, {}} {
+		if err := pk.EncapsulateTo(ss[:], ct[:]); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Errorf("EncapsulateTo (nil key: %t): err = %v, want ErrInvalidKey", pk == nil, err)
+		}
+	}
+	for _, sk := range []*xwing.PrivateKey{nil, {}} {
+		if err := sk.DecapsulateTo(ss[:], ct[:]); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Errorf("DecapsulateTo (nil key: %t): err = %v, want ErrInvalidKey", sk == nil, err)
+		}
 	}
 }
 

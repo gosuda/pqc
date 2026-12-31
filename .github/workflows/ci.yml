@@ -217,9 +217,14 @@ jobs:
 
       - name: FIPS 140 strict-only backend tests
         run: |
-          GODEBUG=fips140=only CGO_ENABLED=0 go test ./kem/mlkem
+          export GODEBUG=fips140=only CGO_ENABLED=0
+          go test -count=1 ./kem/mlkem ./aead/aesgcmsiv ./kem/hybrid/mlkemecdh ./x509key
+          go test -count=1 -run '^TestFIPS140OnlyContract' \
+            ./aead/xaes256gcm ./secretbox ./sealbox ./authbox ./suites ./cascade ./hpke \
+            ./kem/hybrid/xwing ./kem/hybrid/openssh ./sign/stateful/internal/statecore \
+            ./sign/stateful/lms ./sign/stateful/xmss
           if [ "${{ matrix.go-version }}" = "1.27.x" ]; then
-            GODEBUG=fips140=only CGO_ENABLED=0 go test ./sign/mldsa/stdinterop
+            go test -count=1 ./sign/mldsa ./sign/mldsa/stdinterop ./sign/hybrid/mldsaed25519
           fi
 
       - name: Linux amd64 runtimesecret and GOEXPERIMENT=simd (Go 1.27)

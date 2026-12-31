@@ -13,6 +13,7 @@ package openssh
 import (
 	"crypto"
 	"crypto/ecdh"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha512"
 	"crypto/subtle"
@@ -71,6 +72,9 @@ func validateX25519PublicKey(pub *ecdh.PublicKey) error {
 // NewPublicKey parses a 1190-byte sntrup761x25519-sha512 public key.
 // Rejects low-order X25519 points at parse time so Encapsulate never panics on wire inputs.
 func NewPublicKey(encoding []byte) (*PublicKey, error) {
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	if !validOpenSSHPKLenCore(len(encoding)) {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -211,6 +215,9 @@ type PrivateKey struct {
 
 // GenerateKey generates a fresh random sntrup761x25519-sha512 private key.
 func GenerateKey() (*PrivateKey, error) {
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
 	sk, err := NewPrivateKey(seed[:])
@@ -220,6 +227,9 @@ func GenerateKey() (*PrivateKey, error) {
 
 // NewPrivateKey derives a sntrup761x25519-sha512 private key from a 32-byte seed.
 func NewPrivateKey(seed []byte) (*PrivateKey, error) {
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	if !validOpenSSHSeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}

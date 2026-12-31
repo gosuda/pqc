@@ -2,6 +2,7 @@ package hpke
 
 import (
 	"crypto"
+	"crypto/fips140"
 	stdhpke "crypto/hpke"
 	"crypto/subtle"
 	"sync"
@@ -219,6 +220,9 @@ func (k KEM) DeriveKeyPair(ikm []byte) (*PrivateKey, error) {
 	if !k.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
+	if k.desc.ID == pqc.KEMIDXWing && fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	if k.desc.PrivateKeySize <= 0 || len(ikm) < k.desc.PrivateKeySize {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -245,6 +249,9 @@ func (k KEM) DeriveKeyPair(ikm []byte) (*PrivateKey, error) {
 // NewPublicKey parses an encoded public key for k.
 func (k KEM) NewPublicKey(b []byte) (*PublicKey, error) {
 	if !k.valid() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
+	if k.desc.ID == pqc.KEMIDXWing && fips140.Enforced() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	if len(b) != k.desc.PublicKeySize {

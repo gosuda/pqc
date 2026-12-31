@@ -44,13 +44,21 @@ func TestMLDSAExternalMuHashMLDSAAndStrictHintUnpack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign(digest): %v", err)
 	}
-	if err := mldsa.VerifyDigest(sk.PublicKey(), digest[:], sigD, opts256); err != nil {
-		t.Fatalf("VerifyDigest: %v", err)
+	want := wantExtendedVerifyError(sk, nil)
+	if err := mldsa.VerifyDigest(sk.PublicKey(), digest[:], sigD, opts256); !errors.Is(err, want) {
+		t.Fatalf("VerifyDigest: err = %v, want %v", err, want)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), msg, sigD, opts256); err != nil {
-		t.Fatalf("Verify on Sign(digest) sig failed: %v", err)
+	if err := mldsa.Verify(sk.PublicKey(), msg, sigD, opts256); !errors.Is(err, want) {
+		t.Fatalf("Verify on Sign(digest): err = %v, want %v", err, want)
 	}
 	verifyExternalMuAndHints(t, sk)
+}
+
+func wantExtendedVerifyError(sk *mldsa.PrivateKey, otherwise error) error {
+	if fips140.Enforced() && sk.Parameters().Security().FIPS == pqc.FIPSOnly {
+		return pqc.ErrUnsupportedSuite
+	}
+	return otherwise
 }
 
 func verifyOnePreHashMode(t *testing.T, sk *mldsa.PrivateKey, msg []byte, ph pqc.PreHash) {
@@ -60,11 +68,12 @@ func verifyOnePreHashMode(t *testing.T, sk *mldsa.PrivateKey, msg []byte, ph pqc
 	if err != nil {
 		t.Fatalf("SignMessage(PreHash=%d): %v", ph, err)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), msg, sig, opts); err != nil {
-		t.Fatalf("Verify(PreHash=%d): %v", ph, err)
+	if want, err := wantExtendedVerifyError(sk, nil), mldsa.Verify(sk.PublicKey(), msg, sig, opts); !errors.Is(err, want) {
+		t.Fatalf("Verify(PreHash=%d): err = %v, want %v", ph, err, want)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), msg, sig, &pqc.SignOptions{Context: "wrong", PreHash: ph}); !errors.Is(err, pqc.ErrInvalidSignature) {
-		t.Fatalf("wrong ctx PreHash=%d: %v", ph, err)
+	wrongCtx := &pqc.SignOptions{Context: "wrong", PreHash: ph}
+	if want, err := wantExtendedVerifyError(sk, pqc.ErrInvalidSignature), mldsa.Verify(sk.PublicKey(), msg, sig, wrongCtx); !errors.Is(err, want) {
+		t.Fatalf("wrong ctx PreHash=%d: err = %v, want %v", ph, err, want)
 	}
 }
 
@@ -78,8 +87,9 @@ func verifyExternalMuAndHints(t *testing.T, sk *mldsa.PrivateKey) {
 	if err != nil {
 		t.Fatalf("Sign(ExternalMu): %v", err)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), mu[:], sigMu, &pqc.SignOptions{ExternalMu: true}); err != nil {
-		t.Fatalf("Verify(ExternalMu): %v", err)
+	muOpts := &pqc.SignOptions{ExternalMu: true}
+	if want, err := wantExtendedVerifyError(sk, nil), mldsa.Verify(sk.PublicKey(), mu[:], sigMu, muOpts); !errors.Is(err, want) {
+		t.Fatalf("Verify(ExternalMu): err = %v, want %v", err, want)
 	}
 	if err := mldsa.VerifyDigest(sk.PublicKey(), mu[:], sigMu, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("VerifyDigest(ExternalMu) err = %v, want ErrInvalidInput", err)
@@ -87,13 +97,24 @@ func verifyExternalMuAndHints(t *testing.T, sk *mldsa.PrivateKey) {
 	if _, err := sk.Sign(rand.Reader, mu[:63], &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("short mu err = %v, want ErrInvalidInput", err)
 	}
+	verifyExternalMuHints(t, sk, mu[:], sigMu)
+}
+
+func verifyExternalMuHints(t *testing.T, sk *mldsa.PrivateKey, mu, sigMu []byte) {
+	t.Helper()
 	badSig := append([]byte(nil), sigMu...)
 	hintSection := badSig[len(badSig)-(55+6):]
 	used := int(hintSection[55+5])
+	want := wantExtendedVerifyError(sk, pqc.ErrInvalidSignature)
+	if used == 55 && errors.Is(want, pqc.ErrUnsupportedSuite) {
+		// Ensure strict mode exercises malformed padding even when the valid signature filled every hint byte.
+		clear(hintSection[55:])
+		used = 0
+	}
 	if used < 55 {
 		hintSection[used] = 0x01
-		if err := mldsa.Verify(sk.PublicKey(), mu[:], badSig, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrInvalidSignature) {
-			t.Fatalf("non-zero hint padding accepted: %v", err)
+		if err := mldsa.Verify(sk.PublicKey(), mu, badSig, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, want) {
+			t.Fatalf("non-zero hint padding: err = %v, want %v", err, want)
 		}
 	}
 }

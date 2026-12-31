@@ -2,6 +2,7 @@ package cascade
 
 import (
 	"crypto/ecdh"
+	"crypto/fips140"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -476,17 +477,22 @@ func (h *Handshake) applyResolvedPSKLocked(pskCopy []byte, resErr error) error {
 	return nil
 }
 
+func acceptsResolvedPSK(s Suite, size int) bool {
+	return size >= minFIPSPSKSize || (s.isCPace() && !fips140.Enforced())
+}
+
 func classifyResolvedPSK(s Suite, requirePSK bool, pskCopy []byte, resErr error) (psk []byte, usedPSK bool, modeStr string, err error) {
 	if resErr == nil && len(pskCopy) > 0 {
-		if s.ID() == pqc.SuiteCascadeP521MLKEM1024AES256GCM && len(pskCopy) < minFIPSPSKSize {
-			return nil, false, "", pqc.ErrInvalidKey
+		if acceptsResolvedPSK(s, len(pskCopy)) {
+			out := make([]byte, len(pskCopy))
+			copy(out, pskCopy)
+			return out, true, "PSK", nil
 		}
-		out := make([]byte, len(pskCopy))
-		copy(out, pskCopy)
-		return out, true, "PSK", nil
+		// Treat an unusable PSK as missing so the first flight doesn't expose the lookup result.
+		resErr = ErrPSKNotFound
 	}
 	if errors.Is(resErr, ErrPSKNotFound) || (resErr == nil && requirePSK) {
-		dummy := make([]byte, 32)
+		dummy := make([]byte, minFIPSPSKSize)
 		_, _ = rand.Read(dummy)
 		return dummy, true, "PSK", nil
 	}

@@ -3,7 +3,9 @@ package mldsaed25519
 import (
 	"crypto"
 	"crypto/ed25519"
+	"crypto/fips140"
 	"crypto/rand"
+	"crypto/sha3"
 	"crypto/sha512"
 	"crypto/subtle"
 	"io"
@@ -176,15 +178,23 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	var expanded [comp25519ExpandedSeedSize]byte
-	xof := keccak.NewSHAKE256()
-	xof.Write([]byte(skgenDomain))
 	var lp [2]byte
 	_ = encodeComposite25519LabelLenCore(&lp)
-	xof.Write(lp[:])
-	xof.Write([]byte(compositeLabel))
-	xof.Write(seed)
-	xof.Read(expanded[:])
-	xof.Zeroize()
+	parts := [...][]byte{[]byte(skgenDomain), lp[:], []byte(compositeLabel), seed}
+	if fips140.Enabled() {
+		sx := sha3.NewSHAKE256()
+		for _, part := range parts {
+			_, _ = sx.Write(part)
+		}
+		_, _ = sx.Read(expanded[:])
+	} else {
+		xof := keccak.NewSHAKE256()
+		for _, part := range parts {
+			xof.Write(part)
+		}
+		xof.Read(expanded[:])
+		xof.Zeroize()
+	}
 	defer subtleext.ClearBytes(expanded[:])
 
 	var pqSeed [comp25519PQSeedSize]byte

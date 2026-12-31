@@ -298,11 +298,8 @@ func finishContext(a keyScheduleArgs, key, baseNonce, expSecret []byte) (*hpkeCt
 
 // NewSender creates a ModeBase HPKE sending context for recipient pk using (kdf, aead).
 func NewSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) (enc []byte, sender *Sender, err error) {
-	if pk == nil || !pk.valid() {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	if !kdf.valid() || !aead.valid() {
-		return nil, nil, pqc.ErrUnsupportedSuite
+	if err := checkSenderSuite(ModeBase, pk, kdf, aead); err != nil {
+		return nil, nil, err
 	}
 	if enc, stdS, ok, err := tryFIPSSender(pk, kdf, aead, info); ok {
 		if err != nil {
@@ -327,25 +324,41 @@ func NewSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) (enc []byte, send
 //
 //nolint:complexity // exported API signature requires 5 parameters
 func NewRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (*Recipient, error) {
-	if sk == nil {
-		return nil, pqc.ErrInvalidKey
+	if err := checkRecipientSuite(ModeBase, sk, kdf, aead); err != nil {
+		return nil, err
 	}
-	if !kdf.valid() || !aead.valid() {
-		return nil, pqc.ErrUnsupportedSuite
-	}
-	if stdR, ok, err := tryFIPSRecipient(fipsRecipientArgs{enc: enc, sk: sk, kdf: kdf, aead: aead, info: info}); ok {
-		if err != nil {
-			return nil, err
+	return newRecipient(recipientSetup{mode: ModeBase, enc: enc, sk: sk, kdf: kdf, aead: aead, info: info})
+}
+
+type recipientSetup struct {
+	mode uint8
+	enc  []byte
+	sk   *PrivateKey
+	kdf  KDF
+	aead AEAD
+	info []byte
+	psk  PSK
+}
+
+func newRecipient(args recipientSetup) (*Recipient, error) {
+	sk, kdf, aead := args.sk, args.kdf, args.aead
+	if args.mode == ModeBase {
+		if stdR, ok, err := tryFIPSRecipient(args); ok {
+			if err != nil {
+				return nil, err
+			}
+			sec := combineHPKESecurity(sk.kem.Security(), kdf, aead)
+			return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.desc.ID, sec: sec, kdf: kdf, aead: aead, stdRecipient: stdR}}, nil
 		}
-		sec := combineHPKESecurity(sk.kem.Security(), kdf, aead)
-		return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.desc.ID, sec: sec, kdf: kdf, aead: aead, stdRecipient: stdR}}, nil
+	} else if err := validatePSKArgs(args.mode, args.psk); err != nil {
+		return nil, err
 	}
-	ss, err := sk.decapsulate(enc)
+	ss, err := sk.decapsulate(args.enc)
 	if err != nil {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: sk.kem.desc.ID, kemSec: sk.kem.Security(), kdf: kdf, aead: aead, info: info})
+	ctx, err := newContext(keyScheduleArgs{mode: args.mode, sharedSecret: ss, kemID: sk.kem.desc.ID, kemSec: sk.kem.Security(), kdf: kdf, aead: aead, info: args.info, psk: args.psk})
 	if err != nil {
 		return nil, err
 	}
@@ -356,11 +369,8 @@ func NewRecipient(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, info []byte) (
 //
 //nolint:complexity // exported API signature requires 5 parameters
 func NewSenderPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info []byte) (enc []byte, sender *Sender, err error) {
-	if pk == nil || !pk.valid() {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	if !kdf.valid() || !aead.valid() {
-		return nil, nil, pqc.ErrUnsupportedSuite
+	if err := checkSenderSuite(ModePSK, pk, kdf, aead); err != nil {
+		return nil, nil, err
 	}
 	if err := validatePSKArgs(ModePSK, psk); err != nil {
 		return nil, nil, err
@@ -381,25 +391,10 @@ func NewSenderPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info []byte) (enc 
 //
 //nolint:complexity // exported API signature requires 6 parameters
 func NewRecipientPSK(enc []byte, sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, info []byte) (*Recipient, error) {
-	if sk == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	if !kdf.valid() || !aead.valid() {
-		return nil, pqc.ErrUnsupportedSuite
-	}
-	if err := validatePSKArgs(ModePSK, psk); err != nil {
+	if err := checkRecipientSuite(ModePSK, sk, kdf, aead); err != nil {
 		return nil, err
 	}
-	ss, err := sk.decapsulate(enc)
-	if err != nil {
-		return nil, err
-	}
-	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: sk.kem.desc.ID, kemSec: sk.kem.Security(), kdf: kdf, aead: aead, info: info, psk: psk})
-	if err != nil {
-		return nil, err
-	}
-	return &Recipient{ctx: ctx}, nil
+	return newRecipient(recipientSetup{mode: ModePSK, enc: enc, sk: sk, kdf: kdf, aead: aead, info: info, psk: psk})
 }
 
 // Seal performs single-shot ModeBase HPKE encryption returning enc || ciphertext.
@@ -424,14 +419,14 @@ func Seal(pk *PublicKey, kdf KDF, aead AEAD, info, plaintext []byte) ([]byte, er
 //
 //nolint:complexity // exported API signature requires 5 parameters
 func Open(sk *PrivateKey, kdf KDF, aead AEAD, info, ciphertext []byte) ([]byte, error) {
-	if err := sk.checkAlive(); err != nil {
+	if err := checkRecipientSuite(ModeBase, sk, kdf, aead); err != nil {
 		return nil, err
 	}
 	encSize := sk.kem.desc.EncSize
 	if encSize <= 0 || len(ciphertext) < encSize {
 		return nil, pqc.ErrOpenFailed
 	}
-	r, err := NewRecipient(ciphertext[:encSize], sk, kdf, aead, info)
+	r, err := newRecipient(recipientSetup{mode: ModeBase, enc: ciphertext[:encSize], sk: sk, kdf: kdf, aead: aead, info: info})
 	if err != nil {
 		return nil, err
 	}
@@ -461,14 +456,14 @@ func SealPSK(pk *PublicKey, kdf KDF, aead AEAD, psk PSK, info, plaintext []byte)
 //
 //nolint:complexity // exported API signature requires 6 parameters
 func OpenPSK(sk *PrivateKey, kdf KDF, aead AEAD, psk PSK, info, ciphertext []byte) ([]byte, error) {
-	if err := sk.checkAlive(); err != nil {
+	if err := checkRecipientSuite(ModePSK, sk, kdf, aead); err != nil {
 		return nil, err
 	}
 	encSize := sk.kem.desc.EncSize
 	if encSize <= 0 || len(ciphertext) < encSize {
 		return nil, pqc.ErrOpenFailed
 	}
-	r, err := NewRecipientPSK(ciphertext[:encSize], sk, kdf, aead, psk, info)
+	r, err := newRecipient(recipientSetup{mode: ModePSK, enc: ciphertext[:encSize], sk: sk, kdf: kdf, aead: aead, info: info, psk: psk})
 	if err != nil {
 		return nil, err
 	}

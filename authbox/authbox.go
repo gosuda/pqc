@@ -194,6 +194,9 @@ func validateSingleSealInputs(senderSK *SigningKey, recipPK *RecipientPublicKey,
 	if senderSK.suite.prof.Spec.ID != recipPK.suite.prof.Spec.ID {
 		return pqc.ErrSuiteMismatch
 	}
+	if err := boxaead.CheckRuntimeSupport(recipPK.suite.prof.Spec.AEAD); err != nil {
+		return err
+	}
 	if ptLen > DefaultMaxMessageSize {
 		return pqc.ErrMessageTooLarge
 	}
@@ -271,14 +274,8 @@ func (sk *RecipientPrivateKey) AppendOpenFrom(dst []byte, sender *VerifyKey, cip
 }
 
 func validateSingleOpenInputs(senderVK *VerifyKey, recipSK *RecipientPrivateKey, ciphertext []byte) (headerLen, ptLen int, err error) {
-	if senderVK == nil || !senderVK.suite.valid() || senderVK.raw == nil {
-		return 0, 0, pqc.ErrInvalidKey
-	}
-	if err := recipSK.checkAlive(); err != nil {
+	if err := validateOpenKeys(senderVK, recipSK); err != nil {
 		return 0, 0, err
-	}
-	if senderVK.suite.prof.Spec.ID != recipSK.suite.prof.Spec.ID {
-		return 0, 0, pqc.ErrSuiteMismatch
 	}
 	spec := recipSK.suite.prof.Spec
 	if _, _, err := wire.ValidateSingleHeader(ciphertext, spec.ID); err != nil {
@@ -293,6 +290,22 @@ func validateSingleOpenInputs(senderVK *VerifyKey, recipSK *RecipientPrivateKey,
 		return 0, 0, pqc.ErrMessageTooLarge
 	}
 	return headerLen, ptLen, nil
+}
+
+func validateOpenKeys(senderVK *VerifyKey, recipSK *RecipientPrivateKey) error {
+	if senderVK == nil || !senderVK.suite.valid() || senderVK.raw == nil {
+		return pqc.ErrInvalidKey
+	}
+	if err := recipSK.checkAlive(); err != nil {
+		return err
+	}
+	if senderVK.suite.prof.Spec.ID != recipSK.suite.prof.Spec.ID {
+		return pqc.ErrSuiteMismatch
+	}
+	if err := boxaead.CheckRuntimeSupport(recipSK.suite.prof.Spec.AEAD); err != nil {
+		return err
+	}
+	return nil
 }
 
 type verifyExtractArgs struct {

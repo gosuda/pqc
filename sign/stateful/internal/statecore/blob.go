@@ -3,6 +3,7 @@ package statecore
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
 	"crypto/rand"
 
 	"gosuda.org/pqc"
@@ -36,9 +37,27 @@ func deriveWrapKey(out *[32]byte, wrapKey *[WrapKeySize]byte, schemeID uint16, k
 	xof.Zeroize()
 }
 
+func newBlobGCM(wrapKey *[WrapKeySize]byte, schemeID uint16, keyID [32]byte) (cipher.AEAD, error) {
+	var subkey [32]byte
+	deriveWrapKey(&subkey, wrapKey, schemeID, keyID)
+	defer subtleext.Clear32(&subkey)
+
+	blk, err := aes.NewCipher(subkey[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(blk)
+}
+
 // SealKeyBlob encrypts and authenticates stateful private key material under wrapKey,
 // binding hdr.SchemeID, hdr.ParamID, and hdr.KeyID as AAD.
 func SealKeyBlob(wrapKey []byte, hdr BlobHeader, plaintext []byte) ([]byte, error) {
+	if len(wrapKey) != WrapKeySize {
+		return nil, pqc.ErrInvalidInput
+	}
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	totalLen, aadEnd, ctOff, wantCTLen, code := computeBlobSealLayoutCore(len(wrapKey), len(plaintext), hdr.SchemeID)
 	if code != blobErrOK {
 		return nil, blobErrToError(code)
@@ -49,18 +68,7 @@ func SealKeyBlob(wrapKey []byte, hdr BlobHeader, plaintext []byte) ([]byte, erro
 	}
 	defer subtleext.Clear32(&wk)
 
-	var subkey [32]byte
-	deriveWrapKey(&subkey, &wk, hdr.SchemeID, hdr.KeyID)
-	defer subtleext.Clear32(&subkey)
-
-	blk, err := aes.NewCipher(subkey[:])
-	if err != nil {
-		return nil, err
-	}
-	if blk == nil {
-		return nil, pqc.ErrInvalidInput
-	}
-	gcm, err := cipher.NewGCM(blk)
+	gcm, err := newBlobGCM(&wk, hdr.SchemeID, hdr.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +93,12 @@ func SealKeyBlob(wrapKey []byte, hdr BlobHeader, plaintext []byte) ([]byte, erro
 
 // OpenKeyBlob authenticates and decrypts a GPQS sealed blob, verifying expectedScheme.
 func OpenKeyBlob(blob, wrapKey []byte, expectedScheme uint16) (paramID uint32, keyID [32]byte, plaintext []byte, err error) {
+	if len(wrapKey) != WrapKeySize {
+		return 0, [32]byte{}, nil, pqc.ErrInvalidKey
+	}
+	if fips140.Enforced() {
+		return 0, [32]byte{}, nil, pqc.ErrUnsupportedSuite
+	}
 	paramID, aadEnd, nonceOff, nonceEnd, ctOff, code := parseBlobHeaderCore(blob, len(wrapKey), expectedScheme, &keyID)
 	if code != blobErrOK {
 		return 0, [32]byte{}, nil, blobErrToError(code)
@@ -98,18 +112,7 @@ func OpenKeyBlob(blob, wrapKey []byte, expectedScheme uint16) (paramID uint32, k
 	}
 	defer subtleext.Clear32(&wk)
 
-	var subkey [32]byte
-	deriveWrapKey(&subkey, &wk, expectedScheme, keyID)
-	defer subtleext.Clear32(&subkey)
-
-	blk, err := aes.NewCipher(subkey[:])
-	if err != nil {
-		return 0, [32]byte{}, nil, err
-	}
-	if blk == nil {
-		return 0, [32]byte{}, nil, pqc.ErrOpenFailed
-	}
-	gcm, err := cipher.NewGCM(blk)
+	gcm, err := newBlobGCM(&wk, expectedScheme, keyID)
 	if err != nil {
 		return 0, [32]byte{}, nil, err
 	}

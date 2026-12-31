@@ -633,6 +633,9 @@ func verifyCore(call verifyCall) error {
 	if err != nil {
 		return err
 	}
+	if fipsVerifyRejected(ro) {
+		return pqc.ErrUnsupportedSuite
+	}
 	if len(call.sig) != spec.sigSize {
 		return pqc.ErrInvalidSignature
 	}
@@ -644,6 +647,10 @@ func verifyCore(call verifyCall) error {
 		ro:      ro,
 		hashMsg: call.hashMsg,
 	})
+}
+
+func fipsVerifyRejected(ro resolvedSignOpts) bool {
+	return stdMLDSAAvailable && fips140.Enforced() && (ro.externalMu || ro.ph != pqc.PreHashNone)
 }
 
 func verifyValidated(req verifyReq) error {

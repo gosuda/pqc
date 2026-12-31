@@ -74,6 +74,55 @@ func canDelegateFIPS(kemID uint16, kdf KDF, aead AEAD) (stdhpke.KDF, stdhpke.AEA
 	return skdf, saead, true
 }
 
+func checkSenderSuite(mode uint8, pk *PublicKey, kdf KDF, aead AEAD) error {
+	if !pk.valid() {
+		return pqc.ErrInvalidKey
+	}
+	if err := checkSuite(mode, pk.kem.desc.ID, kdf, aead); err != nil {
+		return err
+	}
+	return nil
+}
+
+func checkRecipientSuite(mode uint8, sk *PrivateKey, kdf KDF, aead AEAD) error {
+	if err := sk.checkAlive(); err != nil {
+		return err
+	}
+	if err := checkSuite(mode, sk.kem.desc.ID, kdf, aead); err != nil {
+		return err
+	}
+	return nil
+}
+
+func checkSuite(mode uint8, kemID uint16, kdf KDF, aead AEAD) error {
+	if !kdf.valid() || !aead.valid() {
+		return pqc.ErrUnsupportedSuite
+	}
+	return checkFIPSRuntimeSupport(mode, kemID, kdf, aead)
+}
+
+// checkFIPSRuntimeSupport rejects tuples that cannot run under Go's strict FIPS
+// enforcement. It does not change a suite's Security metadata.
+func checkFIPSRuntimeSupport(mode uint8, kemID uint16, kdf KDF, aead AEAD) error {
+	if !fips140.Enforced() {
+		return nil
+	}
+	if kemID == pqc.KEMIDXWing || aead.id == aeadIDChaCha20Poly1305 {
+		return pqc.ErrUnsupportedSuite
+	}
+	if aead.isExportOnly() {
+		return nil
+	}
+	// Local AES-GCM requires caller-supplied nonces, which are only allowed
+	// through the standard library's delegated HPKE implementation.
+	if mode == ModeBase {
+		if _, _, ok := canDelegateFIPS(kemID, kdf, aead); ok {
+			return nil
+		}
+	}
+	return pqc.ErrUnsupportedSuite
+}
+
 func tryFIPSSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) ([]byte, *stdhpke.Sender, bool, error) {
 	skdf, saead, ok := canDelegateFIPS(pk.kem.desc.ID, kdf, aead)
 	if !ok {
@@ -93,21 +142,10 @@ func tryFIPSSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) ([]byte, *std
 	return enc, sender, true, nil
 }
 
-type fipsRecipientArgs struct {
-	enc  []byte
-	sk   *PrivateKey
-	kdf  KDF
-	aead AEAD
-	info []byte
-}
-
-func tryFIPSRecipient(args fipsRecipientArgs) (*stdhpke.Recipient, bool, error) {
+func tryFIPSRecipient(args recipientSetup) (*stdhpke.Recipient, bool, error) {
 	skdf, saead, ok := canDelegateFIPS(args.sk.kem.desc.ID, args.kdf, args.aead)
 	if !ok {
 		return nil, false, nil
-	}
-	if err := args.sk.checkAlive(); err != nil {
-		return nil, true, err
 	}
 	if len(args.enc) != args.sk.kem.desc.EncSize {
 		return nil, true, pqc.ErrInvalidCiphertext

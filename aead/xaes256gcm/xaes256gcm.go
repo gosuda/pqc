@@ -7,6 +7,7 @@ package xaes256gcm
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/fips140"
 	"math"
 	"sync"
 
@@ -70,6 +71,9 @@ func SecurityCTX() pqc.Security {
 func newXAESCipher(key []byte) (*xaesCipher, error) {
 	if len(key) != KeySize {
 		return nil, pqc.ErrInvalidKey
+	}
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {

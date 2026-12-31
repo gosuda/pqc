@@ -63,6 +63,9 @@ type PublicKey struct {
 // NewPublicKey parses and validates a 1216-byte X-Wing encapsulation key,
 // rejecting Curve25519 low-order points so Encapsulate never fails or panics on accepted keys.
 func NewPublicKey(b []byte) (*PublicKey, error) {
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	if !validXWingPKLenCore(len(b)) {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -199,6 +202,9 @@ type PrivateKey struct {
 
 // GenerateKey generates a fresh random X-Wing private key.
 func GenerateKey() (*PrivateKey, error) {
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
 	sk, err := NewPrivateKey(seed[:])
@@ -208,6 +214,9 @@ func GenerateKey() (*PrivateKey, error) {
 
 // NewPrivateKey derives an X-Wing private key from a 32-byte master seed per draft-connolly-cfrg-xwing-kem-11.
 func NewPrivateKey(seed []byte) (*PrivateKey, error) {
+	if fips140.Enforced() {
+		return nil, pqc.ErrUnsupportedSuite
+	}
 	if !validXWingSeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
