@@ -23,7 +23,7 @@ func (t noPanicTarget) env() []string {
 }
 
 // CheckNoPanic verifies that public library packages contain zero caller-reachable panic(...)
-// calls across linux/amd64, linux/arm64, windows/amd64, darwin/arm64, and purego builds,
+// calls across linux/amd64, linux/arm64, windows/amd64, darwin/arm64, purego, and pqckat builds,
 // scanning both functions and package-level var initializers.
 // Allows only annotated crypto.Encapsulator.Encapsulate() methods
 // (// nopanic:allow-stdlib-encapsulator), annotated cipher.AEAD.Seal() methods
@@ -40,6 +40,7 @@ func CheckNoPanic(ctx context.Context, modDir string, pkgPatterns []string) erro
 		{goos: "windows", goarch: "amd64"},
 		{goos: "darwin", goarch: "arm64"},
 		{goos: "linux", goarch: "amd64", tags: "purego"},
+		{goos: "linux", goarch: "amd64", tags: "pqckat"},
 	}
 	scanned := make(map[string]bool)
 	var violations []string

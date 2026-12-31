@@ -30,6 +30,7 @@ jobs:
             go.sum
             test/diffuzz/go.sum
             test/circlinterop/go.sum
+            test/wycheproof/go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
@@ -62,7 +63,7 @@ jobs:
           export PATH="$HOME/.local/pqc-linters:$PATH"
           sloplint check .
 
-      - name: Run strict gglint across all 7 modules
+      - name: Run strict gglint across all 8 modules
         run: |
           export PATH="$HOME/.local/pqc-linters:$PATH"
           for d in . test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit tools/go2lean; do
@@ -71,6 +72,8 @@ jobs:
           done
           echo "=== gglint test/circlinterop ==="
           (cd test/circlinterop && GOWORK=off gglint run -mode strict ./...)
+          echo "=== gglint test/wycheproof ==="
+          (cd test/wycheproof && GOWORK=off gglint run -mode strict ./...)
 
       - name: Enforce 100% Tier 1/2 GoDoc coverage (ctaudit docs)
         run: |
@@ -227,6 +230,34 @@ jobs:
         run: |
           GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short ./...
           GOEXPERIMENT=simd CGO_ENABLED=0 go test -short ./...
+
+  test-wycheproof:
+    name: Wycheproof (${{ matrix.runner }}, Go ${{ matrix.go-version }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: depot-ubuntu-24.04-4
+            go-version: "1.26.x"
+          - runner: depot-ubuntu-24.04-4
+            go-version: "1.27.x"
+          - runner: depot-ubuntu-24.04-arm-8
+            go-version: "1.27.x"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            test/wycheproof/go.sum
+      - name: Check Wycheproof vectors
+        run: ./scripts/test_wycheproof.sh
+      - name: Reject deterministic HPKE senders in strict mode
+        run: GODEBUG=fips140=only CGO_ENABLED=0 go test -tags=pqckat -count=1 -run '^TestFIPS140OnlyContractPQCKAT$' ./hpke
 
   test-linux-amd64-race:
     name: Race Detector & Session Fuzz (Linux amd64)

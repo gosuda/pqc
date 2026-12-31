@@ -55,6 +55,8 @@ Known limits outside formal proof:
 
 ## Package and binary isolation
 
+Never enable `-tags=pqckat` in production builds or downstream workspaces. It exposes deterministic test entry points that let callers supply randomness. The `*_pqckat.go` files are outside the DIT and memory-safety audits. Run `./scripts/test_wycheproof.sh` to exercise them in an isolated test module.
+
 `tools/ctaudit isolation` ([isolation.go](tools/ctaudit/audit/isolation.go)) checks import and linking boundaries inside `gosuda.org/pqc`:
 
 - Runtime dependencies in `go.mod` stay limited to the standard library, `golang.org/x/sys`, and `golang.org/x/crypto/chacha20poly1305`.
