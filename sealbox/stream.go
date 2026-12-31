@@ -134,7 +134,7 @@ func (pk *PublicKey) newWriter(args writerInitArgs) (*StreamWriter, error) {
 	return &StreamWriter{cw: boxaead.NewChunkWriter(args.w, st, args.chunkSize)}, nil
 }
 
-// NewWriter writes an anonymous v2 sealstream header (ModeStream = 0x1) to w and returns a streaming writer.
+// NewWriter writes an anonymous v3 sealstream header (ModeStream = 0x1) to w and returns a streaming writer.
 func (pk *PublicKey) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
 	cfg, err := resolveStreamConfig(opts...)
 	if err != nil {
@@ -148,7 +148,7 @@ func (pk *PublicKey) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*
 	})
 }
 
-// NewWriterWithPSK writes a PSK-authenticated v2 sealstream header (ModeStreamPSK = 0x3) to w
+// NewWriterWithPSK writes a PSK-authenticated v3 sealstream header (ModeStreamPSK = 0x3) to w
 // and returns a streaming writer with early and final PSK confirmation.
 func (pk *PublicKey) NewWriterWithPSK(w io.Writer, psk *PSK, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
 	cfg, err := resolveStreamConfig(opts...)
@@ -286,7 +286,7 @@ func (sk *PrivateKey) newReader(args readerInitArgs) (*StreamReader, error) {
 	return &StreamReader{cr: boxaead.NewChunkReader(args.r, st)}, nil
 }
 
-// NewReader reads and validates an anonymous v2 sealstream header (ModeStream = 0x1) from r.
+// NewReader reads and validates an anonymous v3 sealstream header (ModeStream = 0x1) from r.
 // If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
 func (sk *PrivateKey) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamReader, error) {
 	cfg, err := resolveStreamConfig(opts...)
@@ -301,7 +301,7 @@ func (sk *PrivateKey) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (
 	})
 }
 
-// NewReaderWithPSK reads and validates a PSK-mode v2 sealstream header (ModeStreamPSK = 0x3) from r.
+// NewReaderWithPSK reads and validates a PSK-mode v3 sealstream header (ModeStreamPSK = 0x3) from r.
 // Wrong PSKs fail early before PQ decapsulation and return uniform ErrOpenFailed.
 // If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
 func (sk *PrivateKey) NewReaderWithPSK(r io.Reader, psk *PSK, aad []byte, opts ...StreamOption) (*StreamReader, error) {

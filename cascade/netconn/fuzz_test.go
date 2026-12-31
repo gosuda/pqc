@@ -74,7 +74,7 @@ func FuzzNetConnHandshake(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 0})
 	f.Add([]byte{0, 1, 0, 1})
 	f.Add([]byte{0xFF, 0xFF, 0xFF, 0xFF})
-	f.Add([]byte{0, 0, 0, 10, 0x20, 0x21})
+	f.Add([]byte{0, 0, 0, 10, 0x30, 0x21})
 	f.Add(frameFlight(xxF1))
 	f.Add(frameFlight(ikF1))
 	f.Add(frameFlight(ikF2))

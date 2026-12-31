@@ -58,12 +58,12 @@ func (vk *VerifyKey) Security() pqc.Security {
 	return vk.suite.Security()
 }
 
-// MarshalBinary encodes vk in v2 KeyHeader-tagged binary format (KeyKindAuthVK = 0x4).
+// MarshalBinary encodes vk in v3 KeyHeader-tagged binary format (KeyKindAuthVK = 0x4).
 func (vk *VerifyKey) MarshalBinary() ([]byte, error) {
 	return vk.AppendBinary(nil)
 }
 
-// AppendBinary appends the v2 KeyHeader-tagged binary encoding of vk to dst.
+// AppendBinary appends the v3 KeyHeader-tagged binary encoding of vk to dst.
 func (vk *VerifyKey) AppendBinary(dst []byte) ([]byte, error) {
 	if vk == nil || !vk.suite.valid() || vk.raw == nil {
 		return nil, pqc.ErrInvalidKey
@@ -80,7 +80,7 @@ func (vk *VerifyKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(vk.rawBytes, other.rawBytes) == 1
 }
 
-// UnmarshalVerifyKey parses a v2 KeyHeader-tagged sender VerifyKey for suite s.
+// UnmarshalVerifyKey parses a v3 KeyHeader-tagged sender VerifyKey for suite s.
 func (s Suite) UnmarshalVerifyKey(encoded []byte) (*VerifyKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -132,7 +132,7 @@ func (s Suite) GenerateSigningKey() (*SigningKey, error) {
 	return &SigningKey{suite: s, raw: raw, vk: vk}, nil
 }
 
-// UnmarshalSigningKey parses a v2 KeyHeader-tagged sender SigningKey for suite s.
+// UnmarshalSigningKey parses a v3 KeyHeader-tagged sender signing seed for suite s.
 func (s Suite) UnmarshalSigningKey(encoded []byte) (*SigningKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -193,12 +193,12 @@ func (sk *SigningKey) VerifyKey() *VerifyKey {
 	return sk.vk
 }
 
-// MarshalBinary encodes sk in v2 KeyHeader-tagged binary format (KeyKindAuthSK = 0x5).
+// MarshalBinary encodes sk's seed in v3 KeyHeader-tagged binary format (KeyKindAuthSK = 0x5).
 func (sk *SigningKey) MarshalBinary() ([]byte, error) {
 	return sk.AppendBinary(nil)
 }
 
-// AppendBinary appends the v2 KeyHeader-tagged binary encoding of sk to dst.
+// AppendBinary appends the v3 KeyHeader-tagged binary encoding of sk's seed to dst.
 func (sk *SigningKey) AppendBinary(dst []byte) ([]byte, error) {
 	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey
@@ -325,12 +325,12 @@ func (pk *RecipientPublicKey) Security() pqc.Security {
 	return pk.suite.Security()
 }
 
-// MarshalBinary encodes pk in v2 KeyHeader-tagged binary format (KeyKindAuthRecipPK = 0x6).
+// MarshalBinary encodes pk in v3 KeyHeader-tagged binary format (KeyKindAuthRecipPK = 0x6).
 func (pk *RecipientPublicKey) MarshalBinary() ([]byte, error) {
 	return pk.AppendBinary(nil)
 }
 
-// AppendBinary appends the v2 KeyHeader-tagged binary encoding of pk to dst.
+// AppendBinary appends the v3 KeyHeader-tagged binary encoding of pk to dst.
 func (pk *RecipientPublicKey) AppendBinary(dst []byte) ([]byte, error) {
 	if pk == nil || !pk.suite.valid() || pk.raw == nil {
 		return nil, pqc.ErrInvalidKey
@@ -347,7 +347,7 @@ func (pk *RecipientPublicKey) Equal(x crypto.PublicKey) bool {
 	return pk.suite.prof.Spec.ID == other.suite.prof.Spec.ID && pk.raw.Equal(other.raw)
 }
 
-// UnmarshalRecipientPublicKey parses a v2 KeyHeader-tagged RecipientPublicKey for suite s.
+// UnmarshalRecipientPublicKey parses a v3 KeyHeader-tagged RecipientPublicKey for suite s.
 func (s Suite) UnmarshalRecipientPublicKey(encoded []byte) (*RecipientPublicKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -390,7 +390,7 @@ func (s Suite) GenerateRecipientKey() (*RecipientPrivateKey, error) {
 	}, nil
 }
 
-// UnmarshalRecipientPrivateKey parses a 34-byte v2 KeyHeader-tagged RecipientPrivateKey for suite s.
+// UnmarshalRecipientPrivateKey parses a 34-byte v3 KeyHeader-tagged RecipientPrivateKey for suite s.
 func (s Suite) UnmarshalRecipientPrivateKey(encoded []byte) (*RecipientPrivateKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -442,12 +442,12 @@ func (sk *RecipientPrivateKey) PublicKey() *RecipientPublicKey {
 	return sk.pub
 }
 
-// MarshalBinary encodes sk in 34-byte v2 KeyHeader master-seed format (KeyKindAuthRecipSK = 0x7).
+// MarshalBinary encodes sk in 34-byte v3 KeyHeader master-seed format (KeyKindAuthRecipSK = 0x7).
 func (sk *RecipientPrivateKey) MarshalBinary() ([]byte, error) {
 	return sk.AppendBinary(nil)
 }
 
-// AppendBinary appends the 34-byte v2 KeyHeader master-seed encoding of sk to dst.
+// AppendBinary appends the 34-byte v3 KeyHeader master-seed encoding of sk to dst.
 func (sk *RecipientPrivateKey) AppendBinary(dst []byte) ([]byte, error) {
 	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey

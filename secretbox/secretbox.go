@@ -29,17 +29,17 @@ type Suite struct {
 	id pqc.SuiteID
 }
 
-// Default returns the default randomized secretbox suite 0x01 (AEGIS-256-CMT).
+// Default returns the default randomized secretbox suite 0x11 (AEGIS-256-CMT).
 func Default() Suite { return Suite{id: pqc.SuiteSecretBoxAEGIS256CMT} }
 
-// FIPS returns the FIPS-delegated secretbox suite 0x02 (XAES-256-GCM-CTX).
-func FIPS() Suite { return Suite{id: pqc.SuiteSecretBoxXAES256GCMCTX} }
+// NIST returns the NIST-oriented secretbox suite 0x12 (XAES-256-GCM-CTX).
+func NIST() Suite { return Suite{id: pqc.SuiteSecretBoxXAES256GCMCTX} }
 
-// XChaCha returns the software-friendly secretbox suite 0x03 (XChaCha20-Poly1305-CTX).
-func XChaCha() Suite { return Suite{id: pqc.SuiteSecretBoxXChaCha20CTX} }
+// Alternative returns the software-friendly secretbox suite 0x13 (XChaCha20-Poly1305-CTX).
+func Alternative() Suite { return Suite{id: pqc.SuiteSecretBoxXChaCha20CTX} }
 
 // SuiteByID looks up a randomized secretbox suite by SuiteID.
-// Deterministic suite 0x05 is separated into DeterministicKey and returns ErrUnsupportedSuite.
+// Deterministic suite 0x1A is separated into DeterministicKey and returns ErrUnsupportedSuite.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
 	if id == pqc.SuiteSecretBoxAES256GCMSIVDetCTX {
 		return Suite{}, pqc.ErrUnsupportedSuite
@@ -124,7 +124,7 @@ func (s Suite) NewKey(raw []byte) (*Key, error) {
 	return k, nil
 }
 
-// UnmarshalKey parses a v2 KeyHeader-tagged symmetric key bound to suite s.
+// UnmarshalKey parses a v3 KeyHeader-tagged symmetric key bound to suite s.
 func (s Suite) UnmarshalKey(encoded []byte) (*Key, error) {
 	if _, err := s.spec(); err != nil {
 		return nil, err
@@ -136,7 +136,7 @@ func (s Suite) UnmarshalKey(encoded []byte) (*Key, error) {
 	return s.NewKey(raw)
 }
 
-// GenerateKey generates a random 256-bit key bound to the Default() suite (0x01 AEGIS-256-CMT).
+// GenerateKey generates a random 256-bit key bound to the Default() suite (0x11 AEGIS-256-CMT).
 func GenerateKey() (*Key, error) {
 	return Default().GenerateKey()
 }
@@ -202,12 +202,12 @@ func (k *Key) BytesTo(dst []byte) error {
 	return nil
 }
 
-// MarshalBinary encodes k in v2 KeyHeader-tagged binary format (34 bytes).
+// MarshalBinary encodes k in v3 KeyHeader-tagged binary format (34 bytes).
 func (k *Key) MarshalBinary() ([]byte, error) {
 	return k.AppendBinary(nil)
 }
 
-// AppendBinary appends the v2 KeyHeader-tagged binary encoding of k to dst.
+// AppendBinary appends the v3 KeyHeader-tagged binary encoding of k to dst.
 func (k *Key) AppendBinary(dst []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
@@ -349,7 +349,7 @@ func (k *Key) Seal(plaintext, aad []byte) ([]byte, error) {
 	return k.AppendSeal(nil, plaintext, aad)
 }
 
-// AppendSeal encrypts plaintext and appends the complete v2 packet to dst.
+// AppendSeal encrypts plaintext and appends the complete v3 packet to dst.
 // On AEGIS-256-CMT with sufficient dst capacity and len(aad) <= 214, AppendSeal performs zero heap allocations.
 func (k *Key) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
 	var raw [KeySize]byte
@@ -465,7 +465,7 @@ func (k *Key) AppendOpen(dst, ciphertext, aad []byte) ([]byte, error) {
 	return out, nil
 }
 
-// DeterministicKey is a dedicated 256-bit key for deterministic AES-256-GCM-SIV-CTX (suite 0x05).
+// DeterministicKey is a dedicated 256-bit key for deterministic AES-256-GCM-SIV-CTX (suite 0x1A).
 // Equal plaintexts under the same key and AAD produce identical ciphertexts; use only for
 // key-wrap or deterministic deduplication where equality leakage is explicitly acceptable.
 type DeterministicKey struct {
@@ -478,14 +478,14 @@ type DeterministicKey struct {
 	raw [KeySize]byte
 }
 
-// GenerateDeterministicKey generates a fresh random 256-bit DeterministicKey for suite 0x05.
+// GenerateDeterministicKey generates a fresh random 256-bit DeterministicKey for suite 0x1A.
 func GenerateDeterministicKey() (*DeterministicKey, error) {
 	k := &DeterministicKey{initialized: true}
 	_, _ = rand.Read(k.raw[:])
 	return k, nil
 }
 
-// NewDeterministicKey wraps a 32-byte raw secret key as a DeterministicKey for suite 0x05.
+// NewDeterministicKey wraps a 32-byte raw secret key as a DeterministicKey for suite 0x1A.
 func NewDeterministicKey(raw []byte) (*DeterministicKey, error) {
 	if len(raw) != KeySize {
 		return nil, pqc.ErrInvalidKey
@@ -495,7 +495,7 @@ func NewDeterministicKey(raw []byte) (*DeterministicKey, error) {
 	return k, nil
 }
 
-// UnmarshalDeterministicKey parses a v2 KeyHeader-tagged DeterministicKey (suite 0x05).
+// UnmarshalDeterministicKey parses a v3 KeyHeader-tagged DeterministicKey (suite 0x1A).
 func UnmarshalDeterministicKey(encoded []byte) (*DeterministicKey, error) {
 	raw, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSymKey, pqc.SuiteSecretBoxAES256GCMSIVDetCTX)
 	if err != nil {
@@ -504,7 +504,7 @@ func UnmarshalDeterministicKey(encoded []byte) (*DeterministicKey, error) {
 	return NewDeterministicKey(raw)
 }
 
-// SuiteID returns pqc.SuiteSecretBoxAES256GCMSIVDetCTX (0x05), or 0 if k is nil.
+// SuiteID returns pqc.SuiteSecretBoxAES256GCMSIVDetCTX (0x1A), or 0 if k is nil.
 func (k *DeterministicKey) SuiteID() pqc.SuiteID {
 	if k == nil {
 		return 0
@@ -512,7 +512,7 @@ func (k *DeterministicKey) SuiteID() pqc.SuiteID {
 	return pqc.SuiteSecretBoxAES256GCMSIVDetCTX
 }
 
-// Security returns the security metadata for deterministic suite 0x05, or a zero value if k is nil.
+// Security returns the security metadata for deterministic suite 0x1A, or a zero value if k is nil.
 func (k *DeterministicKey) Security() pqc.Security {
 	if k == nil {
 		return pqc.Security{}
@@ -571,12 +571,12 @@ func (k *DeterministicKey) BytesTo(dst []byte) error {
 	return nil
 }
 
-// MarshalBinary encodes k in v2 KeyHeader-tagged binary format (34 bytes).
+// MarshalBinary encodes k in v3 KeyHeader-tagged binary format (34 bytes).
 func (k *DeterministicKey) MarshalBinary() ([]byte, error) {
 	return k.AppendBinary(nil)
 }
 
-// AppendBinary appends the v2 KeyHeader-tagged binary encoding of k to dst.
+// AppendBinary appends the v3 KeyHeader-tagged binary encoding of k to dst.
 func (k *DeterministicKey) AppendBinary(dst []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
@@ -629,12 +629,12 @@ func (k *DeterministicKey) Equal(other *DeterministicKey) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// Seal encrypts plaintext deterministically under suite 0x05.
+// Seal encrypts plaintext deterministically under suite 0x1A.
 func (k *DeterministicKey) Seal(plaintext, aad []byte) ([]byte, error) {
 	return k.AppendSeal(nil, plaintext, aad)
 }
 
-// AppendSeal encrypts plaintext deterministically under suite 0x05 and appends the packet to dst.
+// AppendSeal encrypts plaintext deterministically under suite 0x1A and appends the packet to dst.
 func (k *DeterministicKey) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
@@ -674,12 +674,12 @@ func (k *DeterministicKey) AppendSeal(dst, plaintext, aad []byte) ([]byte, error
 	return sealed, nil
 }
 
-// Open verifies and decrypts a deterministic suite 0x05 packet.
+// Open verifies and decrypts a deterministic suite 0x1A packet.
 func (k *DeterministicKey) Open(ciphertext, aad []byte) ([]byte, error) {
 	return k.AppendOpen(nil, ciphertext, aad)
 }
 
-// AppendOpen verifies and decrypts a deterministic suite 0x05 packet, appending plaintext to dst.
+// AppendOpen verifies and decrypts a deterministic suite 0x1A packet, appending plaintext to dst.
 func (k *DeterministicKey) AppendOpen(dst, ciphertext, aad []byte) ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)

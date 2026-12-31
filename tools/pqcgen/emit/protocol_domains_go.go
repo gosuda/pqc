@@ -152,7 +152,7 @@ func XAES256GCMDomainsGo(specDomains map[string]string) ([]byte, error) {
 		sourceHeader: "spec/protocol/aead_commit.yml",
 		docComment:   "Domain separation constant generated verbatim from spec/protocol/aead_commit.yml.",
 		entries: []domainConstEntry{
-			{goName: "ctxDomain", yamlKey: "ctx_xaes"},
+			{goName: "ctxDomain", yamlKey: "standalone_ctx_xaes"},
 		},
 		domains:  specDomains,
 		specName: "aead_commit",
@@ -166,7 +166,7 @@ func AESGCMSIVDomainsGo(specDomains map[string]string) ([]byte, error) {
 		sourceHeader: "spec/protocol/aead_commit.yml",
 		docComment:   "Domain separation constant generated verbatim from spec/protocol/aead_commit.yml.",
 		entries: []domainConstEntry{
-			{goName: "ctxDomain", yamlKey: "ctx_gcmsiv"},
+			{goName: "ctxDomain", yamlKey: "standalone_ctx_gcmsiv"},
 		},
 		domains:  specDomains,
 		specName: "aead_commit",

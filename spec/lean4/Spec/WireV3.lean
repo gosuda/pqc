@@ -1,18 +1,59 @@
 import Std.Tactic.BVDecide
 
-namespace Spec.WireV2
+namespace Spec.WireV3
 
 -- =============================================================================
--- 1. Wire v2 2-byte StartHeader packing (Version || Mode, SuiteID)
+-- 1. Wire v3 2-byte StartHeader packing (Version || Mode, SuiteID)
 -- =============================================================================
 
-def wireVersionV2 : Nat := 2
+def wireVersionV3 : Nat := 3
 
 def validNibble (x : Nat) : Prop :=
   x < 16
 
+-- Byte-level framing bound; assignment is a separate table lookup.
 def validSuiteByte (s : Nat) : Prop :=
   1 ≤ s ∧ s ≤ 0xEF
+
+structure SuiteHeaderRules where
+  modes : List Nat
+  keyKinds : List Nat
+  deriving DecidableEq
+
+def suiteHeaderRules (id : Nat) : Option SuiteHeaderRules :=
+  match id with
+  | 0x11 | 0x12 | 0x13 => some ⟨[0, 1], [1]⟩
+  | 0x1A => some ⟨[0], [1]⟩
+  | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 => some ⟨[0, 1], [8, 9]⟩
+  | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 => some ⟨[0, 1, 2, 3], [2, 3]⟩
+  | 0x41 | 0x42 | 0x43 | 0x44 | 0x45 | 0x46 => some ⟨[0, 1, 2], [4, 5, 6, 7]⟩
+  | _ => none
+
+def acceptsStartHeader (b0 b1 : Nat) : Bool :=
+  b0 / 16 == wireVersionV3 &&
+    ((suiteHeaderRules b1).any fun rules => rules.modes.contains (b0 % 16))
+
+def acceptsKeyHeader (b0 b1 : Nat) : Bool :=
+  b0 / 16 == wireVersionV3 &&
+    ((suiteHeaderRules b1).any fun rules => rules.keyKinds.contains (b0 % 16))
+
+theorem rejects_v2_headers (b0 b1 : Nat) (hv : b0 / 16 = 2) :
+    acceptsStartHeader b0 b1 = false ∧ acceptsKeyHeader b0 b1 = false := by
+  simp [acceptsStartHeader, acceptsKeyHeader, hv, wireVersionV3]
+
+#print axioms Spec.WireV3.rejects_v2_headers
+
+theorem rejects_unassigned_suite (b0 b1 : Nat) (hs : suiteHeaderRules b1 = none) :
+    acceptsStartHeader b0 b1 = false ∧ acceptsKeyHeader b0 b1 = false := by
+  simp [acceptsStartHeader, acceptsKeyHeader, hs]
+
+#print axioms Spec.WireV3.rejects_unassigned_suite
+
+theorem v3_headers_reachable :
+    acceptsStartHeader 0x32 0x34 = true ∧ acceptsKeyHeader 0x35 0x45 = true := by
+  decide
+
+#print axioms Spec.WireV3.v3_headers_reachable
 
 def encodeStartHeader (ver mode suiteID : Nat) : Nat × Nat :=
   (ver * 16 + mode, suiteID)
@@ -105,7 +146,7 @@ theorem packNibbleByteBV_eq_arith (hi lo : BitVec 8)
 #print axioms packNibbleByteBV_eq_arith
 
 -- =============================================================================
--- 2. Wire v2 2-byte KeyHeader packing (Version || KeyKind, SuiteID)
+-- 2. Wire v3 2-byte KeyHeader packing (Version || KeyKind, SuiteID)
 -- =============================================================================
 
 def validKeyKind (k : Nat) : Prop :=
@@ -398,4 +439,4 @@ theorem lp64_pair_injective (a1 a2 b1 b2 : List Nat)
 
 #print axioms lp64_pair_injective
 
-end Spec.WireV2
+end Spec.WireV3

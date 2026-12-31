@@ -1,6 +1,6 @@
 package boxaead
 
-// Layer 1 Gobra-subset pure core for all 4 v2 BoxAEAD suites: per-suite nonce/tag/limit
+// Layer 1 Gobra-subset pure core for all 4 v3 BoxAEAD suites: per-suite nonce/tag/limit
 // layout, CTX tag split bounds, STREAM frame header encode/decode, STREAM nonce and
 // AAD header construction, and overflow-free epoch/sequence/byte-ceiling/final-flag state machine.
 // Free of imports, locks, syscalls, clear(), range loops, and heap allocations.
@@ -38,7 +38,7 @@ const (
 )
 
 // boxAEADSuiteSpec captures verified wire sizes, nonce derivation geometry, and byte ceilings
-// for one of the 4 registered v2 BoxAEAD suites.
+// for one of the 4 registered v3 BoxAEAD suites.
 type boxAEADSuiteSpec struct {
 	AEADID         uint16
 	NonceSize      int

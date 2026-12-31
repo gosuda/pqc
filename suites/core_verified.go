@@ -1,20 +1,21 @@
 package suites
 
-// Layer 1 Gobra-verified non-baseline serial cascaded box and CascadePQS v2
-// suite metadata, wire v2 2-byte header/mode discipline, overhead bounds, and
+// Layer 1 Gobra-verified non-baseline serial cascaded box and CascadePQS
+// suite metadata, wire v3 2-byte header/mode discipline, overhead bounds, and
 // 2-/3-stage layout validation core.
 // Free of imports, locks, syscalls, clear(), range loops, and heap allocations.
 
 const (
-	consStartHeaderSize      = 2
-	consCascadeDatagramHdrSz = 10
-	consWireVersion          = uint8(0x02)
-	consX448PKSize           = 56
-	consDecaf448PKSize       = 56
-	consP521PKSize           = 133
-	consAESGCMTagSize        = 16
-	consAEGISTagSize         = 32
-	consCTXTagSize           = 48
+	consStartHeaderSize       = 2
+	consCascadeDatagramHdrSz  = 9
+	consCascadeDatagramTypeSz = 1
+	consWireVersion           = uint8(0x03)
+	consX448PKSize            = 56
+	consDecaf448PKSize        = 56
+	consP521PKSize            = 133
+	consAESGCMTagSize         = 16
+	consAEGISTagSize          = 32
+	consCTXTagSize            = 48
 
 	consFamilyCascade uint8 = 2
 	consFamilySealBox uint8 = 3
@@ -31,23 +32,24 @@ const (
 	consMaxStagePK = 600000
 	consMaxStageCT = 65536
 
-	consSigPKSize = 2649
-	consSigSKSize = 32
-	consSigSize   = 4741
+	consSigPKSize    = 2649
+	consSigSKSize    = 32
+	consSigSize      = 4741
+	consSLHSigPKSize = 64
+	consSLHSigSKSize = 96
+	consSLHSigSize   = 29792
 
-	consSuiteIDCascadeHybridAES           uint16 = 0x0012
-	consSuiteIDCascadeNonNIST             uint16 = 0x0022
-	consSuiteIDCascadeConservative        uint16 = 0x0031
-	consSuiteIDCascadeConservativeNonNIST uint16 = 0x0032
-	consSuiteIDSealNonNIST                uint16 = 0x0043
-	consSuiteIDSealConservative           uint16 = 0x0044
-	consSuiteIDSealSNTRUP1277HQC5         uint16 = 0x0045
-	consSuiteIDSealFrodo976               uint16 = 0x0046
-	consSuiteIDSealSNTRUP761Frodo976      uint16 = 0x0047
-	consSuiteIDSealMcEliece460896         uint16 = 0x0048
-	consSuiteIDAuthHybridFIPS             uint16 = 0x0083
-	consSuiteIDAuthConservative           uint16 = 0x0084
-	consSuiteIDAuthSNTRUP1277HQC5         uint16 = 0x0085
+	consSuiteIDCascadeNonNIST             uint16 = 0x23
+	consSuiteIDCascadeConservative        uint16 = 0x24
+	consSuiteIDCascadeConservativeNonNIST uint16 = 0x25
+	consSuiteIDCascadeHybridAES           uint16 = 0x26
+	consSuiteIDSealNonNIST                uint16 = 0x33
+	consSuiteIDSealConservative           uint16 = 0x34
+	consSuiteIDSealSNTRUP1277HQC5         uint16 = 0x35
+	consSuiteIDAuthAlternative            uint16 = 0x43
+	consSuiteIDAuthConservative           uint16 = 0x44
+	consSuiteIDAuthSNTRUP1277HQC5         uint16 = 0x45
+	consSuiteIDAuthHybridFIPS             uint16 = 0x46
 )
 
 type consStageDims struct {
@@ -119,10 +121,8 @@ pure
 decreases
 @*/
 
-func isSealBoxISOIDCore(id uint16) bool {
-	return id == consSuiteIDSealFrodo976 ||
-		id == consSuiteIDSealSNTRUP761Frodo976 ||
-		id == consSuiteIDSealMcEliece460896
+func isConsSLHAuthIDCore(id uint16) bool {
+	return id == consSuiteIDAuthConservative || id == consSuiteIDAuthSNTRUP1277HQC5
 }
 
 /*@
@@ -131,9 +131,7 @@ decreases
 @*/
 
 func isAuthBoxPresetIDCore(id uint16) bool {
-	return id == consSuiteIDAuthHybridFIPS ||
-		id == consSuiteIDAuthConservative ||
-		id == consSuiteIDAuthSNTRUP1277HQC5
+	return id == consSuiteIDAuthAlternative || isConsSLHAuthIDCore(id) || id == consSuiteIDAuthHybridFIPS
 }
 
 /*@
@@ -142,10 +140,7 @@ decreases
 @*/
 
 func isConservativeSuiteIDCore(id uint16) bool {
-	return isCascadePresetIDCore(id) ||
-		isSealBoxNonNISTIDCore(id) ||
-		isSealBoxISOIDCore(id) ||
-		isAuthBoxPresetIDCore(id)
+	return isCascadePresetIDCore(id) || isSealBoxNonNISTIDCore(id) || isAuthBoxPresetIDCore(id)
 }
 
 /*@
@@ -167,9 +162,10 @@ decreases
 
 func validConsAuthMetaCore(m consSuiteMeta) bool {
 	return m.Family == consFamilyAuthBox &&
-		m.SigPKSize == consSigPKSize &&
-		m.SigSKSize == consSigSKSize &&
-		m.SigSize == consSigSize
+		((isConsSLHAuthIDCore(m.SuiteID) &&
+			m.SigPKSize == consSLHSigPKSize && m.SigSKSize == consSLHSigSKSize && m.SigSize == consSLHSigSize) ||
+			(!isConsSLHAuthIDCore(m.SuiteID) &&
+				m.SigPKSize == consSigPKSize && m.SigSKSize == consSigSKSize && m.SigSize == consSigSize))
 }
 
 /*@
@@ -208,11 +204,30 @@ pure
 decreases
 @*/
 
+func isConsCTXBoxIDCore(id uint16) bool {
+	return id == consSuiteIDSealConservative || id == consSuiteIDAuthConservative || id == consSuiteIDAuthHybridFIPS
+}
+
+/*@
+pure
+decreases
+@*/
+
 func validConsBoxSizesCore(m consSuiteMeta) bool {
 	return m.Family != consFamilyCascade &&
-		((m.ClassicalPKSize == consX448PKSize && m.TagSize == consAEGISTagSize) ||
-			(m.ClassicalPKSize == consP521PKSize && m.TagSize == consCTXTagSize && m.IsAuthBox)) &&
-		m.EncOrSaltSize > m.ClassicalPKSize
+		((isConsCTXBoxIDCore(m.SuiteID) && m.TagSize == consCTXTagSize) ||
+			(!isConsCTXBoxIDCore(m.SuiteID) && m.TagSize == consAEGISTagSize)) &&
+		validConsBoxClassicalSizeCore(m) && m.EncOrSaltSize > m.ClassicalPKSize
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validConsBoxClassicalSizeCore(m consSuiteMeta) bool {
+	return (m.SuiteID == consSuiteIDAuthHybridFIPS && m.ClassicalPKSize == consP521PKSize) ||
+		(m.SuiteID != consSuiteIDAuthHybridFIPS && m.ClassicalPKSize == consX448PKSize)
 }
 
 /*@
@@ -223,7 +238,8 @@ decreases
 func validConsCascadeSizesCore(m consSuiteMeta) bool {
 	return m.Family == consFamilyCascade &&
 		m.ClassicalPKSize == consDecaf448PKSize &&
-		(m.TagSize == consAESGCMTagSize || m.TagSize == consAEGISTagSize) &&
+		(((m.SuiteID == consSuiteIDCascadeHybridAES || m.SuiteID == consSuiteIDCascadeConservative) && m.TagSize == consAESGCMTagSize) ||
+			((m.SuiteID == consSuiteIDCascadeNonNIST || m.SuiteID == consSuiteIDCascadeConservativeNonNIST) && m.TagSize == consAEGISTagSize)) &&
 		m.EncOrSaltSize == 0
 }
 
@@ -243,8 +259,19 @@ pure
 decreases
 @*/
 
+func validConsFamilyIDCore(m consSuiteMeta) bool {
+	return (m.Family == consFamilyCascade && isCascadePresetIDCore(m.SuiteID)) ||
+		(m.Family == consFamilySealBox && isSealBoxNonNISTIDCore(m.SuiteID)) ||
+		(m.Family == consFamilyAuthBox && isAuthBoxPresetIDCore(m.SuiteID))
+}
+
+/*@
+pure
+decreases
+@*/
+
 func validConsSuiteMetaCore(m consSuiteMeta) bool {
-	return isConservativeSuiteIDCore(m.SuiteID) &&
+	return validConsFamilyIDCore(m) &&
 		validConsSuiteFamilyCore(m) &&
 		validConsSuiteSizesCore(m)
 }
@@ -275,7 +302,7 @@ func lookupCascadePresetCore(id uint16) (m consSuiteMeta, ok bool) {
 		return consSuiteMeta{
 			SuiteID: id, Family: consFamilyCascade, StageCount: 3,
 			ClassicalPKSize: consDecaf448PKSize, KEMPKSize: 8861,
-			TagSize: consAEGISTagSize,
+			TagSize: consAESGCMTagSize,
 		}, true
 	}
 	if id == consSuiteIDCascadeConservativeNonNIST {
@@ -306,8 +333,8 @@ func lookupSealBoxNonNISTCore(id uint16) (m consSuiteMeta, ok bool) {
 	if id == consSuiteIDSealConservative {
 		return consSuiteMeta{
 			SuiteID: id, Family: consFamilySealBox, StageCount: 3,
-			ClassicalPKSize: consX448PKSize, KEMPKSize: 8861, EncOrSaltSize: 16109,
-			TagSize: consAEGISTagSize,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 8861, EncOrSaltSize: 16141,
+			TagSize: consCTXTagSize,
 		}, true
 	}
 	if id == consSuiteIDSealSNTRUP1277HQC5 {
@@ -322,44 +349,20 @@ func lookupSealBoxNonNISTCore(id uint16) (m consSuiteMeta, ok bool) {
 
 /*@
 requires true
-ensures  ok == isSealBoxISOIDCore(id)
-ensures  ok ==> (validConsSuiteMetaCore(m) && m.SuiteID == id && !m.IsAuthBox)
-ensures  !ok ==> m.SuiteID == 0
-@*/
-
-func lookupSealBoxISOCore(id uint16) (m consSuiteMeta, ok bool) {
-	if id == consSuiteIDSealFrodo976 {
-		return consSuiteMeta{
-			SuiteID: id, Family: consFamilySealBox, StageCount: 2,
-			ClassicalPKSize: consX448PKSize, KEMPKSize: 15688, EncOrSaltSize: 15880,
-			TagSize: consAEGISTagSize,
-		}, true
-	}
-	if id == consSuiteIDSealSNTRUP761Frodo976 {
-		return consSuiteMeta{
-			SuiteID: id, Family: consFamilySealBox, StageCount: 3,
-			ClassicalPKSize: consX448PKSize, KEMPKSize: 16846, EncOrSaltSize: 16951,
-			TagSize: consAEGISTagSize,
-		}, true
-	}
-	if id == consSuiteIDSealMcEliece460896 {
-		return consSuiteMeta{
-			SuiteID: id, Family: consFamilySealBox, StageCount: 2,
-			ClassicalPKSize: consX448PKSize, KEMPKSize: 524216, EncOrSaltSize: 244,
-			TagSize: consAEGISTagSize,
-		}, true
-	}
-	return consSuiteMeta{}, false
-}
-
-/*@
-requires true
 ensures  ok == isAuthBoxPresetIDCore(id)
 ensures  ok ==> (validConsSuiteMetaCore(m) && m.SuiteID == id && m.IsAuthBox)
 ensures  !ok ==> m.SuiteID == 0
 @*/
 
 func lookupAuthBoxPresetCore(id uint16) (m consSuiteMeta, ok bool) {
+	if id == consSuiteIDAuthAlternative {
+		return consSuiteMeta{
+			SuiteID: id, Family: consFamilyAuthBox, StageCount: 2,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 2123, EncOrSaltSize: 1935,
+			TagSize: consAEGISTagSize, SigPKSize: consSigPKSize, SigSKSize: consSigSKSize, SigSize: consSigSize,
+			IsAuthBox: true,
+		}, true
+	}
 	if id == consSuiteIDAuthHybridFIPS {
 		return consSuiteMeta{
 			SuiteID: id, Family: consFamilyAuthBox, StageCount: 2,
@@ -371,8 +374,8 @@ func lookupAuthBoxPresetCore(id uint16) (m consSuiteMeta, ok bool) {
 	if id == consSuiteIDAuthConservative {
 		return consSuiteMeta{
 			SuiteID: id, Family: consFamilyAuthBox, StageCount: 3,
-			ClassicalPKSize: consX448PKSize, KEMPKSize: 8861, EncOrSaltSize: 16109,
-			TagSize: consAEGISTagSize, SigPKSize: consSigPKSize, SigSKSize: consSigSKSize, SigSize: consSigSize,
+			ClassicalPKSize: consX448PKSize, KEMPKSize: 8861, EncOrSaltSize: 16141,
+			TagSize: consCTXTagSize, SigPKSize: consSLHSigPKSize, SigSKSize: consSLHSigSKSize, SigSize: consSLHSigSize,
 			IsAuthBox: true,
 		}, true
 	}
@@ -380,7 +383,7 @@ func lookupAuthBoxPresetCore(id uint16) (m consSuiteMeta, ok bool) {
 		return consSuiteMeta{
 			SuiteID: id, Family: consFamilyAuthBox, StageCount: 3,
 			ClassicalPKSize: consX448PKSize, KEMPKSize: 9360, EncOrSaltSize: 16388,
-			TagSize: consAEGISTagSize, SigPKSize: consSigPKSize, SigSKSize: consSigSKSize, SigSize: consSigSize,
+			TagSize: consAEGISTagSize, SigPKSize: consSLHSigPKSize, SigSKSize: consSLHSigSKSize, SigSize: consSLHSigSize,
 			IsAuthBox: true,
 		}, true
 	}
@@ -401,9 +404,6 @@ func lookupConservativeSuiteCore(id uint16) (m consSuiteMeta, ok bool) {
 	if isSealBoxNonNISTIDCore(id) {
 		return lookupSealBoxNonNISTCore(id)
 	}
-	if isSealBoxISOIDCore(id) {
-		return lookupSealBoxISOCore(id)
-	}
 	return lookupAuthBoxPresetCore(id)
 }
 
@@ -411,7 +411,7 @@ func lookupConservativeSuiteCore(id uint16) (m consSuiteMeta, ok bool) {
 requires true
 ensures  ok == validConsSuiteMetaCore(m)
 ensures  ok ==> (headerLen == consStartHeaderSize+m.EncOrSaltSize && consStartHeaderSize <= headerLen)
-ensures  ok ==> (m.Family == consFamilyCascade ==> (headerLen == consStartHeaderSize && sealOverhead == consCascadeDatagramHdrSz+m.TagSize))
+ensures  ok ==> (m.Family == consFamilyCascade ==> (headerLen == consStartHeaderSize && sealOverhead == consCascadeDatagramHdrSz+consCascadeDatagramTypeSz+m.TagSize))
 ensures  ok ==> (m.Family == consFamilySealBox ==> (consStartHeaderSize < headerLen && sealOverhead == headerLen+m.TagSize))
 ensures  ok ==> (m.Family == consFamilyAuthBox ==> (consStartHeaderSize < headerLen && sealOverhead == headerLen+m.TagSize+m.SigSize))
 ensures  ok ==> (headerLen < sealOverhead && minCTLen == sealOverhead)
@@ -424,7 +424,7 @@ func computeConsSuiteOverheadCore(m consSuiteMeta) (headerLen, sealOverhead, min
 	}
 	headerLen = consStartHeaderSize + m.EncOrSaltSize
 	if m.Family == consFamilyCascade {
-		sealOverhead = consCascadeDatagramHdrSz + m.TagSize
+		sealOverhead = consCascadeDatagramHdrSz + consCascadeDatagramTypeSz + m.TagSize
 	} else if m.IsAuthBox {
 		sealOverhead = headerLen + m.TagSize + m.SigSize
 	} else {

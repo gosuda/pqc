@@ -234,7 +234,7 @@ func verifyIKLazyFullDuplex(t *testing.T, ck ikPairCheck) {
 }
 
 func TestNetConnDefaultAndFIPSFullDuplexXXAndIK(t *testing.T) {
-	for _, s := range []cascade.Suite{cascade.Default(), cascade.FIPS()} {
+	for _, s := range []cascade.Suite{cascade.Default(), cascade.NIST()} {
 		t.Run(s.Name(), func(t *testing.T) {
 			alice := mustIdentity(t, s)
 			bob := mustIdentity(t, s)

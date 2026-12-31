@@ -3412,6 +3412,8 @@
       "required_core_symbols": [
         "isConservativeSuiteIDCore",
         "validConsSuiteMetaCore",
+        "validConsAuthMetaCore",
+        "validConsBoxSizesCore",
         "lookupConservativeSuiteCore",
         "computeConsSuiteOverheadCore",
         "validateCons2StageLayoutCore",

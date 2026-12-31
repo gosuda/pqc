@@ -1,19 +1,20 @@
 # Security Policy and Verification Scope
 
-Everything ships in one Go module (`gosuda.org/pqc`), though stability and side-channel guarantees differ across package groups:
+Wire v3 rejects v2 box packets and serialized box keys. Library wire formats are separate from standardized primitive formats and HPKE. A suite's `Security()` metadata describes intended properties and status, not a proof report or certification.
 
-- Baseline boxes and primitives (`secretbox`, `sealbox`, `authbox`, `hpke`, `curve/*`, `aead/*`, `kem/mlkem`, `sign/mldsa`, `sign/slhdsa`, `kem/hybrid/*`, `sign/hybrid/*`, `x509key`, `registry`) target `WireVersion = 0x02` and finalized NIST or IETF standards.
-- `cascade` (`cascade/cookie`, `cascade/netconn`) implements CascadePQS v2 on constant-time primitives with formal protocol proofs, marked `pqc.StatusProvisional` until v1.0 freezes the wire format.
-- Conservative opt-in packages (`suites`, `kem/sntrup`, `kem/hqc`, `kem/frodo`, `kem/mceliece`, `sign/stateful/lms`, `sign/stateful/xmss`) are constant-time and stay unlinked from baseline binaries unless imported directly.
-- `sign/exp/*` (`fndsa`, `faest`, `mayo`, `sdith`, `uov`) are permanently `StatusExperimental`. We don't recommend them for services that need wire compatibility or end-to-end constant-time signing.
+All Cascade profiles and the suites containing HQC-5 are provisional. The opt-in profiles are isolated from baseline binaries, including the two AuthBox profiles that use SLH-DSA. `sign/exp/*` remains experimental and unsupported for production.
 
-Compromise matrices live in [security models](docs/security-models.md), packet encodings in [wire spec](docs/wire-spec.md), and the interactive session protocol in [CascadePQS spec](docs/cascade-pqs-spec.md).
+See the [security models](docs/security-models.md) for compromise assumptions, the [wire spec](docs/wire-spec.md) for packet and key encodings, and the [CascadePQS spec](docs/cascade-pqs-spec.md) for peer and PSK requirements.
+
+## Reporting a vulnerability
+
+Please open a private GitHub security advisory rather than a public issue, and include the affected package path, Go version, and a reproducer or failing test. We track security fixes on `main`; packages under `sign/exp/*` are unsupported experimental code.
 
 ## Operational hazards
 
-Stateful hash-based signatures (`sign/stateful/lms` and `sign/stateful/xmss`) lose forgery resistance completely if a leaf index is ever reused. `FileStateStore` is meant strictly for a single local host filesystem: restoring a VM snapshot, cloning a volume, or mounting over NFS/SMB can rewind state and break one-time security. Stateful private keys omit `Bytes()` and `NewPrivateKey(seed)` so raw state cannot be copied out by accident. Before signing, `FileStateStore` takes an exclusive lock (`flock`/`LockFileEx`), writes alternating CRC32C+SHA-256 slots with `fsync`/`F_FULLFSYNC`, and aborts if the PID changes across `fork()`, but it cannot detect an external disk rollback. Put stateful keys behind a distributed CAS store or an HSM if your environment snapshots volumes.
+Stateful hash-based signatures (`sign/stateful/lms` and `sign/stateful/xmss`) lose forgery resistance completely if a leaf index is ever reused. `FileStateStore` is meant strictly for a single local host filesystem: restoring a VM snapshot, cloning a volume, or mounting over NFS/SMB can rewind state and break one-time security. Stateful private keys omit `Bytes()` and `NewPrivateKey(seed)` so raw state cannot be copied out by accident. Before signing, `FileStateStore` takes an exclusive lock (`flock`/`LockFileEx`), writes alternating CRC32C+SHA-256 slots with `fsync`/`F_FULLFSYNC`, and aborts if the PID changes across `fork()`, but it cannot detect an external disk rollback. Use a rollback-resistant store or HSM if the host can be restored or cloned.
 
-HQC-5 tracks HQC Specification v5.1 (reference `v5.1.1`) and its suites in `suites` carry `pqc.StatusProvisional` until NIST finalizes FIPS 207. Use FrodoKEM, sntrup, or Classic McEliece if your wire format cannot change before FIPS 207 lands.
+HQC-5 tracks HQC Specification v5.1 (reference `v5.1.1`) and its suites in `suites` carry `pqc.StatusProvisional` until NIST finalizes FIPS 207. Choose a profile without HQC-5 if you cannot accommodate changes to that primitive. Classic McEliece and FrodoKEM are raw KEMs only in v3.
 
 Raw KEMs under `kem/*` only encapsulate fresh internal randomness and use implicit rejection (`FO_not-perp`). Never feed passwords, application data, or existing keys into a raw KEM. Use `sealbox` (anonymous or PSK mode), `authbox`, `cascade`, or `hpke` when encrypting data to a public key.
 
@@ -23,20 +24,20 @@ All five `sign/exp/*` packages report `ConstantTime: false` in `Security()`. Pur
 
 ## Verification layers and TCB
 
-CI runs live proof jobs on every commit and `audit-gate` validates 13 per-commit `LIVE_PROVED` receipts before merge: 2 Lean 4 shards (`specs`, `refinement`), 3 Gobra shards (`core`, `stateful`, `cascade-exp`), `pqctv` (including `smt-asm`), CryptoLine, 3 Binsec/Rel shards (`core`, `conservative`, `exp`), ProVerif, CryptoVerif, and `ctaudit`. We keep `tools/pqcgen` and `avo` templates out of the TCB. The provers check extracted Go models, Go SSA, linked Linux ELFs, and generated protocol files directly.
+CI requires 13 `LIVE_PROVED` receipts for the commit: two Lean shards, three Gobra shards, `pqctv` (including `smt-asm`), CryptoLine, three Binsec/Rel shards, ProVerif, CryptoVerif, and `ctaudit`. Each receipt names the verifier and commit. The gate checks that the receipt belongs to the current commit and that `execution` agrees with cache provenance. A `fresh` run executes the verifier. `reused` uses an exact-cache proof result; `incremental` uses Lean build artifacts and can occur on a prefix-cache restore without an exact hit. `LIVE_PROVED` does not imply a fresh run. Local artifact-only checks do not qualify as proof receipts.
 
 | Layer | Target | Mechanism | TCB and scope limits |
 | --- | --- | --- | --- |
-| L0 Lean 4 Specs (`formal-lean4-specs`) | Mathematical specs, exports, `Spec/ProbabilisticCT.lean`, and `verify_go_models` in `spec/lean4/Spec/` | Lean 4.16.0, 841 public theorems across 80 files, 12,300+ kernel-swept declarations, `verify_go_models` 39/39 KATs, allowed axioms `{propext, Classical.choice, Quot.sound, Lean.ofReduceBool}` (no `Lean.trustCompiler`) | Lean 4 kernel, `Lean.ofReduceBool`, exporters. No `sorry`, `partial`, `axiom`, `native_decide`, `unsafe`, `opaque`, or `import Lean` |
-| L0b `tools/go2lean` | `-tags=purego` Go AST/types across 39 packages (39 units, 1,014 functions) | Translates the `Go2Lean-Pure` subset into total Lean 4 modules under `spec/lean4/Spec/GoModel/` with SHA-256 provenance headers and drift checks | `tools/go2lean` and Go2Lean runtime (`Runtime.lean`, `StdCrypto.lean`). Excludes OS/mutex/I/O wrappers, `sign/exp/fndsa` float code, and unextracted elimination loops in MAYO, UOV, and McEliece. Models Go `int` as mathematical `Int` and `uint` as 64-bit `UInt64`, relying on explicit bounds guards, L1 Gobra, and L2 `pqctv` for machine-width overflow freedom |
-| L0c Lean 4 Refinements (`formal-lean4-refinement`) | 5 modules in `spec/lean4/Spec/Refinement/` covering all 39/39 `go2lean` units | 196 public refinement theorems proved against independent specs, gated by `scripts/check_lean_nonvacuity.py` | Lean 4 kernel, `tools/go2lean`, non-vacuity checker. Covers extracted pure functions from L0b only |
+| L0 Lean 4 Specs (`formal-lean4-specs`) | Mathematical specs, exports, `Spec/ProbabilisticCT.lean`, and `verify_go_models` in `spec/lean4/Spec/` | Lean 4.16.0, kernel checks and `verify_go_models` executable cross-checks, allowed axioms `{propext, Classical.choice, Quot.sound, Lean.ofReduceBool}` (no `Lean.trustCompiler`) | Lean 4 kernel, `Lean.ofReduceBool`, exporters. No `sorry`, `partial`, `axiom`, `native_decide`, `unsafe`, `opaque`, or `import Lean` |
+| L0b `tools/go2lean` | `-tags=purego` Go AST/types across 39 packages (39 units, 1,016 functions) | Translates the `Go2Lean-Pure` subset into total Lean 4 modules under `spec/lean4/Spec/GoModel/` with SHA-256 provenance headers and drift checks | `tools/go2lean` and Go2Lean runtime (`Runtime.lean`, `StdCrypto.lean`). Excludes OS/mutex/I/O wrappers, `sign/exp/fndsa` float code, and unextracted elimination loops in MAYO, UOV, and McEliece. Models Go `int` as mathematical `Int` and `uint` as 64-bit `UInt64`, relying on explicit bounds guards, L1 Gobra, and L2 `pqctv` for machine-width overflow freedom |
+| L0c Lean 4 Refinements (`formal-lean4-refinement`) | 5 modules in `spec/lean4/Spec/Refinement/` covering all 39/39 `go2lean` units | Refinement theorems against independent specs, gated by `scripts/check_lean_nonvacuity.py` | Lean 4 kernel, `tools/go2lean`, non-vacuity checker. Covers extracted pure functions from L0b only |
 | L1 Gobra (3 shards) | Pure-Go cores across `core` (25 targets), `stateful` (10), and `cascade_exp` (8) | Pinned Gobra v26.09 separation-logic proofs over Viper and Z3 | Gobra, Viper, Z3, stubs in `verify/gobra/`, outer lock/I/O wrappers, Go compiler |
 | L2 `tools/pqctv` | 106 kernels across 4 manifests (`purego`/`unsafe` Go SSA and C23 parity) | Dual-SMT (Bitwuzla + Z3) + Clang `QF_ABV` equivalence over `go/ssa` and LLVM IR on 32/64-bit LE/BE | `pqctv` lifters, Bitwuzla, Z3, Clang, Go compiler backend |
 | L3 CryptoLine & `smt-asm` | Linked Linux `amd64` AVX2 and `arm64` NEON leaves, scalar field/NTT kernels, `aead/aegis256`, 4-way `internal/keccak` | CryptoLine (`cv` + Singular + Bitwuzla) algebraic/range proofs and `smt-asm` bit-exact `QF_UFBV` AES-round and `QF_BV` Keccak + `.rodata` RC proofs over linked ELFs | Python ELF lifters, CryptoLine, Singular, Bitwuzla, Z3 |
-| L4 Binary CT (`Binsec/Rel`) | 120 targets across 3 shards: `core` (64), `conservative` (41), `exp` (15) | Bounded 2-hypersafety over linked Linux ELFs (`verify/binsec/`), AST harness enforcement, `DeclassifyBool` hooking | `Binsec/Rel`, bounded exploration depth. Excludes `sign/exp/fndsa`; microarchitectural leaks rely on DIT and `dudect` |
+| L4 Binary CT (`Binsec/Rel`) | 120 targets across 3 shards: `core` (64), `conservative` (41), `exp` (15) | Bounded 2-hypersafety over linked Linux ELFs (`verify/binsec/`), typed source harness checks, `DeclassifyBool` hooking | `Binsec/Rel`, bounded exploration depth. Excludes `sign/exp/fndsa`; does not prove freedom from microarchitectural leakage |
 | L4 Static & binary audit (`tools/ctaudit`) | Production packages across `linux/{amd64,arm64}`, `darwin/arm64`, `windows/amd64` | 4-target `objdump` and `zeroize` DSE checks, Mach-O/PE post-link smoke audit, fail-closed `memsafe-gate` (no boundary/panic/div/cast/direct-nil findings + SSA ratchet), `declassify`, `dit`, `isolation`, `globals` (no `init()`), `nopanic`, `ci-cache` | Go toolchain disassembly, static SSA heuristics, audit rules in `tools/ctaudit/`. Go 1.26 builds exempt the 6 `amd64` AVX2 NTT assembly symbols (`mlkem*Asm`, `mldsa*Asm`) from `ctaudit objdump` because Go 1.26 `x86asm` lacks `VPBROADCASTW`, leaving direct ELF inspection to L3 CryptoLine until Go 1.27+ enables full `objdump` scanning |
-| L5 ProVerif | 37 generated `.pv` models (112 queries across `sealbox`, `authbox`, `hpke`, hybrids, CMT-4, CascadePQS v2) | ProVerif 2.05 symbolic secrecy, auth, FS, PCS, key commitment, weak-PSK, downgrade, and PSK Stage 0 gating | ProVerif, symbolic Dolev-Yao model |
-| L6 CryptoVerif | 5 generated `.ocv` models (30 queries) for CascadePQS v2 | CryptoVerif 2.09 computational proofs (XX/IK classical-sound, PQ-sound, header masking IND-$) | CryptoVerif, computational assumptions |
+| L5 ProVerif | 37 generated `.pv` models (112 queries across `sealbox`, `authbox`, `hpke`, hybrids, CMT-4, CascadePQS v3) | ProVerif 2.05 symbolic secrecy, auth, FS, PCS, key commitment, weak-PSK, downgrade, and PSK Stage 0 gating | ProVerif, symbolic Dolev-Yao model; CMT-4 is assumed |
+| L6 CryptoVerif | 5 generated `.ocv` models (30 queries) for CascadePQS v3 | CryptoVerif 2.09 computational proofs (XX/IK classical-sound, PQ-sound, header masking IND-$) | CryptoVerif, computational assumptions; two-stage abstraction only |
 
 `scripts/check_lean_nonvacuity.py` enforces four rules so refinement proofs don't degenerate into tautologies:
 
@@ -53,6 +54,22 @@ Known limits outside formal proof:
 - `authbox_stream_rekey_pcs.pv` models a prospective bidirectional signed-KEM rekey design for post-compromise healing, separate from shipped `authbox` code. `authbox.StreamWriter.Rekey` performs unidirectional symmetric FS rekeying (verified in `authbox_stream_rekey_fs.pv`) and doesn't provide PCS.
 - `hpke_auth.pv` and `hpke_auth_psk.pv` are reference RFC 9180 models (6 of the 112 ProVerif queries), while shipped `gosuda.org/pqc/hpke` implements `ModeBase`, `ModePSK`, and `ExportOnly`.
 
+## Bounded validation gates
+
+`ctaudit memsafe-gate` audits one module on `linux/amd64` with `CGO_ENABLED=0` and `GOFLAGS` and `GOEXPERIMENT` cleared. Both Go versions require zero fatal findings, at least 45 packages and 700 Gobra boundary calls. Go 1.27 enforces a cap per package and warning kind: a new unregistered finding fails, and a cap with zero remaining findings must be removed. Go 1.26 skips only the numeric ratchet because its SSA differs.
+
+See the [per-package limits](tools/ctaudit/audit/memsafe_ratchet.go) for the static warnings under review. Fixing a warning in one package cannot offset a new warning in another.
+
+The Binsec source gate loads each manifest entry in its declared build mode on `linux/amd64`. It checks the ABI and requires fixed-width scalars or flat, pointer-free regions of the declared size (1 to 65,536 bytes). `abi0_ptr` is reserved for assembly declarations.
+
+In the 66 wrappers, secret inputs must reach production calls in the target package before control flow branches. The FN-DSA norm wrapper uses `s2Ptr` directly in its return value instead. This check tracks local assignments, not aliases, field or element writes, opaque pointer mutations or algebraic cancellation. Binsec/Rel checks bounded noninterference on the binary.
+
+Parser checks replay committed corpora and fuzz for two seconds per target in PR CI. The target floor is 21, including LMS and XMSS parsers. Linux `amd64` and `arm64` jobs run Clang/UBSan differential checks for `internal/kernels/cgodiff` and `test/diffuzz`. The Go 1.27 arm64 job checks Keccak with `GOEXPERIMENT=simd`.
+
+Timing tests in `test/diffuzz` are smoke tests. They run Welch's t-test with interleaved input classes under `subtle.WithDataIndependentTiming`, at 200 samples per class by default. The symmetric test uses two keys and takes the rejection path in both classes. CI does not gate on the magnitude of the t-statistic. A controlled local run can set `PQC_DUDECT_SAMPLES` and `PQC_DUDECT_STRICT=1` to fail on `|t| > 4.5`. Neither result establishes that a path is constant-time. The SLH-DSA stream benchmark measures signing cost, not leakage.
+
+Independent Lean tables check the extracted Go model against the approved wire profiles, including rejected headers and reachable valid inputs. The refinements cover the extracted subset of Go. Neither the CI receipts nor the model checks constitute an independent external audit.
+
 ## Package and binary isolation
 
 Never enable `-tags=pqckat` in production builds or downstream workspaces. It exposes deterministic test entry points that let callers supply randomness. The `*_pqckat.go` files are outside the DIT and memory-safety audits. Run `./scripts/test_wycheproof.sh` to exercise them in an isolated test module.
@@ -64,7 +81,7 @@ On a fresh checkout, run `go list -m all` from the repository root before `make 
 - Runtime dependencies in `go.mod` stay limited to the standard library, `golang.org/x/sys`, and `golang.org/x/crypto/chacha20poly1305`.
 - Packages outside `sign/exp/*`, all `tools/*` modules, and `test/diffuzz` cannot import `gosuda.org/pqc/sign/exp/*`, and production code cannot import test-helper packages.
 - Baseline packages (`secretbox`, `sealbox`, `authbox`, `cascade`, `kem/hybrid/xwing`, `registry`) cannot transitively depend on conservative KEMs or stateful hash signers, and box packages plus `xwing` cannot depend on `gosuda.org/pqc/cascade`.
-- One standalone probe binary per baseline package above is compiled and scanned with `go tool nm` to confirm forbidden conservative, stateful, cascade, or experimental symbols never link in.
+- One standalone probe binary per baseline package above is compiled and scanned with `go tool nm` to confirm forbidden conservative, stateful, cascade, or experimental symbols never link in. The default AuthBox and registry probes also reject function symbols from `sign/slhdsa`.
 
 ## Reproducing the audit bundle
 
@@ -76,7 +93,3 @@ Run the local audit script from the repository root:
 ```
 
 Layers report `LIVE_PROVED` when their prover is on `PATH` and `ARTIFACT_CHECK_ONLY` otherwise. The script also builds `tools/ctaudit`, `tools/pqctv`, `tools/go2lean`, and a library harness from two separate source directories and checks that both produce identical SHA-256 digests without embedded paths or Go build IDs.
-
-## Reporting a vulnerability
-
-Please open a private GitHub security advisory rather than a public issue, and include the affected package path, Go version, and a reproducer or failing test. We track security fixes on `main`; packages under `sign/exp/*` are unsupported experimental code.

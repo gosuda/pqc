@@ -16,7 +16,7 @@ type INDLevel uint8
 
 // Confidentiality and attack-model tiers.
 const (
-	INDNone INDLevel = iota // Signatures, bare DH
+	INDNone INDLevel = iota // No general IND claim (signatures, bare DH, deterministic encryption)
 	INDCPA                  // Indistinguishability under chosen-plaintext attack
 	INDCCA1                 // Non-adaptive chosen-ciphertext security
 	INDCCA2                 // Adaptive chosen-ciphertext security (FO-KEM)

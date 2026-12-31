@@ -505,24 +505,32 @@ func dudectMLDSA(t *testing.T, cfg dudectCfg) {
 
 func dudectAEGIS256(t *testing.T, cfg dudectCfg) {
 	t.Helper()
-	var key [aegis256.KeySize]byte
-	var nonce [aegis256.NonceSize]byte
-	c := aegis256.NewCipher(&key)
-	defer c.Clear()
-	pt := make([]byte, 256)
-	validCT, err := c.SealRaw256(nil, &nonce, pt, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	badCT := append([]byte(nil), validCT...)
-	badCT[len(badCT)-1] ^= 0x01
-	out := make([]byte, 0, len(pt))
-	runWelchHarness(t, "AEGIS-256 OpenRaw256", cfg, func(cls uint8) {
-		if cls == 0 {
-			_, _ = c.OpenRaw256(out[:0], &nonce, validCT, nil)
-			return
+	var keys [2][aegis256.KeySize]byte
+	var nonces [2][aegis256.NonceSize]byte
+	var messages [2][256]byte
+	shake := sha3.NewSHAKE256()
+	_, _ = shake.Write([]byte("pqc.diffuzz.aegis256.class1"))
+	_, _ = shake.Read(keys[1][:])
+	_, _ = shake.Read(nonces[1][:])
+	_, _ = shake.Read(messages[1][:])
+	ciphers := [2]aegis256.Cipher{aegis256.NewCipher(&keys[0]), aegis256.NewCipher(&keys[1])}
+	defer ciphers[0].Clear()
+	defer ciphers[1].Clear()
+	var inputs [2][256 + aegis256.TagSize256]byte
+	var out [256]byte
+	for i := range ciphers {
+		ct, err := ciphers[i].SealRaw256(inputs[i][:0], &nonces[i], messages[i][:], nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, _ = c.OpenRaw256(out[:0], &nonce, badCT, nil)
+		// Both classes must take the rejection path and wipe the same number of bytes.
+		ct[len(messages[i])+i*(aegis256.TagSize256-1)] ^= 1
+		if _, err := ciphers[i].OpenRaw256(out[:0], &nonces[i], ct, nil); !errors.Is(err, pqc.ErrOpenFailed) {
+			t.Fatalf("invalid tag in class %d: got %v", i, err)
+		}
+	}
+	runWelchHarness(t, "AEGIS-256 OpenRaw256 rejection", cfg, func(cls uint8) {
+		_, _ = ciphers[cls].OpenRaw256(out[:0], &nonces[cls], inputs[cls][:], nil)
 	})
 }
 

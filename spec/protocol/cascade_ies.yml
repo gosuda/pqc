@@ -4,17 +4,17 @@ domain_prefix: gosuda.org/pqc/cascade
 kdf: SHAKE256
 hash: SHAKE256
 domains:
-  pkhash: gosuda.org/pqc/pkhash/v2
-  h0: gosuda.org/pqc/cascade/h0/v2
-  ck0: gosuda.org/pqc/cascade/ck0/v2
-  ck0_psk: gosuda.org/pqc/cascade/ck0-psk/v2
-  hi: gosuda.org/pqc/cascade/hi/v2
-  step: gosuda.org/pqc/cascade/step/v2
-  psk_final: gosuda.org/pqc/cascade/psk-final/v2
-  stream: gosuda.org/pqc/cascade/stream/v2
-  keygen: gosuda.org/pqc/keygen/v2
-  authbox_sig: gosuda.org/pqc/authbox/sig/v2
-  authbox_ctx: gosuda.org/pqc/authbox/v2
+  pkhash: gosuda.org/pqc/pkhash/v3
+  h0: gosuda.org/pqc/cascade/h0/v3
+  ck0: gosuda.org/pqc/cascade/ck0/v3
+  ck0_psk: gosuda.org/pqc/cascade/ck0-psk/v3
+  hi: gosuda.org/pqc/cascade/hi/v3
+  step: gosuda.org/pqc/cascade/step/v3
+  psk_final: gosuda.org/pqc/cascade/psk-final/v3
+  stream: gosuda.org/pqc/cascade/stream/v3
+  keygen: gosuda.org/pqc/keygen/v3
+  authbox_sig: gosuda.org/pqc/authbox/sig/v3
+  authbox_ctx: gosuda.org/pqc/authbox/v3
 stages:
   - index: 0
     role: outer_classical

@@ -35,8 +35,8 @@ func ExampleKey_Seal() {
 func TestAllSuitesRoundTripAndCommitment(t *testing.T) {
 	suites := []secretbox.Suite{
 		secretbox.Default(),
-		secretbox.FIPS(),
-		secretbox.XChaCha(),
+		secretbox.NIST(),
+		secretbox.Alternative(),
 	}
 	for _, s := range suites {
 		t.Run(s.Name(), func(t *testing.T) {
@@ -44,7 +44,7 @@ func TestAllSuitesRoundTripAndCommitment(t *testing.T) {
 		})
 	}
 	if _, err := secretbox.SuiteByID(pqc.SuiteSecretBoxAES256GCMSIVDetCTX); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("SuiteByID(0x05) = %v, want ErrUnsupportedSuite", err)
+		t.Fatalf("SuiteByID(0x1A) = %v, want ErrUnsupportedSuite", err)
 	}
 	if _, err := secretbox.SuiteByID(pqc.SuiteSealBoxX448MLKEM1024AEGIS256); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("SuiteByID(sealbox) = %v, want ErrUnsupportedSuite", err)
@@ -177,7 +177,7 @@ func verifyDeterministicStreamModeRejected(t *testing.T, dk *secretbox.Determini
 	streamHdr := append([]byte(nil), ct1...)
 	streamHdr[0] = (pqc.WireVersion << 4) | byte(pqc.ModeStream)
 	if _, err := pqc.InspectPacket(streamHdr); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("InspectPacket(0x05 ModeStream) = %v, want ErrOpenFailed", err)
+		t.Fatalf("InspectPacket(0x1A ModeStream) = %v, want ErrOpenFailed", err)
 	}
 	if _, err := dk.Open(streamHdr, aad); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("DeterministicKey.Open(ModeStream) = %v, want ErrOpenFailed", err)
@@ -333,8 +333,8 @@ func verifyZeroKeys(t *testing.T) {
 func TestStreamAttacksAndEmptyStream(t *testing.T) {
 	suites := []secretbox.Suite{
 		secretbox.Default(),
-		secretbox.FIPS(),
-		secretbox.XChaCha(),
+		secretbox.NIST(),
+		secretbox.Alternative(),
 	}
 	for _, s := range suites {
 		t.Run(s.Name(), func(t *testing.T) {

@@ -73,7 +73,7 @@ free m_healed : bitstring [private].
 free aad : bitstring.
 
 (* Domain constants encoded from spec/protocol/authbox_stream.yml *)
-const TAG_PCS, TAG_AUTHSTREAM_PCS_REKEY, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, SEQ1, FT_DATA : bitstring.
+const TAG_PCS, TAG_AUTHSTREAM_PCS_REKEY, DOM_gosuda_2epqc_2eauthstream_2ev3_2echunk_2emsg, DOM_gosuda_2epqc_2eauthstream_2ev3_2echunk_2esig, SEQ1, FT_DATA : bitstring.
 
 event SenderHealedSent(sig_pk, bitstring).
 event RecipientHealedAccepted(sig_pk, bitstring).
@@ -89,7 +89,7 @@ let Sender(s_sk : sig_sk, r_sig_pk : sig_pk, k0 : key) =
   let ct1 = kem_ct(epk1, r1) in
   let ss1 = kem_ss(epk1, r1) in
   let k1 = derive_k(h3(TAG_PCS, key2bs(k0), ss1)) in
-  let sig1 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ1, m_healed)), s_sk) in
+  let sig1 = sign(h2(DOM_gosuda_2epqc_2eauthstream_2ev3_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev3_2echunk_2emsg, SEQ1, m_healed)), s_sk) in
   event SenderHealedSent(spk(s_sk), m_healed);
   let c1 = aead_enc(k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad), (sig1, m_healed)) in
   out(c, (ct1, c1)).
@@ -102,7 +102,7 @@ let Recipient(s_vk : sig_pk, r_sig_sk : sig_sk, k0 : key) =
   let ss1 = kem_dec(ct1, ep1) in
   let k1 = derive_k(h3(TAG_PCS, key2bs(k0), ss1)) in
   let (sig1 : bitstring, pt1 : bitstring) = aead_dec(c1, k1, n_of((SEQ1, FT_DATA)), (SEQ1, FT_DATA, aad)) in
-  if verify(sig1, h2(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev1_2echunk_2emsg, SEQ1, pt1)), s_vk) = true then
+  if verify(sig1, h2(DOM_gosuda_2epqc_2eauthstream_2ev3_2echunk_2esig, h3(DOM_gosuda_2epqc_2eauthstream_2ev3_2echunk_2emsg, SEQ1, pt1)), s_vk) = true then
   event RecipientHealedAccepted(s_vk, pt1).
 
 process

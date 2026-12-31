@@ -36,7 +36,7 @@ func TestRegistryLookupDuplicateAndIsolation(t *testing.T) {
 	if _, ok := reg.Lookup(pqc.SuiteSealBoxX448MLKEM1024HQC5); ok {
 		t.Fatalf("non-baseline sealbox suite unexpectedly present in default registry")
 	}
-	if _, ok := reg.LookupCascade(pqc.SuiteCascadeDecaf448MLKEM1024HQC5AEGIS256); ok {
+	if _, ok := reg.LookupCascade(pqc.SuiteCascadeDecaf448MLKEM1024HQC5AES256GCM); ok {
 		t.Fatalf("non-baseline cascade suite unexpectedly present in default registry")
 	}
 }

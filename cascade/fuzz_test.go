@@ -44,8 +44,8 @@ func FuzzCascadeParsers(f *testing.F) {
 	rSess.Destroy()
 
 	f.Add([]byte(nil))
-	f.Add([]byte{0x20, 0x21})
-	f.Add([]byte{0x21, 0x21})
+	f.Add([]byte{0x30, 0x21})
+	f.Add([]byte{0x31, 0x21})
 	if idBin, err := bob.MarshalBinary(); err == nil {
 		f.Add(idBin)
 	}

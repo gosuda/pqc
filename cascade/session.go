@@ -49,7 +49,7 @@ type SessionInfo struct {
 	TranscriptHash [64]byte
 }
 
-// Session represents an authenticated CascadePQS v2 transport session supporting
+// Session represents an authenticated CascadePQS v3 transport session supporting
 // either full-duplex datagram mode or OAE2 stream mode under an irreversible mode lock.
 type Session struct {
 	initialized    bool

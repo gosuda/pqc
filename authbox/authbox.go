@@ -1,6 +1,6 @@
 // Package authbox implements Inside-Bound post-quantum signcryption (single-shot)
 // and chained-chunk authenticated streaming (OAE2 authstream) over serial cascaded hybrid
-// KEM envelopes with KCI, UKS, and Surreptitious Forwarding defenses.
+// KEM envelopes with UKS and surreptitious forwarding defenses.
 package authbox
 
 import (
@@ -131,7 +131,7 @@ func (sk *SigningKey) signAndPackSingle(hFinal, pkHash [32]byte, plaintext []byt
 	return inner, nil
 }
 
-// AppendSealTo performs Inside-Bound Signcryption from sk to recip and appends the v2 packet to dst.
+// AppendSealTo performs Inside-Bound Signcryption from sk to recip and appends the v3 packet to dst.
 func (sk *SigningKey) AppendSealTo(dst []byte, recip *RecipientPublicKey, plaintext, aad []byte) ([]byte, error) {
 	if err := validateSingleSealInputs(sk, recip, len(plaintext)); err != nil {
 		return nil, err

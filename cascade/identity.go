@@ -151,7 +151,7 @@ func (s Suite) buildStaticPublicKey(pk0 []byte, stageSKs []pqc.KEMDecapsulator) 
 	return s.parseStaticPublicKeyRaw(raw)
 }
 
-// UnmarshalIdentity parses a 34-byte v2 KeyHeader-encoded static identity seed for suite s.
+// UnmarshalIdentity parses a 34-byte v3 KeyHeader-encoded static identity seed for suite s.
 func (s Suite) UnmarshalIdentity(encoded []byte) (*Identity, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -163,7 +163,7 @@ func (s Suite) UnmarshalIdentity(encoded []byte) (*Identity, error) {
 	return s.ParseIdentitySeed(rawSeed)
 }
 
-// UnmarshalStaticPublicKey parses a v2 KeyHeader-encoded static public key for suite s.
+// UnmarshalStaticPublicKey parses a v3 KeyHeader-encoded static public key for suite s.
 func (s Suite) UnmarshalStaticPublicKey(encoded []byte) (*StaticPublicKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
@@ -214,7 +214,7 @@ func (s Suite) parseStaticPublicKeyRaw(raw []byte) (*StaticPublicKey, error) {
 	return pk, nil
 }
 
-// Identity holds a static CascadePQS v2 identity keypair with concurrent-safe Destroy.
+// Identity holds a static CascadePQS v3 identity keypair with concurrent-safe Destroy.
 type Identity struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -369,7 +369,7 @@ func (id *Identity) decapsStaticStage(stageIdx int, ct []byte) ([]byte, error) {
 	return id.stageSKs[stageIdx].Decapsulate(ct)
 }
 
-// StaticPublicKey is an immutable CascadePQS v2 static public key bound to a Suite.
+// StaticPublicKey is an immutable CascadePQS v3 static public key bound to a Suite.
 type StaticPublicKey struct {
 	suite    Suite
 	raw      []byte

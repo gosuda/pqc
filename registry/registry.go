@@ -81,20 +81,20 @@ func New() *Registry {
 }
 
 // NewDefault returns a Registry pre-populated with all baseline box and cascade suites.
-// It registers the 9 baseline suites (22 total with suites.All(), excluding deterministic
-// SuiteSecretBoxAES256GCMSIVDetCTX 0x0005 which uses secretbox.DeterministicKey).
+// It registers the 9 baseline suites (20 total with suites.All(), excluding deterministic
+// SuiteSecretBoxAES256GCMSIVDetCTX 0x1A which uses secretbox.DeterministicKey).
 func NewDefault() *Registry {
 	r := New()
 	entries := []Entry{
 		FromSecretBox(secretbox.Default()),
-		FromSecretBox(secretbox.FIPS()),
-		FromSecretBox(secretbox.XChaCha()),
+		FromSecretBox(secretbox.NIST()),
+		FromSecretBox(secretbox.Alternative()),
 		FromCascade(cascade.Default()),
-		FromCascade(cascade.FIPS()),
+		FromCascade(cascade.NIST()),
 		FromSealBox(sealbox.Default()),
-		FromSealBox(sealbox.FIPS()),
+		FromSealBox(sealbox.NIST()),
 		FromAuthBox(authbox.Default()),
-		FromAuthBox(authbox.FIPS()),
+		FromAuthBox(authbox.NIST()),
 	}
 	_ = r.Add(entries...)
 	return r

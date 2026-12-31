@@ -42,6 +42,14 @@ func writeBinsecFixture(t *testing.T, files []binsecFixtureFile) string {
 
 func validBinsecFixtureFiles() []binsecFixtureFile {
 	return []binsecFixtureFile{
+		{rel: "go.mod", content: "module gosuda.org/pqc\n\ngo 1.26.0\n"},
+		{
+			rel: "internal/subtleext/subtleext.go",
+			content: `package subtleext
+
+func SelectMaskU32(x uint32) uint32 { return x }
+`,
+		},
 		{
 			rel: "pkg/core/core.go",
 			content: `package core

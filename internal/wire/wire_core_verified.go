@@ -1,12 +1,12 @@
 package wire
 
-// Layer 1 Gobra-verified wire v2 2-byte header encoding, version/mode/key-kind/suite
+// Layer 1 Gobra-verified wire v3 2-byte header encoding, version/mode/key-kind/suite
 // validation, length-prefix encoding, and STREAM framing offset/chunk-size bounds core.
 
 const (
-	// StartHeaderSize is the fixed 2-byte length of a WireVersion v2 StartHeader.
+	// StartHeaderSize is the fixed byte length of a WireVersion v3 StartHeader.
 	StartHeaderSize = 2
-	// KeyHeaderSize is the fixed 2-byte length of a WireVersion v2 KeyHeader.
+	// KeyHeaderSize is the fixed byte length of a WireVersion v3 KeyHeader.
 	KeyHeaderSize = 2
 	// MinChunkSize is the minimum allowed STREAM chunk size for secretbox and sealbox (1 KiB).
 	MinChunkSize = 1024

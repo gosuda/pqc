@@ -1,10 +1,10 @@
-// Package netconn adapts a CascadePQS v2 Handshake and OAE2 Session stream
+// Package netconn adapts a CascadePQS v3 Handshake and OAE2 Session stream
 // onto a standard net.Conn transport.
 //
 // Handshake flights are framed with a 4-byte big-endian length prefix capped at
 // 64 KiB per flight (rejecting zero-length and oversized frames before
 // allocation). Once the handshake finishes, the connection switches into
-// full-duplex CascadePQS v2 OAE2 stream mode where concurrent Read and Write
+// full-duplex CascadePQS v3 OAE2 stream mode where concurrent Read and Write
 // calls proceed independently, Close emits a best-effort FrameClose sentinel
 // and wipes all handshake and session secrets, and inbound FrameClose maps to
 // io.EOF.
@@ -33,7 +33,7 @@ const (
 
 var _ net.Conn = (*Conn)(nil)
 
-// Conn wraps an underlying net.Conn with a CascadePQS v2 handshake and
+// Conn wraps an underlying net.Conn with a CascadePQS v3 handshake and
 // full-duplex OAE2 encrypted byte stream.
 type Conn struct {
 	raw      net.Conn
@@ -71,7 +71,7 @@ type establishedSession struct {
 	sr   *cascade.StreamReader
 }
 
-// Client wraps conn as a CascadePQS v2 client connection configured by cfg.
+// Client wraps conn as a CascadePQS v3 client connection configured by cfg.
 // Setting cfg.RemoteStatic to nil selects PatternXX; setting it non-nil selects PatternIK.
 func Client(conn net.Conn, cfg *cascade.Config) (*Conn, error) {
 	if conn == nil {
@@ -84,7 +84,7 @@ func Client(conn net.Conn, cfg *cascade.Config) (*Conn, error) {
 	return newConn(conn, true, hs), nil
 }
 
-// Server wraps conn as a CascadePQS v2 server connection configured by cfg.
+// Server wraps conn as a CascadePQS v3 server connection configured by cfg.
 // The server auto-dispatches PatternXX vs PatternIK from Flight 1.
 func Server(conn net.Conn, cfg *cascade.Config) (*Conn, error) {
 	if conn == nil {
@@ -105,7 +105,7 @@ func newConn(conn net.Conn, isClient bool, hs *cascade.Handshake) *Conn {
 	}
 }
 
-// HandshakeContext runs the CascadePQS v2 handshake if it has not yet completed,
+// HandshakeContext runs the CascadePQS v3 handshake if it has not yet completed,
 // honoring ctx cancellation and deadlines via the underlying net.Conn deadline
 // and restoring a zero deadline afterward when ctx installed a deadline or
 // canceled the handshake. On any error or cancellation, the handshake secret
@@ -301,7 +301,7 @@ func (c *Conn) SessionInfo() *cascade.SessionInfo {
 }
 
 // PeerConfirmed reports whether the peer's static identity has been
-// cryptographically confirmed by the underlying CascadePQS v2 session.
+// cryptographically confirmed by the underlying CascadePQS v3 session.
 func (c *Conn) PeerConfirmed() bool {
 	if c == nil {
 		return false
@@ -335,7 +335,7 @@ func (c *Conn) NextPSK() (psk [32]byte, id [8]byte, err error) {
 	return sess.NextPSK()
 }
 
-// Read decrypts application data from the CascadePQS v2 stream into b, running
+// Read decrypts application data from the CascadePQS v3 stream into b, running
 // the handshake lazily if not yet complete. Inbound FrameClose maps to io.EOF.
 func (c *Conn) Read(b []byte) (int, error) {
 	if c == nil || c.raw == nil {
@@ -356,7 +356,7 @@ func (c *Conn) Read(b []byte) (int, error) {
 	return sr.Read(b)
 }
 
-// Write encrypts and transmits b over the CascadePQS v2 stream, running the
+// Write encrypts and transmits b over the CascadePQS v3 stream, running the
 // handshake lazily if not yet complete.
 func (c *Conn) Write(b []byte) (int, error) {
 	if c == nil || c.raw == nil {

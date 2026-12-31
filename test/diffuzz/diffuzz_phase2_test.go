@@ -79,7 +79,7 @@ func checkHQCAndFlagship(t *testing.T) {
 	defer hSK.Destroy()
 	assertKEMRoundTrip(t, kemRoundTripSpec{"hqc-1", hSK.PublicKey().Encapsulate, hSK.Decapsulate, -1})
 
-	s3 := suites.SealBoxSNTRUP1277HQC5()
+	s3 := suites.SealBoxConservativeAlt()
 	sk3, err := s3.GenerateKey()
 	if err != nil {
 		t.Fatal(err)

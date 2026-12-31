@@ -37,7 +37,7 @@ func ExamplePublicKey_Seal() {
 func TestBaselineSuitesRoundTripPSKAndStreaming(t *testing.T) {
 	suites := []sealbox.Suite{
 		sealbox.Default(),
-		sealbox.FIPS(),
+		sealbox.NIST(),
 	}
 	for _, s := range suites {
 		t.Run(s.Name(), func(t *testing.T) {
@@ -257,7 +257,7 @@ func verifySealBoxPSKStreamCrossMode(t *testing.T, pair sealPair, psks [2]*sealb
 func verifySealBoxKeyKindIsolation(t *testing.T, s sealbox.Suite, pkBin, skBin []byte) {
 	t.Helper()
 	if len(skBin) != 34 {
-		t.Fatalf("v2 private key len = %d, want 34", len(skBin))
+		t.Fatalf("v3 private key len = %d, want 34", len(skBin))
 	}
 	if _, err := s.UnmarshalPublicKey(skBin); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("KeyKind confusion sk->pk err = %v, want ErrInvalidKey", err)
@@ -457,7 +457,7 @@ func (w *sealFailAfterHeaderWriter) Write(p []byte) (int, error) {
 func TestSealBoxFailClosedLifecycleAndCrossSuiteHeaders(t *testing.T) {
 	skSmall, _ := sealbox.Default().GenerateKey()
 	defer skSmall.Destroy()
-	skLarge, _ := sealbox.FIPS().GenerateKey()
+	skLarge, _ := sealbox.NIST().GenerateKey()
 	defer skLarge.Destroy()
 
 	verifySealCrossSuiteAndClose(t, skSmall, skLarge)

@@ -61,10 +61,11 @@ func seedAuthboxCorpus(f *testing.F, senderSK *authbox.SigningKey, recipSK *auth
 	f.Helper()
 	f.Add([]byte(nil))
 	f.Add([]byte{})
-	// Truncated v2 StartHeader.
-	f.Add([]byte{0x20})
-	// Invalid version and suite.
-	f.Add([]byte{0x10, 0xff, 0x00, 0x00})
+	// Truncated v3 StartHeader.
+	f.Add([]byte{0x30})
+	// Legacy v2 header and an unassigned v3 suite.
+	f.Add([]byte{0x20, 0x81})
+	f.Add([]byte{0x30, 0xff})
 	// Oversized stream chunkSize header.
 	oversized := make([]byte, 2+recipSK.Suite().Spec().EncOrSaltSize+4)
 	oversized[0] = (pqc.WireVersion << 4) | byte(pqc.ModeStream)

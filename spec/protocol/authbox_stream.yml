@@ -1,15 +1,15 @@
 schema_version: 1
 family: authbox_stream
-domain_prefix: gosuda.pqc.authstream.v1
+domain_prefix: gosuda.pqc.authstream.v3
 kdf: SHAKE256
 hash: SHA3-512
 domains:
-  init: gosuda.pqc.authstream.v1.init
-  delegate: gosuda.pqc.authstream.v1.delegate
-  delegate_sig: gosuda.pqc.authstream.v1.delegate.sig
-  chunk_msg: gosuda.pqc.authstream.v1.chunk.msg
-  chunk_sig: gosuda.pqc.authstream.v1.chunk.sig
-  chain: gosuda.pqc.authstream.v1.chain
+  init: gosuda.pqc.authstream.v3.init
+  delegate: gosuda.pqc.authstream.v3.delegate
+  delegate_sig: gosuda.pqc.authstream.v3.delegate.sig
+  chunk_msg: gosuda.pqc.authstream.v3.chunk.msg
+  chunk_sig: gosuda.pqc.authstream.v3.chunk.sig
+  chain: gosuda.pqc.authstream.v3.chain
 stages:
   - index: 0
     role: aead_frame

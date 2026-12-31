@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-const pvV2XXToIKResumeTemplate = `%s
+const pvV3XXToIKResumeTemplate = `%s
 (* Threat-model scope: Forward secrecy and dishonest-peer XX -> IK session resumption model.
    All classical DH keys are broken (CRQC via dh_pub) and static PQ keys (is1, rs1) are leaked
    in phase 1, alongside attacker-controlled dishonest static keys (ds0, ds1) in phase 0.
@@ -238,7 +238,10 @@ process
   )
 `
 
-const pvV2ThreeStageTemplate = `%s
+const pvV3ThreeStageTemplate = `%s
+(* Three-stage XX without PSK: covers profile 0x24 at the abstract stage level.
+   The CPace classical contribution is modeled as public DH under compromise.
+   This does not model CPace password authentication or the AES transport instantiation. *)
 (* Domain constants encoded from spec/protocol/cascade_pqs.yml *)
 __CONST_DECL__
 
@@ -268,7 +271,7 @@ let Initiator3(is0 : dh_sk, is1 : kem_sk, is2 : kem_sk, exp_rpk0 : dh_pk, exp_rp
   let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
   out(c, (HDR_XX3, pk_dh(e_i), kem_pk_of(ek_i1), kem_pk_of(ek_i2)));
 
-  (* Flight 2: Stage 0 DH + Stage 1 ML-KEM broken; Stage 2 HQC-5 honest *)
+  (* Flight 2: abstract classical and first PQ stages broken; second PQ stage honest *)
   in(c, (e_r : dh_pk, ct_ei1 : bitstring, ct_ei2 : bitstring, f2_ct : bitstring));
   let h2b = mix_h(__DOM_H__, LBL_XX_F2, h0, (MODE_NOPSK, pk_dh(e_i), kem_pk_of(ek_i1), kem_pk_of(ek_i2), e_r, ct_ei1, ct_ei2)) in
   let ss_ei2 = kem_dec(ct_ei2, ek_i2) in
@@ -379,7 +382,7 @@ process
   new ds2 : kem_sk;
   out(c, (pk_dh(is0), kem_pk_of(is1), kem_pk_of(is2), pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2)));
   out(c, (ds0, ds1, ds2, pk_dh(ds0), kem_pk_of(ds1), kem_pk_of(ds2)));
-  (* Stage 0 classical (via dh_pub) AND Stage 1 PQ (static + ephemeral) completely compromised; Stage 2 HQC-5 honest *)
+  (* Classical and first PQ stages compromised; second PQ stage honest until phase 1 *)
   out(c, (is1, rs1));
   (
     (!Initiator3(is0, is1, is2, pk_dh(rs0), kem_pk_of(rs1), kem_pk_of(rs2), PEER_HONEST)) |
@@ -390,7 +393,7 @@ process
   )
 `
 
-const pvV2PCS2EpochTemplate = `%s
+const pvV3PCS2EpochTemplate = `%s
 (* Threat-model scope: Passive-adversary Epoch-0 compromise Post-Compromise Security (PCS).
    Matches standard Noise/Signal PCS healing: the adversary compromises the ENTIRE Epoch 0
    transport, header-mask, and ratchet root state (c_i2r_0, c_r2i_0, k_hp_i2r_0, k_hp_r2i_0,
@@ -490,7 +493,7 @@ process
   (RatchetInitiator(r_root_0) | RatchetResponder(r_root_0))
 `
 
-func emitCascadeV2XXToIKResume(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
+func emitCascadeV3XXToIKResume(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS, "id", "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "psk_salt", "sym", "tr_i2r", "tr_r2i", "psk_next", "psk_id")
 		if err != nil {
@@ -507,8 +510,8 @@ func emitCascadeV2XXToIKResume(doms ProtocolDomainSet) func(string) (ProVerifArt
 			"LBL_IK_F2A", "LBL_IK_F2PRE", "LBL_IK_F2S", "LBL_IK_F2POST", "LBL_IK_F2C",
 			"ROLE_R1", "ROLE_I1", "ROLE_R2",
 		)
-		aeadDecl := pvV2AEADHSDecl + pvV2AEADCFDecl + pvV2AEAD2CFDecl + pvV2AEAD2CF1Decl + pvV2AEAD1CFDecl
-		hdr := pvV2Header(pvDHCRQCDecl, "", aeadDecl, "")
+		aeadDecl := pvV3AEADHSDecl + pvV3AEADCFDecl + pvV3AEAD2CFDecl + pvV3AEAD2CF1Decl + pvV3AEAD1CFDecl
+		hdr := pvV3Header(pvDHCRQCDecl, "", aeadDecl, "")
 		body := strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
 			"__DOM_ID__", dc["id"],
@@ -524,12 +527,12 @@ func emitCascadeV2XXToIKResume(doms ProtocolDomainSet) func(string) (ProVerifArt
 			"__DOM_TR_R2I__", dc["tr_r2i"],
 			"__DOM_PSK_NEXT__", dc["psk_next"],
 			"__DOM_PSK_ID__", dc["psk_id"],
-		).Replace(fmt.Sprintf(pvV2XXToIKResumeTemplate, hdr))
+		).Replace(fmt.Sprintf(pvV3XXToIKResumeTemplate, hdr))
 		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 5}, nil
 	}
 }
 
-func emitCascadeV2ThreeStage(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
+func emitCascadeV3ThreeStage(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS, "id", "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "tr_i2r", "tr_r2i")
 		if err != nil {
@@ -543,8 +546,8 @@ func emitCascadeV2ThreeStage(doms ProtocolDomainSet) func(string) (ProVerifArtif
 			"LBL_XX_F2", "LBL_XX_F2C", "LBL_XX_F3A", "LBL_XX_F3B", "LBL_XX_F4",
 			"ROLE_R1", "ROLE_I1", "ROLE_R2",
 		)
-		aeadDecl := pvV2AEADHSDecl + pvV2AEAD3KCFDecl + pvV2AEAD2BCFDecl
-		hdr := pvV2Header(pvDHCRQCDecl, "fun broken_s01(bitstring) : bitstring.\n", aeadDecl, "")
+		aeadDecl := pvV3AEADHSDecl + pvV3AEAD3KCFDecl + pvV3AEAD2BCFDecl
+		hdr := pvV3Header(pvDHCRQCDecl, "fun broken_s01(bitstring) : bitstring.\n", aeadDecl, "")
 		body := strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
 			"__DOM_ID__", dc["id"],
@@ -556,12 +559,12 @@ func emitCascadeV2ThreeStage(doms ProtocolDomainSet) func(string) (ProVerifArtif
 			"__DOM_CTX_HS__", dc["ctx_handshake"],
 			"__DOM_TR_I2R__", dc["tr_i2r"],
 			"__DOM_TR_R2I__", dc["tr_r2i"],
-		).Replace(fmt.Sprintf(pvV2ThreeStageTemplate, hdr))
+		).Replace(fmt.Sprintf(pvV3ThreeStageTemplate, hdr))
 		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 4}, nil
 	}
 }
 
-func emitCascadeV2PCS2Epoch(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
+func emitCascadeV3PCS2Epoch(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS,
 			"tr_i2r", "tr_r2i", "hp_i2r", "hp_r2i", "ratchet_0",
@@ -579,7 +582,7 @@ func emitCascadeV2PCS2Epoch(doms ProtocolDomainSet) func(string) (ProVerifArtifa
 			dc["ratchet_hp_i2r"], dc["ratchet_hp_r2i"], dc["ratchet_root"],
 			"RATCHET_ID_1", "EPOCH_1", "TAG_R_DH", "TAG_R_PQ", "SEG_0", "SEG_1",
 		)
-		hdr := pvV2Header(pvDHCRQCDecl, "", "", "set preciseActions = true.\n")
+		hdr := pvV3Header(pvDHCRQCDecl, "", "", "set preciseActions = true.\n")
 		body := strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
 			"__DOM_TR_I2R__", dc["tr_i2r"],
@@ -597,7 +600,7 @@ func emitCascadeV2PCS2Epoch(doms ProtocolDomainSet) func(string) (ProVerifArtifa
 			"__DOM_R_HP_I2R__", dc["ratchet_hp_i2r"],
 			"__DOM_R_HP_R2I__", dc["ratchet_hp_r2i"],
 			"__DOM_R_ROOT__", dc["ratchet_root"],
-		).Replace(fmt.Sprintf(pvV2PCS2EpochTemplate, hdr))
+		).Replace(fmt.Sprintf(pvV3PCS2EpochTemplate, hdr))
 		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 4}, nil
 	}
 }

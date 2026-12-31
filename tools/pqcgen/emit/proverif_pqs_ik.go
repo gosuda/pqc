@@ -5,12 +5,12 @@ import (
 	"strings"
 )
 
-const pvV2IKNormalFSTemplate = `%s
+const pvV3IKNormalFSTemplate = `%s
 (* Threat-model scope: Pattern IK normal hybrid forward secrecy and mutual authentication
    with both classical DH (equational) and post-quantum KEM active under phase-1 compromise
    of all static keys (is0, is1, rs0, rs1). Dishonest-peer multi-party isolation and
    bidirectional PQ KCI (Responder-side and Initiator-side) for Pattern IK are verified
-   under the strictly stronger CRQC adversary in cascade_v2_ik_crqc_stage0.pv. *)
+   under the strictly stronger CRQC adversary in cascade_v3_ik_crqc_stage0.pv. *)
 (* Domain constants encoded from spec/protocol/cascade_pqs.yml *)
 __CONST_DECL__
 
@@ -121,7 +121,7 @@ process
   )
 `
 
-const pvV2IKCRQCTemplate = `%s
+const pvV3IKCRQCTemplate = `%s
 (* Threat-model scope: Pattern IK under CRQC (all classical DH values computed directly from
    public keys via dh_pub) with phase-1 PQ static compromise, attacker-controlled dishonest
    peer (ds0, ds1), and BOTH Responder-side and Initiator-side PQ KCI resistance. *)
@@ -433,13 +433,13 @@ process
   )
 `
 
-const pvV2IKWeakPSKTemplate = `%s
+const pvV3IKWeakPSKTemplate = `%s
 (* Threat-model scope: Passive HNDL CRQC offline-dictionary resistance for Pattern IK.
    All classical static and ephemeral discrete logs (is0, rs0, x_i, e_i, x_r, e_r) are
    leaked and CPace is broken by the CRQC (cpace_dh_crqc). Passive HNDL offline dictionary
    attacks on a low-entropy psk ARE resisted because neither k_sym nor k_cpace is mixed
    before PQ KEM encapsulation (ss_sr in Flight 1 and ss_ei in Flight 2). Active
-   classical-CPace offline-dictionary resistance is proved in cascade_v2_xx_weakpsk_active.pv. *)
+   classical-CPace offline-dictionary resistance is proved in cascade_v3_xx_weakpsk_active.pv. *)
 (* Domain constants encoded from spec/protocol/cascade_pqs.yml *)
 __CONST_DECL__
 
@@ -540,7 +540,7 @@ process
   out(c, aead_enc(kr2i_r, TAG_TR_R2I, m_r2i))
 `
 
-func emitCascadeV2IK(doms ProtocolDomainSet, crqc bool) func(string) (ProVerifArtifact, error) {
+func emitCascadeV3IK(doms ProtocolDomainSet, crqc bool) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS, "id", "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "tr_i2r", "tr_r2i")
 		if err != nil {
@@ -554,15 +554,15 @@ func emitCascadeV2IK(doms ProtocolDomainSet, crqc bool) func(string) (ProVerifAr
 			"LBL_IK_F2A", "LBL_IK_F2PRE", "LBL_IK_F2S", "LBL_IK_F2POST", "LBL_IK_F2C", "ROLE_R1",
 		}
 		dhDecl := pvDHStandardDecl
-		tmpl := pvV2IKNormalFSTemplate
+		tmpl := pvV3IKNormalFSTemplate
 		expectedTrues := 4
 		if crqc {
 			consts = append(consts, "PEER_HONEST", "PEER_DISHONEST")
 			dhDecl = pvDHCRQCDecl
-			tmpl = pvV2IKCRQCTemplate
+			tmpl = pvV3IKCRQCTemplate
 			expectedTrues = 8
 		}
-		hdr := pvV2Header(dhDecl, "", pvV2AEADHSDecl+pvV2AEADCFDecl, "")
+		hdr := pvV3Header(dhDecl, "", pvV3AEADHSDecl+pvV3AEADCFDecl, "")
 		body := strings.NewReplacer(
 			"__CONST_DECL__", pvConstDecl(consts...),
 			"__DOM_ID__", dc["id"],
@@ -579,7 +579,7 @@ func emitCascadeV2IK(doms ProtocolDomainSet, crqc bool) func(string) (ProVerifAr
 	}
 }
 
-func emitCascadeV2IKWeakPSK(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
+func emitCascadeV3IKWeakPSK(doms ProtocolDomainSet) func(string) (ProVerifArtifact, error) {
 	return func(name string) (ProVerifArtifact, error) {
 		dc, err := pqsConsts(doms.PQS, "h0", "ck0", "h", "k", "confirm", "ctx_handshake", "psk_salt", "cpace", "sym", "cpace_ci", "cpace_ad", "tr_i2r", "tr_r2i")
 		if err != nil {
@@ -593,7 +593,7 @@ func emitCascadeV2IKWeakPSK(doms ProtocolDomainSet) func(string) (ProVerifArtifa
 			"LBL_IK_F1A", "LBL_IK_F1O", "LBL_IK_F1B", "LBL_IK_F1I",
 			"LBL_IK_F2A", "LBL_IK_F2PRE", "LBL_IK_F2S", "LBL_IK_F2POST", "LBL_IK_F2C", "ROLE_R1",
 		)
-		hdr := pvV2Header(pvDHCRQCDecl, "", pvV2AEADHSDecl+pvV2AEADCFDecl, pvV2CPaceCRQCDecl)
+		hdr := pvV3Header(pvDHCRQCDecl, "", pvV3AEADHSDecl+pvV3AEADCFDecl, pvV3CPaceCRQCDecl)
 		body := strings.NewReplacer(
 			"__CONST_DECL__", constDecl,
 			"__DOM_H0__", dc["h0"],
@@ -609,7 +609,7 @@ func emitCascadeV2IKWeakPSK(doms ProtocolDomainSet) func(string) (ProVerifArtifa
 			"__DOM_CPACE_AD__", dc["cpace_ad"],
 			"__DOM_TR_I2R__", dc["tr_i2r"],
 			"__DOM_TR_R2I__", dc["tr_r2i"],
-		).Replace(fmt.Sprintf(pvV2IKWeakPSKTemplate, hdr))
+		).Replace(fmt.Sprintf(pvV3IKWeakPSKTemplate, hdr))
 		return ProVerifArtifact{Filename: name + ".pv", Content: []byte(body), ExpectedTrues: 1}, nil
 	}
 }

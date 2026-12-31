@@ -159,7 +159,7 @@ func verifyTamperAndDEM(t *testing.T, d cascadeRoundTripData) {
 }
 
 func TestCascadeThreeStageRoundTrip(t *testing.T) {
-	// Test 3-stage X448 -> ML-KEM-1024 -> ML-KEM-1024 with a synthetic v2 Spec matching exact sizes.
+	// Test 3-stage X448 -> ML-KEM-1024 -> ML-KEM-1024 with a synthetic v3 Spec matching exact sizes.
 	st := mlkem.MLKEM1024()
 	spec := pqc.SuiteSpec{
 		ID:            0x00E9,
@@ -187,7 +187,7 @@ func TestCascadeThreeStageRoundTrip(t *testing.T) {
 	defer sk.Destroy()
 
 	hp := cascade.HeaderParams{
-		Header2: []byte{0x20, 0xE9},
+		Header2: []byte{0x30, 0xE9},
 		UserAAD: []byte("three-stage-aad"),
 	}
 	sr, err := cascade.SealHeader(sk.PublicKey(), hp)

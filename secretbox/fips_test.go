@@ -14,7 +14,7 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	if !fips140.Enforced() {
 		t.Skip("requires GODEBUG=fips140=only")
 	}
-	for _, s := range []secretbox.Suite{secretbox.FIPS(), secretbox.XChaCha()} {
+	for _, s := range []secretbox.Suite{secretbox.NIST(), secretbox.Alternative()} {
 		t.Run(s.Name(), func(t *testing.T) {
 			parsed := roundTripFIPSKey(t, s)
 			defer parsed.Destroy()

@@ -8,13 +8,14 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/internal/wire"
 	"gosuda.org/pqc/kem/mlkem"
 )
 
-// Pattern identifies the CascadePQS v2 handshake pattern.
+// Pattern identifies the CascadePQS v3 handshake pattern.
 type Pattern uint8
 
-// Handshake patterns supported by CascadePQS v2.
+// Handshake patterns supported by CascadePQS v3.
 const (
 	// PatternXX is the 2-RTT, 4-flight mutually authenticated handshake for an unknown responder key.
 	PatternXX Pattern = iota + 1
@@ -22,7 +23,7 @@ const (
 	PatternIK
 )
 
-// Sentinel errors returned by CascadePQS v2 handshake and session operations.
+// Sentinel errors returned by CascadePQS v3 handshake and session operations.
 var (
 	// ErrPSKNotFound signals that PSKResolver found no matching or unexpired pre-shared key.
 	ErrPSKNotFound = errors.New("pqc/cascade: psk not found")
@@ -49,7 +50,7 @@ const (
 	cpaceISKDomain         = "CPaceDecaf448_ISK"
 )
 
-// Suite represents a validated CascadePQS v2 cryptographic profile.
+// Suite represents a validated CascadePQS v3 cryptographic profile.
 type Suite struct {
 	spec   pqc.SuiteSpec
 	stages []pqc.KEM
@@ -63,25 +64,25 @@ func builtInSuite(id pqc.SuiteID) Suite {
 	}
 }
 
-// Default returns the default CascadePQS v2 suite 0x21 (CPace-decaf448 + ML-KEM-1024 + AEGIS-256-CMT).
+// Default returns the default CascadePQS v3 suite 0x21 (CPace-decaf448 + ML-KEM-1024 + AEGIS-256-CMT).
 func Default() Suite { return builtInSuite(pqc.SuiteCascadeDecaf448MLKEM1024AEGIS256) }
 
-// FIPS returns the FIPS-delegated CascadePQS v2 suite 0x11 (P-521 + ML-KEM-1024 + AES-256-GCM).
-func FIPS() Suite { return builtInSuite(pqc.SuiteCascadeP521MLKEM1024AES256GCM) }
+// NIST returns the NIST-oriented CascadePQS v3 suite 0x22 (P-521 + ML-KEM-1024 + AES-256-GCM).
+func NIST() Suite { return builtInSuite(pqc.SuiteCascadeP521MLKEM1024AES256GCM) }
 
-// SuiteByID looks up a baseline CascadePQS v2 suite (0x11 or 0x21) by SuiteID.
+// SuiteByID looks up a baseline CascadePQS v3 suite (0x22 or 0x21) by SuiteID.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
 	switch id {
 	case pqc.SuiteCascadeDecaf448MLKEM1024AEGIS256:
 		return Default(), nil
 	case pqc.SuiteCascadeP521MLKEM1024AES256GCM:
-		return FIPS(), nil
+		return NIST(), nil
 	default:
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
 }
 
-// NewSuite constructs a validated 2-stage or 3-stage CascadePQS v2 Suite against
+// NewSuite constructs a validated 2-stage or 3-stage CascadePQS v3 Suite against
 // the immutable root SuiteSpec table without any global registration.
 func NewSuite(id pqc.SuiteID, stages ...pqc.KEM) (Suite, error) {
 	spec, ok := pqc.LookupSuiteSpec(id)
@@ -100,17 +101,7 @@ func validateSuiteSpecAndStages(spec pqc.SuiteSpec, stages []pqc.KEM) error {
 	if !isSupportedCascadeSpec(spec) {
 		return pqc.ErrUnsupportedSuite
 	}
-	if spec.StageCount < 2 || spec.StageCount > 3 || len(stages) != int(spec.StageCount)-1 {
-		return pqc.ErrInvalidInput
-	}
-	totalPK := spec.ClassicalKEM.PublicKeySize()
-	for _, st := range stages {
-		if !isValidKEMStage(st) {
-			return pqc.ErrInvalidInput
-		}
-		totalPK += st.PublicKeySize()
-	}
-	if totalPK != spec.KEMPKSize {
+	if !wire.MatchesKEMStages(spec, stages) {
 		return pqc.ErrInvalidInput
 	}
 	return nil
@@ -120,13 +111,6 @@ func isSupportedCascadeSpec(spec pqc.SuiteSpec) bool {
 	classOK := spec.ClassicalKEM == pqc.ClassicalKEMDecaf448 || spec.ClassicalKEM == pqc.ClassicalKEMP521
 	aeadOK := spec.AEAD == pqc.AEADAEGIS256CMT || spec.AEAD == pqc.AEADAES256GCM
 	return classOK && aeadOK
-}
-
-func isValidKEMStage(st pqc.KEM) bool {
-	if st == nil || st.SeedSize() <= 0 || st.PublicKeySize() <= 0 || st.CiphertextSize() <= 0 {
-		return false
-	}
-	return st.SharedKeySize() > 0 && st.SharedKeySize() <= 64
 }
 
 func (s Suite) isZero() bool { return s.spec.ID == 0 && len(s.stages) == 0 }
@@ -224,7 +208,7 @@ func (s Suite) Security() pqc.Security {
 	return s.spec.Security
 }
 
-// PSK holds a suite-agnostic pre-shared key for CascadePQS v2 handshakes
+// PSK holds a suite-agnostic pre-shared key for CascadePQS v3 handshakes
 // with concurrent-safe Destroy.
 type PSK struct {
 	mu sync.RWMutex
@@ -292,7 +276,7 @@ func (p *PSK) Destroy() {
 // Returned slices are copied and immediately wiped by Handshake on every exit path.
 type PSKResolver func(remoteStatic *StaticPublicKey, hint []byte) (psk []byte, err error)
 
-// Config configures a CascadePQS v2 client or server Handshake.
+// Config configures a CascadePQS v3 client or server Handshake.
 type Config struct {
 	Suite         Suite            // zero value defaults to Default() (0x21)
 	LocalIdentity *Identity        // required static identity keypair

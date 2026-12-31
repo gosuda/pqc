@@ -12,10 +12,29 @@ func checkOneConsSuiteCore(t *testing.T, id uint16) {
 	if !okOH || hdrLen != consStartHeaderSize+meta.EncOrSaltSize || overhead != minCT {
 		t.Fatalf("computeConsSuiteOverheadCore(%#04x) = (%d,%d,%d,%v)", id, hdrLen, overhead, minCT, okOH)
 	}
-	if meta.Family == consFamilyCascade && overhead != consCascadeDatagramHdrSz+meta.TagSize {
-		t.Fatalf("cascade overhead(%#04x) = %d, want %d", id, overhead, consCascadeDatagramHdrSz+meta.TagSize)
+	if meta.Family == consFamilyCascade && overhead != 9+1+meta.TagSize {
+		t.Fatalf("cascade overhead(%#04x) = %d, want %d", id, overhead, 9+1+meta.TagSize)
 	}
 	checkConsSuiteHeaderRejections(t, meta)
+}
+
+func TestRejectInconsistentPresetMetadata(t *testing.T) {
+	meta, ok := lookupConservativeSuiteCore(0x43)
+	if !ok {
+		t.Fatal("missing Authbox Alternative")
+	}
+	meta.SuiteID = 0x23
+	if validConsSuiteMetaCore(meta) {
+		t.Fatal("Authbox metadata accepted with Cascade suite ID")
+	}
+	meta, ok = lookupConservativeSuiteCore(0x24)
+	if !ok {
+		t.Fatal("missing Cascade Conservative")
+	}
+	meta.TagSize = 32
+	if validConsSuiteMetaCore(meta) {
+		t.Fatal("AES transport accepted AEGIS tag size")
+	}
 }
 
 func checkConsSuiteHeaderRejections(t *testing.T, meta consSuiteMeta) {
@@ -43,7 +62,7 @@ type badHeaderCase struct {
 
 func buildBadHeaderCases(meta consSuiteMeta) []badHeaderCase {
 	badCases := []badHeaderCase{
-		{"v1-version", consHeaderCheck{Version: 0x01, Family: meta.Family, Mode: consModeSingle, SuiteID: meta.SuiteID}},
+		{"v2-version", consHeaderCheck{Version: 0x02, Family: meta.Family, Mode: consModeSingle, SuiteID: meta.SuiteID}},
 		{"wrong-family", consHeaderCheck{Version: consWireVersion, Family: meta.Family ^ 0x01, Mode: consModeSingle, SuiteID: meta.SuiteID}},
 		{"bad-mode", consHeaderCheck{Version: consWireVersion, Family: meta.Family, Mode: 0x04, SuiteID: meta.SuiteID}},
 	}
@@ -63,27 +82,18 @@ func buildBadHeaderCases(meta consSuiteMeta) []badHeaderCase {
 }
 
 func TestSuiteCoreVerifiedMetadataAndModes(t *testing.T) {
-	allIDs := []uint16{
-		consSuiteIDCascadeHybridAES,
-		consSuiteIDCascadeNonNIST,
-		consSuiteIDCascadeConservative,
-		consSuiteIDCascadeConservativeNonNIST,
-		consSuiteIDSealNonNIST,
-		consSuiteIDSealConservative,
-		consSuiteIDSealSNTRUP1277HQC5,
-		consSuiteIDSealFrodo976,
-		consSuiteIDSealSNTRUP761Frodo976,
-		consSuiteIDSealMcEliece460896,
-		consSuiteIDAuthHybridFIPS,
-		consSuiteIDAuthConservative,
-		consSuiteIDAuthSNTRUP1277HQC5,
+	wantIDs := [256]bool{
+		0x23: true, 0x24: true, 0x25: true, 0x26: true,
+		0x33: true, 0x34: true, 0x35: true,
+		0x43: true, 0x44: true, 0x45: true, 0x46: true,
 	}
-	for _, id := range allIDs {
-		checkOneConsSuiteCore(t, id)
-	}
-	for _, baselineID := range []uint16{0x0001, 0x0011, 0x0021, 0x0041, 0x0042, 0x0081, 0x0082} {
-		if _, ok := lookupConservativeSuiteCore(baselineID); ok {
-			t.Fatalf("baseline suite ID %#04x must not match conservative lookup", baselineID)
+	for id, want := range wantIDs {
+		_, ok := lookupConservativeSuiteCore(uint16(id))
+		if ok != want {
+			t.Fatalf("lookupConservativeSuiteCore(%#04x) found = %v, want %v", id, ok, want)
+		}
+		if want {
+			checkOneConsSuiteCore(t, uint16(id))
 		}
 	}
 }

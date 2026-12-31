@@ -49,15 +49,15 @@ func TestStartHeaderRejections(t *testing.T) {
 		want error
 	}{
 		{"empty", nil, pqc.ErrOpenFailed},
-		{"short-1B", []byte{0x20}, pqc.ErrOpenFailed},
-		{"bad-version-v1", []byte{0x10, 0x41}, pqc.ErrUnsupportedSuite},
-		{"suite-zero", []byte{0x20, 0x00}, pqc.ErrUnsupportedSuite},
-		{"suite-reserved-F0", []byte{0x20, 0xF0}, pqc.ErrUnsupportedSuite},
-		{"suite-unknown", []byte{0x20, 0x7F}, pqc.ErrUnsupportedSuite},
-		{"det-stream", []byte{(pqc.WireVersion << 4) | uint8(pqc.ModeStream), 0x05}, pqc.ErrOpenFailed},
-		{"secretbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x02, 0x01}, pqc.ErrOpenFailed},
-		{"sealbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x04, 0x41}, pqc.ErrOpenFailed},
-		{"authbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x03, 0x81}, pqc.ErrOpenFailed},
+		{"short-1B", []byte{0x30}, pqc.ErrOpenFailed},
+		{"bad-version-v1", []byte{0x10, 0x31}, pqc.ErrUnsupportedSuite},
+		{"suite-zero", []byte{0x30, 0x00}, pqc.ErrUnsupportedSuite},
+		{"suite-reserved-F0", []byte{0x30, 0xF0}, pqc.ErrUnsupportedSuite},
+		{"suite-unknown", []byte{0x30, 0x7F}, pqc.ErrUnsupportedSuite},
+		{"det-stream", []byte{(pqc.WireVersion << 4) | uint8(pqc.ModeStream), 0x1A}, pqc.ErrOpenFailed},
+		{"secretbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x02, 0x11}, pqc.ErrOpenFailed},
+		{"sealbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x04, 0x31}, pqc.ErrOpenFailed},
+		{"authbox-bad-mode", []byte{(pqc.WireVersion << 4) | 0x03, 0x41}, pqc.ErrOpenFailed},
 		{"cascade-bad-mode", []byte{(pqc.WireVersion << 4) | 0x02, 0x21}, pqc.ErrOpenFailed},
 	}
 	for _, tc := range cases {

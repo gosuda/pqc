@@ -8,13 +8,23 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
 func TestFIPS140OnlyContract(t *testing.T) {
 	if !fips140.Enforced() {
 		t.Skip("requires GODEBUG=fips140=only")
 	}
-	s := authbox.FIPS()
+	hybrid, err := authbox.NewCascadedSuite(pqc.SuiteAuthBoxMLDSA87Ed448P521MLKEM1024, mlkem.MLKEM1024())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("NIST", func(t *testing.T) { testFIPSAuthBox(t, authbox.NIST()) })
+	t.Run("HybridAES", func(t *testing.T) { testFIPSAuthBox(t, hybrid) })
+}
+
+func testFIPSAuthBox(t *testing.T, s authbox.Suite) {
+	t.Helper()
 	sender, err := s.GenerateSigningKey()
 	if err != nil {
 		t.Fatal(err)

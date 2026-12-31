@@ -11,7 +11,7 @@ import (
 	"gosuda.org/pqc/internal/wire"
 )
 
-// Handshake executes a stateful CascadePQS v2 PatternXX (4-flight) or PatternIK (2-flight) handshake.
+// Handshake executes a stateful CascadePQS v3 PatternXX (4-flight) or PatternIK (2-flight) handshake.
 type Handshake struct {
 	suite         Suite
 	initiator     bool
@@ -220,7 +220,7 @@ func initHandshakePSKMaterial(cfg *Config, vc validatedConfig) (kp, ks [64]byte,
 	return kp, ks, false, "", nil
 }
 
-// NewClient creates a CascadePQS v2 client Handshake.
+// NewClient creates a CascadePQS v3 client Handshake.
 // Passing cfg.RemoteStatic == nil selects PatternXX; passing non-nil RemoteStatic selects PatternIK.
 func NewClient(cfg *Config) (*Handshake, error) {
 	vc, err := validateConfig(cfg, true)
@@ -273,7 +273,7 @@ func NewClient(cfg *Config) (*Handshake, error) {
 	}, nil
 }
 
-// NewServer creates a CascadePQS v2 server Handshake that auto-dispatches PatternXX vs PatternIK
+// NewServer creates a CascadePQS v3 server Handshake that auto-dispatches PatternXX vs PatternIK
 // from the Flight 1 StartHeader mode nibble.
 func NewServer(cfg *Config) (*Handshake, error) {
 	vc, err := validateConfig(cfg, false)

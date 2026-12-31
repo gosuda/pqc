@@ -150,30 +150,30 @@ func builtInSuite(id pqc.SuiteID) Suite {
 	}
 }
 
-// Default returns the default authbox suite 0x81 (ML-DSA-87+Ed448 + X448 -> ML-KEM-1024 -> AEGIS-256-CMT).
+// Default returns the default authbox suite 0x41 (ML-DSA-87+Ed448 + X448 -> ML-KEM-1024 -> AEGIS-256-CMT).
 func Default() Suite {
 	return builtInSuite(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024)
 }
 
-// FIPS returns the FIPS-aligned authbox suite 0x82 (ML-DSA-87 + P-521 -> ML-KEM-1024 -> XAES-256-GCM-CTX).
-func FIPS() Suite {
+// NIST returns the NIST-aligned authbox suite 0x42 (ML-DSA-87 + P-521 -> ML-KEM-1024 -> XAES-256-GCM-CTX).
+func NIST() Suite {
 	return builtInSuite(pqc.SuiteAuthBoxMLDSA87P521MLKEM1024)
 }
 
-// SuiteByID looks up a baseline serial cascaded authbox suite (0x81 or 0x82) by SuiteID.
+// SuiteByID looks up a baseline serial cascaded authbox suite (0x41 or 0x42) by SuiteID.
 func SuiteByID(id pqc.SuiteID) (Suite, error) {
 	switch id {
 	case pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024:
 		return Default(), nil
 	case pqc.SuiteAuthBoxMLDSA87P521MLKEM1024:
-		return FIPS(), nil
+		return NIST(), nil
 	default:
 		return Suite{}, pqc.ErrUnsupportedSuite
 	}
 }
 
-// NewCascadedSuite constructs a validated 2-stage or 3-stage serial cascaded authbox Suite
-// against the immutable root SuiteSpec table without any global registration.
+// NewCascadedSuite constructs a validated serial cascaded authbox Suite with an
+// ML-DSA-based signer, without global registration.
 func NewCascadedSuite(id pqc.SuiteID, stages ...pqc.KEM) (Suite, error) {
 	spec, ok := pqc.LookupSuiteSpec(id)
 	if !ok || spec.Family != pqc.FamilyAuthBox {
@@ -232,6 +232,9 @@ func newCascadedSuiteWithSigner(args cascadedSuiteArgs) (Suite, error) {
 	if err := cascade.ValidateProfile(prof); err != nil {
 		return Suite{}, err
 	}
+	if !wire.MatchesKEMStages(regSpec, args.stages) {
+		return Suite{}, pqc.ErrSuiteMismatch
+	}
 	return Suite{prof: prof, sig: args.sd}, nil
 }
 
@@ -269,12 +272,12 @@ func (s Suite) SealOverhead() int {
 	return wire.StartHeaderSize + s.prof.Spec.EncOrSaltSize + s.prof.Spec.TagSize + s.prof.Spec.SigSize
 }
 
-// GenerateSigningKey generates a fresh sender signing keypair for the Default() suite (0x81).
+// GenerateSigningKey generates a fresh sender signing keypair for the Default() suite (0x41).
 func GenerateSigningKey() (*SigningKey, error) {
 	return Default().GenerateSigningKey()
 }
 
-// GenerateRecipientKey generates a fresh recipient KEM keypair for the Default() suite (0x81).
+// GenerateRecipientKey generates a fresh recipient KEM keypair for the Default() suite (0x41).
 func GenerateRecipientKey() (*RecipientPrivateKey, error) {
 	return Default().GenerateRecipientKey()
 }

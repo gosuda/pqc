@@ -148,7 +148,7 @@ func (s loadedProtocolSet) validateComplete(specDir string) error {
 		{"hybrid_kem.yml", s.hybridKEMSpec.Domains, []string{"xwing_label", "mlkem_ecdh_p256", "mlkem_ecdh_p384"}},
 		{"hybrid_sign.yml", s.hybridSignSpec.Domains, []string{"prefix", "mldsa65_ed25519", "mldsa87_ed448", "skgen"}},
 		{"aead_commit.yml", s.aeadCommitSpec.Domains, []string{
-			"aegis256_cmt_ad",
+			"aegis256_cmt_ad", "standalone_ctx_xaes", "standalone_ctx_gcmsiv",
 			"ctx_xaes", "ctx_gcmsiv", "ctx_xchacha",
 			"stream_init", "stream_rekey", "stream_ctx",
 		}},

@@ -13,7 +13,7 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	if !fips140.Enforced() {
 		t.Skip("requires GODEBUG=fips140=only")
 	}
-	for _, s := range []cascade.Suite{cascade.FIPS(), testCPaceAESGCMSuite(t)} {
+	for _, s := range []cascade.Suite{cascade.NIST(), testCPaceAESGCMSuite(t)} {
 		t.Run(s.Name(), func(t *testing.T) {
 			verifyFIPSOnlyCascadeRejection(t, s)
 		})

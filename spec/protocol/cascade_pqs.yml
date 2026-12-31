@@ -1,38 +1,38 @@
 schema_version: 1
 family: pqs
-domain_prefix: cascade.v2
+domain_prefix: cascade.v3
 kdf: HKDF-SHA-512
 hash: SHA-512
 domains:
-  ctx_handshake: gosuda.pqc.ctx.cascade.hs.v2
-  h: cascade.v2.h
-  k: cascade.v2.k
-  confirm: cascade.v2.confirm
-  psk_salt: cascade.v2.psk.salt
-  cpace: cascade.v2.cpace
-  sym: cascade.v2.sym
-  cpace_ci: cascade.v2.cpace.ci
-  cpace_ad: cascade.v2.cpace.ad
-  h0: cascade.v2.h0
-  ck0: cascade.v2.ck0
-  id: cascade.v2.id
-  tr_i2r: cascade.v2.tr.i2r
-  tr_r2i: cascade.v2.tr.r2i
-  hp_i2r: cascade.v2.hp.i2r
-  hp_r2i: cascade.v2.hp.r2i
-  ratchet_0: cascade.v2.ratchet.0
-  psk_next: cascade.v2.psk.next
-  psk_id: cascade.v2.psk.id
-  seg_k: cascade.v2.seg.k
-  seg_iv: cascade.v2.seg.iv
-  seg_nxt: cascade.v2.seg.nxt
-  ratchet_h: cascade.v2.ratchet.h
-  ratchet_confirm: cascade.v2.ratchet.confirm
-  ratchet_c_i2r: cascade.v2.r.c.i2r
-  ratchet_c_r2i: cascade.v2.r.c.r2i
-  ratchet_hp_i2r: cascade.v2.r.hp.i2r
-  ratchet_hp_r2i: cascade.v2.r.hp.r2i
-  ratchet_root: cascade.v2.r.root
+  ctx_handshake: gosuda.pqc.ctx.cascade.hs.v3
+  h: cascade.v3.h
+  k: cascade.v3.k
+  confirm: cascade.v3.confirm
+  psk_salt: cascade.v3.psk.salt
+  cpace: cascade.v3.cpace
+  sym: cascade.v3.sym
+  cpace_ci: cascade.v3.cpace.ci
+  cpace_ad: cascade.v3.cpace.ad
+  h0: cascade.v3.h0
+  ck0: cascade.v3.ck0
+  id: cascade.v3.id
+  tr_i2r: cascade.v3.tr.i2r
+  tr_r2i: cascade.v3.tr.r2i
+  hp_i2r: cascade.v3.hp.i2r
+  hp_r2i: cascade.v3.hp.r2i
+  ratchet_0: cascade.v3.ratchet.0
+  psk_next: cascade.v3.psk.next
+  psk_id: cascade.v3.psk.id
+  seg_k: cascade.v3.seg.k
+  seg_iv: cascade.v3.seg.iv
+  seg_nxt: cascade.v3.seg.nxt
+  ratchet_h: cascade.v3.ratchet.h
+  ratchet_confirm: cascade.v3.ratchet.confirm
+  ratchet_c_i2r: cascade.v3.r.c.i2r
+  ratchet_c_r2i: cascade.v3.r.c.r2i
+  ratchet_hp_i2r: cascade.v3.r.hp.i2r
+  ratchet_hp_r2i: cascade.v3.r.hp.r2i
+  ratchet_root: cascade.v3.r.root
 stages:
   - index: 0
     role: outer_classical
@@ -62,16 +62,16 @@ transitions:
   - derive_segment_material
   - compute_ratchet_keys
 security_scenarios:
-  - cascade_v2_xx_normal_fs
-  - cascade_v2_xx_crqc_stage0
-  - cascade_v2_xx_pq1_broken
-  - cascade_v2_xx_weakpsk
-  - cascade_v2_xx_weakpsk_active
-  - cascade_v2_xx_auth_before_decaps
-  - cascade_v2_ik_normal_fs
-  - cascade_v2_ik_crqc_stage0
-  - cascade_v2_ik_weakpsk
-  - cascade_v2_downgrade
-  - cascade_v2_xx_to_ik_resume
-  - cascade_v2_3stage
-  - cascade_v2_pcs_2epoch
+  - cascade_v3_xx_normal_fs
+  - cascade_v3_xx_crqc_stage0
+  - cascade_v3_xx_pq1_broken
+  - cascade_v3_xx_weakpsk
+  - cascade_v3_xx_weakpsk_active
+  - cascade_v3_xx_auth_before_decaps
+  - cascade_v3_ik_normal_fs
+  - cascade_v3_ik_crqc_stage0
+  - cascade_v3_ik_weakpsk
+  - cascade_v3_downgrade
+  - cascade_v3_xx_to_ik_resume
+  - cascade_v3_3stage
+  - cascade_v3_pcs_2epoch

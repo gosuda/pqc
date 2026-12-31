@@ -9,7 +9,7 @@ import (
 func BenchmarkAuthBox(b *testing.B) {
 	pt := make([]byte, 1024)
 	aad := []byte("authbox-bench")
-	for _, s := range []authbox.Suite{authbox.Default(), authbox.FIPS()} {
+	for _, s := range []authbox.Suite{authbox.Default(), authbox.NIST()} {
 		sender, _ := s.GenerateSigningKey()
 		recip, _ := s.GenerateRecipientKey()
 		ct, _ := sender.SealTo(recip.PublicKey(), pt, aad)

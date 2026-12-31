@@ -63,8 +63,8 @@ func seedSealboxCorpus(f *testing.F, sk *sealbox.PrivateKey, psk *sealbox.PSK, a
 	f.Helper()
 	f.Add([]byte(nil))
 	f.Add([]byte{})
-	// Truncated v2 StartHeader.
-	f.Add([]byte{0x20})
+	// Truncated v3 StartHeader.
+	f.Add([]byte{0x30})
 	// Invalid version and unknown suite ID.
 	f.Add([]byte{0x10, 0xff, 0x00, 0x01})
 	// Oversized stream chunkSize header.

@@ -486,7 +486,7 @@ func TestCascadeStreamModeRekeyLimitsAndModeLock(t *testing.T) {
 }
 
 func TestCascadeStreamMaxFrameSizeAndFIPS64KiBCap(t *testing.T) {
-	sFIPS := cascade.FIPS()
+	sFIPS := cascade.NIST()
 	alice := mustIdentity(t, sFIPS)
 	bob := mustIdentity(t, sFIPS)
 	sp := runIKHandshake(t,
