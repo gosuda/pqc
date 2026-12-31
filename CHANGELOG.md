@@ -2,6 +2,23 @@
 
 All notable changes to `gosuda.org/pqc` are documented in this file.
 
+## [0.3.0]
+
+### Breaking Changes
+- Wire v3 (`0x03`) rejects v2 packets and serialized box keys. The two-byte headers now carry a family/profile ID in byte 1. Library wire domains changed with the version. HPKE, standalone primitive formats and domains, and stateful signature storage are unchanged. Upgrade the whole deployment before writing v3 data. There is no compatibility reader or migration tool. Roll back to v0.2.0 only as a whole deployment and before writing v3 data.
+- Replaced baseline `FIPS()` constructors with `NIST()` and `secretbox.XChaCha()` with `secretbox.Alternative()`. Opt-in constructors now use the profile names in the [suite table](docs/wire-spec.md#suite-ids). There are no aliases for the old constructors.
+- `registry.NewDefault()` still registers nine suites. `suites.All()` now supplies eleven, and deterministic suite `0x1A` remains outside the registry. FrodoKEM and Classic McEliece are no longer used by suites. Their primitive APIs and checks remain.
+
+### Added and Changed
+- Cascade `0x24` pairs CPace-Decaf448 and ML-KEM-1024 → HQC-5 with AES-GCM-CTX handshakes and AES-GCM transport. AES transport retains session commitment but does not provide per-record CMT-4.
+- SealBox `0x34` and AuthBox `0x44` use 48-byte XAES-256-GCM-CTX tags at both inner stages. AuthBox `0x43` combines sntrup1277 with ML-DSA-87+Ed448. `0x44` and `0x45` use standalone SLH-DSA (SHAKE-256s and SHA2-256s) for single-shot, direct-stream, and delegated-stream signatures.
+- Injected KEMs must match the registered stage names, order, and sizes. New AES profiles reject unsupported strict FIPS operations before processing packets or writing streams.
+
+### Security and Verification
+- Added NTRU Prime Round 3 known-answer tests for all three sntrup parameter sets, RFC 10073 raw and DER tests for ML-DSA-87+Ed448, and FIPS 205 cross-checks for the two SLH-DSA AuthBox profiles. The custom v3 combinations are checked against independent wire sizes and profile tables, not external v3 vectors.
+- Updated Go extraction and Lean, Gobra, ProVerif, and CryptoVerif models for v3. Three-stage protocol models are symbolic. The Cascade computational models remain two-stage.
+- Tightened typed Binsec harness and memory-safety checks, added LMS and XMSS parser fuzz targets, and expanded Linux differential checks. Audit receipts distinguish fresh, incremental, and reused results. See [Verification layers and TCB](SECURITY.md#verification-layers-and-tcb) for the limits of those checks.
+
 ## [0.2.0]
 
 ### Breaking Changes

@@ -1,6 +1,6 @@
 # Contributing to `gosuda.org/pqc`
 
-Before spending time polishing a pull request, run `make ctaudit` early. Most PR failures here aren't unit test failures; they come from accidental package imports, mutable globals, or codegen drift that `ctaudit` and `go2lean` catch right away.
+Run `go list -m all` from the repository root on a fresh checkout. It generates the untracked `go.work.sum` needed by the isolation check. Run `make ctaudit` early when changing imports, package state, or verifier harnesses.
 
 If you're reporting a security bug, don't open a public issue or PR. Follow the disclosure process in [SECURITY.md](SECURITY.md).
 
@@ -39,7 +39,7 @@ make proverif
 make cryptoverif
 ```
 
-If an external prover isn't on your `PATH`, the formal `Makefile` targets still check soundness tokens, non-vacuity rules, and committed proof artifacts. To run the full local audit sweep, including `go2lean` drift checks and reproducible builds:
+Without the external provers on your `PATH`, the formal `Makefile` targets check committed artifacts but do not rerun the proofs. To check extraction drift, proof artifacts, and build reproducibility in one pass:
 
 ```sh
 ./scripts/reproduce_audit.sh
@@ -49,14 +49,14 @@ Pass `--require-external-tools` if you have the provers installed and want the s
 
 ## Package isolation and no-panic rules
 
-Everything lives in one Go module (`gosuda.org/pqc`) so users don't juggle multiple `go.mod` files, but small binaries still shouldn't drag in FrodoKEM, Classic McEliece, stateful hash trees, or experimental signers. `ctaudit isolation` ([isolation.go](tools/ctaudit/audit/isolation.go)) and `ctaudit globals` enforce that boundary:
+`ctaudit isolation` checks imports and linked symbols. Keep opt-in KEMs, stateful signatures, and experimental signers out of the baseline packages. The default AuthBox and registry probes also check for linked SLH-DSA functions.
 
 - Runtime dependencies stay limited to the standard library, `golang.org/x/sys`, and `golang.org/x/crypto/chacha20poly1305` (no other `golang.org/x/crypto/*` packages).
 - Packages outside `sign/exp/*` (including `tools/*` and `test/diffuzz`) cannot import `gosuda.org/pqc/sign/exp/*`. Production code cannot import test helpers (`internal/kemtest`, `sign/stateful/statefultest`, `sign/exp/internal/sigtest`).
 - Baseline packages (`secretbox`, `sealbox`, `authbox`, `cascade`, `kem/hybrid/xwing`, `registry`) cannot transitively depend on conservative KEMs or stateful hash signers. The box packages and `xwing` also stay decoupled from `cascade`, and `xwing` cannot pull in `sign/mldsa` or `sign/slhdsa`.
 - Never register suites in `init()` or add mutable package-level state (`internal/cpu` feature detection is the only allowlisted `init()` exception). For each of those six baseline packages, `ctaudit isolation` compiles a standalone probe binary and runs `go tool nm` to verify no forbidden conservative, stateful, cascade, or experimental symbols get linked in.
 
-Public packages also have to pass `ctaudit nopanic` ([nopanic.go](tools/ctaudit/audit/nopanic.go)) so malformed packets or bad inputs return errors instead of crashing a caller's process. Caller-reachable `panic(` calls are rejected across functions and package `var` initializers, with three narrow exceptions: annotated `crypto.Encapsulator.Encapsulate()` methods (`// nopanic:allow-stdlib-encapsulator`), annotated `cipher.AEAD.Seal()` methods (`// nopanic:allow-stdlib-aead-seal`), and unexported bounds-check guards in `sign/mldsa/pack.go`.
+Return errors for malformed input in public APIs. `ctaudit nopanic` checks caller-reachable panics; see [the audit rule](tools/ctaudit/audit/nopanic.go) before adding an exception for a standard-library interface.
 
 ## Generated code and models
 
@@ -68,6 +68,16 @@ make go2lean
 ```
 
 Any change to a `Go2Lean-Pure` unit listed in `verify/go2lean.yml` needs `make go2lean` so `spec/lean4/Spec/GoModel/` stays in sync; otherwise CI's drift check fails.
+
+## Checking a wire change
+
+Use the independent [wire tables](docs/wire-spec.md#suite-ids), not the implementation table alone, to review Go and extracted Lean together. Exercise all byte-1 IDs and low nibbles as well as valid round trips. Keep the four README Go blocks runnable when changing public constructors. CI runs each block in a scratch module.
+
+Run `./scripts/fuzz_parsers.sh` to replay the corpus. Add `--fuzztime=2s` to also run the same short fuzz pass as PR CI.
+
+## Release checks
+
+Check the 13 [audit receipts](SECURITY.md#verification-layers-and-tcb) on the PR and again on `main`. The `execution` field distinguishes cache reuse from a fresh run. `./scripts/reproduce_audit.sh --require-external-tools` also checks that builds from two source directories yield identical SHA-256 digests.
 
 ## License
 

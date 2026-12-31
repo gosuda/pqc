@@ -4,14 +4,14 @@ set -euo pipefail
 # Deterministic untrusted-input parser fuzzing and corpus replay harness across
 # the single root module (gosuda.org/pqc), covering root FuzzInspectPacket and
 # FuzzInspectKey, ./secretbox, ./sealbox (anonymous and PSK), ./authbox,
-# ./internal/wire, ./curve/{x448,ed448,decaf448}, ./kem/{mlkem,sntrup,hqc},
-# ./sign/mldsa, ./hpke, ./x509key, ./cascade, ./cascade/cookie, ./cascade/netconn,
-# and all other Fuzz* parser targets.
+# ./internal/wire, ./curve/{ed448,decaf448}, ./kem/{mlkem,sntrup,hqc},
+# ./sign/mldsa, ./sign/stateful/{lms,xmss}, ./hpke, ./x509key, ./cascade,
+# ./cascade/cookie, ./cascade/netconn, and all other Fuzz* parser targets.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FUZZTIME="0"
 FILTER_PKG=""
-MIN_TARGETS=19
+MIN_TARGETS=21
 
 usage() {
 	echo "usage: $0 [--fuzztime=<duration>] [--pkg=<import-path-substring>]" >&2
@@ -114,7 +114,8 @@ if [ "$TOTAL_TARGETS" -lt "$MIN_TARGETS" ]; then
 	exit 1
 fi
 
-for req_fn in FuzzInspectPacket FuzzInspectKey FuzzCascadeParsers FuzzCookieUnwrap FuzzNetConnHandshake; do
+for req_fn in FuzzInspectPacket FuzzInspectKey FuzzCascadeParsers FuzzCookieUnwrap FuzzNetConnHandshake \
+	FuzzLMSVerifyAndBlob FuzzXMSSVerifyAndBlob; do
 	found_req=0
 	for fn in "${DISCOVERED_FNS[@]}"; do
 		if [ "$fn" = "$req_fn" ]; then
