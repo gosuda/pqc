@@ -1260,6 +1260,9 @@ jobs:
             go.sum
             tools/ctaudit/go.sum
 
+      - name: Populate workspace checksums for isolation checks
+        run: go list -m all > /dev/null
+
       - name: Run full ctaudit suite, fail-closed MemSafe gate, and regression tests
         run: |
           set -euo pipefail
