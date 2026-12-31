@@ -2,7 +2,13 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,14 +20,16 @@ import (
 //     tools/pqcgen, tools/pqctv, tools/ctaudit, and tools/go2lean never import
 //     gosuda.org/pqc/sign/exp/...
 //  2. Non-test production packages never depend on test-helper packages
-//     (internal/kemtest, sign/stateful/statefultest, sign/exp/internal/sigtest).
+//     (internal/kemtest, sign/stateful/statefultest, sign/exp/internal/sigtest) or testing.
 //  3. Baseline packages (sealbox, authbox, cascade, secretbox, kem/hybrid/xwing, registry)
 //     never transitively depend on conservative KEMs or stateful hash signature packages,
 //     kem/hybrid/xwing never depends on sign/mldsa or sign/slhdsa, and secretbox, sealbox,
 //     authbox, and kem/hybrid/xwing never depend on gosuda.org/pqc/cascade.
 //  4. Root direct requires and runtime dependency modules remain restricted to
 //     gosuda.org/pqc, golang.org/x/sys, and golang.org/x/crypto (chacha20poly1305 only).
-//  5. Standalone binaries for secretbox, xwing, sealbox, authbox, cascade, and registry link zero heavy
+//  5. KAT-only code stays out of default builds, and standalone interoperability test modules
+//     and their dependencies stay out of the workspace.
+//  6. Standalone binaries for secretbox, xwing, sealbox, authbox, cascade, and registry link zero heavy
 //     conservative, stateful, or experimental symbols (xwing links zero mldsa/slhdsa/cascade symbols,
 //     sealbox and authbox link zero gosuda.org/pqc/cascade symbols, and secretbox links zero
 //     mldsa/slhdsa/mlkem/cascade symbols).
@@ -32,39 +40,117 @@ func CheckModuleIsolation(ctx context.Context, repoRoot string) error {
 	if err := checkRootRuntimeModules(ctx, repoRoot); err != nil {
 		return err
 	}
+	if err := checkKATIsolation(ctx, repoRoot); err != nil {
+		return err
+	}
+	if err := checkWorkspaceIsolation(ctx, repoRoot); err != nil {
+		return err
+	}
 	return checkBinaryIsolation(ctx, repoRoot)
 }
 
-type pkgIsolationCheck struct {
-	modDir          string
-	tmpl            string
-	forbiddenPrefix string
-	skipPrefix      string
+const (
+	expPrefix   = "gosuda.org/pqc/sign/exp"
+	katTag      = "pqckat"
+	packageTmpl = `{{.ImportPath}}|{{join .Deps ","}}|{{join .Imports ","}}|{{join .TestImports ","}}|{{join .XTestImports ","}}`
+)
+
+var (
+	workspaceModules = [...]string{".", "test/diffuzz", "tools/ctaudit", "tools/go2lean", "tools/pqcgen", "tools/pqctv"}
+	rootBuildTags    = [...]string{"", katTag}
+)
+
+func isolationGoCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // fixed internal go commands
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "GOEXPERIMENT=", "CGO_ENABLED=0")
+	return cmd
 }
 
 func checkPackageIsolationRules(ctx context.Context, repoRoot string) error {
-	const (
-		allDepsTmpl  = `{{.ImportPath}}|{{join .Deps ","}},{{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}}`
-		prodDepsTmpl = `{{.ImportPath}}|{{join .Deps ","}}`
-		expPrefix    = "gosuda.org/pqc/sign/exp"
-	)
-	checks := []pkgIsolationCheck{
-		{modDir: repoRoot, tmpl: allDepsTmpl, forbiddenPrefix: expPrefix, skipPrefix: expPrefix},
-		{modDir: filepath.Join(repoRoot, "test", "diffuzz"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
-		{modDir: filepath.Join(repoRoot, "tools", "pqcgen"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
-		{modDir: filepath.Join(repoRoot, "tools", "pqctv"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
-		{modDir: filepath.Join(repoRoot, "tools", "ctaudit"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
-		{modDir: filepath.Join(repoRoot, "tools", "go2lean"), tmpl: allDepsTmpl, forbiddenPrefix: expPrefix},
-		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/internal/kemtest", skipPrefix: "gosuda.org/pqc/internal/kemtest"},
-		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/sign/stateful/statefultest", skipPrefix: "gosuda.org/pqc/sign/stateful/statefultest"},
-		{modDir: repoRoot, tmpl: prodDepsTmpl, forbiddenPrefix: "gosuda.org/pqc/sign/exp/internal/sigtest", skipPrefix: "gosuda.org/pqc/sign/exp/internal/sigtest"},
+	if err := requireIsolationRegularFile(filepath.Join(repoRoot, "go.mod")); err != nil {
+		return err
 	}
-	for _, c := range checks {
-		if err := checkListFieldPrefix(ctx, c); err != nil {
+	for _, tags := range rootBuildTags {
+		if err := checkListedPackages(ctx, repoRoot, tags, true); err != nil {
 			return err
 		}
 	}
-	return checkBaselinePackageDeps(ctx, repoRoot)
+	for _, dir := range workspaceModules[1:] {
+		if err := checkListedPackages(ctx, filepath.Join(repoRoot, dir), "", false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkListedPackages(ctx context.Context, modDir, tags string, rootModule bool) error {
+	cmd := isolationGoCommand(ctx, modDir, "list", "-tags="+tags, "-f", packageTmpl, "./...")
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("isolation go list in %s (tags %q): %w%s", modDir, tags, err, isolationGoStderr(err))
+	}
+	for line := range strings.Lines(string(out)) {
+		if err := checkPackageRecord(line, rootModule); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkPackageRecord(line string, rootModule bool) error {
+	fields := strings.Split(strings.TrimSpace(line), "|")
+	if len(fields) != 5 || fields[0] == "" {
+		return fmt.Errorf("isolation go list: invalid package record %q", line)
+	}
+	pkg := fields[0]
+	if !rootModule || !matchesPkgPrefix(pkg, expPrefix) {
+		for _, list := range fields[1:] {
+			if err := checkForbiddenDep(pkg, list, expPrefix); err != nil {
+				return err
+			}
+		}
+	}
+	if rootModule {
+		return checkRootPackageDeps(pkg, fields[1], fields[2])
+	}
+	return nil
+}
+
+func isolationGoStderr(err error) string {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && len(exit.Stderr) != 0 {
+		return "\n" + string(exit.Stderr)
+	}
+	return ""
+}
+
+func checkForbiddenDep(pkg, deps, forbidden string) error {
+	for dep := range strings.SplitSeq(deps, ",") {
+		if matchesPkgPrefix(dep, forbidden) {
+			return fmt.Errorf("isolation violation: %s depends on forbidden %s", pkg, dep)
+		}
+	}
+	return nil
+}
+
+func checkRootPackageDeps(pkg, deps, imports string) error {
+	const sigtest = "gosuda.org/pqc/sign/exp/internal/sigtest"
+	for _, rule := range [...]struct{ forbidden, skip string }{
+		{"gosuda.org/pqc/internal/kemtest", "gosuda.org/pqc/internal/kemtest"},
+		{"gosuda.org/pqc/sign/stateful/statefultest", "gosuda.org/pqc/sign/stateful/statefultest"},
+		{sigtest, sigtest},
+		{"testing", sigtest},
+	} {
+		if !matchesPkgPrefix(pkg, rule.skip) {
+			if err := checkForbiddenDep(pkg, deps, rule.forbidden); err != nil {
+				return err
+			}
+		}
+	}
+	if err := checkBaselinePackageDeps(pkg, deps); err != nil {
+		return err
+	}
+	return checkRootXCryptoImports(pkg, imports)
 }
 
 type baselineDepRule struct {
@@ -72,63 +158,45 @@ type baselineDepRule struct {
 	forbiddenPrefixes []string
 }
 
-func checkBaselinePackageDeps(ctx context.Context, repoRoot string) error {
-	cmd := exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Deps ","}}`, "./...")
-	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("isolation baseline deps in %s: %w\n%s", repoRoot, err, string(out))
-	}
-	conservativeAndStateful := []string{
-		"gosuda.org/pqc/kem/sntrup",
-		"gosuda.org/pqc/kem/hqc",
-		"gosuda.org/pqc/kem/frodo",
-		"gosuda.org/pqc/kem/mceliece",
-		"gosuda.org/pqc/sign/stateful/lms",
-		"gosuda.org/pqc/sign/stateful/xmss",
-	}
-	rules := []baselineDepRule{
-		{
-			pkgPrefixes: []string{
-				"gosuda.org/pqc/sealbox",
-				"gosuda.org/pqc/authbox",
-				"gosuda.org/pqc/cascade",
-				"gosuda.org/pqc/secretbox",
-				"gosuda.org/pqc/kem/hybrid/xwing",
-				"gosuda.org/pqc/registry",
-			},
-			forbiddenPrefixes: conservativeAndStateful,
+var conservativeAndStateful = []string{
+	"gosuda.org/pqc/kem/sntrup",
+	"gosuda.org/pqc/kem/hqc",
+	"gosuda.org/pqc/kem/frodo",
+	"gosuda.org/pqc/kem/mceliece",
+	"gosuda.org/pqc/sign/stateful/lms",
+	"gosuda.org/pqc/sign/stateful/xmss",
+}
+
+var baselineDepRules = []baselineDepRule{
+	{
+		pkgPrefixes: []string{
+			"gosuda.org/pqc/sealbox",
+			"gosuda.org/pqc/authbox",
+			"gosuda.org/pqc/cascade",
+			"gosuda.org/pqc/secretbox",
+			"gosuda.org/pqc/kem/hybrid/xwing",
+			"gosuda.org/pqc/registry",
 		},
-		{
-			pkgPrefixes: []string{"gosuda.org/pqc/kem/hybrid/xwing"},
-			forbiddenPrefixes: []string{
-				"gosuda.org/pqc/sign/mldsa",
-				"gosuda.org/pqc/sign/slhdsa",
-			},
+		forbiddenPrefixes: conservativeAndStateful,
+	},
+	{
+		pkgPrefixes: []string{"gosuda.org/pqc/kem/hybrid/xwing"},
+		forbiddenPrefixes: []string{
+			"gosuda.org/pqc/sign/mldsa",
+			"gosuda.org/pqc/sign/slhdsa",
 		},
-		{
-			pkgPrefixes: []string{
-				"gosuda.org/pqc/secretbox",
-				"gosuda.org/pqc/sealbox",
-				"gosuda.org/pqc/authbox",
-				"gosuda.org/pqc/kem/hybrid/xwing",
-			},
-			forbiddenPrefixes: []string{
-				"gosuda.org/pqc/cascade",
-			},
+	},
+	{
+		pkgPrefixes: []string{
+			"gosuda.org/pqc/secretbox",
+			"gosuda.org/pqc/sealbox",
+			"gosuda.org/pqc/authbox",
+			"gosuda.org/pqc/kem/hybrid/xwing",
 		},
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		pkg, depsStr, ok := strings.Cut(line, "|")
-		if !ok || depsStr == "" {
-			continue
-		}
-		if err := checkBaselineDepsLine(pkg, depsStr, rules); err != nil {
-			return err
-		}
-	}
-	return nil
+		forbiddenPrefixes: []string{
+			"gosuda.org/pqc/cascade",
+		},
+	},
 }
 
 func matchesAnyPkgPrefix(pkg string, prefixes []string) bool {
@@ -140,8 +208,8 @@ func matchesAnyPkgPrefix(pkg string, prefixes []string) bool {
 	return false
 }
 
-func checkBaselineDepsLine(pkg, depsStr string, rules []baselineDepRule) error {
-	for _, r := range rules {
+func checkBaselinePackageDeps(pkg, depsStr string) error {
+	for _, r := range baselineDepRules {
 		if !matchesAnyPkgPrefix(pkg, r.pkgPrefixes) {
 			continue
 		}
@@ -158,19 +226,19 @@ func checkRootRuntimeModules(ctx context.Context, repoRoot string) error {
 	if err := checkRootDirectRequires(ctx, repoRoot); err != nil {
 		return err
 	}
-	if err := checkRootRuntimeDepModules(ctx, repoRoot); err != nil {
-		return err
+	for _, tags := range rootBuildTags {
+		if err := checkRootRuntimeDepModules(ctx, repoRoot, tags); err != nil {
+			return err
+		}
 	}
-	return checkRootXCryptoImports(ctx, repoRoot)
+	return nil
 }
 
 func checkRootDirectRequires(ctx context.Context, repoRoot string) error {
-	cmd := exec.CommandContext(ctx, "go", "list", "-m", "-f", "{{if not .Indirect}}{{.Path}}{{end}}", "all")
-	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, err := cmd.CombinedOutput()
+	cmd := isolationGoCommand(ctx, repoRoot, "list", "-m", "-f", "{{if not .Indirect}}{{.Path}}{{end}}", "all")
+	out, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("isolation direct requires: %w\n%s", err, string(out))
+		return fmt.Errorf("isolation direct requires: %w%s", err, isolationGoStderr(err))
 	}
 	for mod := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		mod = strings.TrimSpace(mod)
@@ -184,13 +252,11 @@ func checkRootDirectRequires(ctx context.Context, repoRoot string) error {
 	return nil
 }
 
-func checkRootRuntimeDepModules(ctx context.Context, repoRoot string) error {
-	cmd := exec.CommandContext(ctx, "go", "list", "-f", "{{if .Module}}{{.Module.Path}}{{end}}", "-deps", "./...")
-	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, err := cmd.CombinedOutput()
+func checkRootRuntimeDepModules(ctx context.Context, repoRoot, tags string) error {
+	cmd := isolationGoCommand(ctx, repoRoot, "list", "-tags="+tags, "-f", "{{if .Module}}{{.Module.Path}}{{end}}", "-deps", "./...")
+	out, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("isolation runtime deps: %w\n%s", err, string(out))
+		return fmt.Errorf("isolation runtime deps (tags %q): %w%s", tags, err, isolationGoStderr(err))
 	}
 	for mod := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		mod = strings.TrimSpace(mod)
@@ -204,23 +270,10 @@ func checkRootRuntimeDepModules(ctx context.Context, repoRoot string) error {
 	return nil
 }
 
-func checkRootXCryptoImports(ctx context.Context, repoRoot string) error {
-	cmd := exec.CommandContext(ctx, "go", "list", "-f", `{{.ImportPath}}|{{join .Imports ","}}`, "./...")
-	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("isolation x/crypto imports: %w\n%s", err, string(out))
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		pkg, imps, ok := strings.Cut(line, "|")
-		if !ok || imps == "" {
-			continue
-		}
-		for imp := range strings.SplitSeq(imps, ",") {
-			if strings.HasPrefix(imp, "golang.org/x/crypto/") && imp != "golang.org/x/crypto/chacha20poly1305" {
-				return fmt.Errorf("isolation violation: %s imports disallowed x/crypto package %q", pkg, imp)
-			}
+func checkRootXCryptoImports(pkg, imports string) error {
+	for imp := range strings.SplitSeq(imports, ",") {
+		if matchesPkgPrefix(imp, "golang.org/x/crypto") && imp != "golang.org/x/crypto/chacha20poly1305" {
+			return fmt.Errorf("isolation violation: %s imports disallowed x/crypto package %q", pkg, imp)
 		}
 	}
 	return nil
@@ -230,23 +283,120 @@ func matchesPkgPrefix(pkg, prefix string) bool {
 	return prefix != "" && (pkg == prefix || strings.HasPrefix(pkg, prefix+"/"))
 }
 
-func checkListFieldPrefix(ctx context.Context, c pkgIsolationCheck) error {
-	cmd := exec.CommandContext(ctx, "go", "list", "-f", c.tmpl, "./...") //nolint:gosec // fixed internal go list template
-	cmd.Dir = c.modDir
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("isolation go list in %s: %w\n%s", c.modDir, err, string(out))
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		pkg, depsStr, ok := strings.Cut(line, "|")
-		if !ok || depsStr == "" || matchesPkgPrefix(pkg, c.skipPrefix) {
-			continue
+func checkKATIsolation(ctx context.Context, repoRoot string) error {
+	cleanRoot := filepath.Clean(repoRoot)
+	return filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
-		for dep := range strings.SplitSeq(depsStr, ",") {
-			if matchesPkgPrefix(dep, c.forbiddenPrefix) {
-				return fmt.Errorf("isolation violation: %s depends on forbidden %s", pkg, dep)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("isolation violation: symbolic link %s", path)
+		}
+		if d.IsDir() {
+			return shouldSkipDITDir(cleanRoot, path, d.Name())
+		}
+		switch {
+		case isNonTestGoFile(d.Name()):
+			return checkKATGoFile(path, d.Name())
+		case strings.HasSuffix(d.Name(), ".s"):
+			return checkKATAsmFile(path)
+		}
+		return nil
+	})
+}
+
+func checkKATGoFile(path, name string) error {
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return fmt.Errorf("isolation parse %s: %w", path, err)
+	}
+	dirs, err := extractASTBuildDirectives(file)
+	if err != nil {
+		return fmt.Errorf("isolation parse %s: %w", path, err)
+	}
+
+	if strings.HasSuffix(name, "_pqckat.go") {
+		return checkKATOnlyGoFile(path, file, dirs)
+	}
+	return checkOrdinaryGoFile(path, file, dirs)
+}
+
+func checkOrdinaryGoFile(path string, file *ast.File, dirs []astBuildDirective) error {
+	for _, dir := range dirs {
+		if constraintExprHasTag(dir.expr, katTag) {
+			return fmt.Errorf("isolation violation: pqckat build tag outside a _pqckat.go file: %s", path)
+		}
+	}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && strings.Contains(fn.Name.Name, "ForKAT") {
+			return fmt.Errorf("isolation violation: %s declares %s outside a _pqckat.go file", path, fn.Name.Name)
+		}
+	}
+	return nil
+}
+
+func checkKATOnlyGoFile(path string, file *ast.File, dirs []astBuildDirective) error {
+	if len(dirs) != 1 || !dirs[0].isGoBuild || dirs[0].attachedToPkg || dirs[0].text != "//go:build pqckat" {
+		return fmt.Errorf("isolation violation: %s must have exactly //go:build pqckat, separated from the package clause", path)
+	}
+	if err := checkKATDeclarations(path, file); err != nil {
+		return err
+	}
+	return checkKATMatchFile(path)
+}
+
+func checkKATDeclarations(path string, file *ast.File) error {
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.Name == "init" {
+				return fmt.Errorf("isolation violation: %s declares func init", path)
 			}
+		case *ast.GenDecl:
+			if d.Tok == token.VAR {
+				return fmt.Errorf("isolation violation: %s declares a package-level var", path)
+			}
+		}
+	}
+	return nil
+}
+
+func checkKATMatchFile(path string) error {
+	dir, name := filepath.Split(path)
+	buildCtx := build.Context{
+		GOOS: "linux", GOARCH: "amd64", CgoEnabled: false, Compiler: "gc",
+		ReleaseTags: build.Default.ReleaseTags,
+	}
+	for _, tags := range rootBuildTags {
+		if tags != "" {
+			buildCtx.BuildTags = []string{tags}
+		}
+		match, err := buildCtx.MatchFile(dir, name)
+		if err != nil {
+			return fmt.Errorf("isolation MatchFile %s (tags %q): %w", path, tags, err)
+		}
+		if match != (tags == katTag) {
+			return fmt.Errorf("isolation violation: MatchFile %s (tags %q) = %t", path, tags, match)
+		}
+	}
+	return nil
+}
+
+func checkKATAsmFile(path string) error {
+	raw, err := os.ReadFile(path) //nolint:gosec // audited repository assembly file
+	if err != nil {
+		return fmt.Errorf("isolation read %s: %w", path, err)
+	}
+	dirs, err := extractAsmBuildDirectives(string(raw))
+	if err != nil {
+		return fmt.Errorf("isolation parse %s: %w", path, err)
+	}
+	for _, expr := range dirs {
+		if constraintExprHasTag(expr, katTag) {
+			return fmt.Errorf("isolation violation: pqckat build tag in assembly file %s", path)
 		}
 	}
 	return nil
@@ -448,7 +598,7 @@ func main() {
 func binaryIsolationProbes() []binaryProbeSpec {
 	baseForbidden := []string{
 		"/sntrup.", "/hqc.", "/frodo.", "/mceliece.",
-		"/lms.", "/xmss.", "/sign/exp/",
+		"/lms.", "/xmss.", "/sign/exp/", "ForKAT",
 	}
 	noPublicCascade := append([]string{"gosuda.org/pqc/cascade.", "gosuda.org/pqc/cascade/"}, baseForbidden...)
 	return []binaryProbeSpec{
@@ -489,13 +639,11 @@ func checkSingleBinaryProbe(ctx context.Context, tmpDir string, probe binaryProb
 		return err
 	}
 	binPath := filepath.Join(tmpDir, probe.name+"_iso")
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", binPath, "./"+probe.name) //nolint:gosec // temp isolation binary
-	buildCmd.Dir = tmpDir
-	buildCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
+	buildCmd := isolationGoCommand(ctx, tmpDir, "build", "-trimpath", "-buildvcs=false", "-ldflags=-buildid=", "-o", binPath, "./"+probe.name)
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("isolation build %s binary: %w\n%s", probe.name, err, string(out))
 	}
-	nmCmd := exec.CommandContext(ctx, "go", "tool", "nm", binPath) //nolint:gosec // temp isolation binary
+	nmCmd := isolationGoCommand(ctx, tmpDir, "tool", "nm", binPath)
 	nmOut, err := nmCmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("isolation nm %s binary: %w\n%s", probe.name, err, string(nmOut))

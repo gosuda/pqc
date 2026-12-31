@@ -43,6 +43,7 @@ func CheckGlobals(ctx context.Context, repoRoot string, pkgPatterns []string) er
 		{goarch: "amd64"},
 		{goarch: "arm64"},
 		{goarch: "amd64", tags: "purego"},
+		{goarch: "amd64", tags: "pqckat"},
 		{goarch: "amd64", goexp: "simd"},
 		{goarch: "arm64", goexp: "simd"},
 	}

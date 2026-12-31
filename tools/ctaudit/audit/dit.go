@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -52,17 +53,6 @@ var ditRequiredPkgs = []string{
 	"sign/exp/mayo",
 	"sign/exp/uov",
 	"sign/exp/sdith",
-}
-
-var ditWalkSkipDirs = map[string]bool{
-	".git":     true,
-	"tools":    true,
-	"test":     true,
-	"testdata": true,
-	"verify":   true,
-	"spec":     true,
-	"docs":     true,
-	"vendor":   true,
 }
 
 // CheckDIT enforces standardized hardware data-independent timing (DIT) and runtime/secret usage:
@@ -206,6 +196,88 @@ func verifyGoBuildConstraint(filePath, raw, wantExpr string) error {
 		return nil
 	}
 	return fmt.Errorf("%s: missing //go:build %s directive", filePath, wantExpr)
+}
+
+type astBuildDirective struct {
+	expr          constraint.Expr
+	text          string
+	isGoBuild     bool
+	attachedToPkg bool
+}
+
+func extractASTBuildDirectives(file *ast.File) ([]astBuildDirective, error) {
+	var dirs []astBuildDirective
+	for _, cg := range file.Comments {
+		if cg.End() >= file.Package {
+			continue
+		}
+		for _, comment := range cg.List {
+			expr, err := parseBuildDirective(comment.Text)
+			if err != nil {
+				return nil, err
+			}
+			if expr != nil {
+				dirs = append(dirs, astBuildDirective{
+					expr: expr, text: comment.Text, isGoBuild: constraint.IsGoBuild(comment.Text), attachedToPkg: cg == file.Doc,
+				})
+			}
+		}
+	}
+	return dirs, nil
+}
+
+func extractAsmBuildDirectives(raw string) ([]constraint.Expr, error) {
+	header := strings.TrimPrefix(raw, "\uFEFF")
+	var dirs []constraint.Expr
+	for {
+		header = strings.TrimLeftFunc(header, unicode.IsSpace)
+		if strings.HasPrefix(header, "/*") {
+			_, rest, ok := strings.Cut(header[2:], "*/")
+			if !ok {
+				return nil, fmt.Errorf("unterminated assembly header comment")
+			}
+			header = rest
+			continue
+		}
+		if !strings.HasPrefix(header, "//") {
+			return dirs, nil
+		}
+		line, rest, _ := strings.Cut(header, "\n")
+		header = rest
+		expr, err := parseBuildDirective(strings.TrimSuffix(line, "\r"))
+		if err != nil {
+			return nil, err
+		}
+		if expr != nil {
+			dirs = append(dirs, expr)
+		}
+	}
+}
+
+func parseBuildDirective(line string) (constraint.Expr, error) {
+	if !constraint.IsGoBuild(line) && !constraint.IsPlusBuild(line) {
+		return nil, nil
+	}
+	expr, err := constraint.Parse(line)
+	if err != nil {
+		return nil, fmt.Errorf("invalid build directive %q: %w", line, err)
+	}
+	return expr, nil
+}
+
+func constraintExprHasTag(expr constraint.Expr, tag string) bool {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		return e.Tag == tag
+	case *constraint.NotExpr:
+		return constraintExprHasTag(e.X, tag)
+	case *constraint.AndExpr:
+		return constraintExprHasTag(e.X, tag) || constraintExprHasTag(e.Y, tag)
+	case *constraint.OrExpr:
+		return constraintExprHasTag(e.X, tag) || constraintExprHasTag(e.Y, tag)
+	default:
+		return false
+	}
 }
 
 func inspectImport(file *ast.File, targetPath string) (alias string, isDot, anyImport bool) {
@@ -469,6 +541,9 @@ func checkDITForbiddenLocations(ctx context.Context, repoRoot, secretmemImp stri
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("symbolic link %s", path)
+		}
 		if d.IsDir() {
 			return shouldSkipDITDir(absRoot, path, d.Name())
 		}
@@ -483,14 +558,25 @@ func shouldSkipDITDir(cleanRoot, path, name string) error {
 	if path == cleanRoot {
 		return nil
 	}
-	if ditWalkSkipDirs[name] || strings.HasPrefix(name, ".") {
+	if strings.HasPrefix(name, ".") {
 		return filepath.SkipDir
 	}
-	// Skip nested submodules (separate go.mod outside the single root module).
-	if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
-		return filepath.SkipDir
+	if err := skipNonProdDir(cleanRoot, path, name); err != nil {
+		return err
 	}
-	return nil
+	// Skip only a real nested module, not a symlink to another go.mod.
+	goMod := filepath.Join(path, "go.mod")
+	info, err := os.Lstat(goMod)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file (mode %s)", goMod, info.Mode())
+	}
+	return filepath.SkipDir
 }
 
 func auditFileNoForbiddenSecretmemDo(filePath, base, secretmemImp string, gobra *gobraIndex) error {
