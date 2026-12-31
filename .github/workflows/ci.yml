@@ -198,6 +198,7 @@ jobs:
 
       - name: Build and test all modules (default + purego)
         run: |
+          go list -m all > /dev/null
           make build
           make test
           make test-purego
@@ -325,6 +326,7 @@ jobs:
 
       - name: Build and test native arm64 (default + purego + runtimesecret)
         run: |
+          go list -m all > /dev/null
           make build
           make test
           make test-purego

@@ -32,6 +32,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		{name: "normalized duplicate use", work: strings.Replace(isolationWorkspaceFixture, "./test/diffuzz", "./", 1), want: "duplicate go.work use"},
 		{name: "replace", work: isolationWorkspaceFixture + "replace example.org/module => ./test/diffuzz\n", want: "replace directives"},
 		{name: "godebug", work: isolationWorkspaceFixture + "godebug default=go1.26\n", want: "godebug directives"},
+		{name: "godebug block", work: isolationWorkspaceFixture + "godebug (\n\tdefault=go1.26\n\tfips140=on\n)\n", want: "godebug directives"},
 		{name: "circl checksum", work: isolationWorkspaceFixture, sum: "github.com/cloudflare/circl v1.0.0 h1:unused\n", want: "go.work.sum contains isolated dependency github.com/cloudflare/circl"},
 		{name: "wycheproof checksum", work: isolationWorkspaceFixture, sum: "github.com/c2sp/wycheproof\tv0.0.0/go.mod h1:unused\n", want: "go.work.sum contains isolated dependency github.com/c2sp/wycheproof"},
 	} {

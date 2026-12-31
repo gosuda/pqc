@@ -57,7 +57,7 @@ Known limits outside formal proof:
 
 Never enable `-tags=pqckat` in production builds or downstream workspaces. It exposes deterministic test entry points that let callers supply randomness. The `*_pqckat.go` files are outside the DIT and memory-safety audits. Run `./scripts/test_wycheproof.sh` to exercise them in an isolated test module.
 
-On a fresh checkout, run `go list -m all` from the repository root before `make ctaudit`. Go generates the untracked `go.work.sum` file that the isolation check needs. Neither CIRCL nor Wycheproof belongs in that file.
+On a fresh checkout, run `go list -m all` from the repository root before `make test` or `make ctaudit`. Go generates the untracked `go.work.sum` file that the isolation check needs. Neither CIRCL nor Wycheproof belongs in the workspace dependency graph or that file.
 
 `tools/ctaudit isolation` ([isolation.go](tools/ctaudit/audit/isolation.go)) checks import and linking boundaries inside `gosuda.org/pqc`:
 

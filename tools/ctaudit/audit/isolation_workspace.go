@@ -112,7 +112,6 @@ func checkWorkspaceManifest(ctx context.Context, repoRoot string) error {
 	var parsed struct {
 		Use     []workspaceUse    `json:"Use"`
 		Replace []json.RawMessage `json:"Replace"`
-		Godebug []json.RawMessage `json:"Godebug"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
 		return fmt.Errorf("isolation parse go.work: %w", err)
@@ -120,10 +119,21 @@ func checkWorkspaceManifest(ctx context.Context, repoRoot string) error {
 	if len(parsed.Replace) != 0 {
 		return fmt.Errorf("isolation violation: go.work must not contain replace directives")
 	}
-	if len(parsed.Godebug) != 0 {
-		return fmt.Errorf("isolation violation: go.work must not contain godebug directives")
+	if err := checkWorkspaceUses(parsed.Use); err != nil {
+		return err
 	}
-	return checkWorkspaceUses(parsed.Use)
+	// Go 1.26 omits godebug from -json. The canonical form includes both
+	// single directives and parenthesized blocks on all supported versions.
+	formatted, err := isolationGoCommand(ctx, repoRoot, "work", "edit", "-print", "go.work").Output()
+	if err != nil {
+		return fmt.Errorf("isolation format go.work: %w%s", err, isolationGoStderr(err))
+	}
+	for line := range strings.Lines(string(formatted)) {
+		if strings.HasPrefix(line, "godebug ") {
+			return fmt.Errorf("isolation violation: go.work must not contain godebug directives")
+		}
+	}
+	return nil
 }
 
 func checkWorkspaceUses(use []workspaceUse) error {
