@@ -276,6 +276,7 @@ func (s *Session) NewReaderWithConfig(r io.Reader, aad []byte, cfg ReaderConfig)
 
 // Read authenticates stream frames and copies decrypted plaintext into p.
 // Returns io.EOF only upon authenticating FrameClose; premature EOF returns pqc.ErrTruncatedStream.
+// Source errors, including timeouts, end this direction permanently.
 // Calling Read after local Close or Abort returns pqc.ErrClosed.
 func (sr *StreamReader) Read(p []byte) (int, error) {
 	if sr == nil || sr.s == nil {

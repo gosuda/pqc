@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"errors"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -241,7 +242,8 @@ func (h *Handshake) ReadFlight(flight []byte) ([]byte, error) {
 	return h.ReadFlightContext(context.Background(), flight)
 }
 
-// ReadFlightContext processes a flight and passes ctx to a PSK resolver.
+// ReadFlightContext passes ctx to the peer verifier and PSK resolver. If a
+// callback returns after cancellation, the context error takes precedence.
 // A canceled context or rejected peer never returns application data.
 func (h *Handshake) ReadFlightContext(ctx context.Context, flight []byte) ([]byte, error) {
 	if h == nil {
@@ -335,12 +337,12 @@ func (h *Handshake) verifyPeer(ctx context.Context, peer *StaticPublicKey) error
 	if h.peer.verify == nil {
 		return nil
 	}
-	err := h.peer.verify(peer)
+	err := h.peer.verify(ctx, peer)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
-		return pqc.ErrOpenFailed
+		return errors.Join(pqc.ErrOpenFailed, err)
 	}
 	return nil
 }

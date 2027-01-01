@@ -69,7 +69,7 @@ func verifyEagerConnection(t *testing.T, client, server *netconn.Conn) {
 func TestNetconnLazyWriteDoesNotSendBeforeTrust(t *testing.T) {
 	s := cascade.Default()
 	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
-	reject := cascade.VerifyPeer(func(*cascade.StaticPublicKey) error { return errors.New("client policy rejects key") })
+	reject := cascade.VerifyPeer(func(context.Context, *cascade.StaticPublicKey) error { return errors.New("client policy rejects key") })
 	cli, srv := dialPipePair(t,
 		cascade.ClientConfig{Identity: alice, Peer: reject},
 		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},

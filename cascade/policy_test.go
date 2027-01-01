@@ -164,7 +164,7 @@ func TestCascadeVerifierGatesXXFlights(t *testing.T) {
 	})
 }
 
-func rejectPeer(*cascade.StaticPublicKey) error { return errors.New("untrusted peer") }
+func rejectPeer(context.Context, *cascade.StaticPublicKey) error { return errors.New("untrusted peer") }
 
 func rejectFlight(t *testing.T, h *cascade.Handshake, flight []byte) {
 	t.Helper()
@@ -178,7 +178,7 @@ func TestCascadeVerifierRunsWithoutHandshakeLock(t *testing.T) {
 	s := cascade.Default()
 	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
 	var cli *cascade.Handshake
-	verify := cascade.VerifyPeer(func(peer *cascade.StaticPublicKey) error {
+	verify := cascade.VerifyPeer(func(_ context.Context, peer *cascade.StaticPublicKey) error {
 		if cli.Done() || !peer.Equal(bob.PublicKey()) {
 			return errors.New("wrong candidate or early handshake completion")
 		}

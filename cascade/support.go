@@ -15,6 +15,8 @@ func (s Suite) Support(op pqc.Operation) pqc.OperationSupport {
 	switch op {
 	case pqc.OpGenerateKey, pqc.OpImportSeed, pqc.OpParseKey:
 		return mixedSupport(s.checkStagePolicy(pqc.OpImportSeed))
+	case pqc.OpImportPublicKey:
+		return mixedSupport(s.checkStagePolicy(pqc.OpImportPublicKey))
 	case pqc.OpHandshake:
 		return mixedSupport(s.handshakePolicy())
 	case pqc.OpRekey:
@@ -42,33 +44,13 @@ func (s Suite) handshakePolicy() error {
 	return s.checkStagePolicy(pqc.OpGenerateKey, pqc.OpEncapsulate, pqc.OpDecapsulate)
 }
 
-type stageSupport interface {
-	Support(pqc.Operation) pqc.OperationSupport
-}
-
 func (s Suite) checkStagePolicy(ops ...pqc.Operation) error {
 	for _, stage := range s.stages {
-		query, ok := stage.(stageSupport)
-		if !ok {
-			continue
+		for _, op := range ops {
+			if err := policy.StageSupport(stage, op).Reason; err != nil {
+				return err
+			}
 		}
-		if err := checkOperations(query, ops); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func checkOperations(query stageSupport, ops []pqc.Operation) error {
-	for _, op := range ops {
-		support := query.Support(op)
-		if support.Allowed {
-			continue
-		}
-		if support.Reason == nil {
-			return pqc.ErrUnsupportedSuite
-		}
-		return support.Reason
 	}
 	return nil
 }

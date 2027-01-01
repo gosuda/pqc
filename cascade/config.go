@@ -47,7 +47,7 @@ const (
 type PeerPolicy struct {
 	kind   peerPolicyKind
 	pinned *StaticPublicKey // zeroize:public
-	verify func(*StaticPublicKey) error
+	verify func(context.Context, *StaticPublicKey) error
 }
 
 // AnyPeer explicitly accepts even unregistered peer keys. On low-level XX
@@ -60,9 +60,9 @@ func PinnedPeer(key *StaticPublicKey) PeerPolicy {
 }
 
 // VerifyPeer accepts only keys approved by verify. The callback runs without
-// handshake locks and receives only the peer's public key. On a client it
-// selects the XX pattern.
-func VerifyPeer(verify func(*StaticPublicKey) error) PeerPolicy {
+// handshake locks and receives the peer's public key and the handshake context.
+// It should stop when ctx is canceled. On a client it selects XX.
+func VerifyPeer(verify func(context.Context, *StaticPublicKey) error) PeerPolicy {
 	return PeerPolicy{kind: peerVerify, verify: verify}
 }
 
