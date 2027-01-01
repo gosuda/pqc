@@ -336,12 +336,15 @@ verify_reproducible_binary() {
 		fi
 	fi
 
-	if strings "$bin_a" | grep -F "${patterns[@]}" >/dev/null 2>&1; then
+	if LC_ALL=C grep -aF "${patterns[@]}" "$bin_a" >/dev/null; then
 		echo "reproduce_audit: deterministic build check failed: embedded source path or build ID found in $label" >&2
+		return 1
+	elif [ "$?" -ne 1 ]; then
+		echo "reproduce_audit: could not inspect $label" >&2
 		return 1
 	fi
 	local bid
-	bid="$(go tool buildid "$bin_a" 2>/dev/null || true)"
+	bid="$(go tool buildid "$bin_a")" || return 1
 	if [ -n "$bid" ]; then
 		echo "reproduce_audit: deterministic build check failed: non-empty Go buildid in $label: $bid" >&2
 		return 1
