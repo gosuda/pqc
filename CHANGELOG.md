@@ -2,6 +2,13 @@
 
 All notable changes to `gosuda.org/pqc` are documented in this file.
 
+## [0.3.2]
+
+### Verification
+- Added symbolic checks for three-stage Cascade IK and for direct and delegated AuthBox signing across a symmetric rekey. CI compares the order of selected operations in the generated roles and Go execution traces. [Verification scope](SECURITY.md#bounded-validation-gates) describes which executions are checked.
+- Extended the Lean reservation proof to finite sequences and added recovery tests using real state files and subprocesses. The tests assume the last acknowledged write survives. Snapshot rollback still requires protection from the storage layer.
+This is a verification-only update. Existing deployments need no key or wire migration.
+
 ## [0.3.1]
 
 ### Compatibility
