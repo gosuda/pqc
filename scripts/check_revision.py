@@ -11,6 +11,9 @@ from pathlib import Path
 BASE = '97ee93484d1d1e69ff9b340ef43137b4370e84e3'
 BASELINE_SHA = '16f1e74c1a96841e00d5290dda71cf95887e4c0622f4645a43e14bf4b80ebd3b'
 ADDITIONS_SHA = 'bd19073e45324382e1a5eaeffd093150ecd99a0b6bd22a26c6b4137dead2792a'
+# The v0.3.3 reference includes 26 specification or runtime files, 199
+# original statements, one addition and their 200 kernel closures.
+REFERENCE_SHA = '8bf96aef6ff491a6645e42da72c2d04f295f4d0d8ae22338089b1ea9477f0930'
 GATES = ('.github/workflows/ci.yml', 'scripts/check_lean_baseline.py',
          'scripts/check_lean_nonvacuity.py', 'scripts/lean4_ci.sh', 'scripts/check_lean_closure.py',
          'spec/lean4/TrustInventory.lean', 'spec/lean4/lakefile.lean', 'spec/lean4/lean-toolchain',
@@ -84,6 +87,20 @@ def bindings(root, closure, *, reference=False):
     return result
 
 
+def reference_bindings(record: dict) -> dict:
+    before = record['bindings']
+    if (record['base'] != BASE or record['sha256'] != REFERENCE_SHA or fingerprint(before) != REFERENCE_SHA
+            or sum(key.startswith('closure:') for key in before) != 200):
+        raise ValueError('unrecognized v0.3.3 proof inventory')
+    return before
+
+
+def load_approval(path: Path, expected: str) -> dict:
+    if not re.fullmatch('[0-9a-f]{64}', expected) or digest(path) != expected:
+        raise ValueError('approval differs from the pinned review revision')
+    return load(path)
+
+
 def delta(before, after):
     return {key: {'before': before.get(key), 'after': after.get(key)}
             for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)}
@@ -125,14 +142,16 @@ def main():
     after = bindings(args.candidate, args.closure, reference=args.reference)
     if args.inventory_only or args.reference:
         result = {'base': BASE, 'bindings': after, 'sha256': fingerprint(after)}
+        if args.reference:
+            reference_bindings(result)
     elif args.request:
-        before = load(args.request)['bindings']
+        before = reference_bindings(load(args.request))
         result = {'base': BASE, 'decision': 'PENDING', 'before_sha256': fingerprint(before),
                   'after_sha256': fingerprint(after), 'changes': delta(before, after)}
     else:
         source = require_pin(os.environ)
         trusted = Path(__file__).resolve().parent
-        before = load(trusted / 'baseline.json')['bindings']
+        before = reference_bindings(load(trusted / 'baseline.json'))
         additions = trusted / 'lean_additions.json'
         if digest(additions) != ADDITIONS_SHA:
             raise ValueError('wrong base additions file')
@@ -145,10 +164,11 @@ def main():
         expected = {key.split(':', 2)[2] for key in before if key.startswith('statement:Refinement/')}
         if not expected or expected != {k.removeprefix('closure:') for k in before if k.startswith('closure:')}:
             raise ValueError('missing original transitive fingerprints')
-        approved = load(trusted / 'approval.json')
+        approval_sha = os.environ.get('REVIEW_APPROVAL_SHA256', '')
+        approved = load_approval(trusted / 'approval.json', approval_sha)
         count = compare(before, after, approved)
         result = {'base': BASE, 'decision': 'APPROVED', 'changed': count, 'sha256': fingerprint(after),
-                  'approval_sha256': digest(trusted / 'approval.json'), 'review_source': source}
+                  'approval_sha256': approval_sha, 'review_source': source}
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
 
 if __name__ == '__main__':

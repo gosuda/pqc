@@ -17,6 +17,8 @@ The release reviewer controls a separate repository. Its pinned revision contain
 
 Start the reference inventory from commit `97ee93484d1d1e69ff9b340ef43137b4370e84e3`. Use the same reviewed closure collector for both checkouts, including the original public statements. The `review-inputs` artifact supplies the candidate closure and inventory. Before approving changes, reproduce the inventories independently and compare the theorem statements, transitive definitions, permitted axioms and toolchain, including changes to the checkers themselves.
 
+The v0.3.3 baseline covers 26 specification and runtime files plus 200 public statements (199 original and one addition). The checker pins their reference inventory, including the 200 definition closures. It checks `approval.json` against the digest of the file in the selected review commit, not a digest supplied by the candidate.
+
 From the review checkout, with both Lean closure reports available:
 
 ```sh

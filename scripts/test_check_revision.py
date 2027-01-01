@@ -1,6 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
 
-from check_revision import BASE, compare, fingerprint, require_pin
+from check_revision import BASE, REFERENCE_SHA, compare, digest, fingerprint, load_approval, reference_bindings, require_pin
 
 
 class ReviewTests(unittest.TestCase):
@@ -11,6 +13,23 @@ class ReviewTests(unittest.TestCase):
                            changes={'closure:public': {'before': '2' * 64, 'after': '3' * 64}},
                            decision='APPROVED', authority='review-board', evidence='review-17',
                            reason='definition changed, statement preserved')
+
+    def test_reference_cannot_be_replaced_with_a_new_inventory(self):
+        before = {f'closure:{n}': 'other' for n in range(200)}
+        for sha in (REFERENCE_SHA, fingerprint(before)):
+            with self.assertRaisesRegex(ValueError, 'unrecognized'):
+                reference_bindings(dict(base=BASE, bindings=before, sha256=sha))
+
+    def test_approval_from_another_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'approval.json'
+            path.write_text('{"decision":"PENDING"}')
+            pinned = digest(path)
+            self.assertEqual(load_approval(path, pinned)['decision'], 'PENDING')
+            path.write_text('{"decision":"APPROVED"}')
+            for stale in ('', pinned):
+                with self.assertRaisesRegex(ValueError, 'pinned review revision'):
+                    load_approval(path, stale)
 
     def test_exact_approval(self):
         self.assertEqual(compare(self.old, self.new, self.record), 1)
