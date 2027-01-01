@@ -337,9 +337,6 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	if len(seed) != SeedSize || smB <= 0 || smB > maxSmallBytes {
 		return nil, pqc.ErrInvalidKey
 	}
-	xof := initKeygenXOF(params, seed)
-	defer xof.Zeroize()
-
 	var kp keyPolys
 	var fInv3, h [maxP]int16
 	var rho [maxSmallBytes]byte
@@ -357,6 +354,8 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 
 	rhoSlice := rho[:smB]
 	secretmem.Do(func() {
+		xof := initKeygenXOF(params, seed)
+		defer xof.Zeroize()
 		sampleInvertibleKeyPolys(params, &xof, &kp)
 		xof.Read(rhoSlice)
 		if rqRecip3(params, &fInv3, &kp.f) {
@@ -436,7 +435,11 @@ func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey,
 	}
 	var f, v [maxP]int8
 	defer func() { subtleext.ClearI8(f[:]); subtleext.ClearI8(v[:]) }()
-	if !smallDecode(params, &f, parts[0]) || !smallDecode(params, &v, parts[1]) {
+	var decoded bool
+	secretmem.Do(func() {
+		decoded = smallDecode(params, &f, parts[0]) && smallDecode(params, &v, parts[1])
+	})
+	if !decoded {
 		return nil, pqc.ErrInvalidKey
 	}
 	pub, err := NewPublicKey(params, parts[2])

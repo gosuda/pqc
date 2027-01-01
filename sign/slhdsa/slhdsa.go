@@ -374,7 +374,14 @@ func (sk *PrivateKey) signCore(req slhSignReq) ([]byte, error) {
 	}
 	var digestBuf [64]byte
 	defer subtleext.ClearBytes(digestBuf[:])
-	payload, err := resolvePayload(&digestBuf, req.ro.ph, req.input, req.hashMsg)
+	var payload []byte
+	if req.ro.ph != pqc.PreHashNone && req.hashMsg {
+		secretmem.Do(func() {
+			payload, err = resolvePayload(&digestBuf, req.ro.ph, req.input, req.hashMsg)
+		})
+	} else {
+		payload, err = resolvePayload(&digestBuf, req.ro.ph, req.input, req.hashMsg)
+	}
 	if err != nil {
 		return nil, err
 	}

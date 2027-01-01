@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -148,15 +149,22 @@ func InitPSK(suiteID uint16, header2 []byte, pkHash [32]byte, epk0, userAAD, chu
 	xofH.read(st.h[:])
 	xofH.zeroize()
 
-	xofCK := newShake()
-	xofCK.write([]byte(DomainCK0PSK))
-	var sid [2]byte
-	binary.BigEndian.PutUint16(sid[:], suiteID)
-	xofCK.write(sid[:])
-	xofCK.write(st.h[:])
-	xofCK.writeLP(psk)
-	xofCK.read(st.ck[:])
-	xofCK.zeroize()
+	derive := func() {
+		xofCK := newShake()
+		xofCK.write([]byte(DomainCK0PSK))
+		var sid [2]byte
+		binary.BigEndian.PutUint16(sid[:], suiteID)
+		xofCK.write(sid[:])
+		xofCK.write(st.h[:])
+		xofCK.writeLP(psk)
+		xofCK.read(st.ck[:])
+		xofCK.zeroize()
+	}
+	if fips140.Enabled() {
+		derive()
+	} else {
+		secretmem.Do(derive)
+	}
 	return st
 }
 
@@ -176,21 +184,29 @@ func (st *State) AdvanceStage(ct, ss []byte, nonceLen int) (key [32]byte, nonce 
 		xofH.read(st.h[:])
 		xofH.zeroize()
 	}
-	xof := newShake()
-	xof.write([]byte(DomainStep))
-	var idx [1]byte
-	idx[0] = st.stage
-	xof.write(idx[:])
-	xof.write(st.ck[:])
-	xof.write(st.h[:])
-	xof.write(ss)
 	var out [96]byte
 	total := 64 + nonceLen
 	if total > len(out) {
 		total = len(out)
 	}
-	xof.read(out[:total])
-	xof.zeroize()
+	outSlice := out[:total]
+	derive := func() {
+		xof := newShake()
+		xof.write([]byte(DomainStep))
+		var idx [1]byte
+		idx[0] = st.stage
+		xof.write(idx[:])
+		xof.write(st.ck[:])
+		xof.write(st.h[:])
+		xof.write(ss)
+		xof.read(outSlice)
+		xof.zeroize()
+	}
+	if fips140.Enabled() {
+		derive()
+	} else {
+		secretmem.Do(derive)
+	}
 
 	copy(st.ck[:], out[:32])
 	copy(key[:], out[32:64])
@@ -206,18 +222,26 @@ func (st *State) MixPSKFinal(psk []byte, nonceLen int) (key [32]byte, nonce []by
 	if st == nil || !st.ok {
 		return key, nil
 	}
-	xof := newShake()
-	xof.write([]byte(DomainPSKFinal))
-	xof.write(st.ck[:])
-	xof.write(st.h[:])
-	xof.writeLP(psk)
 	var out [96]byte
 	total := 64 + nonceLen
 	if total > len(out) {
 		total = len(out)
 	}
-	xof.read(out[:total])
-	xof.zeroize()
+	outSlice := out[:total]
+	derive := func() {
+		xof := newShake()
+		xof.write([]byte(DomainPSKFinal))
+		xof.write(st.ck[:])
+		xof.write(st.h[:])
+		xof.writeLP(psk)
+		xof.read(outSlice)
+		xof.zeroize()
+	}
+	if fips140.Enabled() {
+		derive()
+	} else {
+		secretmem.Do(derive)
+	}
 
 	copy(st.ck[:], out[:32])
 	copy(key[:], out[32:64])
@@ -232,16 +256,23 @@ func (st *State) DeriveStreamRoot() (rootKey [32]byte, noncePrefix [16]byte) {
 	if st == nil || !st.ok {
 		return rootKey, noncePrefix
 	}
-	xof := newShake()
-	xof.write([]byte(DomainStream))
-	xof.write(st.ck[:])
-	xof.write(st.h[:])
-	var out [48]byte
-	xof.read(out[:])
-	xof.zeroize()
-	copy(rootKey[:], out[:32])
-	copy(noncePrefix[:], out[32:48])
-	subtleext.ClearBytes(out[:])
+	derive := func() {
+		xof := newShake()
+		xof.write([]byte(DomainStream))
+		xof.write(st.ck[:])
+		xof.write(st.h[:])
+		var out [48]byte
+		xof.read(out[:])
+		xof.zeroize()
+		copy(rootKey[:], out[:32])
+		copy(noncePrefix[:], out[32:48])
+		subtleext.ClearBytes(out[:])
+	}
+	if fips140.Enabled() {
+		derive()
+	} else {
+		secretmem.Do(derive)
+	}
 	return rootKey, noncePrefix
 }
 
@@ -265,18 +296,25 @@ func (st *State) Destroy() {
 
 // DeriveStageSeed derives a domain-separated deterministic stage seed from a 32-byte master seed.
 func DeriveStageSeed(suiteID uint16, stageIdx uint8, stageAlgName string, masterSeed []byte, outLen int) []byte {
-	xof := newShake()
-	xof.write([]byte(DomainKeygen))
-	var sid [2]byte
-	binary.BigEndian.PutUint16(sid[:], suiteID)
-	xof.write(sid[:])
-	var idx [1]byte
-	idx[0] = stageIdx
-	xof.write(idx[:])
-	xof.writeLP([]byte(stageAlgName))
-	xof.write(masterSeed)
 	out := make([]byte, outLen)
-	xof.read(out)
-	xof.zeroize()
+	derive := func() {
+		xof := newShake()
+		xof.write([]byte(DomainKeygen))
+		var sid [2]byte
+		binary.BigEndian.PutUint16(sid[:], suiteID)
+		xof.write(sid[:])
+		var idx [1]byte
+		idx[0] = stageIdx
+		xof.write(idx[:])
+		xof.writeLP([]byte(stageAlgName))
+		xof.write(masterSeed)
+		xof.read(out)
+		xof.zeroize()
+	}
+	if fips140.Enabled() {
+		derive()
+	} else {
+		secretmem.Do(derive)
+	}
 	return out
 }

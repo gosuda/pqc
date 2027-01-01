@@ -426,7 +426,7 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if err != nil {
 		return nil, err
 	}
-	c := sk.pub.hashToPoint(nonce[:], ctxStr, msg)
+	pub := sk.pub
 	skey := fndsaSignKey{
 		params: sk.params,
 		seed:   sk.seed,
@@ -436,6 +436,7 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	defer clearBytes(skey.seed[:])
 	var sig []byte
 	secretmem.Do(func() {
+		c := pub.hashToPoint(nonce[:], ctxStr, msg)
 		sig, err = skey.sampleAndEncode(c, nonce)
 	})
 	return sig, err

@@ -6,6 +6,7 @@ import (
 	"math/bits"
 
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -24,7 +25,12 @@ func validCMask(params Parameters, skEncoding []byte) bool {
 func (sk *PrivateKey) verifyExpandedConsistency(params Parameters, pub *PublicKey) bool {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	return isGoppaPolySquareFree(params, &sk.g) && verifyPKSKFreivalds(params, sk, pub)
+	g := &sk.g
+	var squareFree bool
+	secretmem.Do(func() {
+		squareFree = isGoppaPolySquareFree(params, g)
+	})
+	return squareFree && verifyPKSKFreivalds(params, sk, pub)
 }
 
 type polyElimTerm struct {
@@ -119,19 +125,22 @@ func fillFreivaldsRWords(rWords *[maxMT][2]uint64, mt int) {
 	}
 	var rSeed [32]byte
 	_, _ = rand.Read(rSeed[:])
-	xof := keccak.NewSHAKE256()
-	xof.Write([]byte("gosuda.pqc.mceliece.freivalds.v1"))
-	xof.Write(rSeed[:])
-	subtleext.Clear32(&rSeed)
+	rows := rWords[:mt]
+	secretmem.Do(func() {
+		xof := keccak.NewSHAKE256()
+		xof.Write([]byte("gosuda.pqc.mceliece.freivalds.v1"))
+		xof.Write(rSeed[:])
+		subtleext.Clear32(&rSeed)
 
-	var raw16 [16]byte
-	for r := range mt {
-		xof.Read(raw16[:])
-		rWords[r][0] = binary.LittleEndian.Uint64(raw16[0:8])
-		rWords[r][1] = binary.LittleEndian.Uint64(raw16[8:16])
-	}
-	xof.Zeroize()
-	subtleext.ClearBytes(raw16[:])
+		var raw16 [16]byte
+		for i := range rows {
+			xof.Read(raw16[:])
+			rows[i][0] = binary.LittleEndian.Uint64(raw16[0:8])
+			rows[i][1] = binary.LittleEndian.Uint64(raw16[8:16])
+		}
+		xof.Zeroize()
+		subtleext.ClearBytes(raw16[:])
+	})
 }
 
 // verifyPKSKFreivalds verifies R * H_goppa * [T ; I_k] == 0 over GF(2) for a random 128-row
@@ -143,16 +152,17 @@ func verifyPKSKFreivalds(p Parameters, sk *PrivateKey, pub *PublicKey) bool {
 	if q <= 0 || q > maxQ || n <= 0 || n > q || t <= 0 || t > maxT {
 		return false
 	}
-	var support [maxQ]uint16
-	recoverSupport(p, &support, sk.cbits)
+	var support, invG [maxQ]uint16
 	defer subtleext.ClearU16(support[:q])
-
-	var invG [maxQ]uint16
-	defer subtleext.ClearU16(invG[:n])
-	if !computeInvGEvals(p, sk.g[:t+1], support[:n], invG[:n]) {
-		return false
-	}
-	return runFreivaldsCheck(p, support[:n], invG[:n], pub.raw)
+	supportSlice, invGSlice := support[:n], invG[:n]
+	defer subtleext.ClearU16(invGSlice)
+	g, cbits := sk.g[:t+1], sk.cbits
+	var ok bool
+	secretmem.Do(func() {
+		recoverSupport(p, &support, cbits)
+		ok = computeInvGEvals(p, g, supportSlice, invGSlice)
+	})
+	return ok && runFreivaldsCheck(p, supportSlice, invGSlice, pub.raw)
 }
 
 func runFreivaldsCheck(p Parameters, support, invG []uint16, pkRaw []byte) bool {
@@ -169,14 +179,14 @@ func runFreivaldsCheck(p Parameters, support, invG []uint16, pkRaw []byte) bool 
 	vR := new([maxQ][2]uint64)
 	defer clearFreivaldsPairs(vR[:])
 
-	computeFreivaldsProj(p, &rWords, freivaldsProjIO{
-		support: support,
-		invG:    invG,
-		vL:      &vL,
-		vR:      vR[:k],
+	projection := freivaldsProjIO{support: support, invG: invG, vL: &vL, vR: vR[:k]}
+	var consistent bool
+	secretmem.Do(func() {
+		computeFreivaldsProj(p, &rWords, projection)
+		accumulateFreivaldsT(p, &vL, projection.vR, pkRaw)
+		consistent = freivaldsPairsZero(projection.vR)
 	})
-	accumulateFreivaldsT(p, &vL, vR[:k], pkRaw)
-	return freivaldsPairsZero(vR[:k])
+	return consistent
 }
 
 func freivaldsPairsZero(vR [][2]uint64) bool {

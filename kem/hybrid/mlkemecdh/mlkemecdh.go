@@ -430,9 +430,11 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 		tPriv, err = sampleECDHPrivateKeyReader(params.curve(), sx, spec.ecdhSize)
 	} else {
 		xof := keccak.NewSHAKE256()
-		xof.Write(seed)
 		defer xof.Zeroize()
-		xof.Read(pqSeed[:])
+		secretmem.Do(func() {
+			xof.Write(seed)
+			xof.Read(pqSeed[:])
+		})
 		tPriv, err = sampleECDHPrivateKey(params.curve(), &xof, spec.ecdhSize)
 	}
 	if err != nil {
@@ -485,9 +487,12 @@ func sampleECDHPrivateKey(curve ecdh.Curve, xof *keccak.Sponge, seedSize int) (*
 	if seedSize <= 0 || seedSize > len(buf) {
 		return nil, pqc.ErrInvalidInput
 	}
+	candidate := buf[:seedSize]
 	for {
-		xof.Read(buf[:seedSize])
-		if k, err := curve.NewPrivateKey(buf[:seedSize]); err == nil {
+		secretmem.Do(func() {
+			xof.Read(candidate)
+		})
+		if k, err := curve.NewPrivateKey(candidate); err == nil {
 			return k, nil
 		}
 	}

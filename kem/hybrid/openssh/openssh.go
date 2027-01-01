@@ -190,13 +190,16 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 }
 
 func combineOpenSSH(out *[SharedKeySize]byte, pqSS, xSS []byte) bool {
-	var inBuf [opensshCoreCombinerInputSize]byte
-	if !buildOpenSSHCombinerInputCore(&inBuf, pqSS, xSS) {
-		return false
-	}
-	*out = sha512.Sum512(inBuf[:])
-	subtleext.ClearBytes(inBuf[:])
-	return true
+	var ok bool
+	secretmem.Do(func() {
+		var inBuf [opensshCoreCombinerInputSize]byte
+		ok = buildOpenSSHCombinerInputCore(&inBuf, pqSS, xSS)
+		if ok {
+			*out = sha512.Sum512(inBuf[:])
+			subtleext.ClearBytes(inBuf[:])
+		}
+	})
+	return ok
 }
 
 // PrivateKey is a sntrup761x25519-sha512 decapsulation key implementing crypto.Decapsulator.
@@ -233,17 +236,18 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	if !validOpenSSHSeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
-	var expanded [opensshCoreExpandedSeedSize]byte
-	xof := keccak.NewSHAKE256()
-	xof.Write([]byte(skgenDomain))
-	xof.Write(seed)
-	xof.Read(expanded[:])
-	xof.Zeroize()
-	defer subtleext.ClearBytes(expanded[:])
-
 	var pqSeed [opensshCoreSeedSize]byte
 	var xSeed [opensshCoreX25519Size]byte
-	splitOpenSSHExpandedSeedCore(&pqSeed, &xSeed, &expanded)
+	secretmem.Do(func() {
+		var expanded [opensshCoreExpandedSeedSize]byte
+		xof := keccak.NewSHAKE256()
+		xof.Write([]byte(skgenDomain))
+		xof.Write(seed)
+		xof.Read(expanded[:])
+		xof.Zeroize()
+		splitOpenSSHExpandedSeedCore(&pqSeed, &xSeed, &expanded)
+		subtleext.ClearBytes(expanded[:])
+	})
 	defer subtleext.Clear32(&pqSeed)
 	defer subtleext.Clear32(&xSeed)
 
@@ -382,11 +386,7 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	defer subtleext.Clear32(&pqSS)
 
 	var ssBuf [SharedKeySize]byte
-	var ok bool
-	secretmem.Do(func() {
-		ok = combineOpenSSH(&ssBuf, pqSS[:], xSS)
-	})
-	if !ok {
+	if !combineOpenSSH(&ssBuf, pqSS[:], xSS) {
 		subtleext.ClearBytes(ssBuf[:])
 		subtleext.ClearBytes(sharedKey)
 		return pqc.ErrInvalidCiphertext

@@ -446,9 +446,15 @@ func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey,
 	}
 	var sT [nBar][maxN]uint16
 	defer clear(sT[:])
-	rem, ok := unpackSTMatrix(&sT, rest, params.n)
+	var rem []byte
+	var decoded bool
+	secretmem.Do(func() {
+		rem, decoded = unpackSTMatrix(&sT, rest, params.n)
+	})
 	lenPKH := params.lenPKH
-	if !ok || lenPKH <= 0 || lenPKH > 32 || len(rem) < lenPKH || subtleext.EqualBytes(rem[:lenPKH], pub.pkh[:lenPKH]) != 1 {
+	storedPKH, _, storedOK := takeBytes(rem, lenPKH)
+	publicPKH, _, publicOK := takeBytes(pub.pkh[:], lenPKH)
+	if !decoded || !storedOK || !publicOK || lenPKH == 0 || subtleext.EqualBytes(storedPKH, publicPKH) != 1 {
 		return nil, pqc.ErrInvalidKey
 	}
 	sk := &PrivateKey{params: params, sT: sT, pub: pub}

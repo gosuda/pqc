@@ -512,10 +512,7 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if err != nil {
 		return nil, err
 	}
-	target, okT := sk.pub.hashTarget(ctxStr, msg, salt[:])
-	if !okT {
-		return nil, pqc.ErrInvalidSignature
-	}
+	pub := sk.pub
 	skey := uovSignKey{
 		params: sk.params,
 		p1:     sk.pub.p1,
@@ -526,6 +523,11 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	defer clearBytes(skey.seed[:])
 	var sig []byte
 	secretmem.Do(func() {
+		target, ok := pub.hashTarget(ctxStr, msg, salt[:])
+		if !ok {
+			err = pqc.ErrInvalidSignature
+			return
+		}
 		sig, err = skey.solveAndPack(target, salt)
 	})
 	return sig, err

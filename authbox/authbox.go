@@ -14,6 +14,7 @@ import (
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -71,19 +72,26 @@ func sumSHA3512(data []byte) [64]byte {
 }
 
 func computeSingleBind(hFinal, pkHash [32]byte, senderVK, plaintext []byte) [64]byte {
-	ptHash := sumSHA3512(plaintext)
-	var lenBuf [8]byte
-	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(plaintext)))
-	h := newSHA3512()
-	h.write([]byte(cascade.DomainAuthBoxSig))
-	h.write(hFinal[:])
-	h.write(pkHash[:])
-	h.writeLP(senderVK)
-	h.write(lenBuf[:])
-	h.write(ptHash[:])
 	var out [64]byte
-	h.sum(&out)
-	subtleext.ClearBytes(ptHash[:])
+	digest := func() {
+		ptHash := sumSHA3512(plaintext)
+		var lenBuf [8]byte
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(plaintext)))
+		h := newSHA3512()
+		h.write([]byte(cascade.DomainAuthBoxSig))
+		h.write(hFinal[:])
+		h.write(pkHash[:])
+		h.writeLP(senderVK)
+		h.write(lenBuf[:])
+		h.write(ptHash[:])
+		h.sum(&out)
+		subtleext.ClearBytes(ptHash[:])
+	}
+	if fips140.Enabled() {
+		digest()
+	} else {
+		secretmem.Do(digest)
+	}
 	return out
 }
 

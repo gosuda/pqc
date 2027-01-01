@@ -2,6 +2,7 @@ package authbox
 
 import (
 	"crypto"
+	"crypto/fips140"
 	"encoding/binary"
 	"io"
 	"math"
@@ -10,6 +11,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -141,20 +143,27 @@ func advanceChainDelegate(chain0, delegDigest [64]byte, sigDeleg []byte) [64]byt
 }
 
 func computeChunkDigest(chain [64]byte, chunkSeq uint64, frameType uint8, plaintext []byte) [64]byte {
-	ptHash := sumSHA3512(plaintext)
-	var seqBuf [8]byte
-	binary.BigEndian.PutUint64(seqBuf[:], chunkSeq)
-	var ftBuf [1]byte
-	ftBuf[0] = frameType
-	h := newSHA3512()
-	h.write([]byte(domAuthStreamChunkMsg))
-	h.write(chain[:])
-	h.write(seqBuf[:])
-	h.write(ftBuf[:])
-	h.write(ptHash[:])
 	var out [64]byte
-	h.sum(&out)
-	subtleext.ClearBytes(ptHash[:])
+	digest := func() {
+		ptHash := sumSHA3512(plaintext)
+		var seqBuf [8]byte
+		binary.BigEndian.PutUint64(seqBuf[:], chunkSeq)
+		var ftBuf [1]byte
+		ftBuf[0] = frameType
+		h := newSHA3512()
+		h.write([]byte(domAuthStreamChunkMsg))
+		h.write(chain[:])
+		h.write(seqBuf[:])
+		h.write(ftBuf[:])
+		h.write(ptHash[:])
+		h.sum(&out)
+		subtleext.ClearBytes(ptHash[:])
+	}
+	if fips140.Enabled() {
+		digest()
+	} else {
+		secretmem.Do(digest)
+	}
 	return out
 }
 
