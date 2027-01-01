@@ -1,6 +1,7 @@
 package mlkem
 
 import (
+	"crypto"
 	stdmlkem "crypto/mlkem"
 
 	"gosuda.org/pqc"
@@ -26,6 +27,19 @@ func initPublicKeyStdlib(params Parameters, spec paramSpec, b []byte) (*stdmlkem
 		return nil, nil, pqc.ErrInvalidKey
 	}
 	return nil, ek, nil
+}
+
+func (pk *PublicKey) stdEncapsulator() crypto.Encapsulator {
+	if pk == nil {
+		return nil
+	}
+	if pk.std768 != nil {
+		return pk.std768
+	}
+	if pk.std1k != nil {
+		return pk.std1k
+	}
+	return nil
 }
 
 func (pk *PublicKey) usesStdlib() bool {
@@ -91,7 +105,8 @@ func wrapStdlib768(dk *stdmlkem.DecapsulationKey768) *PrivateKey {
 	pub := &PublicKey{params: MLKEM768(), rawLen: MLKEM768PublicKeySize, std768: ek}
 	copy(pub.raw[:], ek.Bytes())
 	seed := dk.Bytes()
-	sk := &PrivateKey{params: pub.params, hasSeed: true, seed: [SeedSize]byte(seed), pub: pub, std768: dk}
+	sk := &PrivateKey{params: pub.params, hasSeed: true, pub: pub, std768: dk}
+	copy(sk.seed[:], seed)
 	subtleext.ClearBytes(seed)
 	return sk
 }
@@ -101,7 +116,8 @@ func wrapStdlib1024(dk *stdmlkem.DecapsulationKey1024) *PrivateKey {
 	pub := &PublicKey{params: MLKEM1024(), rawLen: MLKEM1024PublicKeySize, std1k: ek}
 	copy(pub.raw[:], ek.Bytes())
 	seed := dk.Bytes()
-	sk := &PrivateKey{params: pub.params, hasSeed: true, seed: [SeedSize]byte(seed), pub: pub, std1k: dk}
+	sk := &PrivateKey{params: pub.params, hasSeed: true, pub: pub, std1k: dk}
+	copy(sk.seed[:], seed)
 	subtleext.ClearBytes(seed)
 	return sk
 }

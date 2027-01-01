@@ -1,6 +1,7 @@
 package mlkem
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/fips140"
 
@@ -15,6 +16,9 @@ var (
 // AsEncapsulator returns a standard adapter using the same key and backend.
 // In FIPS mode a local backend cannot supply the error-free standard interface.
 func (pk *PublicKey) AsEncapsulator() (crypto.Encapsulator, error) {
+	if pk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	support := pk.Support(pqc.OpEncapsulate)
 	if !support.Allowed {
 		return nil, support.Reason
@@ -24,18 +28,20 @@ func (pk *PublicKey) AsEncapsulator() (crypto.Encapsulator, error) {
 	if support.Backend == pqc.BackendLocal && fips140.Enabled() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
+	if std := pk.stdEncapsulator(); std != nil {
+		return std, nil
+	}
 	return encapAdapter{pk}, nil
 }
 
 type encapAdapter struct{ pk *PublicKey }
 
 func (a encapAdapter) Encapsulate() (sharedKey, ciphertext []byte) {
-	return a.pk.encapsulate()
+	return encapsulateRandomLocal(a.pk.Parameters(), a.pk.rawBytes())
 }
 
 func (a encapAdapter) Bytes() []byte {
-	raw, _ := a.pk.ExportRaw()
-	return raw
+	return bytes.Clone(a.pk.rawBytes())
 }
 
 // AsDecapsulator borrows sk through the standard interface. It returns nil if
@@ -51,7 +57,11 @@ func (sk *PrivateKey) AsDecapsulator() crypto.Decapsulator {
 type decapAdapter struct{ sk *PrivateKey }
 
 func (a decapAdapter) Encapsulator() crypto.Encapsulator {
-	return encapAdapter{a.sk.PublicKey()}
+	pk := a.sk.PublicKey()
+	if std := pk.stdEncapsulator(); std != nil {
+		return std
+	}
+	return encapAdapter{pk}
 }
 
 func (a decapAdapter) Decapsulate(ciphertext []byte) ([]byte, error) {

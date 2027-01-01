@@ -291,7 +291,7 @@ func checkAlteredACVPKey(t *testing.T, p Parameters, tc kemACVPCase) {
 		t.Fatal("operational import rejected an unmodified seed-derived key")
 	}
 	var got [SharedKeySize]byte
-	decapsulateLocal(paramTable[p.id], tc.DK, tc.C, &got)
+	decapsulateLocal(paramTable[p.id], tc.DK, tc.C, got[:])
 	if !bytes.Equal(got[:], tc.K) {
 		t.Fatalf("raw decapsulation mismatch: %s", tc.Reason)
 	}

@@ -81,30 +81,32 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 // Encapsulate generates a fresh shared secret and ciphertext using crypto/rand
 // or the selected standard backend's random source.
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
+	if pk == nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
 	if support := pk.Support(pqc.OpEncapsulate); !support.Allowed {
 		return nil, nil, support.Reason
 	}
-	sharedKey, ciphertext = pk.encapsulate()
+	if std := pk.stdEncapsulator(); std != nil {
+		sharedKey, ciphertext = std.Encapsulate()
+		return sharedKey, ciphertext, nil
+	}
+	sharedKey, ciphertext = encapsulateRandomLocal(pk.params, pk.rawBytes())
 	return sharedKey, ciphertext, nil
 }
 
-func (pk *PublicKey) encapsulate() (sharedKey, ciphertext []byte) {
-	if pk.std768 != nil {
-		return pk.std768.Encapsulate()
-	}
-	if pk.std1k != nil {
-		return pk.std1k.Encapsulate()
-	}
-	spec := paramTable[pk.params.id]
-	ss := new([SharedKeySize]byte)
-	ct := make([]byte, spec.ctSize)
-	pk.encapsulateRandomLocal(spec, ss, ct)
-	return ss[:], ct
+func encapsulateRandomLocal(p Parameters, raw []byte) (sharedKey, ciphertext []byte) {
+	var m [EncapsulationSeedSize]byte
+	_, _ = rand.Read(m[:])
+	return encapsulateLocal(p, raw, &m)
 }
 
 // EncapsulateWithRNG generates a shared secret and ciphertext using provider.
 // The standard backend does not support explicit encapsulation randomness.
 func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphertext []byte, err error) {
+	if pk == nil {
+		return nil, nil, pqc.ErrInvalidKey
+	}
 	support := pk.Support(pqc.OpEncapsulate)
 	if !support.Allowed {
 		return nil, nil, support.Reason
@@ -119,14 +121,14 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	if err := entropy.Fill(provider, m[:]); err != nil {
 		return nil, nil, err
 	}
-	spec := paramTable[pk.params.id]
-	ss := new([SharedKeySize]byte)
-	ct := make([]byte, spec.ctSize)
-	pk.encapsulateLocal(spec, &m, ss, ct)
-	return ss[:], ct, nil
+	sharedKey, ciphertext = encapsulateLocal(pk.params, pk.rawBytes(), &m)
+	return sharedKey, ciphertext, nil
 }
 
 func (pk *PublicKey) validateEncapToArgs(sharedKey, ciphertext []byte) (paramSpec, error) {
+	if pk == nil {
+		return paramSpec{}, pqc.ErrInvalidKey
+	}
 	if support := pk.Support(pqc.OpEncapsulate); !support.Allowed {
 		return paramSpec{}, support.Reason
 	}
@@ -147,28 +149,41 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if err != nil {
 		return err
 	}
-	if pk.usesStdlib() {
-		ss, ct := pk.encapsulate()
+	if std := pk.stdEncapsulator(); std != nil {
+		ss, ct := std.Encapsulate()
 		copy(sharedKey, ss)
 		copy(ciphertext, ct)
 		subtleext.ClearBytes(ss)
 		return nil
 	}
-	pk.encapsulateRandomLocal(spec, (*[SharedKeySize]byte)(sharedKey), ciphertext)
+	encapsulateToLocal(spec, pk.rawBytes(), sharedKey, ciphertext)
 	return nil
 }
 
-func (pk *PublicKey) encapsulateRandomLocal(spec paramSpec, ss *[SharedKeySize]byte, ct []byte) {
+func encapsulateToLocal(spec paramSpec, raw, sharedKey, ciphertext []byte) {
 	var m [EncapsulationSeedSize]byte
 	_, _ = rand.Read(m[:])
-	pk.encapsulateLocal(spec, &m, ss, ct)
+	var ss [SharedKeySize]byte
+	var scratch [MLKEM1024CiphertextSize]byte
+	ct := scratch[:spec.ctSize]
+	secretmem.Do(func() {
+		spec.encapsInternal(raw, &m, &ss, ct)
+		subtleext.Clear32(&m)
+	})
+	copy(sharedKey, ss[:])
+	copy(ciphertext, ct)
+	subtleext.Clear32(&ss)
 }
 
-func (pk *PublicKey) encapsulateLocal(spec paramSpec, m, ss *[32]byte, ct []byte) {
+func encapsulateLocal(p Parameters, raw []byte, m *[EncapsulationSeedSize]byte) (sharedKey, ciphertext []byte) {
+	spec := paramTable[p.id]
+	ss := new([SharedKeySize]byte)
+	ct := make([]byte, spec.ctSize)
 	secretmem.Do(func() {
-		spec.encapsInternal(pk.rawBytes(), m, ss, ct)
+		spec.encapsInternal(raw, m, ss, ct)
 		subtleext.Clear32(m)
 	})
+	return ss[:], ct
 }
 
 // PrivateKey is a FIPS 203 ML-KEM decapsulation key. It is safe for concurrent
@@ -243,12 +258,12 @@ func (p Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
 
 func newPrivateKeyLocal(params Parameters, spec paramSpec, seed *[SeedSize]byte) *PrivateKey {
 	pub := &PublicKey{params: params, rawLen: spec.pkSize}
-	sk := &PrivateKey{params: params, hasSeed: true, seed: *seed, dk: make([]byte, spec.dkSize), pub: pub}
-	ek, dk := pub.rawBytes(), sk.dk
+	ek := pub.raw[:spec.pkSize]
+	dk := make([]byte, spec.dkSize)
 	secretmem.Do(func() {
 		keyGenInternal(spec, seed, ek, dk)
 	})
-	return sk
+	return &PrivateKey{params: params, hasSeed: true, seed: *seed, dk: dk, pub: pub}
 }
 
 // ImportExpandedKey imports an expanded FIPS 203 decapsulation key. It checks
@@ -267,14 +282,14 @@ func (p Parameters) ImportExpandedKey(dk []byte) (*PrivateKey, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	pub := &PublicKey{params: p, rawLen: spec.pkSize}
-	copy(pub.raw[:], dk[spec.dkPKELen:spec.dkPKELen+spec.pkSize])
+	copy(pub.raw[:], sliceRange(dk, spec.dkPKELen, spec.dkPKELen+spec.pkSize))
 	return &PrivateKey{params: p, dk: bytes.Clone(dk), pub: pub}, nil
 }
 
 // checkExpandedPair runs only on a structurally valid key with local operations
 // permitted. The fixed message is used only for this check, never for output.
 func checkExpandedPair(spec paramSpec, dk []byte) bool {
-	ek := dk[spec.dkPKELen : spec.dkPKELen+spec.pkSize]
+	ek := sliceRange(dk, spec.dkPKELen, spec.dkPKELen+spec.pkSize)
 	var message [EncapsulationSeedSize]byte
 	var ciphertext [MLKEM1024CiphertextSize]byte
 	var want, got [SharedKeySize]byte
@@ -367,7 +382,10 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 		return sk.decapsStdlibLocked(ciphertext)
 	}
 	ss := new([SharedKeySize]byte)
-	decapsulateLocal(spec, sk.dk, ciphertext, ss)
+	dk := sk.dk
+	secretmem.Do(func() {
+		decapsInternal(spec, dk, ciphertext, ss)
+	})
 	return ss[:], nil
 }
 
@@ -393,17 +411,18 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if support.Backend == pqc.BackendStandard {
 		return sk.decapsStdlibToLocked(sharedKey, ciphertext)
 	}
-	var ss [SharedKeySize]byte
-	decapsulateLocal(spec, sk.dk, ciphertext, &ss)
-	copy(sharedKey, ss[:])
-	subtleext.Clear32(&ss)
+	decapsulateLocal(spec, sk.dk, ciphertext, sharedKey)
 	return nil
 }
 
-func decapsulateLocal(spec paramSpec, dk, ciphertext []byte, ss *[SharedKeySize]byte) {
+func decapsulateLocal(spec paramSpec, dk, ciphertext, sharedKey []byte) {
+	// Ciphertext may overlap the caller's output, but not the core's output.
+	var ss [SharedKeySize]byte
 	secretmem.Do(func() {
-		decapsInternal(spec, dk, ciphertext, ss)
+		decapsInternal(spec, dk, ciphertext, &ss)
 	})
+	copy(sharedKey, ss[:])
+	subtleext.Clear32(&ss)
 }
 
 // Destroy wipes owned key material and waits for current readers to finish.

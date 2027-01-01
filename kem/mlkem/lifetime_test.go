@@ -63,7 +63,7 @@ func holdMLKEMReader(workers *sync.WaitGroup, sk *PrivateKey, ct []byte) heldMLK
 		close(ready)
 		<-released
 		var ss [SharedKeySize]byte
-		decapsulateLocal(paramTable[sk.params.id], sk.dk, ct, &ss)
+		decapsulateLocal(paramTable[sk.params.id], sk.dk, ct, ss[:])
 		sk.mu.RUnlock()
 		secret <- ss
 	})

@@ -23,16 +23,16 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	if pk.std1k != nil {
 		return mlkemtest.Encapsulate1024(pk.std1k, seed)
 	}
-	spec := paramTable[pk.params.id]
-	m := [EncapsulationSeedSize]byte(seed)
-	ss := new([SharedKeySize]byte)
-	ct := make([]byte, spec.ctSize)
-	pk.encapsulateLocal(spec, &m, ss, ct)
-	return ss[:], ct, nil
+	return encapAdapter{pk}.EncapsulateWithSeedForKAT(seed)
 }
 
 func (a encapAdapter) EncapsulateWithSeedForKAT(seed []byte) ([]byte, []byte, error) {
-	return a.pk.EncapsulateWithSeedForKAT(seed)
+	if len(seed) != EncapsulationSeedSize {
+		return nil, nil, pqc.ErrInvalidInput
+	}
+	m := [EncapsulationSeedSize]byte(seed)
+	ss, ct := encapsulateLocal(a.pk.Parameters(), a.pk.rawBytes(), &m)
+	return ss, ct, nil
 }
 
 func (a decapAdapter) Destroy() {
