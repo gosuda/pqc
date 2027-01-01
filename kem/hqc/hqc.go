@@ -254,12 +254,12 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	if pk == nil || !pk.ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	k := pk.params.k
-	var m [maxK]byte
+	var mBuf [maxK]byte
 	var salt [SaltSize]byte
-	defer subtleext.ClearBytes(m[:])
+	m := pk.params.encapMessage(&mBuf)
+	defer subtleext.ClearBytes(m)
 	defer subtleext.ClearBytes(salt[:])
-	if err := entropy.Fill(provider, m[:k]); err != nil {
+	if err := entropy.Fill(provider, m); err != nil {
 		return nil, nil, err
 	}
 	if err := entropy.Fill(provider, salt[:]); err != nil {
@@ -267,7 +267,7 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	}
 	sharedKey = make([]byte, SharedKeySize)
 	ciphertext = make([]byte, pk.params.ctBytes)
-	if !pk.encapsCore(sharedKey, ciphertext, m[:k], &salt) {
+	if !pk.encapsCore(sharedKey, ciphertext, m, &salt) {
 		subtleext.ClearBytes(sharedKey)
 		subtleext.ClearBytes(ciphertext)
 		return nil, nil, pqc.ErrInvalidKey
@@ -287,13 +287,13 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
 		return pqc.ErrInvalidInput
 	}
-	k := pk.params.k
-	var m [maxK]byte
+	var mBuf [maxK]byte
 	var salt [SaltSize]byte
-	_, _ = rand.Read(m[:k])
+	m := pk.params.encapMessage(&mBuf)
+	_, _ = rand.Read(m)
 	_, _ = rand.Read(salt[:])
-	okEnc := pk.encapsCore(sharedKey, ciphertext, m[:k], &salt)
-	subtleext.ClearBytes(m[:])
+	okEnc := pk.encapsCore(sharedKey, ciphertext, m, &salt)
+	subtleext.ClearBytes(m)
 	subtleext.ClearBytes(salt[:])
 	if !okEnc {
 		subtleext.ClearBytes(sharedKey)
@@ -303,18 +303,31 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	return nil
 }
 
+// encapMessage selects the message length for an initialized parameter set.
+func (p Parameters) encapMessage(m *[maxK]byte) []byte {
+	switch p.k {
+	case 16:
+		return m[:16]
+	case 24:
+		return m[:24]
+	default: // HQC-5
+		return m[:]
+	}
+}
+
 func (pk *PublicKey) encapsCore(sharedKey, ciphertext, m []byte, salt *[SaltSize]byte) bool {
 	fo, ok := validateHQCFOLayoutCore(pk.params.id, len(ciphertext))
 	ctB := int(fo.CTBytes)
 	if !ok || ctB <= 0 || ctB > maxCTBytes || len(sharedKey) != SharedKeySize {
 		return false
 	}
+	out := (*[SharedKeySize]byte)(sharedKey)
 	var packOK bool
 	secretmem.Do(func() {
 		var kTheta [64]byte
 		sha3512WithDomain(&kTheta, fo.DomG, pk.ekHash[:], m, salt[:])
 		var theta [32]byte
-		splitHQCKThetaCore((*[SharedKeySize]byte)(sharedKey), &theta, &kTheta)
+		splitHQCKThetaCore(out, &theta, &kTheta)
 
 		var u, v [maxVecWords]uint64
 		ct := pkeCiphertext{u: &u, v: &v, salt: salt}

@@ -159,17 +159,17 @@ func (sk *PrivateKey) signWithPublic(pk *PublicKey, req signRequest) ([]byte, er
 	n := spec.n
 	var random [maxN]byte
 	defer subtleext.ClearBytes(random[:])
-	optRand, err := signatureRandomness(pk.raw[:n], random[:n], opts.RNG, op)
+	optRand, err := signatureRandomness(sliceRange(pk.raw[:], 0, n), sliceRange(random[:], 0, n), opts.RNG, op)
 	if err != nil {
 		return nil, err
 	}
 
 	var raw [maxSKSize]byte
 	defer subtleext.ClearBytes(raw[:])
-	if err := sk.snapshotSecret(raw[:2*n]); err != nil {
+	if err := sk.snapshotSecret(sliceRange(raw[:], 0, 2*n)); err != nil {
 		return nil, err
 	}
-	copy(raw[2*n:], pk.raw[:2*n])
+	copy(sliceRange(raw[:], 2*n, 4*n), pk.rawBytes())
 	var sig []byte
 	secretmem.Do(func() {
 		var digest [64]byte
@@ -180,7 +180,7 @@ func (sk *PrivateKey) signWithPublic(pk *PublicKey, req signRequest) ([]byte, er
 			return
 		}
 		sig = make([]byte, spec.sigSize)
-		signInternal(spec, slhSignArgs{sk: raw[:4*n], optRand: optRand, mPrefix: prefix, msg: payload}, sig)
+		signInternal(spec, slhSignArgs{sk: raw[:], optRand: optRand, mPrefix: prefix, msg: payload}, sig)
 	})
 	return sig, err
 }
@@ -281,7 +281,7 @@ func (pk *PublicKey) verify(input, sig []byte, domain signatureDomain, op pqc.Op
 		return err
 	}
 	spec, _ := pk.params.spec()
-	if !verifyInternal(spec, pk.raw[:pk.rawLen], sig, [2][]byte{prefix, payload}) {
+	if !verifyInternal(spec, pk.rawBytes(), sig, [2][]byte{prefix, payload}) {
 		return pqc.ErrInvalidSignature
 	}
 	return nil

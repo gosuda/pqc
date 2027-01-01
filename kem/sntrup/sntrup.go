@@ -176,15 +176,15 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	if pk == nil || !pk.ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	n := pk.params.p
-	var raw [maxP * 4]byte
-	defer subtleext.ClearBytes(raw[:])
-	if err := entropy.Fill(provider, raw[:n*4]); err != nil {
+	var rawBuf [maxP * 4]byte
+	raw := pk.params.encapRandomness(&rawBuf)
+	defer subtleext.ClearBytes(raw)
+	if err := entropy.Fill(provider, raw); err != nil {
 		return nil, nil, err
 	}
 	sharedKey = make([]byte, SharedKeySize)
 	ciphertext = make([]byte, pk.params.ctBytes)
-	if !pk.encapsFromRandomBytes(sharedKey, ciphertext, raw[:n*4]) {
+	if !pk.encapsFromRandomBytes(sharedKey, ciphertext, raw) {
 		subtleext.ClearBytes(sharedKey)
 		subtleext.ClearBytes(ciphertext)
 		return nil, nil, pqc.ErrInvalidKey
@@ -204,17 +204,29 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
 		return pqc.ErrInvalidInput
 	}
-	n := pk.params.p
-	var raw [maxP * 4]byte
-	_, _ = rand.Read(raw[:n*4])
-	okEnc := pk.encapsFromRandomBytes(sharedKey, ciphertext, raw[:n*4])
-	subtleext.ClearBytes(raw[:])
+	var rawBuf [maxP * 4]byte
+	raw := pk.params.encapRandomness(&rawBuf)
+	_, _ = rand.Read(raw)
+	okEnc := pk.encapsFromRandomBytes(sharedKey, ciphertext, raw)
+	subtleext.ClearBytes(raw)
 	if !okEnc {
 		subtleext.ClearBytes(sharedKey)
 		subtleext.ClearBytes(ciphertext)
 		return pqc.ErrInvalidKey
 	}
 	return nil
+}
+
+// encapRandomness selects one word per coefficient for an initialized parameter set.
+func (p Parameters) encapRandomness(raw *[maxP * 4]byte) []byte {
+	switch p.p {
+	case 761:
+		return raw[:761*4]
+	case 1013:
+		return raw[:1013*4]
+	default: // sntrup1277
+		return raw[:]
+	}
 }
 
 func (pk *PublicKey) encapsFromRandomBytes(sharedKey, ciphertext, raw []byte) bool {
@@ -236,6 +248,7 @@ func (pk *PublicKey) encapsulateFromList(sharedKey, ciphertext []byte, list *[ma
 	if ctB <= 0 || ctB > maxCTBytes || smB <= 0 || smB > maxSmallBytes || len(ciphertext) != ctB || len(sharedKey) != SharedKeySize {
 		return false
 	}
+	out := (*[SharedKeySize]byte)(sharedKey)
 	var rEnc [maxSmallBytes]byte
 	rEncSlice := rEnc[:smB]
 	var hideOK bool
@@ -245,7 +258,7 @@ func (pk *PublicKey) encapsulateFromList(sharedKey, ciphertext []byte, list *[ma
 		hideOK = hide(pk, ciphertext, &r)
 		if hideOK {
 			smallEncode(pk.params, rEncSlice, &r)
-			hashSession((*[SharedKeySize]byte)(sharedKey), 1, rEncSlice, ciphertext)
+			hashSession(out, 1, rEncSlice, ciphertext)
 		}
 		subtleext.ClearI8(r[:])
 		subtleext.ClearBytes(rEncSlice)

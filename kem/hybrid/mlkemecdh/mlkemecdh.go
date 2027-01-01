@@ -302,7 +302,10 @@ func (target encapTarget) generateEphemeral(provider rng.Provider) (*ecdh.Privat
 	}
 	var candidate [48]byte
 	defer subtleext.ClearBytes(candidate[:])
-	raw := candidate[:target.spec.ecdhSize]
+	raw := candidate[:32]
+	if target.id == param1024P384 {
+		raw = candidate[:]
+	}
 	for {
 		if err := entropy.Fill(provider, raw); err != nil {
 			return nil, err
@@ -332,7 +335,10 @@ func (pk *PublicKey) encapsulationTarget() (encapTarget, error) {
 	if pk == nil || pk.rawLen == 0 {
 		return encapTarget{}, pqc.ErrInvalidKey
 	}
-	spec := paramTable[pk.params.id]
+	spec, err := pk.params.spec()
+	if err != nil {
+		return encapTarget{}, err
+	}
 	raw, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
 	if !ok {
 		return encapTarget{}, pqc.ErrInvalidKey
@@ -419,11 +425,11 @@ func (target encapTarget) combineAndPack(out, pq, t encapResult) bool {
 		return false
 	}
 	var packed [MLKEM1024P384CiphertextSize]byte
-	n, ok := packHybridCiphertextCore(packed[:], uint8(target.id), pq.ct, t.ct)
-	if !ok {
+	if _, ok := packHybridCiphertextCore(packed[:], uint8(target.id), pq.ct, t.ct); !ok {
 		return false
 	}
-	copy(out.ct, packed[:n])
+	// The destination has the exact ciphertext size, so copy only its prefix.
+	copy(out.ct, packed[:])
 	copy(out.ss, ss[:])
 	return true
 }

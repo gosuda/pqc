@@ -28,7 +28,7 @@ func (p Parameters) ImportPublicKey(raw []byte) (*PublicKey, error) {
 	if err := p.Support(pqc.OpImportPublicKey).Reason; err != nil {
 		return nil, err
 	}
-	spec := paramTable[p.id]
+	spec, _ := p.spec()
 	if len(raw) != 2*spec.n {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -59,14 +59,14 @@ func (pk *PublicKey) rawBytes() []byte {
 	if pk == nil || pk.rawLen == 0 {
 		return nil
 	}
-	return pk.raw[:pk.rawLen]
+	return sliceRange(pk.raw[:], 0, pk.rawLen)
 }
 
 // Equal reports whether x has the same public key bytes, parameters, and mode as pk.
 func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(*PublicKey)
 	return ok && pk != nil && other != nil && pk.rawLen != 0 && pk.params == other.params &&
-		subtle.ConstantTimeCompare(pk.raw[:pk.rawLen], other.raw[:other.rawLen]) == 1
+		subtle.ConstantTimeCompare(pk.raw[:], other.raw[:]) == 1
 }
 
 // PrivateKey is a FIPS 205 SLH-DSA signing key. It must not be copied.
@@ -97,10 +97,10 @@ func generateKey(p Parameters, provider rng.Provider) (*PrivateKey, error) {
 	if err := p.Support(pqc.OpGenerateKey).Reason; err != nil {
 		return nil, err
 	}
-	spec := paramTable[p.id]
+	spec, _ := p.spec()
 	var seed [3 * maxN]byte
 	defer subtleext.ClearBytes(seed[:])
-	input := seed[:3*spec.n]
+	input := sliceRange(seed[:], 0, 3*spec.n)
 	if provider == nil {
 		_, _ = rand.Read(input)
 	} else if err := entropy.Fill(provider, input); err != nil {
@@ -146,11 +146,16 @@ func (p Parameters) deriveKey(spec paramSpec, seed []byte) *PrivateKey {
 	defer subtleext.ClearBytes(raw[:])
 	pk := &PublicKey{params: p, rawLen: 2 * n}
 	secretmem.Do(func() {
-		keyGenInternal(spec, seed, raw[:4*n], pk.raw[:2*n])
+		keyGenInternal(spec, seed, raw[:], pk.raw[:])
 	})
 	sk := &PrivateKey{pub: pk}
-	for i := range 2 * n / 8 {
-		sk.secret[i].Store(binary.LittleEndian.Uint64(raw[8*i:]))
+	secret := sliceRange(raw[:], 0, 2*n)
+	for i := range sk.secret {
+		if len(secret) < 8 {
+			break
+		}
+		sk.secret[i].Store(binary.LittleEndian.Uint64(secret))
+		secret = secret[8:]
 	}
 	return sk
 }
@@ -227,7 +232,7 @@ func (sk *PrivateKey) export(dst []byte, expanded bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	secret := dst[:pk.rawLen]
+	secret := sliceRange(dst, 0, pk.rawLen)
 	if err := sk.snapshotSecret(secret); err != nil {
 		subtleext.ClearBytes(secret)
 		return nil, err
@@ -236,8 +241,9 @@ func (sk *PrivateKey) export(dst []byte, expanded bool) ([]byte, error) {
 	if expanded {
 		pubLen = pk.rawLen
 	}
-	copy(dst[pk.rawLen:], pk.raw[:pubLen])
-	return slices.Clip(sliceRange(dst, 0, pk.rawLen+pubLen)), nil
+	n := pk.rawLen + pubLen
+	copy(sliceRange(dst, pk.rawLen, n), sliceRange(pk.raw[:], 0, pubLen))
+	return slices.Clip(sliceRange(dst, 0, n)), nil
 }
 
 // Destroy prevents new private-key operations and wipes the original secret.
@@ -269,6 +275,7 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	defer subtleext.ClearBytes(a[:])
 	defer subtleext.ClearBytes(b[:])
 	n := sk.pub.rawLen
-	return sk.snapshotSecret(a[:n]) == nil && other.snapshotSecret(b[:n]) == nil &&
-		subtle.ConstantTimeCompare(a[:n], b[:n]) == 1
+	aSecret, bSecret := sliceRange(a[:], 0, n), sliceRange(b[:], 0, n)
+	return sk.snapshotSecret(aSecret) == nil && other.snapshotSecret(bSecret) == nil &&
+		subtle.ConstantTimeCompare(aSecret, bSecret) == 1
 }

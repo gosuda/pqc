@@ -107,20 +107,20 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	if pk == nil || !pk.ok {
 		return nil, nil, pqc.ErrInvalidKey
 	}
-	lenMu, lenSalt := pk.params.lenMu, pk.params.lenSalt
-	var mu [maxMu]byte
-	var salt [maxSalt]byte
-	defer subtleext.ClearBytes(mu[:])
-	defer subtleext.ClearBytes(salt[:])
-	if err := entropy.Fill(provider, mu[:lenMu]); err != nil {
+	var muBuf [maxMu]byte
+	var saltBuf [maxSalt]byte
+	mu, salt := pk.params.encapRandomness(&muBuf, &saltBuf)
+	defer subtleext.ClearBytes(mu)
+	defer subtleext.ClearBytes(salt)
+	if err := entropy.Fill(provider, mu); err != nil {
 		return nil, nil, err
 	}
-	if err := entropy.Fill(provider, salt[:lenSalt]); err != nil {
+	if err := entropy.Fill(provider, salt); err != nil {
 		return nil, nil, err
 	}
 	sharedKey = make([]byte, pk.params.lenSS)
 	ciphertext = make([]byte, pk.params.ctBytes)
-	if !pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt]) {
+	if !pk.encapsCore(sharedKey, ciphertext, mu, salt) {
 		subtleext.ClearBytes(sharedKey)
 		subtleext.ClearBytes(ciphertext)
 		return nil, nil, pqc.ErrInvalidKey
@@ -133,20 +133,32 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if err := pk.validateEncapBuffers(sharedKey, ciphertext); err != nil {
 		return err
 	}
-	lenMu, lenSalt := pk.params.lenMu, pk.params.lenSalt
-	var mu [maxMu]byte
-	var salt [maxSalt]byte
-	_, _ = rand.Read(mu[:lenMu])
-	_, _ = rand.Read(salt[:lenSalt])
-	ok := pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt])
-	subtleext.ClearBytes(mu[:])
-	subtleext.ClearBytes(salt[:])
+	var muBuf [maxMu]byte
+	var saltBuf [maxSalt]byte
+	mu, salt := pk.params.encapRandomness(&muBuf, &saltBuf)
+	_, _ = rand.Read(mu)
+	_, _ = rand.Read(salt)
+	ok := pk.encapsCore(sharedKey, ciphertext, mu, salt)
+	subtleext.ClearBytes(mu)
+	subtleext.ClearBytes(salt)
 	if !ok {
 		subtleext.ClearBytes(sharedKey)
 		subtleext.ClearBytes(ciphertext)
 		return pqc.ErrInvalidKey
 	}
 	return nil
+}
+
+// encapRandomness selects the ISO lengths for an initialized parameter set.
+func (p Parameters) encapRandomness(mu *[maxMu]byte, salt *[maxSalt]byte) ([]byte, []byte) {
+	switch p.lenMu {
+	case 16:
+		return mu[:16], salt[:32]
+	case 24:
+		return mu[:24], salt[:48]
+	default: // FrodoKEM-1344
+		return mu[:], salt[:]
+	}
 }
 
 func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) error {
@@ -308,13 +320,25 @@ func GenerateKeyWithRNG(params Parameters, provider rng.Provider) (*PrivateKey, 
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
-	seedB := params.seedBytes
-	var seed [112]byte
-	defer subtleext.ClearBytes(seed[:])
-	if err := entropy.Fill(provider, seed[:seedB]); err != nil {
+	var buf [112]byte
+	seed := params.seedRandomness(&buf)
+	defer subtleext.ClearBytes(seed)
+	if err := entropy.Fill(provider, seed); err != nil {
 		return nil, err
 	}
-	return params.ImportSeed(seed[:seedB])
+	return params.ImportSeed(seed)
+}
+
+// seedRandomness selects the ISO seed length for an initialized parameter set.
+func (p Parameters) seedRandomness(buf *[112]byte) []byte {
+	switch p.seedBytes {
+	case 64:
+		return buf[:64]
+	case 88:
+		return buf[:88]
+	default: // FrodoKEM-1344
+		return buf[:]
+	}
 }
 
 func splitSeedParts(p Parameters, seed []byte) (sPart, seedSE, zPart []byte, ok bool) {

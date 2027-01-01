@@ -132,12 +132,15 @@ func (pk *PublicKey) encapsFromSeed(sharedKey, ciphertext []byte, seed *[EncapsS
 		return
 	}
 	var eBytes [maxNBytes]byte
+	var ss [SharedKeySize]byte
 	eSlice := eBytes[:nBytes]
 	secretmem.Do(func() {
 		sampleFixedWeightE(p, eSlice, seed)
 		computeSyndrome(p, ciphertext, pk.raw, eSlice)
-		hashSession((*[SharedKeySize]byte)(sharedKey), 1, eSlice, ciphertext)
+		hashSession(&ss, 1, eSlice, ciphertext)
 	})
+	copy(sharedKey, ss[:])
+	subtleext.Clear32(&ss)
 	subtleext.ClearBytes(eSlice)
 }
 
