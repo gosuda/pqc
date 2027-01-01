@@ -1,8 +1,6 @@
 package authbox
 
 import (
-	"crypto"
-
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/sign/slhdsa"
 )
@@ -37,24 +35,21 @@ func NewSLHDSACascadedSuite(id pqc.SuiteID, stages ...pqc.KEM) (Suite, error) {
 
 func slhDSASigner(id pqc.SigAlgID, params slhdsa.Parameters) signerDesc {
 	return signerDesc{
-		id:                id,
-		name:              params.String(),
-		publicKeySize:     params.PublicKeySize(),
-		privateKeySize:    params.SeedSize(),
-		signatureSize:     params.SignatureSize(),
-		generateKey:       func() (crypto.Signer, error) { return slhdsa.GenerateKey(params) },
-		newPublicKey:      func(b []byte) (crypto.PublicKey, error) { return slhdsa.NewPublicKey(params, b) },
-		newPrivateKey:     func(b []byte) (crypto.Signer, error) { return slhdsa.NewPrivateKey(params, b) },
-		publicKeyBytes:    extractSigPKBytes,
-		privateKeyBytes:   extractSigSKBytes,
-		destroyPrivateKey: destroySigKey,
-		sign:              signRand,
-		verify: func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-			k, ok := pk.(*slhdsa.PublicKey)
+		id:              id,
+		publicKeySize:   params.PublicKeySize(),
+		privateKeySize:  params.SeedSize(),
+		signatureSize:   params.SignatureSize(),
+		generateKey:     func() (signatureKey, error) { return slhdsa.GenerateKey(params) },
+		importPublicKey: func(b []byte) (verificationKey, error) { return params.ImportPublicKey(b) },
+		importSeed:      func(b []byte) (signatureKey, error) { return params.ImportSeed(b) },
+		support:         params.Support,
+		sign: func(sk signatureKey, msg []byte, context string) ([]byte, error) {
+			k, ok := sk.(*slhdsa.PrivateKey)
 			if !ok {
-				return pqc.ErrInvalidKey
+				return nil, pqc.ErrInvalidKey
 			}
-			return slhdsa.Verify(k, msg, sig, opts)
+			return k.SignWithOptions(msg, slhdsa.Options{Context: context})
 		},
+		verify: verifyContext,
 	}
 }

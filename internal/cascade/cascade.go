@@ -8,6 +8,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/curve/x448"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -57,7 +58,7 @@ func validateProfileAEAD(prof Profile) (int, error) {
 }
 
 func validateStageKEM(st pqc.KEM) error {
-	if st == nil || st.Name() == "" || st.SeedSize() < 32 || st.PublicKeySize() <= 0 || st.CiphertextSize() <= 0 || st.SharedKeySize() < 24 {
+	if policy.IsNil(st) || st.Name() == "" || st.SeedSize() < 32 || st.PublicKeySize() <= 0 || st.CiphertextSize() <= 0 || st.SharedKeySize() < 24 {
 		return pqc.ErrInvalidInput
 	}
 	return nil

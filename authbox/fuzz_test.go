@@ -21,9 +21,9 @@ func newDeterministicAuthboxKeys(f *testing.F, suite authbox.Suite) (*authbox.Si
 	for i := 2; i < len(sigRaw); i++ {
 		sigRaw[i] = byte(i + 5)
 	}
-	senderSK, err := suite.UnmarshalSigningKey(sigRaw)
+	senderSK, err := suite.ParseSigningKey(sigRaw)
 	if err != nil {
-		f.Fatalf("UnmarshalSigningKey: %v", err)
+		f.Fatalf("ParseSigningKey: %v", err)
 	}
 
 	recipRaw := make([]byte, 34)
@@ -32,10 +32,10 @@ func newDeterministicAuthboxKeys(f *testing.F, suite authbox.Suite) (*authbox.Si
 	for i := 2; i < len(recipRaw); i++ {
 		recipRaw[i] = byte(i + 9)
 	}
-	recipSK, err := suite.UnmarshalRecipientPrivateKey(recipRaw)
+	recipSK, err := suite.ParseRecipientPrivateKey(recipRaw)
 	if err != nil {
 		senderSK.Destroy()
-		f.Fatalf("UnmarshalRecipientPrivateKey: %v", err)
+		f.Fatalf("ParseRecipientPrivateKey: %v", err)
 	}
 	return senderSK, recipSK
 }
@@ -43,12 +43,12 @@ func newDeterministicAuthboxKeys(f *testing.F, suite authbox.Suite) (*authbox.Si
 func makeValidAuthStream(f *testing.F, senderSK *authbox.SigningKey, recipPK *authbox.RecipientPublicKey, aad []byte) []byte {
 	f.Helper()
 	var buf bytes.Buffer
-	sw, err := senderSK.NewWriterTo(&buf, recipPK, aad, authbox.WithChunkSize(65536))
+	sw, err := senderSK.NewWriterToWithConfig(&buf, recipPK, aad, authbox.WriterConfig{ChunkSize: 65536})
 	if err != nil {
 		f.Fatalf("NewWriterTo: %v", err)
 	}
 	if _, err := sw.Write([]byte("authstream-fuzz-payload")); err != nil {
-		sw.Destroy()
+		_ = sw.Abort()
 		f.Fatalf("StreamWriter.Write: %v", err)
 	}
 	if err := sw.Close(); err != nil {
@@ -86,12 +86,12 @@ func seedAuthboxCorpus(f *testing.F, senderSK *authbox.SigningKey, recipSK *auth
 }
 
 func fuzzAuthboxKeys(suite authbox.Suite, data []byte) {
-	_, _ = suite.UnmarshalVerifyKey(data)
-	if k, err := suite.UnmarshalSigningKey(data); err == nil {
+	_, _ = suite.ParseVerifyKey(data)
+	if k, err := suite.ParseSigningKey(data); err == nil {
 		k.Destroy()
 	}
-	_, _ = suite.UnmarshalRecipientPublicKey(data)
-	if k, err := suite.UnmarshalRecipientPrivateKey(data); err == nil {
+	_, _ = suite.ParseRecipientPublicKey(data)
+	if k, err := suite.ParseRecipientPrivateKey(data); err == nil {
 		k.Destroy()
 	}
 }

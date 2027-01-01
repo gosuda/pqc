@@ -1,7 +1,6 @@
 package authbox
 
 import (
-	"crypto"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -10,6 +9,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -22,7 +22,7 @@ type StreamReader struct {
 	// +checklocks:mu
 	senderVK *VerifyKey
 	// +checklocks:mu
-	ephVK crypto.PublicKey
+	ephVK verificationKey
 	// +checklocks:mu
 	state *boxaead.StreamState
 	// +checklocks:mu
@@ -37,6 +37,8 @@ type StreamReader struct {
 	chunkSize uint32
 	// +checklocks:mu
 	pending []byte
+	// +checklocks:mu
+	closed bool
 	// +checklocks:mu
 	err error
 }
@@ -53,22 +55,12 @@ func openAuthStreamHeader(args authStreamOpenArgs) (hFinal [32]byte, streamKey [
 	var csBuf [4]byte
 	binary.BigEndian.PutUint32(csBuf[:], args.res.ChunkSize)
 
-	args.recipSK.mu.RLock()
-	if args.recipSK.destroyed {
-		args.recipSK.mu.RUnlock()
-		return [32]byte{}, [48]byte{}, pqc.ErrKeyDestroyed
-	}
-	if args.recipSK.raw == nil {
-		args.recipSK.mu.RUnlock()
-		return [32]byte{}, [48]byte{}, pqc.ErrInvalidKey
-	}
-	or, err := cascade.OpenHeader(args.recipSK.raw, args.res.EncOrSalt, cascade.HeaderParams{
+	or, err := args.recipSK.openHeader(args.res.EncOrSalt, cascade.HeaderParams{
 		Header2:   args.hdr[:wire.StartHeaderSize],
 		UserAAD:   args.aad,
 		ChunkSize: csBuf[:],
 		SenderVK:  args.senderVK.rawBytes,
 	})
-	args.recipSK.mu.RUnlock()
 	if err != nil {
 		return [32]byte{}, [48]byte{}, err
 	}
@@ -83,36 +75,16 @@ func openAuthStreamHeader(args authStreamOpenArgs) (hFinal [32]byte, streamKey [
 	return hFinal, streamKey, nil
 }
 
-func checkAuthStreamReaderHeaderOpts(cfg resolvedAuthStreamConfig, res wire.StreamHeaderResult) error {
-	if cfg.useDeleg && res.Header.Mode != pqc.ModeStreamDelegate {
-		return pqc.ErrInvalidInput
-	}
-	if cfg.hasChunkSize && res.ChunkSize > cfg.chunkSize {
-		return pqc.ErrInvalidInput
-	}
-	return nil
+// NewReaderFrom reads a v3 authstream header, accepting direct and delegated streams.
+func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad []byte) (*StreamReader, error) {
+	return sk.NewReaderFromWithConfig(r, sender, aad, ReaderConfig{})
 }
 
-// NewReaderFrom reads and validates a v3 authstream header (ModeStream = 0x1 or ModeStreamDelegate = 0x2) from r.
-// If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
-// If WithEphemeralDelegate() is supplied, non-delegated headers (ModeStream) are rejected with pqc.ErrInvalidInput.
-func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad []byte, opts ...StreamOption) (*StreamReader, error) {
-	cfg, err := resolveAuthStreamConfig(opts...)
+// NewReaderFromWithConfig uses the mode bound to the stream header and enforces the
+// optional maximum chunk size. The header binding is verified with the stream frames.
+func (sk *RecipientPrivateKey) NewReaderFromWithConfig(r io.Reader, sender *VerifyKey, aad []byte, cfg ReaderConfig) (*StreamReader, error) {
+	hdr, res, err := readAuthStreamHeader(r, sender, sk, cfg)
 	if err != nil {
-		return nil, err
-	}
-	if r == nil {
-		return nil, pqc.ErrInvalidInput
-	}
-	if err := validateOpenKeys(sender, sk); err != nil {
-		return nil, err
-	}
-	spec := sk.suite.prof.Spec
-	hdr, res, err := boxaead.ReadValidatedStreamHeaderModes(r, spec, pqc.ModeStream, pqc.ModeStreamDelegate)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkAuthStreamReaderHeaderOpts(cfg, res); err != nil {
 		return nil, err
 	}
 	hFinal, streamKey, err := openAuthStreamHeader(authStreamOpenArgs{
@@ -127,6 +99,7 @@ func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad
 	}
 	defer subtleext.ClearBytes(streamKey[:])
 
+	spec := sk.suite.prof.Spec
 	useDeleg := res.Header.Mode == pqc.ModeStreamDelegate
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
 		AEADID:          spec.AEAD,
@@ -150,6 +123,26 @@ func (sk *RecipientPrivateKey) NewReaderFrom(r io.Reader, sender *VerifyKey, aad
 	}, nil
 }
 
+func readAuthStreamHeader(r io.Reader, sender *VerifyKey, sk *RecipientPrivateKey, cfg ReaderConfig) ([]byte, wire.StreamHeaderResult, error) {
+	if policy.IsNil(r) || (cfg.MaxChunkSize != 0 && !validChunkSize(cfg.MaxChunkSize)) {
+		return nil, wire.StreamHeaderResult{}, pqc.ErrInvalidInput
+	}
+	if err := validateOpenKeys(sender, sk); err != nil {
+		return nil, wire.StreamHeaderResult{}, err
+	}
+	if err := sk.receiveSupport(sender, pqc.OpNewReader).Reason; err != nil {
+		return nil, wire.StreamHeaderResult{}, err
+	}
+	hdr, res, err := boxaead.ReadValidatedStreamHeaderModes(r, sk.suite.prof.Spec, pqc.ModeStream, pqc.ModeStreamDelegate)
+	if err != nil {
+		return nil, wire.StreamHeaderResult{}, err
+	}
+	if cfg.MaxChunkSize != 0 && int64(res.ChunkSize) > int64(cfg.MaxChunkSize) {
+		return nil, wire.StreamHeaderResult{}, pqc.ErrInvalidInput
+	}
+	return hdr, res, nil
+}
+
 // Read authenticates AEAD and chunk signatures before copying decrypted plaintext into p.
 func (sr *StreamReader) Read(p []byte) (int, error) {
 	if sr == nil {
@@ -163,6 +156,17 @@ func (sr *StreamReader) Read(p []byte) (int, error) {
 	if sr.err != nil {
 		return 0, sr.err
 	}
+	if sr.closed {
+		return 0, pqc.ErrClosed
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return sr.readLocked(p)
+}
+
+// +checklocks:sr.mu
+func (sr *StreamReader) readLocked(p []byte) (int, error) {
 	if len(sr.pending) == 0 {
 		if sr.sm.FinalSeen {
 			return 0, io.EOF
@@ -183,24 +187,72 @@ func (sr *StreamReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// Close wipes buffered plaintext, chain state, and stream keys early. Repeated calls are idempotent.
-func (sr *StreamReader) Close() error {
+// Complete reports whether the signed Final frame and input boundary were verified.
+func (sr *StreamReader) Complete() bool {
 	if sr == nil {
-		return nil
+		return false
 	}
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
-	sr.sm.Closed = true
-	sr.cleanupLocked()
-	if sr.err == nil {
-		sr.err = pqc.ErrInvalidInput
+	return sr.sm.FinalSeen
+}
+
+// VerifyEnd discards remaining plaintext and verifies the Final frame and boundary.
+func (sr *StreamReader) VerifyEnd() error {
+	if sr == nil {
+		return pqc.ErrInvalidInput
 	}
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	if sr.state == nil {
+		return pqc.ErrInvalidInput
+	}
+	if sr.closed || sr.err != nil {
+		return sr.resultLocked()
+	}
+	for !sr.sm.FinalSeen {
+		subtleext.ClearBytes(sr.pending)
+		sr.pending = nil
+		if err := sr.fillNextLocked(); err != nil {
+			sr.failLocked(err)
+			return err
+		}
+	}
+	sr.cleanupLocked()
 	return nil
 }
 
-// Destroy wipes buffered plaintext, chain state, and stream keys early. Repeated calls are idempotent.
-func (sr *StreamReader) Destroy() {
+// Close releases stream state without reading from the source and reports the
+// verification result observed so far. It does not close the underlying reader.
+func (sr *StreamReader) Close() error {
+	if sr == nil {
+		return pqc.ErrInvalidInput
+	}
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	if !sr.closed {
+		sr.closed = true
+		sr.sm.Closed = true
+		sr.cleanupLocked()
+	}
+	return sr.resultLocked()
+}
+
+// Abort releases stream state without requiring successful verification.
+func (sr *StreamReader) Abort() error {
 	_ = sr.Close()
+	return nil
+}
+
+// +checklocks:sr.mu
+func (sr *StreamReader) resultLocked() error {
+	if sr.err != nil {
+		return sr.err
+	}
+	if !sr.sm.FinalSeen {
+		return pqc.ErrStreamIncomplete
+	}
+	return nil
 }
 
 // +checklocks:sr.mu
@@ -289,7 +341,7 @@ func (sr *StreamReader) handleDelegateLocked(inner []byte) error {
 		sr.sm, _, _ = stepDelegateFrame(sr.sm, true, false)
 		return pqc.ErrOpenFailed
 	}
-	ephVK, err := sig.newPublicKey(ephPKBytes)
+	ephVK, err := sig.importPublicKey(ephPKBytes)
 	if err != nil {
 		sr.sm, _, _ = stepDelegateFrame(sr.sm, true, false)
 		return pqc.ErrOpenFailed
@@ -299,7 +351,7 @@ func (sr *StreamReader) handleDelegateLocked(inner []byte) error {
 		senderVK: sr.senderVK.rawBytes, ephAlgID: spec.SigAlgID, ephPK: ephPKBytes,
 	})
 	defer subtleext.ClearBytes(delegDigest[:])
-	vErr := sig.verify(sr.senderVK.raw, delegDigest[:], sigDeleg, &pqc.SignOptions{Context: domAuthStreamDelegateSig})
+	vErr := sig.verify(sr.senderVK.raw, delegDigest[:], sigDeleg, domAuthStreamDelegateSig)
 	var callV, stepOK bool
 	sr.sm, callV, stepOK = stepDelegateFrame(sr.sm, true, vErr == nil)
 	if !callV || !stepOK {
@@ -353,10 +405,8 @@ func (sr *StreamReader) handleDataOrFinalLocked(ft uint8, inner []byte) error {
 		return pqc.ErrOpenFailed
 	}
 	sr.chain = advanceChainChunk(sr.chain, sig)
-	out := make([]byte, len(pt))
-	copy(out, pt)
-	subtleext.ClearBytes(inner)
-	sr.pending = out
+	subtleext.ClearBytes(inner[:len(inner)-len(pt)])
+	sr.pending = pt
 	return nil
 }
 
@@ -384,5 +434,5 @@ func (sr *StreamReader) verifyChunkLocked(digest, sig []byte) error {
 	if sr.ephVK != nil {
 		vk = sr.ephVK
 	}
-	return sr.senderVK.suite.sig.verify(vk, digest, sig, &pqc.SignOptions{Context: domAuthStreamChunkSig})
+	return sr.senderVK.suite.sig.verify(vk, digest, sig, domAuthStreamChunkSig)
 }

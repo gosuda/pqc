@@ -21,6 +21,29 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	}
 	t.Run("NIST", func(t *testing.T) { testFIPSAuthBox(t, authbox.NIST()) })
 	t.Run("HybridAES", func(t *testing.T) { testFIPSAuthBox(t, hybrid) })
+	t.Run("External", testFIPSExternalStage)
+}
+
+type authExternalStage struct{ pqc.KEM }
+
+func (authExternalStage) Support(pqc.Operation) pqc.OperationSupport {
+	return pqc.OperationSupport{Allowed: true, Backend: pqc.BackendLocal}
+}
+
+func testFIPSExternalStage(t *testing.T) {
+	t.Helper()
+	s, err := authbox.NewCascadedSuite(authbox.Default().ID(), authExternalStage{mlkem.MLKEM1024()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []pqc.Operation{pqc.OpGenerateKey, pqc.OpParseKey, pqc.OpSeal, pqc.OpOpen, pqc.OpNewWriter, pqc.OpNewReader} {
+		if support := s.Support(op); support.Allowed || !errors.Is(support.Reason, pqc.ErrPolicyViolation) {
+			t.Fatalf("external provider reporting local support: op %d = %+v", op, support)
+		}
+	}
+	if _, err := s.GenerateRecipientKey(); !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("external provider recipient key generation: %v", err)
+	}
 }
 
 func testFIPSAuthBox(t *testing.T, s authbox.Suite) {
@@ -35,20 +58,34 @@ func testFIPSAuthBox(t *testing.T, s authbox.Suite) {
 		t.Fatal(err)
 	}
 	defer recip.Destroy()
-	encoded, err := recip.MarshalBinary()
+	encoded, err := recip.ExportBinary()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(encoded)
-	parsed, err := s.UnmarshalRecipientPrivateKey(encoded)
+	parsed, err := s.ParseRecipientPrivateKey(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer parsed.Destroy()
 
+	checkFIPSAuthSupport(t, s, sender, parsed)
 	testFIPSSingleShot(t, sender, parsed)
 	testFIPSStream(t, sender, parsed)
 	testFIPSDestroyedKeys(t, sender, parsed)
+}
+
+func checkFIPSAuthSupport(t *testing.T, s authbox.Suite, sender *authbox.SigningKey, recip *authbox.RecipientPrivateKey) {
+	t.Helper()
+	for _, result := range []pqc.OperationSupport{
+		s.Support(pqc.OpSeal), s.Support(pqc.OpNewWriter),
+		sender.Support(pqc.OpSeal), sender.Support(pqc.OpNewWriter),
+		recip.Support(pqc.OpOpen), recip.Support(pqc.OpNewReader),
+	} {
+		if result.Allowed || !errors.Is(result.Reason, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("strict XAES policy reported %+v", result)
+		}
+	}
 }
 
 func testFIPSSingleShot(t *testing.T, sender *authbox.SigningKey, recip *authbox.RecipientPrivateKey) {
@@ -69,8 +106,8 @@ func testFIPSStream(t *testing.T, sender *authbox.SigningKey, recip *authbox.Rec
 	if _, err := sender.NewWriterTo(&dst, pk, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) || dst.Len() != 0 {
 		t.Fatalf("NewWriterTo: wrote %d bytes, got %v, want ErrUnsupportedSuite and no writes", dst.Len(), err)
 	}
-	if _, err := sender.NewWriterTo(&dst, pk, nil, authbox.WithChunkSize(0)); !errors.Is(err, pqc.ErrInvalidInput) || dst.Len() != 0 {
-		t.Fatalf("NewWriterTo with invalid option: wrote %d bytes, got %v, want ErrInvalidInput and no writes", dst.Len(), err)
+	if _, err := sender.NewWriterToWithConfig(&dst, pk, nil, authbox.WriterConfig{ChunkSize: -1}); !errors.Is(err, pqc.ErrInvalidInput) || dst.Len() != 0 {
+		t.Fatalf("NewWriterToWithConfig with invalid chunk size: wrote %d bytes, got %v, want ErrInvalidInput and no writes", dst.Len(), err)
 	}
 	badHeader := []byte{0xff, 0xff}
 	src := bytes.NewReader(badHeader)

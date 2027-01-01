@@ -14,23 +14,22 @@ import (
 // VerifyKey is an immutable sender signature verification key (KeyKindAuthVK = 0x4).
 type VerifyKey struct {
 	suite    Suite
-	raw      crypto.PublicKey
+	raw      verificationKey
 	rawBytes []byte
 }
 
-func newVerifyKey(s Suite, raw crypto.PublicKey) (*VerifyKey, error) {
+func newVerifyKey(s Suite, raw verificationKey) (*VerifyKey, error) {
 	if raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	b, err := s.sig.publicKeyBytes(raw)
+	b, err := raw.ExportRaw()
 	if err != nil || len(b) != s.prof.Spec.SigPKSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	cp := append([]byte(nil), b...)
 	return &VerifyKey{
 		suite:    s,
 		raw:      raw,
-		rawBytes: cp,
+		rawBytes: b,
 	}, nil
 }
 
@@ -80,8 +79,8 @@ func (vk *VerifyKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(vk.rawBytes, other.rawBytes) == 1
 }
 
-// UnmarshalVerifyKey parses a v3 KeyHeader-tagged sender VerifyKey for suite s.
-func (s Suite) UnmarshalVerifyKey(encoded []byte) (*VerifyKey, error) {
+// ParseVerifyKey parses a v3 KeyHeader-tagged sender VerifyKey for suite s.
+func (s Suite) ParseVerifyKey(encoded []byte) (*VerifyKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -92,7 +91,7 @@ func (s Suite) UnmarshalVerifyKey(encoded []byte) (*VerifyKey, error) {
 	if len(rawBytes) != s.prof.Spec.SigPKSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	raw, err := s.sig.newPublicKey(rawBytes)
+	raw, err := s.sig.importPublicKey(rawBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +105,7 @@ type SigningKey struct {
 	destroyed bool
 	suite     Suite
 	// +checklocks:mu
-	raw crypto.Signer
+	raw signatureKey
 	vk  *VerifyKey
 }
 
@@ -119,21 +118,11 @@ func (s Suite) GenerateSigningKey() (*SigningKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	vk, err := newVerifyKey(s, raw.Public())
-	if err != nil {
-		if s.sig.destroyPrivateKey != nil {
-			s.sig.destroyPrivateKey(raw)
-		}
-		return nil, err
-	}
-	return &SigningKey{suite: s, raw: raw, vk: vk}, nil
+	return s.wrapSigningKey(raw)
 }
 
-// UnmarshalSigningKey parses a v3 KeyHeader-tagged sender signing seed for suite s.
-func (s Suite) UnmarshalSigningKey(encoded []byte) (*SigningKey, error) {
+// ParseSigningKey parses a v3 KeyHeader-tagged sender signing seed for suite s.
+func (s Suite) ParseSigningKey(encoded []byte) (*SigningKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -144,18 +133,22 @@ func (s Suite) UnmarshalSigningKey(encoded []byte) (*SigningKey, error) {
 	if len(rawBytes) != s.prof.Spec.SigSKSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	raw, err := s.sig.newPrivateKey(rawBytes)
+	raw, err := s.sig.importSeed(rawBytes)
 	if err != nil {
 		return nil, err
 	}
-	if raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	vk, err := newVerifyKey(s, raw.Public())
+	return s.wrapSigningKey(raw)
+}
+
+func (s Suite) wrapSigningKey(raw signatureKey) (*SigningKey, error) {
+	pk, err := signaturePublicKey(raw)
 	if err != nil {
-		if s.sig.destroyPrivateKey != nil {
-			s.sig.destroyPrivateKey(raw)
-		}
+		destroySignatureKey(raw)
+		return nil, err
+	}
+	vk, err := newVerifyKey(s, pk)
+	if err != nil {
+		destroySignatureKey(raw)
 		return nil, err
 	}
 	return &SigningKey{suite: s, raw: raw, vk: vk}, nil
@@ -193,13 +186,8 @@ func (sk *SigningKey) VerifyKey() *VerifyKey {
 	return sk.vk
 }
 
-// MarshalBinary encodes sk's seed in v3 KeyHeader-tagged binary format (KeyKindAuthSK = 0x5).
-func (sk *SigningKey) MarshalBinary() ([]byte, error) {
-	return sk.AppendBinary(nil)
-}
-
-// AppendBinary appends the v3 KeyHeader-tagged binary encoding of sk's seed to dst.
-func (sk *SigningKey) AppendBinary(dst []byte) ([]byte, error) {
+// ExportBinary exports sk's secret seed in v3 KeyHeader-tagged format (KeyKindAuthSK = 0x5).
+func (sk *SigningKey) ExportBinary() ([]byte, error) {
 	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -211,12 +199,12 @@ func (sk *SigningKey) AppendBinary(dst []byte) ([]byte, error) {
 	if sk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	rawBytes, err := sk.suite.sig.privateKeyBytes(sk.raw)
+	rawBytes, err := sk.raw.ExportSeed()
 	if err != nil {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(rawBytes)
-	return appendKeyHeader(dst, pqc.KeyKindAuthSK, sk.suite.prof.Spec.ID, rawBytes), nil
+	return appendKeyHeader(nil, pqc.KeyKindAuthSK, sk.suite.prof.Spec.ID, rawBytes), nil
 }
 
 // Destroy wipes private signing key material from sk. Repeated calls are idempotent.
@@ -229,8 +217,8 @@ func (sk *SigningKey) Destroy() {
 	if sk.destroyed {
 		return
 	}
-	if sk.raw != nil && sk.suite.sig.destroyPrivateKey != nil {
-		sk.suite.sig.destroyPrivateKey(sk.raw) // zeroize:callback-destroy
+	if sk.raw != nil {
+		sk.raw.Destroy()
 	}
 	sk.raw = nil
 	sk.destroyed = true
@@ -251,17 +239,15 @@ func (sk *SigningKey) Equal(x crypto.PrivateKey) bool {
 	if sk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
-	a, err := sk.MarshalBinary()
-	if err != nil {
-		return false
-	}
-	defer subtleext.ClearBytes(a)
-	b, err := other.MarshalBinary()
-	if err != nil {
-		return false
-	}
-	defer subtleext.ClearBytes(b)
-	return subtle.ConstantTimeCompare(a, b) == 1
+	a := sk.signingKey()
+	b := other.signingKey()
+	return a != nil && b != nil && a.Equal(b)
+}
+
+func (sk *SigningKey) signingKey() signatureKey {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	return sk.raw
 }
 
 func (sk *SigningKey) checkAlive() error {
@@ -291,7 +277,7 @@ func (sk *SigningKey) signWithContext(ctxStr string, digest []byte) ([]byte, err
 	if sk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	return sk.suite.sig.sign(sk.raw, digest, &pqc.SignOptions{Context: ctxStr})
+	return sk.suite.sig.sign(sk.raw, digest, ctxStr)
 }
 
 // RecipientPublicKey is an immutable recipient KEM public key (KeyKindAuthRecipPK = 0x6),
@@ -347,14 +333,17 @@ func (pk *RecipientPublicKey) Equal(x crypto.PublicKey) bool {
 	return pk.suite.prof.Spec.ID == other.suite.prof.Spec.ID && pk.raw.Equal(other.raw)
 }
 
-// UnmarshalRecipientPublicKey parses a v3 KeyHeader-tagged RecipientPublicKey for suite s.
-func (s Suite) UnmarshalRecipientPublicKey(encoded []byte) (*RecipientPublicKey, error) {
+// ParseRecipientPublicKey parses a v3 KeyHeader-tagged RecipientPublicKey for suite s.
+func (s Suite) ParseRecipientPublicKey(encoded []byte) (*RecipientPublicKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindAuthRecipPK, s.prof.Spec.ID)
 	if err != nil {
 		return nil, err
+	}
+	if support := s.kemSupport(pqc.OpImportPublicKey); !support.Allowed {
+		return nil, support.Reason
 	}
 	raw, err := cascade.ParsePublicKey(s.prof, rawBytes)
 	if err != nil {
@@ -371,7 +360,9 @@ type RecipientPrivateKey struct {
 	suite     Suite
 	// +checklocks:mu
 	raw *cascade.PrivateKey
-	pub *RecipientPublicKey
+	// +checklocks:mu
+	externalSeed *[32]byte
+	pub          *RecipientPublicKey
 }
 
 // GenerateRecipientKey generates a fresh recipient KEM keypair for suite s.
@@ -379,19 +370,18 @@ func (s Suite) GenerateRecipientKey() (*RecipientPrivateKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
+	if support := s.recipientSeedSupport(); !support.Allowed {
+		return nil, support.Reason
+	}
 	raw, err := cascade.GeneratePrivateKey(s.prof)
 	if err != nil {
 		return nil, err
 	}
-	return &RecipientPrivateKey{
-		suite: s,
-		raw:   raw,
-		pub:   &RecipientPublicKey{suite: s, raw: raw.PublicKey()},
-	}, nil
+	return s.wrapRecipientKey(raw)
 }
 
-// UnmarshalRecipientPrivateKey parses a 34-byte v3 KeyHeader-tagged RecipientPrivateKey for suite s.
-func (s Suite) UnmarshalRecipientPrivateKey(encoded []byte) (*RecipientPrivateKey, error) {
+// ParseRecipientPrivateKey parses a 34-byte v3 KeyHeader-tagged RecipientPrivateKey for suite s.
+func (s Suite) ParseRecipientPrivateKey(encoded []byte) (*RecipientPrivateKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -399,15 +389,30 @@ func (s Suite) UnmarshalRecipientPrivateKey(encoded []byte) (*RecipientPrivateKe
 	if err != nil {
 		return nil, err
 	}
+	if support := s.recipientSeedSupport(); !support.Allowed {
+		return nil, support.Reason
+	}
 	raw, err := cascade.ExpandPrivateKey(s.prof, rawBytes)
 	if err != nil {
 		return nil, err
 	}
-	return &RecipientPrivateKey{
-		suite: s,
-		raw:   raw,
-		pub:   &RecipientPublicKey{suite: s, raw: raw.PublicKey()},
-	}, nil
+	return s.wrapRecipientKey(raw)
+}
+
+func (s Suite) wrapRecipientKey(raw *cascade.PrivateKey) (*RecipientPrivateKey, error) {
+	sk := &RecipientPrivateKey{suite: s, pub: &RecipientPublicKey{suite: s, raw: raw.PublicKey()}}
+	if !s.externalStages {
+		sk.raw = raw
+		return sk, nil
+	}
+	defer raw.Destroy()
+	sk.externalSeed = new([32]byte)
+	var err error
+	*sk.externalSeed, err = raw.MasterSeed()
+	if err != nil {
+		return nil, err
+	}
+	return sk, nil
 }
 
 // Suite returns the Suite bound to sk.
@@ -442,30 +447,17 @@ func (sk *RecipientPrivateKey) PublicKey() *RecipientPublicKey {
 	return sk.pub
 }
 
-// MarshalBinary encodes sk in 34-byte v3 KeyHeader master-seed format (KeyKindAuthRecipSK = 0x7).
-func (sk *RecipientPrivateKey) MarshalBinary() ([]byte, error) {
-	return sk.AppendBinary(nil)
-}
-
-// AppendBinary appends the 34-byte v3 KeyHeader master-seed encoding of sk to dst.
-func (sk *RecipientPrivateKey) AppendBinary(dst []byte) ([]byte, error) {
+// ExportBinary exports sk's secret master seed in v3 KeyHeader-tagged format (KeyKindAuthRecipSK = 0x7).
+func (sk *RecipientPrivateKey) ExportBinary() ([]byte, error) {
 	if sk == nil || !sk.suite.valid() {
 		return nil, pqc.ErrInvalidKey
 	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if sk.raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	seed, err := sk.raw.MasterSeed()
+	seed, err := sk.seed()
 	if err != nil {
 		return nil, err
 	}
 	defer subtleext.Clear32(&seed)
-	return appendKeyHeader(dst, pqc.KeyKindAuthRecipSK, sk.suite.prof.Spec.ID, seed[:]), nil
+	return appendKeyHeader(nil, pqc.KeyKindAuthRecipSK, sk.suite.prof.Spec.ID, seed[:]), nil
 }
 
 // Destroy wipes private KEM key material from sk. Repeated calls are idempotent.
@@ -482,7 +474,46 @@ func (sk *RecipientPrivateKey) Destroy() {
 		sk.raw.Destroy()
 		sk.raw = nil
 	}
+	if sk.externalSeed != nil {
+		subtleext.Clear32(sk.externalSeed)
+		sk.externalSeed = nil
+	}
 	sk.destroyed = true
+}
+
+func (sk *RecipientPrivateKey) openHeader(enc []byte, params cascade.HeaderParams) (cascade.OpenResult, error) {
+	if sk.suite.externalStages {
+		return sk.openExternalHeader(enc, params)
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return cascade.OpenResult{}, pqc.ErrKeyDestroyed
+	}
+	if sk.raw == nil {
+		return cascade.OpenResult{}, pqc.ErrInvalidKey
+	}
+	return cascade.OpenHeader(sk.raw, enc, params)
+}
+
+func (sk *RecipientPrivateKey) openExternalHeader(enc []byte, params cascade.HeaderParams) (cascade.OpenResult, error) {
+	// Expand an independent key so user-supplied stages may call back into sk
+	// (including Destroy) without holding a lock or retaining the original key.
+	seed, err := sk.seed()
+	if err != nil {
+		return cascade.OpenResult{}, err
+	}
+	raw, err := expandExternalRecipient(sk.suite.prof, &seed)
+	if err != nil {
+		return cascade.OpenResult{}, pqc.ErrOpenFailed
+	}
+	defer raw.Destroy()
+	return cascade.OpenHeader(raw, enc, params)
+}
+
+func expandExternalRecipient(prof cascade.Profile, seed *[32]byte) (*cascade.PrivateKey, error) {
+	defer subtleext.Clear32(seed)
+	return cascade.ExpandPrivateKey(prof, seed[:])
 }
 
 // Equal reports whether x is a RecipientPrivateKey with the same SuiteID and secret material.
@@ -492,30 +523,32 @@ func (sk *RecipientPrivateKey) Equal(x crypto.PrivateKey) bool {
 		return false
 	}
 	if sk == other {
-		sk.mu.RLock()
-		alive := !sk.destroyed && sk.raw != nil
-		sk.mu.RUnlock()
-		return alive
+		return sk.checkAlive() == nil
 	}
 	if sk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
-	seedA, okA := sk.snapshotSeed()
-	seedB, okB := other.snapshotSeed()
-	eq := okA && okB && subtleext.Equal32(&seedA, &seedB) == 1
+	seedA, errA := sk.seed()
+	seedB, errB := other.seed()
+	eq := errA == nil && errB == nil && subtleext.Equal32(&seedA, &seedB) == 1
 	subtleext.Clear32(&seedA)
 	subtleext.Clear32(&seedB)
 	return eq
 }
 
-func (sk *RecipientPrivateKey) snapshotSeed() ([32]byte, bool) {
+func (sk *RecipientPrivateKey) seed() ([32]byte, error) {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.raw == nil {
-		return [32]byte{}, false
+	if sk.destroyed {
+		return [32]byte{}, pqc.ErrKeyDestroyed
 	}
-	seed, err := sk.raw.MasterSeed()
-	return seed, err == nil
+	if sk.externalSeed != nil {
+		return *sk.externalSeed, nil
+	}
+	if sk.raw == nil {
+		return [32]byte{}, pqc.ErrInvalidKey
+	}
+	return sk.raw.MasterSeed()
 }
 
 func (sk *RecipientPrivateKey) checkAlive() error {
@@ -527,7 +560,7 @@ func (sk *RecipientPrivateKey) checkAlive() error {
 	if sk.destroyed {
 		return pqc.ErrKeyDestroyed
 	}
-	if sk.raw == nil {
+	if sk.raw == nil && sk.externalSeed == nil {
 		return pqc.ErrInvalidKey
 	}
 	return nil
@@ -539,6 +572,7 @@ func appendKeyHeader(dst []byte, kind pqc.KeyKind, suiteID pqc.SuiteID, raw []by
 		KeyKind: kind,
 		SuiteID: suiteID,
 	})
+	dst = growAppendBuf(dst, len(hdr)+len(raw))
 	dst = append(dst, hdr[:]...)
 	return append(dst, raw...)
 }

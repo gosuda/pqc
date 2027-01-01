@@ -131,7 +131,7 @@ func verifySLHKeyGen(t *testing.T, f slhFixture, v slhKeyGenVector) *SigningKey 
 	if len(seed) != 2+slhTestSeedSize || len(wantPK) != 2+slhTestPKSize {
 		t.Fatal("incorrect ACVP key lengths")
 	}
-	sender, err := f.suite.UnmarshalSigningKey(seed)
+	sender, err := f.suite.ParseSigningKey(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func verifySLHKeyGen(t *testing.T, f slhFixture, v slhKeyGenVector) *SigningKey 
 	if err != nil || !bytes.Equal(gotPK, wantPK) {
 		t.Fatalf("Authbox verification key does not match ACVP: %v", err)
 	}
-	vk, err := f.suite.UnmarshalVerifyKey(wantPK)
+	vk, err := f.suite.ParseVerifyKey(wantPK)
 	if err != nil || !vk.Equal(sender.VerifyKey()) {
 		t.Fatalf("Authbox verification key round trip: %v", err)
 	}
@@ -151,7 +151,7 @@ func verifySLHKeyGen(t *testing.T, f slhFixture, v slhKeyGenVector) *SigningKey 
 
 func verifySLHSigningSeed(t *testing.T, sender *SigningKey, seed []byte) {
 	t.Helper()
-	got, err := sender.MarshalBinary()
+	got, err := sender.ExportBinary()
 	defer clear(got)
 	if err != nil || !bytes.Equal(got, seed) {
 		t.Fatalf("Authbox signing seed round trip: %v", err)
@@ -160,23 +160,23 @@ func verifySLHSigningSeed(t *testing.T, sender *SigningKey, seed []byte) {
 
 func assertSLHKeyRejects(t *testing.T, f slhFixture, keys slhKeyEncoding, expandedHex string) {
 	t.Helper()
-	if _, err := f.other.UnmarshalSigningKey(keys.seed); !errors.Is(err, pqc.ErrSuiteMismatch) {
+	if _, err := f.other.ParseSigningKey(keys.seed); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("cross-suite signing key: %v", err)
 	}
-	if _, err := f.other.UnmarshalVerifyKey(keys.pk); !errors.Is(err, pqc.ErrSuiteMismatch) {
+	if _, err := f.other.ParseVerifyKey(keys.pk); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("cross-suite verify key: %v", err)
 	}
 	expanded := append([]byte{0x35, f.profile.id}, decodeSLHHex(t, expandedHex)...)
 	defer clear(expanded)
-	if _, err := f.suite.UnmarshalSigningKey(expanded); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := f.suite.ParseSigningKey(expanded); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("expanded signing key: %v", err)
 	}
-	if _, err := f.suite.UnmarshalSigningKey(keys.seed[:len(keys.seed)-1]); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := f.suite.ParseSigningKey(keys.seed[:len(keys.seed)-1]); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("truncated signing seed: %v", err)
 	}
 	legacy := bytes.Clone(keys.pk)
 	legacy[0] = 0x24
-	if _, err := f.suite.UnmarshalVerifyKey(legacy); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := f.suite.ParseVerifyKey(legacy); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("v2 verify key: %v", err)
 	}
 }
@@ -248,7 +248,7 @@ func roundTripSLHRecipient(t *testing.T, f slhFixture, recip *RecipientPrivateKe
 	if err != nil || len(pkBin) != 2+f.profile.pkLen || pkBin[0] != 0x36 || pkBin[1] != f.profile.id {
 		t.Fatalf("recipient public key layout: %v", err)
 	}
-	pk, err := f.suite.UnmarshalRecipientPublicKey(pkBin)
+	pk, err := f.suite.ParseRecipientPublicKey(pkBin)
 	if err != nil || !pk.Equal(recip.PublicKey()) {
 		t.Fatalf("recipient public key round trip: %v", err)
 	}
@@ -257,12 +257,12 @@ func roundTripSLHRecipient(t *testing.T, f slhFixture, recip *RecipientPrivateKe
 
 func roundTripSLHRecipientSeed(t *testing.T, f slhFixture, recip *RecipientPrivateKey) *RecipientPrivateKey {
 	t.Helper()
-	skBin, err := recip.MarshalBinary()
+	skBin, err := recip.ExportBinary()
 	defer clear(skBin)
 	if err != nil || len(skBin) != 34 || skBin[0] != 0x37 || skBin[1] != f.profile.id {
 		t.Fatalf("recipient private key layout: %v", err)
 	}
-	sk, err := f.suite.UnmarshalRecipientPrivateKey(skBin)
+	sk, err := f.suite.ParseRecipientPrivateKey(skBin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func verifyRawSLHBinding(t *testing.T, p slhProfileTest, recip *RecipientPrivate
 		t.Fatalf("open raw signature payload: %v", err)
 	}
 	defer clear(inner)
-	pk, err := slhdsa.NewPublicKey(p.params, req.senderVK)
+	pk, err := p.params.ImportPublicKey(req.senderVK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func verifyRawSLHBinding(t *testing.T, p slhProfileTest, recip *RecipientPrivate
 	bind = append(bind, req.senderVK...)
 	bind = binary.BigEndian.AppendUint64(bind, uint64(len(pt)))
 	digest := sha3.Sum512(append(bind, ptHash[:]...))
-	if err := slhdsa.Verify(pk, digest[:], inner[:slhTestSigSize], &pqc.SignOptions{Context: "gosuda.org/pqc/authbox/v3"}); err != nil {
+	if err := pk.VerifyContext(digest[:], inner[:slhTestSigSize], "gosuda.org/pqc/authbox/v3"); err != nil {
 		t.Fatalf("raw pure SLH-DSA verification of Authbox signature: %v", err)
 	}
 }
