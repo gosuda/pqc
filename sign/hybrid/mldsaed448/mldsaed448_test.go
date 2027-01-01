@@ -1,7 +1,9 @@
 package mldsaed448_test
 
 import (
+	"bytes"
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
 	"errors"
 	"strings"
@@ -22,63 +24,64 @@ func TestCompositeMLDSA87Ed448RoundTripAndTamper(t *testing.T) {
 	}
 	defer sk.Destroy()
 
-	var _ crypto.Signer = sk
-	var _ crypto.MessageSigner = sk
-
-	pkBytes := sk.PublicKey().Bytes()
+	pkBytes, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(pkBytes) != mldsaed448.PublicKeySize {
 		t.Fatalf("pk len = %d, want %d", len(pkBytes), mldsaed448.PublicKeySize)
 	}
-	pk2, err := mldsaed448.NewPublicKey(pkBytes)
+	pk2, err := mldsaed448.ImportPublicKey(pkBytes)
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip failed: %v", err)
+		t.Fatalf("ImportPublicKey round-trip failed: %v", err)
 	}
 
 	msg := []byte("lamps-composite-mldsa87-ed448")
-	opts := &pqc.SignOptions{Context: "comp-ctx-448"}
-	sig, err := sk.SignMessage(rand.Reader, msg, opts)
+	opts := mldsaed448.Options{Context: "comp-ctx-448"}
+	sig, err := sk.SignWithOptions(msg, opts)
 	if err != nil {
-		t.Fatalf("SignMessage: %v", err)
+		t.Fatalf("SignWithOptions: %v", err)
 	}
 	if len(sig) != mldsaed448.SignatureSize {
 		t.Fatalf("sig len = %d, want %d", len(sig), mldsaed448.SignatureSize)
 	}
-	if err := mldsaed448.Verify(pk2, msg, sig, opts); err != nil {
+	if err := pk2.VerifyContext(msg, sig, opts.Context); err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
-	verifyComposite448TamperCases(t, composite448TamperCtx{sk: sk, pk: pk2, msg: msg, sig: sig, opts: opts})
+	verifyComposite448TamperCases(t, composite448TamperCtx{sk: sk, pk: pk2, msg: msg, sig: sig, ctx: opts.Context})
 }
 
 type composite448TamperCtx struct {
-	sk   *mldsaed448.PrivateKey
-	pk   *mldsaed448.PublicKey
-	msg  []byte
-	sig  []byte
-	opts *pqc.SignOptions
+	sk  *mldsaed448.PrivateKey
+	pk  *mldsaed448.PublicKey
+	msg []byte
+	sig []byte
+	ctx string
 }
 
 func verifyComposite448TamperCases(t *testing.T, tc composite448TamperCtx) {
 	t.Helper()
 	badPQ := append([]byte(nil), tc.sig...)
 	badPQ[0] ^= 0x01
-	if err := mldsaed448.Verify(tc.pk, tc.msg, badPQ, tc.opts); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := tc.pk.VerifyContext(tc.msg, badPQ, tc.ctx); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("tampered ML-DSA half err = %v", err)
 	}
 	badEd := append([]byte(nil), tc.sig...)
 	badEd[len(badEd)-1] ^= 0x01
-	if err := mldsaed448.Verify(tc.pk, tc.msg, badEd, tc.opts); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := tc.pk.VerifyContext(tc.msg, badEd, tc.ctx); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("tampered Ed448 half err = %v", err)
 	}
-	if err := mldsaed448.Verify(tc.pk, tc.msg, tc.sig, &pqc.SignOptions{Context: "other"}); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := tc.pk.VerifyContext(tc.msg, tc.sig, "other"); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("wrong ctx err = %v", err)
 	}
-	if _, err := tc.sk.Sign(rand.Reader, tc.msg, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrInvalidInput) {
+	signer := tc.sk.AsSigner()
+	if _, err := signer.Sign(rand.Reader, tc.msg, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("ExternalMu err = %v, want ErrInvalidInput", err)
 	}
-	if _, err := tc.sk.Sign(rand.Reader, tc.msg, &pqc.SignOptions{PreHash: pqc.PreHashSHA256}); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := signer.Sign(rand.Reader, tc.msg, &pqc.SignOptions{PreHash: pqc.PreHashSHA256}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("PreHash err = %v, want ErrInvalidInput", err)
 	}
-	if _, err := tc.sk.Sign(rand.Reader, tc.msg, &pqc.SignOptions{Context: strings.Repeat("x", 256)}); !errors.Is(err, pqc.ErrContextTooLong) {
+	if _, err := tc.sk.SignWithOptions(tc.msg, mldsaed448.Options{Context: strings.Repeat("x", 256)}); !errors.Is(err, pqc.ErrContextTooLong) {
 		t.Fatalf("long ctx err = %v, want ErrContextTooLong", err)
 	}
 }
@@ -90,14 +93,14 @@ func checkZeroPrivateKey(t *testing.T) {
 	if nilSK.Public() != nil || zeroSK.Public() != nil {
 		t.Fatal("nil or zero PrivateKey.Public() returned non-nil interface")
 	}
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero Seed err = %v", err)
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExportSeed err = %v", err)
 	}
 	if zeroSK.Equal(&zeroSK) {
 		t.Fatal("zero PrivateKey returned unexpected equality")
 	}
 	zeroSK.Destroy()
-	if _, err := zeroSK.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.SignDeterministic([]byte("msg")); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.SignDeterministic err = %v, want ErrInvalidKey", err)
 	}
 }
@@ -113,7 +116,7 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	if _, err := sk.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := sk.AsSigner().Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("unknown SignerOpts err = %v, want ErrInvalidInput", err)
 	}
 }
@@ -124,11 +127,11 @@ func TestComposite448ZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed1, err := sk1.Seed()
+	seed1, err := sk1.ExportSeed()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := mldsaed448.NewPrivateKey(seed1)
+	sk2, err := mldsaed448.ImportSeed(seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,26 +144,101 @@ func TestComposite448ZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	wg.Go(func() { sk1.Destroy(); sk1.Destroy() })
 	wg.Wait()
 	sk2.Destroy()
-	if _, err := sk1.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk1.SignDeterministic([]byte("msg")); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed SignDeterministic = %v, want ErrKeyDestroyed", err)
+	}
+}
+
+func TestSignerAdapterBorrowing(t *testing.T) {
+	sk, err := mldsaed448.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	signer := sk.AsSigner()
+	msg := []byte("adapter message")
+	opts := &pqc.SignOptions{Context: "adapter"}
+	sig, err := signer.SignMessage(nil, msg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.PublicKey().VerifyContext(msg, sig, opts.Context); err != nil {
+		t.Fatal(err)
+	}
+	r := bytes.NewReader([]byte("not system entropy"))
+	if sig, err := signer.Sign(r, msg, opts); sig != nil || !errors.Is(err, pqc.ErrRandomSourceNotAllowed) || int64(r.Len()) != r.Size() {
+		t.Fatalf("adapter with foreign reader: %d signature bytes, %v, %d unread", len(sig), err, r.Len())
+	}
+	sk.Destroy()
+	if sig, err := signer.Sign(nil, msg, opts); sig != nil || !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("adapter after Destroy: %d signature bytes, %v", len(sig), err)
+	}
+}
+
+type providerFunc func([]byte) error
+
+func (f providerFunc) GenerateRandom(dst []byte) error { return f(dst) }
+
+func TestCompositeEntropyFailure(t *testing.T) {
+	unavailable := errors.New("entropy failed")
+	fail := providerFunc(func(dst []byte) error {
+		dst[0] = 1
+		return unavailable
+	})
+	if sk, err := mldsaed448.GenerateKeyWithRNG(fail); sk != nil || !matchesEntropyFailure(err, unavailable) {
+		t.Fatalf("GenerateKeyWithRNG returned %v for failing provider", err)
+	}
+}
+
+func matchesEntropyFailure(err, cause error) bool {
+	if fips140.Enforced() {
+		return errors.Is(err, pqc.ErrPolicyViolation)
+	}
+	return errors.Is(err, pqc.ErrEntropyUnavailable) && errors.Is(err, cause)
+}
+
+func TestProviderCanDestroyCompositeKey(t *testing.T) {
+	sk, err := mldsaed448.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	called := false
+	provider := providerFunc(func(dst []byte) error {
+		called = true
+		sk.Destroy()
+		clear(dst)
+		return nil
+	})
+	want := pqc.ErrKeyDestroyed
+	switch {
+	case fips140.Enforced():
+		want = pqc.ErrPolicyViolation
+	case mldsa.MLDSA87().Support(pqc.OpImportSeed).Backend == pqc.BackendStandard:
+		want = pqc.ErrUnsupportedSuite
+	}
+	sig, err := sk.SignWithOptions([]byte("message"), mldsaed448.Options{RNG: provider})
+	if sig != nil || !errors.Is(err, want) || called != errors.Is(want, pqc.ErrKeyDestroyed) {
+		t.Fatalf("SignWithOptions: %d signature bytes, %v, provider called = %t; want %v", len(sig), err, called, want)
 	}
 }
 
 func TestComposite448TestVectorsDigest(t *testing.T) {
 	got, err := kemtest.ComputeSigTestVectorsSHA256("COMPSIG-MLDSA87-Ed448-SHAKE256", mldsaed448.SeedSize, 32, func(seed, msg []byte) ([]byte, []byte, error) {
-		sk, err := mldsaed448.NewPrivateKey(seed)
+		sk, err := mldsaed448.ImportSeed(seed)
 		if err != nil {
 			return nil, nil, err
 		}
 		defer sk.Destroy()
-		sig, err := sk.SignDeterministic(msg, nil)
+		sig, err := sk.SignDeterministic(msg)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := mldsaed448.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+		if err := sk.PublicKey().Verify(msg, sig); err != nil {
 			return nil, nil, err
 		}
-		return sk.PublicKey().Bytes(), sig, nil
+		pk, err := sk.PublicKey().ExportRaw()
+		return pk, sig, err
 	})
 	if err != nil {
 		t.Fatalf("ComputeSigTestVectorsSHA256: %v", err)
@@ -217,14 +295,17 @@ func TestComposite448InvalidEd448PublicKeyRejected(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	defer sk.Destroy()
-	basePK := sk.PublicKey().Bytes()
+	basePK, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
 	validEd := basePK[mldsa.MLDSA87PublicKeySize:]
 
 	for _, tc := range badEd448PublicKeyCases(validEd) {
 		bad := append([]byte(nil), basePK...)
 		copy(bad[mldsa.MLDSA87PublicKeySize:], tc.raw[:])
-		if _, err := mldsaed448.NewPublicKey(bad); !errors.Is(err, pqc.ErrInvalidKey) {
-			t.Fatalf("NewPublicKey accepted %s: err = %v, want ErrInvalidKey", tc.name, err)
+		if _, err := mldsaed448.ImportPublicKey(bad); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatalf("ImportPublicKey accepted %s: err = %v, want ErrInvalidKey", tc.name, err)
 		}
 	}
 }
