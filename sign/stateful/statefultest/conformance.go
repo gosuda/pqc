@@ -1,6 +1,7 @@
 package statefultest
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -20,6 +21,12 @@ import (
 // The renew subtest only exercises stores implementing stateful.LeaseRenewer.
 func RunStoreConformance(t *testing.T, newStore func(*testing.T) func() stateful.StateStore) {
 	t.Helper()
+	t.Run("state_errors", func(t *testing.T) {
+		checkStateErrors(t, newStore(t)())
+	})
+	t.Run("cancelled_context", func(t *testing.T) {
+		checkCancelledContext(t, newStore(t)())
+	})
 	t.Run("reserve_then_reopen", func(t *testing.T) {
 		checkReopen(t, newStore(t), false)
 	})
@@ -40,6 +47,69 @@ type conformanceLease struct {
 	epoch uint64
 }
 
+func checkStateErrors(t *testing.T, store stateful.StateStore) {
+	t.Helper()
+	ctx := t.Context()
+	key := [32]byte{1}
+	_, _, err := store.Current(ctx, key)
+	checkStoreError(t, "Current missing key", err, pqc.ErrStateNotFound)
+	_, _, err = store.AcquireLease(ctx, key, time.Hour)
+	checkStoreError(t, "AcquireLease missing key", err, pqc.ErrStateNotFound)
+
+	initConformanceRange(t, store, key)
+	lease := acquireConformanceLease(t, store, key)
+	lease.checkReservation(t, store, 5, 1)
+	checkStoreError(t, "duplicate Init", store.Init(ctx, key, 0, 99), pqc.ErrStateExists)
+	checkCurrentRange(t, store, key, [2]uint64{6, 17})
+
+	for _, count := range []uint64{0, 12, ^uint64(0)} {
+		if _, err := store.Reserve(ctx, key, lease.lease, count); !errors.Is(err, pqc.ErrStateExhausted) {
+			t.Errorf("Reserve(%d) = %v, want ErrStateExhausted", count, err)
+		}
+		checkCurrentRange(t, store, key, [2]uint64{6, 17})
+	}
+	lease.checkReservation(t, store, 6, 1)
+}
+
+func checkCancelledContext(t *testing.T, store stateful.StateStore) {
+	t.Helper()
+	parent, child := [32]byte{1}, [32]byte{2}
+	initConformanceRange(t, store, parent)
+	lease := acquireConformanceLease(t, store, parent)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	checkStoreError(t, "cancelled Init", store.Init(ctx, child, 0, 1), context.Canceled)
+	_, _, err := store.Current(ctx, parent)
+	checkStoreError(t, "cancelled Current", err, context.Canceled)
+	_, _, err = store.AcquireLease(ctx, parent, time.Hour)
+	checkStoreError(t, "cancelled AcquireLease", err, context.Canceled)
+	_, err = store.Reserve(ctx, parent, lease.lease, 1)
+	checkStoreError(t, "cancelled Reserve", err, context.Canceled)
+	_, _, err = store.SplitRange(ctx, parent, lease.lease, child, 2)
+	checkStoreError(t, "cancelled SplitRange", err, context.Canceled)
+
+	checkCurrentRange(t, store, parent, [2]uint64{5, 17})
+	_, _, err = store.Current(t.Context(), child)
+	checkStoreError(t, "Current child after cancellation", err, pqc.ErrStateNotFound)
+	lease.checkReservation(t, store, 5, 1)
+}
+
+func checkStoreError(t *testing.T, op string, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Errorf("%s = %v, want %v", op, err, want)
+	}
+}
+
+func checkCurrentRange(t *testing.T, store stateful.StateStore, key [32]byte, want [2]uint64) {
+	t.Helper()
+	next, end, err := store.Current(t.Context(), key)
+	if err != nil || [2]uint64{next, end} != want {
+		t.Errorf("Current for key %x = (%d, %d, %v), want (%d, %d, nil)", key, next, end, err, want[0], want[1])
+	}
+}
+
 func checkReopen(t *testing.T, open func() stateful.StateStore, postPersistError bool) {
 	t.Helper()
 	key := [32]byte{1}
@@ -53,10 +123,7 @@ func checkReopen(t *testing.T, open func() stateful.StateStore, postPersistError
 	}
 
 	reopened := open()
-	next, maxIndex, err := reopened.Current(t.Context(), key)
-	if err != nil || next != 8 || maxIndex != 17 {
-		t.Fatalf("Current after reopen = (%d, %d, %v), want (8, 17, nil)", next, maxIndex, err)
-	}
+	checkCurrentRange(t, reopened, key, [2]uint64{8, 17})
 	fresh := acquireConformanceLease(t, reopened, key)
 	if fresh.epoch <= old.epoch || fresh.lease == old.lease {
 		t.Fatalf("reopen did not obtain a fresh fencing lease: epochs %d then %d", old.epoch, fresh.epoch)
@@ -118,6 +185,10 @@ func checkRenew(t *testing.T, store stateful.StateStore) {
 	initConformanceRange(t, store, key)
 	old := acquireConformanceLease(t, store, key)
 	current := acquireConformanceLease(t, store, key)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := renewer.RenewLease(ctx, key, current.lease, time.Hour)
+	checkStoreError(t, "cancelled RenewLease", err, context.Canceled)
 	if _, err := renewer.RenewLease(t.Context(), key, old.lease, time.Hour); !errors.Is(err, stateful.ErrInvalidLease) {
 		t.Errorf("renewing stale lease = %v, want ErrInvalidLease", err)
 	}

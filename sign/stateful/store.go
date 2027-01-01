@@ -40,7 +40,8 @@ type Reservation struct {
 // Implementations must persist nextIndex += count before returning a Reservation.
 // If the result is lost or the process crashes after persistence, those indices
 // stay spent. Store methods can be called concurrently, including through
-// separate handles to the same backing state.
+// separate handles to the same backing state. An already-cancelled context
+// must return its error without changing store state.
 //
 // Use [gosuda.org/pqc/sign/stateful/statefultest.RunStoreConformance] to exercise
 // reservation recovery, fencing, and range splitting against an implementation.
@@ -48,17 +49,21 @@ type StateStore interface {
 	// Init creates a brand-new key state [startIndex, maxIndex). Returns pqc.ErrStateExists if keyID already exists.
 	Init(ctx context.Context, keyID [32]byte, startIndex, maxIndex uint64) error
 	// AcquireLease obtains an exclusive fencing lease with a strictly monotonic epoch.
+	// It returns pqc.ErrStateNotFound if keyID has not been initialized.
 	AcquireLease(ctx context.Context, keyID [32]byte, ttl time.Duration) (leaseID [16]byte, epoch uint64, err error)
 	// Reserve validates leaseID and atomically persists nextIndex += count, returning [start, start+count).
+	// It returns pqc.ErrStateExhausted without changing state if count is zero or exceeds the remaining range.
 	Reserve(ctx context.Context, keyID [32]byte, leaseID [16]byte, count uint64) (Reservation, error)
 	// SplitRange atomically shrinks parent maxIndex by splitCount and initializes childKeyID over [newParentMax, oldParentMax).
 	SplitRange(ctx context.Context, parentKeyID [32]byte, leaseID [16]byte, childKeyID [32]byte, splitCount uint64) (childStart, childMax uint64, err error)
 	// Current returns the currently persisted (nextIndex, maxIndex) for keyID.
+	// It returns pqc.ErrStateNotFound if keyID has not been initialized.
 	Current(ctx context.Context, keyID [32]byte) (nextIndex, maxIndex uint64, err error)
 }
 
 // LeaseRenewer is an optional extension interface for StateStore implementations that support
 // extending an active fencing lease without rotating the lease identifier or silently fencing peers.
+// An already-cancelled context must return its error without changing the lease.
 type LeaseRenewer interface {
 	RenewLease(ctx context.Context, keyID [32]byte, leaseID [16]byte, ttl time.Duration) (epoch uint64, err error)
 }

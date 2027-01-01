@@ -225,53 +225,6 @@ func buildTopTreeAndPub(params Parameters, skSeed, pubSeed *[32]byte) ([][32]byt
 	return tree, pub
 }
 
-// OpenPrivateKey decrypts sealedBlob, requires keyID to already exist in store, and acquires a fencing lease.
-func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.StateStore, wrapKey []byte) (*PrivateKey, error) {
-	if policy.IsNil(store) || ctx == nil {
-		return nil, pqc.ErrInvalidInput
-	}
-	var paramID uint32
-	var keyID [32]byte
-	var plain []byte
-	var err error
-	secretmem.Do(func() {
-		paramID, keyID, plain, err = statecore.OpenKeyBlob(sealedBlob, wrapKey, statecore.SchemeXMSS)
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer subtleext.ClearBytes(plain)
-	plainBytes := plain
-
-	params, ok := lookupParamsByID(paramID)
-	if !ok || len(plainBytes) != 96 {
-		return nil, pqc.ErrInvalidKey
-	}
-	if _, _, err := store.Current(ctx, keyID); err != nil {
-		return nil, err
-	}
-	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
-	if err != nil {
-		return nil, err
-	}
-	var skSeed, skPRF, pubSeed [32]byte
-	defer subtleext.Clear32(&skSeed)
-	defer subtleext.Clear32(&skPRF)
-	copy(skSeed[:], plainBytes[0:32])
-	copy(skPRF[:], plainBytes[32:64])
-	copy(pubSeed[:], plainBytes[64:96])
-
-	topTree, pub := buildTopTreeAndPub(params, &skSeed, &pubSeed)
-	if pub == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-
-	return &PrivateKey{
-		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
-		store: store, leaseID: leaseID, skSeed: skSeed, skPRF: skPRF, topTree: topTree, pub: pub,
-	}, nil
-}
-
 // Parameters returns the parameter set of sk.
 func (sk *PrivateKey) Parameters() Parameters {
 	if sk == nil {
@@ -451,12 +404,12 @@ func (sk *PrivateKey) Sign(msg []byte) ([]byte, error) {
 // SignContext passes ctx to the store when reserving an OTS index for msg.
 // Once reserved, the index is spent even if signing cannot complete.
 func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, error) {
+	if ctx == nil {
+		return nil, pqc.ErrInvalidInput
+	}
 	lease, err := sk.activeLease()
 	if err != nil {
 		return nil, err
-	}
-	if ctx == nil {
-		return nil, pqc.ErrInvalidInput
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
