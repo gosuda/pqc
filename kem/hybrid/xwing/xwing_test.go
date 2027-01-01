@@ -27,18 +27,31 @@ func TestXWingRejectLowOrderPublicKeysAndCiphertexts(t *testing.T) {
 		{0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
 		{0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},
 	}
-	basePK := sk.PublicKey().Bytes()
-	ss, ct := sk.PublicKey().Encapsulate()
+	basePK, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLowOrderInputs(t, sk, encapFixture{basePK, ss, ct}, lowOrder)
+}
+
+type encapFixture struct{ pk, ss, ct []byte }
+
+func checkLowOrderInputs(t *testing.T, sk *xwing.PrivateKey, v encapFixture, lowOrder [][32]byte) {
+	t.Helper()
 	for i, pt := range lowOrder {
 		for _, hiBit := range []byte{0x00, 0x80} {
 			mod := pt
 			mod[31] ^= hiBit
-			badPK := append([]byte(nil), basePK...)
+			badPK := append([]byte(nil), v.pk...)
 			copy(badPK[len(badPK)-32:], mod[:])
-			if _, err := xwing.NewPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
+			if _, err := xwing.ImportPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
 				t.Fatalf("low-order PK[%d] hi=0x%x accepted: %v", i, hiBit, err)
 			}
-			badCT := append([]byte(nil), ct...)
+			badCT := append([]byte(nil), v.ct...)
 			copy(badCT[len(badCT)-32:], mod[:])
 			if _, err := sk.Decapsulate(badCT); !errors.Is(err, pqc.ErrInvalidCiphertext) {
 				t.Fatalf("low-order CT[%d] hi=0x%x err = %v, want ErrInvalidCiphertext", i, hiBit, err)
@@ -46,11 +59,11 @@ func TestXWingRejectLowOrderPublicKeysAndCiphertexts(t *testing.T) {
 		}
 	}
 
-	badCT := append([]byte(nil), ct...)
+	badCT := append([]byte(nil), v.ct...)
 	badCT[0] ^= 0x01
 	ssBad, err := sk.Decapsulate(badCT)
-	if err != nil || bytes.Equal(ssBad, ss) {
-		t.Fatalf("tampered ML-KEM ct: err=%v equal=%v", err, bytes.Equal(ssBad, ss))
+	if err != nil || bytes.Equal(ssBad, v.ss) {
+		t.Fatalf("tampered ML-KEM ct: err=%v equal=%v", err, bytes.Equal(ssBad, v.ss))
 	}
 
 	overlap := make([]byte, xwing.CiphertextSize)
@@ -73,13 +86,13 @@ func checkFIPS140OnlyXWingConstructors(t *testing.T) {
 		t.Fatalf("GenerateKey: err = %v, want ErrUnsupportedSuite and no key", err)
 	}
 	for _, seed := range [][]byte{nil, make([]byte, xwing.SeedSize)} {
-		if sk, err := xwing.NewPrivateKey(seed); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Errorf("NewPrivateKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(seed), err)
+		if sk, err := xwing.ImportSeed(seed); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("ImportSeed(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(seed), err)
 		}
 	}
 	for _, raw := range [][]byte{nil, make([]byte, xwing.PublicKeySize)} {
-		if pk, err := xwing.NewPublicKey(raw); pk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Errorf("NewPublicKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(raw), err)
+		if pk, err := xwing.ImportPublicKey(raw); pk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("ImportPublicKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(raw), err)
 		}
 	}
 }
@@ -103,14 +116,14 @@ func checkFIPS140OnlyXWingInvalidKeys(t *testing.T) {
 func TestZeroValueAndNilSafety(t *testing.T) {
 	var nilSK *xwing.PrivateKey
 	var zeroSK xwing.PrivateKey
-	if nilSK.Encapsulator() != nil || zeroSK.Encapsulator() != nil {
-		t.Fatal("nil or zero PrivateKey.Encapsulator() returned non-nil interface")
+	if nilSK.AsDecapsulator() != nil || zeroSK.AsDecapsulator() != nil {
+		t.Fatal("nil or zero PrivateKey.AsDecapsulator() returned non-nil interface")
 	}
-	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("nil Seed err = %v", err)
+	if _, err := nilSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nil ExportSeed err = %v", err)
 	}
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero Seed err = %v", err)
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExportSeed err = %v", err)
 	}
 	if zeroSK.Equal(&zeroSK) {
 		t.Fatal("zero PrivateKey.Equal returned true")
@@ -119,16 +132,16 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	if _, err := zeroSK.Decapsulate(make([]byte, xwing.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.Decapsulate err = %v, want ErrInvalidKey", err)
 	}
+}
+
+func TestZeroPublicKeySafety(t *testing.T) {
 	var zeroPK xwing.PublicKey
 	if err := zeroPK.EncapsulateTo(make([]byte, xwing.SharedKeySize), make([]byte, xwing.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PublicKey.EncapsulateTo err = %v, want ErrInvalidKey", err)
 	}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("zero PublicKey.Encapsulate did not panic")
-		}
-	}()
-	_, _ = zeroPK.Encapsulate()
+	if ss, ct, err := zeroPK.Encapsulate(); ss != nil || ct != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PublicKey.Encapsulate error = %v, want ErrInvalidKey and no output", err)
+	}
 }
 
 func TestXWingConcurrentDestroyEqual(t *testing.T) {
@@ -136,15 +149,18 @@ func TestXWingConcurrentDestroyEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed1, err := sk1.Seed()
+	seed1, err := sk1.ExportSeed()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := xwing.NewPrivateKey(seed1)
+	sk2, err := xwing.ImportSeed(seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ss, ct := sk1.PublicKey().Encapsulate()
+	ss, ct, err := sk1.PublicKey().Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	aliasBuf := append([]byte(nil), ct...)
 	if err := sk1.DecapsulateTo(aliasBuf[:xwing.SharedKeySize], aliasBuf); err != nil || !bytes.Equal(aliasBuf[:xwing.SharedKeySize], ss) {
 		t.Fatalf("aliased DecapsulateTo failed: %v", err)
@@ -159,7 +175,7 @@ func TestXWingConcurrentDestroyEqual(t *testing.T) {
 	if _, err := sk1.Decapsulate(ct); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Decapsulate = %v, want ErrKeyDestroyed", err)
 	}
-	if _, err := sk1.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("destroyed Seed = %v, want ErrKeyDestroyed", err)
+	if _, err := sk1.ExportSeed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed ExportSeed = %v, want ErrKeyDestroyed", err)
 	}
 }

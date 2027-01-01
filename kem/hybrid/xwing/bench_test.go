@@ -1,6 +1,7 @@
 package xwing_test
 
 import (
+	"bytes"
 	"testing"
 
 	"gosuda.org/pqc/kem/hybrid/xwing"
@@ -47,18 +48,61 @@ func BenchmarkXWingDecapsulateTo(b *testing.B) {
 	}
 }
 
-func TestZeroAllocSeedTo(t *testing.T) {
+var seedByte byte
+
+func BenchmarkXWingSeedExport(b *testing.B) {
+	sk, err := xwing.GenerateKey()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer sk.Destroy()
+	want, err := sk.ExportSeed()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("immediate", func(b *testing.B) {
+		b.ReportAllocs()
+		for range b.N {
+			seed, err := sk.ExportSeed()
+			if err != nil {
+				b.Fatalf("ExportSeed: %v", err)
+			}
+			seedByte = seed[0]
+			clear(seed)
+		}
+	})
+	b.Run("retain", func(b *testing.B) {
+		var dst [16][]byte
+		b.ReportAllocs()
+		i := 0
+		for range b.N {
+			seed, err := sk.ExportSeed()
+			if err != nil {
+				b.Fatal(err)
+			}
+			dst[i%len(dst)] = seed
+			i++
+		}
+		if !bytes.Equal(dst[(i-1)%len(dst)], want) {
+			b.Fatal("unexpected retained seed")
+		}
+	})
+}
+
+func TestZeroAllocExportSeed(t *testing.T) {
 	sk, err := xwing.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	var seed [xwing.SeedSize]byte
 	if allocs := testing.AllocsPerRun(50, func() {
-		if err := sk.SeedTo(seed[:]); err != nil {
+		seed, err := sk.ExportSeed()
+		if err != nil {
 			t.Fatal(err)
 		}
+		seedByte = seed[0]
+		clear(seed)
 	}); allocs != 0 {
-		t.Fatalf("SeedTo allocs = %v, want 0", allocs)
+		t.Fatalf("ExportSeed allocs = %v, want 0", allocs)
 	}
 }

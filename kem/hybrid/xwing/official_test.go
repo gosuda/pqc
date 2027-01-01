@@ -49,15 +49,15 @@ func xwingVectorBytes(t *testing.T, hexValue string) []byte {
 func TestOfficialXWingDraft11(t *testing.T) {
 	for i, v := range officialXWingVectors(t) {
 		t.Run(fmt.Sprint(i+1), func(t *testing.T) {
-			sk, err := xwing.NewPrivateKey(xwingVectorBytes(t, v.Seed))
+			sk, err := xwing.ImportSeed(xwingVectorBytes(t, v.Seed))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer sk.Destroy()
-			if got, err := sk.Seed(); err != nil || !bytes.Equal(got, xwingVectorBytes(t, v.SK)) {
+			if got, err := sk.ExportSeed(); err != nil || !bytes.Equal(got, xwingVectorBytes(t, v.SK)) {
 				t.Fatalf("private key = %x, %v; want %s", got, err, v.SK)
 			}
-			if !bytes.Equal(sk.PublicKey().Bytes(), xwingVectorBytes(t, v.PK)) {
+			if raw, err := sk.PublicKey().ExportRaw(); err != nil || !bytes.Equal(raw, xwingVectorBytes(t, v.PK)) {
 				t.Fatal("derived public key differs from Appendix C")
 			}
 			got, err := sk.Decapsulate(xwingVectorBytes(t, v.CT))

@@ -53,11 +53,13 @@ func TestOfficialOpenSSHAppendixA(t *testing.T) {
 		if !packOpenSSHPublicKeyCore(&packed, pq, x) || !bytes.Equal(packed[:], want) {
 			t.Fatal("packed client public key differs from Appendix A")
 		}
-		pk, err := NewPublicKey(want)
+		pk, err := ImportPublicKey(want)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(pk.pq.Bytes(), pq) || !bytes.Equal(pk.x25.Bytes(), x) || !bytes.Equal(pk.Bytes(), want) {
+		pqRaw, pqErr := pk.pq.ExportRaw()
+		raw, rawErr := pk.ExportRaw()
+		if pqErr != nil || rawErr != nil || !bytes.Equal(pqRaw, pq) || !bytes.Equal(pk.x25.Bytes(), x) || !bytes.Equal(raw, want) {
 			t.Fatal("parsed client public key differs from Appendix A")
 		}
 	})

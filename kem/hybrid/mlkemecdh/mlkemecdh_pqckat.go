@@ -12,25 +12,11 @@ import (
 
 // EncapsulateWithSeedForKAT performs derandomized hybrid encapsulation for known-answer testing.
 func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || pk.rawLen == 0 {
-		return nil, nil, pqc.ErrInvalidKey
+	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
+		return nil, nil, s.Reason
 	}
-	spec, err := pk.params.spec()
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(seed) != spec.encSeedSize || len(seed) < 32 {
-		return nil, nil, pqc.ErrInvalidInput
-	}
-	pkT, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
-	if !ok || !spec.validCTBounds() {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	return pk.encapsulateSeedValidated(spec, pkT, seed)
-}
-
-func (pk *PublicKey) encapsulateSeedValidated(spec paramSpec, pkT, seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if len(seed) < 32 {
+	spec := paramTable[pk.params.id]
+	if len(seed) != spec.encSeedSize {
 		return nil, nil, pqc.ErrInvalidInput
 	}
 	ssPQ, ctPQ, err := pk.pq.EncapsulateWithSeedForKAT(seed[:32])
@@ -39,26 +25,19 @@ func (pk *PublicKey) encapsulateSeedValidated(spec paramSpec, pkT, seed []byte) 
 	}
 	defer subtleext.ClearBytes(ssPQ)
 	ephT := deriveECDHKeyFromSeed(pk.t.Curve(), seed[32:])
-	ssT, err := ephT.ECDH(pk.t)
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	defer subtleext.ClearBytes(ssT)
-	ctT := ephT.PublicKey().Bytes()
-	ss, combineOK := spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: ssPQ, SST: ssT, CTT: ctT, PKT: pkT})
-	if !combineOK {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-
+	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, spec.ctSize)
-	if !writeHybridCT(ct, ctPQ, ctT, pk.params.id) {
-		subtleext.Clear32(&ss)
-		return nil, nil, pqc.ErrInvalidKey
+	if err := pk.finishEncapsulation(spec, encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephT); err != nil {
+		return nil, nil, err
 	}
-	out := append([]byte(nil), ss[:]...)
-	subtleext.Clear32(&ss)
-	return out, ct, nil
+	return ss, ct, nil
 }
+
+func (a encapAdapter) EncapsulateWithSeedForKAT(seed []byte) ([]byte, []byte, error) {
+	return a.pk.EncapsulateWithSeedForKAT(seed)
+}
+
+func (a decapAdapter) Destroy() { a.sk.Destroy() }
 
 func deriveECDHKeyFromSeed(curve ecdh.Curve, raw []byte) *ecdh.PrivateKey {
 	if k, err := curve.NewPrivateKey(raw); err == nil {

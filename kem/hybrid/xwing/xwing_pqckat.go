@@ -7,13 +7,12 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/subtleext"
-	"gosuda.org/pqc/kem/mlkem"
 )
 
 // EncapsulateWithSeedForKAT performs derandomized X-Wing encapsulation for known-answer testing.
 func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
+	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
+		return nil, nil, s.Reason
 	}
 	if !validXWingEncapSeedLenCore(len(seed)) {
 		return nil, nil, pqc.ErrInvalidInput
@@ -27,25 +26,16 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	if err != nil {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	ssX, err := ephX.ECDH(pk.x)
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	defer subtleext.ClearBytes(ssX)
-	ctX := ephX.PublicKey().Bytes()
-	ss, combineOK := combineSharedSecret(ssPQ, ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
-	if !combineOK {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-
-	var ctBuf [CiphertextSize]byte
-	if !packXWingCiphertextCore(&ctBuf, ctPQ, ctX) {
-		subtleext.Clear32(&ss)
-		return nil, nil, pqc.ErrInvalidKey
-	}
+	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, CiphertextSize)
-	copy(ct, ctBuf[:])
-	out := append([]byte(nil), ss[:]...)
-	subtleext.Clear32(&ss)
-	return out, ct, nil
+	if err := pk.finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephX); err != nil {
+		return nil, nil, err
+	}
+	return ss, ct, nil
 }
+
+func (a encapAdapter) EncapsulateWithSeedForKAT(seed []byte) ([]byte, []byte, error) {
+	return a.pk.EncapsulateWithSeedForKAT(seed)
+}
+
+func (a decapAdapter) Destroy() { a.sk.Destroy() }

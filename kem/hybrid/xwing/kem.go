@@ -1,9 +1,6 @@
 package xwing
 
-import (
-	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/subtleext"
-)
+import "gosuda.org/pqc"
 
 var (
 	_ pqc.KEM             = xwingKEM{}
@@ -38,7 +35,8 @@ func (a *kemDecapAdapter) PublicKey() []byte {
 	if a == nil || a.sk == nil {
 		return nil
 	}
-	return a.sk.PublicKey().Bytes()
+	raw, _ := a.sk.PublicKey().ExportRaw()
+	return raw
 }
 
 func (a *kemDecapAdapter) Decapsulate(ciphertext []byte) ([]byte, error) {
@@ -58,14 +56,16 @@ func (a *kemDecapAdapter) Destroy() {
 
 type xwingKEM struct{}
 
-func (xwingKEM) Name() string           { return "MLKEM768-X25519" }
-func (xwingKEM) Security() pqc.Security { return Security() }
-func (xwingKEM) SeedSize() int          { return SeedSize }
-func (xwingKEM) PublicKeySize() int     { return PublicKeySize }
-func (xwingKEM) CiphertextSize() int    { return CiphertextSize }
-func (xwingKEM) SharedKeySize() int     { return SharedKeySize }
+func (xwingKEM) Name() string                                  { return "MLKEM768-X25519" }
+func (xwingKEM) Security() pqc.Security                        { return Security() }
+func (xwingKEM) SeedSize() int                                 { return SeedSize }
+func (xwingKEM) PublicKeySize() int                            { return PublicKeySize }
+func (xwingKEM) CiphertextSize() int                           { return CiphertextSize }
+func (xwingKEM) SharedKeySize() int                            { return SharedKeySize }
+func (xwingKEM) Support(op pqc.Operation) pqc.OperationSupport { return Support(op) }
+
 func (xwingKEM) ValidatePublicKey(pk []byte) error {
-	_, err := NewPublicKey(pk)
+	_, err := ImportPublicKey(pk)
 	return err
 }
 
@@ -78,7 +78,7 @@ func (xwingKEM) GenerateKey() (pqc.KEMDecapsulator, error) {
 }
 
 func (xwingKEM) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
-	sk, err := NewPrivateKey(seed)
+	sk, err := ImportSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -86,15 +86,9 @@ func (xwingKEM) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
 }
 
 func (xwingKEM) Encapsulate(pk []byte) (sharedKey, ciphertext []byte, err error) {
-	pub, err := NewPublicKey(pk)
+	pub, err := ImportPublicKey(pk)
 	if err != nil {
 		return nil, nil, err
 	}
-	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, CiphertextSize)
-	if err := pub.EncapsulateTo(ss, ct); err != nil {
-		subtleext.ClearBytes(ss)
-		return nil, nil, err
-	}
-	return ss, ct, nil
+	return pub.Encapsulate()
 }
