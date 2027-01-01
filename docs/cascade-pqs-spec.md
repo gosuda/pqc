@@ -75,7 +75,7 @@ Header(9B) || AEAD.Seal(segKey, nonce, u8(FrameType) || payload, datagramAAD)
 
 `Header(9B)` encodes `Byte 0 = (epoch & 0x03) << 6` (bits `5..0` must be `0`) followed by `u64(seq)`. `datagramAAD` is `u32(epoch) || plainHdr(9B) || lp64(userAAD)`.
 
-With `Config.HeaderMask` enabled, the sender XORs `Header(9B)` with 9 bytes of `AES-256-CTR` keystream under directional `k_hp`, taking the last 16 bytes of `ciphertext || tag` as the CTR IV. The mask hides header fields, not packet size or traffic patterns. Receivers unmask candidate headers for each active epoch before checking reserved bits, epoch tags, and the replay window.
+With `DatagramConfig.HeaderMask` enabled, the sender XORs `Header(9B)` with 9 bytes of `AES-256-CTR` keystream under directional `k_hp`, taking the last 16 bytes of `ciphertext || tag` as the CTR IV. The mask hides header fields, not packet size or traffic patterns. Receivers unmask candidate headers for each active epoch before checking reserved bits, epoch tags, and the replay window.
 
 Encrypted inner `FrameType` values:
 
@@ -122,7 +122,7 @@ deriveKeyIV(label, L):  HKDF-Expand(ck, "cascade.v3.k" || lp8(label) || h, 32 + 
 confirmTag(role):       HKDF-Expand(ck, "cascade.v3.confirm" || lp8(role) || h, 32)
 ```
 
-`Config.Context` is capped at 255 bytes. Every handshake AEAD encryption passes the current 64-byte `h` as AAD. Raw classical DH outputs (`DH(e_I, e_R)`, `DH(e_I, rs_0)`, `DH(is_0, e_R)`) go through `mixDH`, while `ISK`, PQ KEM shared secrets, and `kSym` go straight into `mixKey`.
+The handshake context may contain up to 255 bytes. Every handshake AEAD encryption passes the current 64-byte `h` as AAD. Raw classical DH outputs (`DH(e_I, e_R)`, `DH(e_I, rs_0)`, `DH(is_0, e_R)`) go through `mixDH`, while `ISK`, PQ KEM shared secrets, and `kSym` go straight into `mixKey`.
 
 ### PSK derivation and CPace-448 PAKE
 
@@ -140,11 +140,11 @@ On Decaf448 suites (`0x21`, `0x23`, `0x24`, `0x25`, `0x26`), Stage 0 runs `CPACE
 ISK = SHAKE256(lv("CPaceDecaf448_ISK") || lv(sid) || lv(Z) || lv(Y_I) || lv("cascade.v3.cpace.ad") || lv(Y_R) || lv("cascade.v3.cpace.ad"))[0:64]
 ```
 
-Both patterns defer PSK verification until Flight 2, after both `ISK` (or `DH(e_I, e_R)` on `0x22`) and the ephemeral PQ shared secrets `ss_e` enter `ck` along with `kSym`. The CPace models cover passive and active offline guessing under their group, session identifier, and peer assumptions. Both peers must agree on the same `sid`. Set `Config.Context` to the intended application/protocol context and keep PSKs scoped to their intended peers. The shared PSK authenticates its holders, not a unique identity among multiple holders. Pin `RemoteStatic` for IK; in XX, authenticate the returned peer identity before granting it privileges. Online password guesses remain possible, so rate-limit handshakes. Suite `0x22` (P-521) has no CPace; use a random PSK of at least 32 bytes.
+Both patterns defer PSK verification until Flight 2, after both `ISK` (or `DH(e_I, e_R)` on `0x22`) and the ephemeral PQ shared secrets `ss_e` enter `ck` along with `kSym`. The CPace models cover passive and active offline guessing under their group, session identifier, and peer assumptions. Configure the same application context on both peers. Different contexts produce different session identifiers. The shared PSK authenticates its holders, not a unique identity among multiple holders. Use `PinnedPeer` for IK. For XX, pass `VerifyPeer` to check the static public key before the handshake releases application data. `AnyPeer()` explicitly allows unregistered peers. Online password guesses remain possible, so rate-limit handshakes. Suite `0x22` (P-521) has no CPace; use a random PSK of at least 32 bytes.
 
 ### `ModeXX` (2-RTT, 4 flights)
 
-Used when the client doesn't know the server's static key (`Config.RemoteStatic == nil`).
+A client configured with `VerifyPeer` or `AnyPeer()` starts XX. Omitting the policy is an error.
 
 1. Flight 1 (I -> R, no app payload): `StartHeader(2B) || pub0 || ek_I`, where `pub0` is `Y_I` (CPace) or `e_I` (P-521). `mixHash("xx.f1", flight1)`.
 2. Flight 2 (R -> I, no app payload): `pub0 || ct_eI || AEAD("xx.f2", [e_R if CPace ||] rs || confirmTag("r1"))`. Here `pub0` is `Y_R` (CPace) or `e_R` (P-521). Both peers run `mixHash("xx.f2a", pub0 || ct_eI)`, `mixHash("mode", modeStr)`, then `mixKey(ISK)` on CPace suites or `mixDH(DH(e_I, e_R))` on `0x22`, followed by `mixKey(ss_e)` for each PQ stage and `mixKey(kSym)`. On CPace suites, R's basepoint ephemeral `e_R` travels inside the encrypted F2 payload. After sealing or opening F2, both peers run `mixHash("xx.f2c", f2CT)` and the client destroys its ephemeral PQ private keys.
@@ -157,7 +157,7 @@ Used when the client doesn't know the server's static key (`Config.RemoteStatic 
 
 ### `ModeIK` (1-RTT, 2 flights)
 
-Used when `Config.RemoteStatic` is known up front or when resuming a session with `NextPSK`. Flight 1 carries no 0-RTT application payload. The Responder may send one in Flight 2.
+A client configured with `PinnedPeer` starts IK. For resumption, supply `ResumeWith` as the client authentication setting. Flight 1 carries no 0-RTT application payload. The Responder may send one in Flight 2.
 
 1. Flight 1 (I -> R, no app payload): `prefix || OuterCT`, where `prefix = StartHeader(2B) || [Y_I(56B) if CPace ||] e_I`.
    - Both sides run `mixHash("ik.f1a", prefix)` and `mixDH(DH(e_I, rs_0))`.
@@ -165,7 +165,7 @@ Used when `Config.RemoteStatic` is known up front or when resuming a session wit
    - On 2-stage suites, `InnerEnc` (`"ik.f1i"`) encrypts `is || lp16(pskHint)` (`len(pskHint) <= 1024`).
    - On 3-stage suites (`0x24`, `0x25`), `InnerEnc` (`"ik.f1s1"`) encrypts `ct_sR2 || InnerDeep`, running `mixHash("ik.f1b2", ct_sR2)` and `mixKey(ss_sR2)`, and `InnerDeep` (`"ik.f1i"`) encrypts `is || lp16(pskHint)`.
    - Both run `mixHash("ik.f1c", OuterCT)`.
-   - If the server configured `Config.PSKResolver`, it invokes the callback outside the handshake mutex after decrypting `is` and `pskHint`. Returning `cascade.ErrPSKNotFound` (or an empty PSK when `RequirePSK` is set) makes the server substitute a fresh random 32-byte dummy PSK and continue to Flight 2 instead of aborting early, hiding whether the hint existed.
+   - With `RequireResolvedPSK` or `OptionalResolvedPSK`, the server calls the resolver outside the handshake mutex after decrypting `is` and `pskHint`. A missing required key or `cascade.ErrPSKNotFound` selects a random 32-byte dummy PSK for Flight 2. Storage errors and cancellation stop the exchange.
 2. Flight 2 (R -> I, optional `appPayload`): `[Y_R(56B) if CPace ||] e_R || ct_eI || OuterCT`.
    - Both run `mixHash("ik.f2a", prefix)` over `[Y_R if CPace ||] e_R || ct_eI`, then `mixHash("mode", modeStr)`.
    - Key mixing runs in order: `mixKey(ISK)` (CPace only), `mixDH(DH(e_I, e_R))`, `mixDH(DH(is_0, e_R))`, `mixKey(ss_e)` per PQ stage, and `mixKey(kSym)`.
@@ -186,23 +186,11 @@ Used when `Config.RemoteStatic` is known up front or when resuming a session wit
 
 At `Finish()`, the Responder has only implicit confirmation of the Initiator's static key, so `Session.NextPSK()` (and `netconn.Conn.NextPSK()`) returns `cascade.ErrNotConfirmed` on the Responder until `PeerConfirmed()` flips to `true` on the first authenticated inbound transport frame.
 
-Servers can resume sessions statelessly by sealing `nextPSK` into a `PSKHint` ticket bound to the client's serialized static public key with `secretbox.NIST()`. The resulting ticket is 106 bytes, well under the 1024-byte `PSKHint` cap. Mapping decryption failures to `cascade.ErrPSKNotFound` keeps tampered tickets on the dummy-PSK path:
+For stateless resumption, seal `nextPSK` with `secretbox.NIST()` using the serialized client static public key as AAD. The 106-byte ticket fits in the 1,024-byte hint. Map ticket authentication failures to `cascade.ErrPSKNotFound`, not storage errors. A successful lookup alone must never grant a client access.
 
-```go
-ticketKey, _ := secretbox.NIST().GenerateKey()
-ticket, _ := ticketKey.Seal(nextPSK[:], peerPubRaw)
-
-resolver := func(r *cascade.StaticPublicKey, hint []byte) ([]byte, error) {
-	pub, _ := r.MarshalBinary()
-	if psk, err := ticketKey.Open(hint, pub); err == nil {
-		return psk, nil
-	}
-	return nil, cascade.ErrPSKNotFound
-}
-```
+`ResolvePSK` returns a borrowed `*PSK`. The handshake copies it and wipes only its copy. Use `ResolvePSKInto` for one-shot decryption into a library buffer. Don't keep the buffer or the hint after the callback returns. Low-level servers should call `ReadFlightContext` to propagate deadlines to the resolver.
 
 ## Transport rekeying, anti-replay, and KEM ratcheting
-
 ### Segment chain and stream rekeying
 
 Each directional epoch chain derives per-segment keys every `2^18` packets (`seg = seq / 262144`, `localSeq = seq % 262144`):
@@ -219,10 +207,9 @@ In stream mode, `StreamWriter.Rekey()` sends an empty `FrameRekey` (`0x03`) that
 
 ### Anti-replay window
 
-Datagram receivers keep a sliding replay bitmap per epoch. `Config.ReplayWindow` accepts sizes from 1 to 128 packets; zero selects the maximum. The receiver checks the header, segment bounds, and bitmap before AEAD decryption. It marks the sequence number only after authentication succeeds.
+Datagram receivers keep a sliding replay bitmap per epoch. `DatagramConfig.ReplayWindow` accepts sizes from 1 to 128 packets; zero selects the maximum. The receiver checks the header, segment bounds, and bitmap before AEAD decryption. It marks the sequence number only after authentication succeeds.
 
 ### Bilateral KEM ratcheting
-
 In datagram mode, either peer can run a fresh classical and PQ exchange across all stages. The post-compromise model assumes the attacker no longer controls the peers and fresh ratchet secrets stay secret:
 
 1. The initiator calls `Session.AppendKEMRatchetInit(dst, aad)`, sending `FrameKEMRatchetInit` (`0x04`) with payload `u32(ratchetID) || E_r || ek_r` (fresh Stage 0 classical key plus fresh ephemeral PQ keys).

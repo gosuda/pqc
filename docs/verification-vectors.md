@@ -29,6 +29,10 @@ debfebc3157b3ceea002b84ca38476420389a3bf7e97dc5f53ea4689a16de4c7
 
 [RFC 9861 Section 5](https://www.rfc-editor.org/rfc/rfc9861#section-5) supplies 31 TurboSHAKE cases converted to compact pattern descriptions, including the last 32 bytes of long outputs. The library does not implement the KT tree modes or SHA3-224/384 in its internal sponge.
 
+## Random bit generators
+
+The [DRBG corpus](../rng/drbg/testdata/cavs-14.3.txt) contains 540 cases from [NIST CAVS 14.3](https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/drbg/drbgtestvectors.zip). The [extractor](../rng/drbg/testdata/extract.sh) checks the archive hash before selecting 15 records per profile and reseed mode. These cases use no personalization or additional input. Passing them checks the generator mechanics, not the quality of an entropy source or the certification of a complete random bit generator.
+
 ## KEM submissions
 
 We converted the published response files into smaller fixtures for local use. The package manifests distinguish the existing cleanroom digest from published fixtures. A digest of a large public key checks the bytes without storing another copy of the key.
@@ -53,10 +57,9 @@ The converted RFC 9180 corpus also starts at the key schedule. Its 64 Base and P
 ## Signatures and key formats
 
 - [RFC 10073 Appendix E](https://www.rfc-editor.org/rfc/rfc10073#appendix-E): ML-DSA-65 with Ed25519 and ML-DSA-87 with Ed448. The converted fixtures cover both contexts, raw keys, signatures, SubjectPublicKeyInfo and PKCS#8. Other composites are not implemented.
-- [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881#appendix-C), [RFC 9935](https://www.rfc-editor.org/rfc/rfc9935#appendix-C) and [RFC 9909](https://www.rfc-editor.org/rfc/rfc9909#appendix-C): the published DER examples cover seven public keys, 19 valid private keys and seven certificates. Tests check the embedded public key and signature, not certificate path validation. Six inconsistent keys must fail import. RFC 9935 C.4.1 example 2 passes structural validation but fails a separate pairwise check. Prefer ML-KEM seed keys.
+- [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881#appendix-C), [RFC 9935](https://www.rfc-editor.org/rfc/rfc9935#appendix-C) and [RFC 9909](https://www.rfc-editor.org/rfc/rfc9909#appendix-C): the published DER examples cover seven public keys, 19 valid private keys and seven certificates. Tests check the embedded public key and signature, not certificate path validation. The importer rejects the six inconsistent keys and RFC 9935 C.4.1 example 2. The latter passes structural validation but fails the key pair check.
 - [LMS and HSS sources](../sign/stateful/lms/META.yml): converting both RFC 8554 Appendix F examples yields four LMS component signatures. Only case 1 uses a supported full HSS hierarchy. RFC 9858 A.1 supplies one raw LMS case after removing one-level HSS framing. A.2 through A.4 use unsupported parameters. Published NIST unit tests supply one more signature and three keys. All 87 ACVP LMS records use unsupported W1 or W2.
 - One SHAKE LMS fixture from the Cisco reference and five [XMSS and XMSSMT fixtures](../sign/stateful/xmss/META.yml) were generated with reference implementations. The manifests give reproduction instructions. Nine other XMSS driver profiles are unsupported and seven WOTS+ cases are not XMSS signatures.
-
 ### Experimental tracks
 
 The `gosuda.pqc.exp.*` domains differ from the submissions. We converted only the fields that match:

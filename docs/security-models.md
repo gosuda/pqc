@@ -153,12 +153,12 @@ RFC 10073 composite signatures (`sign/hybrid/mldsaed25519` and `sign/hybrid/mlds
 
 ## FIPS 140 runtime modes
 
-`NIST()` selects a NIST-oriented profile. It does not confer certification, and Go can delegate a primitive while rejecting the protocol under `GODEBUG=fips140=only`. For example, the box formats supply their own GCM nonces, which Go forbids in strict mode. Conversely, Go doesn't block independent implementations such as AEGIS-256. Check `Security().FIPS` against your policy before selecting a suite. `pqc.FIPSDelegated` describes delegation with `fips140=on`, not a guarantee that every operation works in strict mode.
+`NIST()` selects a NIST-oriented profile. It does not confer certification, and Go can delegate a primitive while rejecting the protocol under `GODEBUG=fips140=only`. For example, the box formats supply their own GCM nonces, which Go forbids in strict mode. Conversely, Go doesn't block independent implementations such as AEGIS-256. Check `Support(op)` on the object you will use. `Security().FIPS` describes the profile, not the policy decision. `pqc.FIPSDelegated` describes delegation with `fips140=on`, not a guarantee that every operation works in strict mode.
 
 | Primitive or operation | Default (`fips140=off`) | `GODEBUG=fips140=on` | `GODEBUG=fips140=only` |
 | --- | --- | --- | --- |
 | ML-KEM-768 and ML-KEM-1024 with seed keys | Cleanroom | `crypto/mlkem` | `crypto/mlkem` |
-| ML-KEM-512 | Cleanroom | Cleanroom | Still runs locally |
+| ML-KEM-512 | Cleanroom | Cleanroom, no standard adapter | Key generation, seed import and KEM operations rejected |
 | Pure ML-DSA with seed keys | Cleanroom | `crypto/mldsa` on Go 1.27+, cleanroom on Go 1.26 | Same as `on` |
 | ML-DSA `ExternalMu` and HashML-DSA on Go 1.27+ | Cleanroom | Delegated signing, local verification | Delegated signing, verification rejected |
 | P-521, SHA-512, SHA-512/256 and HKDF-SHA-512 | Go standard library | Go FIPS module | Go FIPS module with input restrictions |
@@ -175,16 +175,15 @@ RFC 10073 composite signatures (`sign/hybrid/mldsaed25519` and `sign/hybrid/mlds
 | HPKE with X-Wing or ChaCha20-Poly1305 | Local | Local or delegated | Rejected, including X-Wing key derivation |
 | Other local HPKE paths, including PSK mode | Local | Local | Only `ExportOnly` runs |
 
-For example, switching a working HPKE sender from base mode to PSK mode moves AES-GCM out of `crypto/hpke`. Strict mode then rejects the sender even if the key and cipher haven't changed. Delegation requires ML-KEM-768, ML-KEM-1024, ML-KEM-768/P-256 or ML-KEM-1024/P-384 with HKDF-SHA-256/384/512 or SHAKE128/256.
+Strict mode rejects HPKE PSK with AES-GCM because that combination uses local nonce handling. Delegation requires ML-KEM-768, ML-KEM-1024, ML-KEM-768/P-256 or ML-KEM-1024/P-384 with HKDF-SHA-256/384/512 or SHAKE128/256.
 
 ### Where strict mode returns an error
 
-Box keys and Cascade identities can still be generated, serialized and parsed. After basic key and suite checks, an unsupported operation returns `pqc.ErrUnsupportedSuite` before processing packet lengths, headers or tags, reading or writing a stream, or starting a key exchange. HPKE checks for destroyed keys first and rejects unsupported suites before inspecting PSK arguments or ciphertext lengths. LMS and XMSS check the wrapping key length first and leave the `StateStore` untouched on rejection. The LMS and XMSS wrapping restriction does not block public signature verification.
+Box keys and Cascade identities can still be generated, serialized and parsed. A parsed key can still fail the policy check on first use. Check `Support` before opening a file or committing to a handshake. The operation repeats the check before it touches the stream or starts the exchange. HPKE checks for destroyed keys first and rejects unsupported suites before inspecting PSK arguments or ciphertext lengths. LMS and XMSS check the wrapping key length first and leave the `StateStore` untouched on rejection. The LMS and XMSS wrapping restriction does not block public signature verification.
 
 Cascade requires at least 32 bytes of high-entropy PSK material outside CPace. Strict mode applies that minimum even to CPace passwords, covering Go's 14-byte HKDF minimum. A short static PSK returns `pqc.ErrInvalidKey`. If a resolver returns a short PSK where the minimum applies, the server substitutes a random 32-byte PSK and completes Flight 1. The client sees `pqc.ErrOpenFailed` on Flight 2, just as it would for a wrong PSK.
-
 ### Key formats and signature verification
 
-Prefer seed-only ML-KEM and ML-DSA keys for strict deployments. Even with delegation enabled, `NewPrivateKeyFromExpanded` decodes locally. Comparing a standard-library seed key with an expanded key using `Equal` can rederive key material with the cleanroom Keccak implementation. `x509key.ParsePKCS8PrivateKey` also makes that comparison for the RFC 9881 and RFC 9935 `both` encodings.
+Prefer seed-only keys with the standard backend. ML-KEM-768 and ML-KEM-1024 reject expanded-only imports under delegation. An RFC 9935 `both` key requires a full comparison with the expanded encoding derived from the seed. When the backend can't export that encoding the decoder returns `pqc.ErrKeyNotExportable` instead of using a local fallback.
 
-On Go 1.27+, delegated ML-DSA signing rejects expanded-only keys and custom randomness readers. With a supported seed key, `Sign`, `SignMessage` and `SignDeterministic` can sign an external or prehashed representative through `crypto.MLDSAMu`. Go's `crypto/mldsa.Verify` only supports pure ML-DSA. `Verify` and `VerifyDigest` therefore use the local verifier for these other modes with `fips140=on` and return `pqc.ErrUnsupportedSuite` with `fips140=only`. Use pure ML-DSA if the same strict process needs to verify its signatures.
+On Go 1.27+, delegated ML-DSA signing accepts seed keys and rejects expanded-only keys and caller-supplied entropy. `SignDigest` and `SignExternalMu` can sign through `crypto.MLDSAMu`. The standard verifier only handles pure ML-DSA. `VerifyDigest` and `VerifyExternalMu` use local verification with `fips140=on` and return `pqc.ErrPolicyViolation` with `fips140=only`.

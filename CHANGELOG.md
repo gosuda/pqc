@@ -2,8 +2,21 @@
 
 All notable changes to `gosuda.org/pqc` are documented in this file.
 
-## [0.3.3]
+## [0.4.0]
 
+Upgrading from v0.3 requires [source changes](docs/migration.md), but no re-encryption of Wire v3 data or conversion of stateful keys.
+
+### Breaking API changes
+- Secret keys no longer implement automatic binary marshaling. Use explicit exports and a codec for the expected algorithm.
+- Check the third result from `Encapsulate`. Use `AsSigner` when a Go interface is required. Expanded ML-KEM keys must pass the pairwise check before use.
+- Configure each Cascade peer explicitly. A missing trust policy is an error. Read confirmation from the live session.
+- Stream readers report incomplete verification on early close. Use `VerifyEnd` to finish verification, or `Abort` to discard the rest.
+
+### Additions
+- `pqcfile` publishes complete files and refuses to replace an existing destination by default.
+- `rng/drbg` provides optional Hash, HMAC and CTR generators. Supplying a provider to one operation doesn't change later operations.
+
+## [0.3.3]
 ### Verification
 - CI now checks selected operations in all five Cascade CryptoVerif models against Go executions for suites `0x21`, `0x22` and `0x26`. The [comparison scope](docs/cascade-pqs-spec.md#computational-model-checks) explains where the model and implementation use different schedules.
 - Added masked datagram checks on both sides of a KEM ratchet, including a failed open followed by a valid retry and delivery of an old packet after rotation.
