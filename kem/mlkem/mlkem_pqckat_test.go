@@ -208,9 +208,7 @@ func verifyStdlibEncapDecap(t *testing.T, p mlkem.Parameters, ourSK *mlkem.Priva
 		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
 			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", p, err)
 		}
-		if decSS, err := ourSK.Decapsulate(s.stdCT); err != nil || !bytes.Equal(decSS, s.stdSS) {
-			t.Fatalf("%s FIPS Decapsulate mismatch vs stdlib: %v", p, err)
-		}
+		verifyStdlibDecap(t, ourSK, s, "FIPS")
 		return
 	}
 	if err != nil {
@@ -221,8 +219,13 @@ func verifyStdlibEncapDecap(t *testing.T, p mlkem.Parameters, ourSK *mlkem.Priva
 		t.Fatal(err)
 	}
 	defer cleanSK.Destroy()
-	if cleanSS, err := cleanSK.Decapsulate(s.stdCT); err != nil || !bytes.Equal(cleanSS, s.stdSS) {
-		t.Fatalf("%s cleanroom Decapsulate mismatch vs stdlib: %v", p, err)
+	verifyStdlibDecap(t, cleanSK, s, "cleanroom")
+}
+
+func verifyStdlibDecap(t *testing.T, sk *mlkem.PrivateKey, s stdlibEncapSample, backend string) {
+	t.Helper()
+	if ss, err := sk.Decapsulate(s.stdCT); err != nil || !bytes.Equal(ss, s.stdSS) {
+		t.Fatalf("%s %s Decapsulate mismatch vs stdlib: %v", sk.Parameters(), backend, err)
 	}
 }
 

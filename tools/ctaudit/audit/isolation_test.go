@@ -185,6 +185,7 @@ func TestTaggedPackageIsolation(t *testing.T) {
 		{"experimental test imports", "seed_pqckat_test.go", "pqc", "gosuda.org/pqc/sign/exp/fndsa", "depends on forbidden gosuda.org/pqc/sign/exp/fndsa"},
 		{"experimental external test imports", "seed_pqckat_test.go", "pqc_test", "gosuda.org/pqc/sign/exp/fndsa", "depends on forbidden gosuda.org/pqc/sign/exp/fndsa"},
 		{"KEM fixture imports", "seed_pqckat.go", "pqc", "gosuda.org/pqc/internal/kemtest", "depends on forbidden gosuda.org/pqc/internal/kemtest"},
+		{"ACVP fixture imports", "seed_pqckat.go", "pqc", "gosuda.org/pqc/internal/acvptest", "depends on forbidden gosuda.org/pqc/internal/acvptest"},
 		{"testing in production deps", "seed_pqckat.go", "pqc", "testing", "depends on forbidden testing"},
 		{"testing in test imports", "seed_pqckat_test.go", "pqc", "testing", ""},
 		{"testing in external test imports", "seed_pqckat_test.go", "pqc_test", "testing", ""},
@@ -222,6 +223,7 @@ func writeTaggedPackageFixture(t *testing.T, root, imp string) {
 	writeIsolationFile(t, root, "cgo.go", "package pqc\nimport \"C\"\nimport _ \"testing\"\n")
 	writeIsolationFile(t, root, "sign/exp/internal/sigtest/sigtest.go", "package sigtest\nimport _ \"testing\"\n")
 	writeIsolationFile(t, root, "internal/kemtest/kemtest.go", "package kemtest\n")
+	writeIsolationFile(t, root, "internal/acvptest/acvptest.go", "package acvptest\n")
 	writeIsolationFile(t, root, "kem/frodo/frodo.go", "package frodo\n")
 	writeIsolationFile(t, root, "sign/exp/fndsa/fndsa.go", "package fndsa\n")
 }

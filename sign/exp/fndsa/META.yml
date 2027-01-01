@@ -11,5 +11,9 @@ sizes:
 kat-provenance: self-generated-cleanroom
 kat-source: cleanroom-deterministic-v0
 testvectors-sha256: c4f27fb4a4354a00ba200929fa9ca524db356861b9f58ced9a25a6235ab5da4e
+external-key-fixtures:
+  source: Falcon-Round3.zip, falcon512 and falcon1024, pk fields only
+  archive-sha256: fd58f0454f6bfb4713734e60b2d2d75d96fbae62d5180fceeef1039df5362f44
+  records: RSP counts 0 through 99 per set, not signature KATs
 pqclean-compat: experimental-cleanroom
 final-spec-delta: experimental NTRU tower keygen + IEEE-754 ffSampling v0 track; FIPS 206 final fixed-point KAT serialization pending NIST publication

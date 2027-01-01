@@ -103,15 +103,23 @@ func checkAES256Vector(t *testing.T, tc rfc8452Vector) {
 	if got, err := c.Open(nil, &nonce, ct, aad); err != nil || !bytes.Equal(got, pt) {
 		t.Fatalf("Open = (%x, %v), want %x", got, err, pt)
 	}
-	ct[len(ct)-1] ^= 1
-	out := make([]byte, 2, 2+len(pt))
-	out[0], out[1] = 0xaa, 0xbb
-	if _, err := c.Open(out, &nonce, ct, aad); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("tampered Open error = %v, want ErrOpenFailed", err)
-	}
-	for i, b := range out[2:cap(out)] {
-		if b != 0 {
-			t.Fatalf("failed Open leaked byte %#x at index %d", b, i)
+	reject := func(label string, ad []byte) {
+		t.Helper()
+		out := make([]byte, 2, 2+len(pt))
+		out[0], out[1] = 0xaa, 0xbb
+		if got, err := c.Open(out, &nonce, ct, ad); !errors.Is(err, pqc.ErrOpenFailed) || len(got) > len(out) {
+			t.Fatalf("tampered %s: got %d bytes and %v, want no plaintext and ErrOpenFailed", label, len(got), err)
+		}
+		for i, b := range out[2:cap(out)] {
+			if b != 0 {
+				t.Fatalf("tampered %s leaked byte %#x at index %d", label, b, i)
+			}
 		}
 	}
+	reject("AAD", append(aad, 1))
+	nonce[0] ^= 1
+	reject("nonce", aad)
+	nonce[0] ^= 1
+	ct[len(ct)-1] ^= 1
+	reject("tag", aad)
 }

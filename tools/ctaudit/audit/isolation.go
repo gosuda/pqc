@@ -20,7 +20,7 @@ import (
 //     tools/pqcgen, tools/pqctv, tools/ctaudit, and tools/go2lean never import
 //     gosuda.org/pqc/sign/exp/...
 //  2. Non-test production packages never depend on test-helper packages
-//     (internal/kemtest, sign/stateful/statefultest, sign/exp/internal/sigtest) or testing.
+//     (internal/kemtest, internal/acvptest, sign/stateful/statefultest, sign/exp/internal/sigtest) or testing.
 //  3. Baseline packages (sealbox, authbox, cascade, secretbox, kem/hybrid/xwing, registry)
 //     never transitively depend on conservative KEMs or stateful hash signature packages,
 //     kem/hybrid/xwing never depends on sign/mldsa or sign/slhdsa, and secretbox, sealbox,
@@ -137,6 +137,7 @@ func checkRootPackageDeps(pkg, deps, imports string) error {
 	const sigtest = "gosuda.org/pqc/sign/exp/internal/sigtest"
 	for _, rule := range [...]struct{ forbidden, skip string }{
 		{"gosuda.org/pqc/internal/kemtest", "gosuda.org/pqc/internal/kemtest"},
+		{"gosuda.org/pqc/internal/acvptest", "gosuda.org/pqc/internal/acvptest"},
 		{"gosuda.org/pqc/sign/stateful/statefultest", "gosuda.org/pqc/sign/stateful/statefultest"},
 		{sigtest, sigtest},
 		{"testing", sigtest},
