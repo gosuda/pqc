@@ -108,10 +108,22 @@ func (p *peer) selectIdentity(id pqc.SuiteID) ([]byte, error) {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	p.suite = e.Cascade
-	var err error
-	p.identity, err = p.suite.GenerateIdentity()
+	original, err := p.suite.GenerateIdentity()
 	if err != nil {
 		return nil, err
+	}
+	defer original.Destroy()
+	raw, err := original.ExportBinary()
+	if err != nil {
+		return nil, err
+	}
+	p.identity, err = p.suite.ParseIdentity(raw)
+	clear(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !original.PublicKey().Equal(p.identity.PublicKey()) {
+		return nil, pqc.ErrInvalidKey
 	}
 	return p.identity.PublicKey().MarshalBinary()
 }
@@ -267,7 +279,7 @@ func (p *peer) execute(c command) (observation, error) {
 	switch c.Op {
 	case "identity":
 		pk, err := p.selectIdentity(pqc.SuiteID(c.ID))
-		return observation{"public": pk}, err
+		return observation{"public": pk, "identity_roundtrip": err == nil}, err
 	case "start":
 		err := p.start(c)
 		return observation{"handshake": p.handshake != nil}, err

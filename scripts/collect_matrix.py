@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 
+from box_histories import STRICT_LABELS, same_result, validate_coverage
 from check_revision import digest, fingerprint, load
 
 BOX = {'0x11', '0x12', '0x13', '0x31', '0x32', '0x41', '0x42'}
@@ -23,7 +24,7 @@ def checked_events(data, family):
         raise ValueError(f'{family}: wrong suite set')
     for row in rows:
         if (row['passed'] is not True or not row['scenario'] or row.get('skipped')
-                or row.get('expected') is None or row.get('observed') != row['expected']):
+                or not row.get('expected') or not same_result(row['expected'], row.get('observed'))):
             raise ValueError(f"{row['id']}: failed or incomplete {family} scenario")
     if family == 'cascade':
         basic = [(r['id'], r['pattern'].lower(), r['transport'].lower()) for r in rows if r['scenario'] == 'basic']
@@ -44,11 +45,19 @@ def check_catalog(rows: list[dict], fields: tuple[str, ...], catalog: dict) -> N
         cases[identity] = row['expected']
     for suite, cases in grouped.items():
         ordered = [(*key, events) for key, events in sorted(cases.items())]
-        record = {'cases': len(cases), 'events': sum(map(len, cases.values())), 'sha256': fingerprint(ordered)}
+        # A Box observation is one result. A Cascade case contains a sequence.
+        count = sum(len(value) if isinstance(value, list) else 1 for value in cases.values())
+        record = {'cases': len(cases), 'events': count, 'sha256': fingerprint(ordered)}
         if record != catalog.get(suite):
             raise ValueError(f'{suite}: expected history changed')
     if grouped.keys() != catalog.keys():
         raise ValueError('incomplete history catalog')
+
+
+def check_boxes(cases: list[dict], pair: str, catalog: dict) -> None:
+    purego = {label for label, mode in zip(STRICT_LABELS, pair.split('-'), strict=True) if mode == 'purego'}
+    validate_coverage(cases, purego)
+    check_catalog(cases, ('scenario',), catalog[pair])
 
 
 def checked_paths(data):
@@ -102,6 +111,8 @@ def aggregate(root, sha):
                 if family == 'cascade':
                     check_catalog(cases, ('pattern', 'transport', 'scenario'), catalog[family])
                     histories.append({'native': native, 'pair': pair, 'cases': cases})
+                else:
+                    check_boxes(cases, pair, catalog[family])
         paths = load(directory / 'paths.json')
         if ((paths['goos'], paths['goarch'], paths['go']) != ('linux', arch, native['go'])
                 or paths['tags'] or paths['word_bits'] != 64 or paths['endian'] != 'little'):

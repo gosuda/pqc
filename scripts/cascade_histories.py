@@ -835,7 +835,8 @@ def run(initiator, responder):
                 identities = [peer.call('identity', id=suite) for peer in peers]
                 public = tuple(wire(answer, 'public') for answer in identities)
                 expected_size = 2 + PROFILES[suite][0] + sum(PROFILES[suite][1])
-                if any(answer.get('status') != 'ok' for answer in identities) or not all(
+                if any(answer.get('status') != 'ok' or answer.get('identity_roundtrip') is not True
+                       for answer in identities) or not all(
                         len(key) == expected_size and key[:2] == bytes((0x38, suite)) for key in public):
                     raise RuntimeError(f'{hex(suite)}: invalid peer identity response')
                 for pattern, transport, scenario, exercise in scenarios(suite):
