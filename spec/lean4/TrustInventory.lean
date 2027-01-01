@@ -126,8 +126,43 @@ private def collectAssumptions (env : Environment) (root : Name) (cache : Assump
       axioms := axioms.push ax
   return (axioms, cache)
 
+private def isLiftedProof (env : Environment) (parent : Name) (suffix : String) (proof : Name) : Bool := Id.run do
+  unless suffix.startsWith "proof_" do return false
+  let some idx := (suffix.drop 6).toNat? | return false
+  unless idx > 0 && suffix == s!"proof_{idx}" do return false
+  unless env.getModuleIdxFor? parent == env.getModuleIdxFor? proof do return false
+  -- AbstractNestedProofs replaces an inline proof with this theorem in the
+  -- enclosing value. A name resembling a lifted proof is not sufficient.
+  match env.find? parent with
+  | some (.defnInfo decl) => return decl.value.getUsedConstants.contains proof
+  | some (.opaqueInfo decl) => return decl.value.getUsedConstants.contains proof
+  | _ => return false
+
+private def isEnumRoundTrip (env : Environment) (parent : Name) (suffix : String) (thm : TheoremVal) :
+    Bool := Id.run do
+  unless suffix == "ofNat_toCtorIdx" do return false
+  unless env.getModuleIdxFor? parent == env.getModuleIdxFor? thm.name do return false
+  let some (.inductInfo _) := env.find? parent | return false
+  let .forallE _ domain body .default := thm.type | return false
+  let .lam _ proofDomain proofBody .default := thm.value | return false
+  -- Enum DecidableEq deriving proves this exact round trip by constructor cases.
+  let enumType := mkConst parent
+  let x := mkBVar 0
+  let lhs := mkApp (mkConst (.str parent "ofNat")) (mkApp (mkConst (.str parent "toCtorIdx")) x)
+  return domain == enumType && body == mkApp3 (mkConst ``Eq [levelOne]) enumType lhs x &&
+    proofDomain == enumType && proofBody.isAppOf (mkCasesOnName parent)
+
+private def isFieldProjection (env : Environment) (thm : TheoremVal) : Bool := Id.run do
+  let some projection := env.getProjectionFnInfo? thm.name | return false
+  let some (.ctorInfo ctor) := env.find? projection.ctorName | return false
+  let .str parent _ := thm.name | return false
+  return ctor.induct == parent && env.getModuleIdxFor? parent == env.getModuleIdxFor? thm.name &&
+    Meta.AbstractNestedProofs.getLambdaBody thm.value == .proj parent projection.i (.bvar 0)
+
 private def isCompilerTheorem (env : Environment) (mod : Name) (thm : TheoremVal) : Bool :=
-  if Lean.declRangeExt.contains env thm.name then false
+  -- Structure field projections inherit source ranges from their field syntax.
+  if isFieldProjection env thm then true
+  else if Lean.declRangeExt.contains env thm.name then false
   else match thm.name with
     | .num parent i => i > 0 && parent == mod ++ `_auxLemma
     | .str parent suffix =>
@@ -138,7 +173,8 @@ private def isCompilerTheorem (env : Environment) (mod : Name) (thm : TheoremVal
         match thm.type.getForallBody.eq? with
         | some (_, lhs, _) => lhs.isAppOf parent
         | none => false
-      equation || match env.find? parent with
+      equation || isLiftedProof env parent suffix thm.name || isEnumRoundTrip env parent suffix thm ||
+      match env.find? parent with
         | some (.ctorInfo ctor) => !ctor.isUnsafe && (suffix == "sizeOf_spec" ||
             (ctor.numFields > 0 && (suffix == "inj" || suffix == "injEq"))) &&
             (thm.type.getUsedConstantsAsSet).contains parent

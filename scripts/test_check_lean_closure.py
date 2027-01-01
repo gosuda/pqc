@@ -43,6 +43,17 @@ namespace Spec.Refinement
 inductive Generated where
   | build : Nat → Generated
 
+inductive Mode where
+  | alpha | beta | gamma
+  deriving DecidableEq
+
+#check instDecidableEqMode.proof_1
+
+structure PropLaws : Prop where
+  verified : True
+
+#check PropLaws.verified
+
 def equationProbe : Bool → Nat
   | false => 0
   | true => 1
@@ -151,6 +162,18 @@ publish_probe Outside.eq_1
 ''', encoding='utf-8')
         message = self.cli('--root', self.root, '--out', candidate, success=False)
         self.assertIn('kernel public theorem missing from source inventory: Outside.eq_1', message)
+
+        # Even with a genuine deriving parent, an unrelated macro theorem
+        # cannot be omitted just because its name resembles a lifted proof.
+        refinement.write_text(REFINEMENT + '''
+namespace Spec.Refinement
+macro "publish_probe" n:ident : command => `(theorem $n : True := True.intro)
+publish_probe instDecidableEqMode.proof_999
+end Spec.Refinement
+''', encoding='utf-8')
+        message = self.cli('--root', self.root, '--out', candidate, success=False)
+        self.assertIn('kernel public theorem missing from source inventory: '
+                      'Spec.Refinement.instDecidableEqMode.proof_999', message)
 
     def test_saved_inventories_compare_without_lean(self):
         baseline = self.root / 'baseline.json'
