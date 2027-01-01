@@ -15,6 +15,9 @@ The Go API changes at compile time. Before you roll out the new reader, check an
 | `sk.Seed()` or `sk.ExpandedBytes()` | `sk.ExportSeed()` or `sk.ExportExpanded()` |
 | `sk.MarshalBinary()` on a Box key or Cascade identity | `sk.ExportBinary()` |
 | `s.UnmarshalPrivateKey(file)` on a SealBox suite | `s.ParsePrivateKey(file)` |
+| `s.UnmarshalSigningKey(file)` on an AuthBox suite | `s.ParseSigningKey(file)` |
+| `s.UnmarshalRecipientPrivateKey(file)` on an AuthBox suite | `s.ParseRecipientPrivateKey(file)` |
+| `s.UnmarshalIdentity(file)` on a Cascade suite | `s.ParseIdentity(file)` |
 | `x509key.ParsePKCS8PrivateKey(der)` | Choose a codec first, e.g. `x509key.MLDSA(mldsa.MLDSA65()).ParsePKCS8(der)` |
 
 Public Box keys still implement `MarshalBinary` and `AppendBinary`. Private keys don't implement either interface. Keep exported secret bytes in protected storage and clear the copy you own when finished. `Destroy` can't erase it for you. PKCS#8 and `PRIVATE KEY` PEM here contain unencrypted private keys.
@@ -49,7 +52,18 @@ The writer chooses `WriterConfig.ChunkSize`. Readers set `ReaderConfig.MaxChunkS
 
 For a shared random key use `SharedPSK`, for client resumption use `ResumeWith`, and for CPace passwords use `NewPassword` with `PasswordAuth`. A resolver retains ownership of the `*PSK` it returns. Use `ReadFlightContext` to carry a deadline through the lookup. The [IK exchange](cascade-pqs-spec.md#modeik-1-rtt-2-flights) describes what peers observe on a missing key.
 
-Most callers can use `Default()` directly. For dynamic selection populate a `registry.NewBuilder()` with `AddBaseline()` and optional entries, then distribute `Build()` snapshots. A failed batch doesn't register a prefix. A zero `pqc.Status` now means unknown. The metadata ordinals aren't part of Wire v3.
+Choose a package default such as `secretbox.Default()` for a single suite. Use `registry.NewDefault()` to look up baseline suites by ID. For optional entries populate a `registry.NewBuilder()` with `AddBaseline()` and your entries, then distribute `Build()` snapshots. A failed batch doesn't register a prefix.
+
+## Stored maturity codes
+
+If you saved numeric `pqc.Status` values, migrate them before reading those records with v0.4. An old `1` read without conversion would silently change a provisional profile to final. Use the version that wrote the metadata to choose the mapping. Reject unknown old codes. These numbers aren't part of Wire v3.
+
+| Status | v0.3 | v0.4 |
+| --- | ---: | ---: |
+| `StatusUnknown` | not defined | 0 |
+| `StatusFinal` | 0 | 1 |
+| `StatusProvisional` | 1 | 2 |
+| `StatusExperimental` | 2 | 3 |
 
 ## Allocation measurements
 
@@ -57,7 +71,7 @@ The comparison uses separate Go callers with the same parameters and ownership o
 
 On Go 1.27, immediate consumption and copying into a reused buffer both cost 0 B/op for local ML-DSA-65 seed export. Keeping a fresh copy costs 32 B and one allocation. The old `SeedTo` path didn't supply an owned copy. For X448 and Ed448 a retained copy costs 64 B. The direct ECDH, signing and KEM buffer methods keep their overlap contracts. We kept `SealTo`, `AppendSealTo` and `NewWriterTo` because `To` identifies the recipient.
 
-FAEST-128f is the only remaining `SeedTo` method. On Go 1.26 and 1.27 it writes to a reused buffer with zero allocations. Calling `ExportSeed` and copying the result takes 32 B and one allocation. Across the 88 cases, both builds retained all 49 zero-allocation paths from v0.3.3 and added five.
+FAEST is the [measured exception](../verify/buffer-contracts.json) to replacing `SeedTo` with `ExportSeed`. With FAEST-128f on Go 1.26 and 1.27, `SeedTo` writes to a reused buffer with zero allocations. Calling `ExportSeed` and copying the result takes 32 B and one allocation. Across the 88 cases, both builds retained all 49 zero-allocation paths from v0.3.3 and added five.
 
 Short 32-byte SecretBox messages, preallocated destination, default AEGIS suite:
 

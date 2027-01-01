@@ -171,6 +171,11 @@ func generateFromProvider(t *testing.T, s suite) keyPair {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if provider.calls != 1 {
+			t.Errorf("key generation provider reused by a later operation: %d calls", provider.calls)
+		}
+	})
 	seed, err := pair.priv.ExportSeed()
 	if want := scriptedSeed(); err != nil || !bytes.Equal(seed, want[:]) || provider.calls != 1 {
 		t.Fatalf("key generation did not use exactly the supplied seed: calls=%d err=%v", provider.calls, err)
@@ -259,11 +264,32 @@ func checkAdapterRoundTrip(t *testing.T, pk publicKey, sk privateKey) {
 		t.Fatal(err)
 	}
 	dec := sk.AsDecapsulator()
+	checkAdapterKeys(t, pk, enc, dec)
 	ss, ct := enc.Encapsulate()
+	if got, err := sk.Decapsulate(ct); err != nil || !bytes.Equal(got, ss) {
+		t.Fatalf("native open of standard encapsulation: %v", err)
+	}
+	ss, ct, err = pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got, err := dec.Decapsulate(ct); err != nil || !bytes.Equal(got, ss) {
-		t.Fatalf("standard adapter round trip failed: %v", err)
+		t.Fatalf("standard open of native encapsulation: %v", err)
 	}
 	checkDestroyedAdapter(t, sk, dec, ct)
+}
+
+func checkAdapterKeys(t *testing.T, pk publicKey, enc crypto.Encapsulator, dec crypto.Decapsulator) {
+	t.Helper()
+	raw, err := pk.ExportRaw()
+	if err != nil || dec == nil || !bytes.Equal(enc.Bytes(), raw) || !bytes.Equal(dec.Encapsulator().Bytes(), raw) {
+		t.Fatalf("standard adapter public key mismatch: %v", err)
+	}
+	clear(enc.Bytes())
+	clear(dec.Encapsulator().Bytes())
+	if !bytes.Equal(enc.Bytes(), raw) || !bytes.Equal(dec.Encapsulator().Bytes(), raw) {
+		t.Fatal("adapter exports alias stored key bytes")
+	}
 }
 
 func checkDestroyedAdapter(t *testing.T, sk privateKey, dec crypto.Decapsulator, ct []byte) {

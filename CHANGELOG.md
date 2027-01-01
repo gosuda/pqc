@@ -7,9 +7,12 @@ All notable changes to `gosuda.org/pqc` are documented in this file.
 Upgrading from v0.3 requires [source changes](docs/migration.md), but no re-encryption of Wire v3 data or conversion of stateful keys.
 
 ### Breaking API changes
-- Secret keys no longer implement automatic binary marshaling. Use explicit exports and a codec for the expected algorithm.
+- Zero now means `StatusUnknown`. [Migrate stored numeric status codes](docs/migration.md#stored-maturity-codes) before reading them with v0.4.
+- Replace `Security.IsFIPS()` with an operation-specific `Support` check.
+- Secret keys no longer implement automatic binary marshaling. Choose an `x509key` codec before parsing PKCS#8.
+- Replace `SeedTo` with `ExportSeed` except on FAEST. Replace `BytesTo` with HPKE `Bytes` or SecretBox `ExportRaw`.
 - Check the third result from `Encapsulate`. Use `AsSigner` when a Go interface is required. Expanded ML-KEM keys must pass the pairwise check before use.
-- Configure each Cascade peer explicitly. A missing trust policy is an error. Read confirmation from the live session.
+- Configure each Cascade peer explicitly. A missing trust policy is an error. Replace `SessionInfo.PeerConfirmed` with `Session.PeerConfirmed()`.
 - Stream readers report incomplete verification on early close. Use `VerifyEnd` to finish verification, or `Abort` to discard the rest.
 
 ### Additions
