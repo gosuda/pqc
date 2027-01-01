@@ -5,9 +5,8 @@ import (
 	"gosuda.org/pqc/internal/policy"
 )
 
-// Support reports availability of key generation and imports for p.
-// Local SLH-DSA is not an approved service. Strict mode disallows an
-// explicit entropy provider even when the default operation is available.
+// Support checks default key generation and imports. It does not evaluate
+// caller-supplied entropy. Local SLH-DSA is not an approved service.
 func (p Parameters) Support(op pqc.Operation) pqc.OperationSupport {
 	if _, err := p.spec(); err != nil {
 		return policy.Deny(err)

@@ -42,13 +42,21 @@ type keyPair struct {
 	public publicKey
 }
 
-type profile struct {
-	generate           func(rng.Provider) (*keyPair, error)
-	defaultKey         func() (*keyPair, error)
-	seedSize, requests int
+type sizes interface {
+	SeedSize() int
+	SharedKeySize() int
+	PublicKeySize() int
+	CiphertextSize() int
 }
 
-func exercise[P interface{ SeedSize() int }, T any, U publicKey, K interface {
+type profile struct {
+	params     sizes
+	generate   func(rng.Provider) (*keyPair, error)
+	defaultKey func() (*keyPair, error)
+	requests   int
+}
+
+func exercise[P sizes, T any, U publicKey, K interface {
 	*T
 	privateKey
 	PublicKey() U
@@ -62,7 +70,7 @@ func exercise[P interface{ SeedSize() int }, T any, U publicKey, K interface {
 	c := profile{
 		generate:   func(p rng.Provider) (*keyPair, error) { return pair(supplied(params, p)) },
 		defaultKey: func() (*keyPair, error) { return pair(generate(params)) },
-		seedSize:   params.SeedSize(),
+		params:     params,
 		requests:   requests,
 	}
 	return func(t *testing.T) {
@@ -126,7 +134,7 @@ func (c profile) checkKeyGenerationProviderSuccess(t *testing.T) {
 	}
 	defer key.Destroy()
 	seed, err := key.ExportSeed()
-	if err != nil || len(seed) != c.seedSize || len(p.requests) != 1 {
+	if err != nil || len(seed) != c.params.SeedSize() || len(p.requests) != 1 {
 		t.Fatalf("provider key generation: %v, %d requests", err, len(p.requests))
 	}
 	defer clear(seed)
@@ -201,7 +209,7 @@ func (c profile) standardAdapters(t *testing.T) {
 	defer sk.Destroy()
 	pk := sk.public
 	checkEncapsulationSupport(t, pk)
-	ct := checkAdapterRoundTrip(t, sk)
+	ct := c.checkAdapterRoundTrip(t, sk)
 	dec := sk.AsDecapsulator()
 	sk.Destroy()
 	if s := sk.Support(pqc.OpDecapsulate); s.Allowed || !errors.Is(s.Reason, pqc.ErrKeyDestroyed) {
@@ -219,7 +227,7 @@ func checkEncapsulationSupport(t *testing.T, pk publicKey) {
 	}
 }
 
-func checkAdapterRoundTrip(t *testing.T, sk *keyPair) []byte {
+func (c profile) checkAdapterRoundTrip(t *testing.T, sk *keyPair) []byte {
 	t.Helper()
 	pk := sk.public
 	enc, err := pk.AsEncapsulator()
@@ -232,6 +240,7 @@ func checkAdapterRoundTrip(t *testing.T, sk *keyPair) []byte {
 		t.Fatalf("adapter public key mismatch: %v", err)
 	}
 	ss, ct := enc.Encapsulate()
+	c.checkSizes(t, raw, ss, ct)
 	got, err := sk.Decapsulate(ct)
 	if !bytes.Equal(ss, got) || err != nil {
 		t.Fatalf("adapter round trip: %v", err)
@@ -261,5 +270,12 @@ func checkInPlaceDecapsulation(t *testing.T, sk *keyPair, ct, want []byte) {
 		if err := sk.DecapsulateTo(out, buf); err != nil || !bytes.Equal(out, want) {
 			t.Fatalf("in-place decapsulation at offset %d: %v", offset, err)
 		}
+	}
+}
+
+func (c profile) checkSizes(t *testing.T, raw, ss, ct []byte) {
+	t.Helper()
+	if len(raw) != c.params.PublicKeySize() || len(ss) != c.params.SharedKeySize() || len(ct) != c.params.CiphertextSize() {
+		t.Fatalf("unexpected public key, secret or ciphertext sizes: %d/%d/%d", len(raw), len(ss), len(ct))
 	}
 }

@@ -254,6 +254,12 @@ func GenerateKey() (*PrivateKey, error) {
 
 // GenerateKeyWithRNG generates a fresh X-Wing private key using provider.
 func GenerateKeyWithRNG(provider rng.Provider) (*PrivateKey, error) {
+	if s := Support(pqc.OpGenerateKey); !s.Allowed {
+		if err := entropy.Validate(provider); err != nil {
+			return nil, err
+		}
+		return nil, s.Reason
+	}
 	var seed [SeedSize]byte
 	defer subtleext.Clear32(&seed)
 	if err := entropy.Fill(provider, seed[:]); err != nil {

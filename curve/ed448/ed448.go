@@ -244,6 +244,9 @@ func GenerateKey() (*PrivateKey, error) {
 
 // GenerateKeyWithRNG generates a fresh Ed448 private key using provider.
 func GenerateKeyWithRNG(provider rng.Provider) (*PrivateKey, error) {
+	if s := Support(pqc.OpGenerateKey); !s.Allowed {
+		return nil, s.Reason
+	}
 	var seed [SeedSize]byte
 	if err := entropy.Fill(provider, seed[:]); err != nil {
 		return nil, err

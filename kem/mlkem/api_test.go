@@ -43,6 +43,8 @@ func checkStandardAdapters(t *testing.T, p mlkem.Parameters) {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
+	// Native ML-KEM-512 only requires non-enforcement. The error-free adapter
+	// must be safe in every goroutine and requires the module to be off.
 	if p == mlkem.MLKEM512() && fips140.Enabled() {
 		checkFIPSLocalAdapterPolicy(t, sk)
 		return
@@ -100,8 +102,9 @@ func checkOverlappingDecapsulation(t *testing.T, sk *mlkem.PrivateKey, want, ct 
 }
 
 type mlkemProvider struct {
-	calls int
-	err   error
+	failed []byte
+	calls  int
+	err    error
 }
 
 func (r *mlkemProvider) GenerateRandom(dst []byte) error {
@@ -109,6 +112,7 @@ func (r *mlkemProvider) GenerateRandom(dst []byte) error {
 	for i := range dst {
 		dst[i] = byte(i + 1)
 		if r.err != nil {
+			r.failed = dst
 			return r.err
 		}
 	}
@@ -136,6 +140,7 @@ func TestMLKEMProviderAndSupport(t *testing.T) {
 	if key, err := mlkem.GenerateKeyWithRNG(p, provider); key != nil || !errors.Is(err, failure) || !errors.Is(err, pqc.ErrEntropyUnavailable) || provider.calls != 1 {
 		t.Fatalf("GenerateKeyWithRNG entropy failure: %v, calls %d", err, provider.calls)
 	}
+	checkProviderWipe(t, provider)
 	provider.calls = 0
 	checkMLKEMProviderEncap(t, sk, provider)
 	checkMLKEMProviderKeyGen(t, p)
@@ -199,6 +204,7 @@ func checkMLKEMEncapProviderFailure(t *testing.T, pk *mlkem.PublicKey, provider 
 		}
 		return
 	}
+	checkProviderWipe(t, provider)
 	if !errors.Is(err, provider.err) || !errors.Is(err, pqc.ErrEntropyUnavailable) || provider.calls != 1 {
 		t.Fatalf("provider encapsulation failure: %v, calls %d", err, provider.calls)
 	}
@@ -259,4 +265,12 @@ func TestOversizedOutputIsUntouched(t *testing.T) {
 	if err := sk.DecapsulateTo(large, ct); !errors.Is(err, pqc.ErrShortBuffer) || !bytes.Equal(large, bytes.Repeat([]byte{0x63}, len(large))) {
 		t.Fatalf("oversized decapsulation destination: %v", err)
 	}
+}
+
+func checkProviderWipe(t *testing.T, p *mlkemProvider) {
+	t.Helper()
+	if len(p.failed) == 0 || !bytes.Equal(p.failed, make([]byte, len(p.failed))) {
+		t.Fatal("partly filled provider output not wiped")
+	}
+	p.failed = nil
 }

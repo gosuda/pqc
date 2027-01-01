@@ -234,6 +234,7 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	if sig, err := sk.SignWithOptions(nil, slhdsa.Options{RNG: never}); sig != nil || !errors.Is(err, pqc.ErrPolicyViolation) {
 		t.Fatalf("strict signing with provider: %v", err)
 	}
+	checkSLHProviderRejection(t, sk, never)
 	checkSLHRepresentations(t, p, sk)
 	checkSLHOperations(t, sk)
 }
@@ -294,5 +295,25 @@ func assertDenied(t *testing.T, s pqc.OperationSupport, want error) {
 	t.Helper()
 	if s.Allowed || !errors.Is(s.Reason, want) {
 		t.Fatalf("support = %+v, want denied with %v", s, want)
+	}
+}
+
+func checkSLHProviderRejection(t *testing.T, sk *slhdsa.PrivateKey, never providerFunc) {
+	t.Helper()
+	opts := slhdsa.Options{RNG: never}
+	sum := sha256.Sum256(nil)
+	digest, err := pqc.NewDigest(pqc.PreHashSHA256, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig, err := sk.SignDigestWithOptions(digest, opts); sig != nil || !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("digest provider: %v", err)
+	}
+	if sig, err := sk.SignDeterministicWithOptions(nil, opts); sig != nil || !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("deterministic provider: %v", err)
+	}
+	reader := bytes.NewReader(make([]byte, 32))
+	if _, err := sk.AsSigner().Sign(reader, nil, nil); !errors.Is(err, pqc.ErrRandomSourceNotAllowed) || reader.Len() != 32 {
+		t.Fatalf("adapter reader: %v", err)
 	}
 }
