@@ -10,7 +10,6 @@ package fndsa
 
 import (
 	"crypto"
-	"crypto/rand"
 	"crypto/sha3"
 	"crypto/subtle"
 	"encoding/binary"
@@ -20,9 +19,13 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/signadapter"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 	"gosuda.org/pqc/sign/exp/internal/fndsaint"
+	"gosuda.org/pqc/sign/exp/internal/sigapi"
 )
 
 const (
@@ -141,34 +144,18 @@ func (p Parameters) Security() pqc.Security {
 	}
 }
 
-func resolveContext(opts crypto.SignerOpts) (string, error) {
-	switch o := opts.(type) {
-	case nil:
-		return "", nil
-	case *pqc.SignOptions:
-		return resolveSignOptions(o)
-	case crypto.Hash:
-		if o != 0 {
-			return "", pqc.ErrInvalidInput
-		}
-		return "", nil
+// Support reports which key creation operations use the local implementation.
+// It does not evaluate caller-supplied entropy or report FIPS approval.
+func (p Parameters) Support(op pqc.Operation) pqc.OperationSupport {
+	if !p.valid() {
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+	switch op {
+	case pqc.OpGenerateKey, pqc.OpImportPublicKey, pqc.OpImportSeed:
+		return policy.Allow(pqc.BackendLocal)
 	default:
-		return "", pqc.ErrInvalidInput
+		return policy.Deny(pqc.ErrUnsupportedSuite)
 	}
-}
-
-func resolveSignOptions(o *pqc.SignOptions) (string, error) {
-	if o == nil {
-		return "", nil
-	}
-	ph, err := o.Validate()
-	if err != nil {
-		return "", err
-	}
-	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 || !validFNDSAContextLen(len(o.Context)) {
-		return "", pqc.ErrInvalidInput
-	}
-	return o.Context, nil
 }
 
 // PublicKey is an immutable FN-DSA verification key.
@@ -179,7 +166,8 @@ type PublicKey struct {
 	h        []uint16
 }
 
-func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
+// ImportPublicKey parses a raw FN-DSA public key for p and copies its encoding.
+func (p Parameters) ImportPublicKey(encoded []byte) (*PublicKey, error) {
 	if !p.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -196,6 +184,7 @@ func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
 	}, nil
 }
 
+// Parameters returns the public key parameter set.
 func (pk *PublicKey) Parameters() Parameters {
 	if pk == nil {
 		return Parameters{}
@@ -203,13 +192,28 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-func (pk *PublicKey) Bytes() []byte {
-	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
-		return nil
+// ExportRaw returns a caller-owned copy of the raw public key.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
+	if pk == nil || len(pk.raw) == 0 {
+		return nil, pqc.ErrInvalidKey
 	}
-	return append([]byte(nil), pk.raw...)
+	return append([]byte(nil), pk.raw...), nil
 }
 
+// Support reports whether pk can export or verify using the local implementation.
+func (pk *PublicKey) Support(op pqc.Operation) pqc.OperationSupport {
+	if pk == nil || len(pk.raw) == 0 {
+		return policy.Deny(pqc.ErrInvalidKey)
+	}
+	switch op {
+	case pqc.OpExportRaw, pqc.OpVerify:
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+// Equal reports whether x is the same public key.
 func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(*PublicKey)
 	if !ok || pk == nil || other == nil || !pk.params.valid() || pk.params != other.params || len(pk.raw) == 0 || len(other.raw) == 0 {
@@ -218,7 +222,7 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw, other.raw) == 1
 }
 
-// PrivateKey is an FN-DSA signing key implementing crypto.Signer and crypto.MessageSigner.
+// PrivateKey is a FN-DSA signing key. Use AsSigner to borrow it as a standard signer.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -233,19 +237,33 @@ type PrivateKey struct {
 	tree *ldlTree
 }
 
+// GenerateKey generates a FN-DSA keypair with crypto/rand.
 func GenerateKey(p Parameters) (*PrivateKey, error) {
+	return generateKey(p, nil)
+}
+
+// GenerateKeyWithRNG generates a FN-DSA keypair with the required provider.
+func GenerateKeyWithRNG(p Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if provider == nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	return generateKey(p, provider)
+}
+
+func generateKey(p Parameters, provider rng.Provider) (*PrivateKey, error) {
 	if !p.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
-	var seed [seedSize]byte
-	if _, err := rand.Read(seed[:]); err != nil {
+	var raw [seedSize]byte
+	defer clearBytes(raw[:])
+	if err := sigapi.Fill(provider, raw[:]); err != nil {
 		return nil, err
 	}
-	defer clearBytes(seed[:])
-	return NewPrivateKey(p, seed[:])
+	return p.ImportSeed(raw[:])
 }
 
-func NewPrivateKey(p Parameters, seed []byte) (*PrivateKey, error) {
+// ImportSeed constructs a FN-DSA key from a seed for p.
+func (p Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
 	if !p.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -290,6 +308,7 @@ func NewPrivateKey(p Parameters, seed []byte) (*PrivateKey, error) {
 	return sk, nil
 }
 
+// Parameters returns the private key parameter set.
 func (sk *PrivateKey) Parameters() Parameters {
 	if sk == nil {
 		return Parameters{}
@@ -297,6 +316,7 @@ func (sk *PrivateKey) Parameters() Parameters {
 	return sk.params
 }
 
+// PublicKey returns the immutable verification key, even after Destroy.
 func (sk *PrivateKey) PublicKey() *PublicKey {
 	if sk == nil {
 		return nil
@@ -304,6 +324,7 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
+// Public returns the verification key as a crypto.PublicKey.
 func (sk *PrivateKey) Public() crypto.PublicKey {
 	if sk == nil || sk.pub == nil {
 		return nil
@@ -311,35 +332,16 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return sk.pub
 }
 
-// Seed returns a fresh copy of the 48-byte FN-DSA seed.
-func (sk *PrivateKey) Seed() ([]byte, error) {
+// ExportSeed returns a caller-owned copy of the FN-DSA seed.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
 	out := make([]byte, seedSize)
-	if err := sk.SeedTo(out); err != nil {
+	if err := sk.copySeed(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// SeedTo writes the 48-byte FN-DSA seed into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
-	if sk == nil || !sk.params.valid() {
-		return pqc.ErrInvalidKey
-	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
-	}
-	if sk.pub == nil {
-		return pqc.ErrInvalidKey
-	}
-	if len(dst) != seedSize {
-		return pqc.ErrShortBuffer
-	}
-	copy(dst, sk.seed[:])
-	return nil
-}
-
+// Destroy erases the private key and prevents further signing or seed export.
 func (sk *PrivateKey) Destroy() {
 	if sk == nil {
 		return
@@ -364,6 +366,7 @@ func (sk *PrivateKey) sameParams(other *PrivateKey) bool {
 	return sk != nil && other != nil && sk.params.valid() && sk.params == other.params
 }
 
+// Equal reports whether x is a live key with the same parameters and seed.
 func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	other, ok := x.(*PrivateKey)
 	if !ok || !sk.sameParams(other) {
@@ -376,56 +379,132 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return alive
 	}
 	var a, b [seedSize]byte
-	okA := sk.copySeed(&a)
-	okB := other.copySeed(&b)
-	eq := okA && okB && subtle.ConstantTimeCompare(a[:], b[:]) == 1
+	errA := sk.copySeed(a[:])
+	errB := other.copySeed(b[:])
+	eq := errA == nil && errB == nil && subtle.ConstantTimeCompare(a[:], b[:]) == 1
 	clearBytes(a[:])
 	clearBytes(b[:])
 	return eq
 }
 
-func (sk *PrivateKey) copySeed(dst *[seedSize]byte) bool {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil {
-		return false
-	}
-	*dst = sk.seed
-	return true
-}
-
-func (sk *PrivateKey) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(r, msg, opts, false)
-}
-
-func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(r, msg, opts, false)
-}
-
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(nil, msg, opts, true)
-}
-
-func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, deterministic bool) ([]byte, error) {
-	if sk == nil || !sk.params.valid() {
-		return nil, pqc.ErrInvalidKey
-	}
-	ctxStr, err := resolveContext(opts)
-	if err != nil {
-		return nil, err
+func (sk *PrivateKey) copySeed(dst []byte) error {
+	if sk == nil || sk.pub == nil {
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
+	if err := sk.checkLiveLocked(); err != nil {
+		return err
+	}
+	copy(dst, sk.seed[:])
+	return nil
+}
+
+// Support reports availability of seed export and signing with default entropy.
+func (sk *PrivateKey) Support(op pqc.Operation) pqc.OperationSupport {
+	if err := sk.checkLive(); err != nil {
+		return policy.Deny(err)
+	}
+	switch op {
+	case pqc.OpExportSeed, pqc.OpSign, pqc.OpSignDeterministic:
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+func (sk *PrivateKey) checkLive() error {
+	if sk == nil || sk.pub == nil {
+		return pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	return sk.checkLiveLocked()
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) checkLiveLocked() error {
 	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
+		return pqc.ErrKeyDestroyed
 	}
-	if sk.pub == nil {
-		return nil, pqc.ErrInvalidKey
+	return nil
+}
+
+// Options configures a message signature. An empty context selects the default
+// domain; RNG, if non-nil, replaces crypto/rand for this call only.
+type Options struct {
+	Context string
+	RNG     rng.Provider
+}
+
+// Sign signs msg with crypto/rand and an empty context.
+func (sk *PrivateKey) Sign(msg []byte) ([]byte, error) {
+	return sk.SignWithOptions(msg, Options{})
+}
+
+// SignWithOptions signs msg in opts.Context, using opts.RNG if specified.
+func (sk *PrivateKey) SignWithOptions(msg []byte, opts Options) ([]byte, error) {
+	if err := sk.checkLive(); err != nil {
+		return nil, err
 	}
-	nonce, err := sk.deriveNonceLocked(r, ctxStr, msg, deterministic)
+	if !validFNDSAContextLen(len(opts.Context)) {
+		return nil, pqc.ErrContextTooLong
+	}
+	var nonce [nonceSize]byte
+	defer clearBytes(nonce[:])
+	if err := sigapi.Fill(opts.RNG, nonce[:]); err != nil {
+		return nil, err
+	}
+	return sk.signCore(msg, opts.Context, &nonce)
+}
+
+// SignDeterministic signs msg without using an entropy source.
+func (sk *PrivateKey) SignDeterministic(msg []byte) ([]byte, error) {
+	return sk.SignDeterministicWithOptions(msg, Options{})
+}
+
+// SignDeterministicWithOptions signs msg in opts.Context without using entropy.
+// opts.RNG must be nil.
+func (sk *PrivateKey) SignDeterministicWithOptions(msg []byte, opts Options) ([]byte, error) {
+	if opts.RNG != nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	if !validFNDSAContextLen(len(opts.Context)) {
+		return nil, pqc.ErrContextTooLong
+	}
+	return sk.signCore(msg, opts.Context, nil)
+}
+
+// AsSigner borrows sk as a crypto.MessageSigner. FN-DSA does not support prehashing.
+func (sk *PrivateKey) AsSigner() crypto.MessageSigner {
+	return signadapter.New(sk.Public, sk.signAdapter, sk.signAdapter)
+}
+
+func (sk *PrivateKey) signAdapter(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	ctx, err := sigapi.Context(opts)
 	if err != nil {
 		return nil, err
 	}
+	return sk.SignWithOptions(msg, Options{Context: ctx})
+}
+
+func (sk *PrivateKey) signCore(msg []byte, ctxStr string, nonceInput *[nonceSize]byte) ([]byte, error) {
+	if sk == nil || sk.pub == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if err := sk.checkLiveLocked(); err != nil {
+		return nil, err
+	}
+	var nonce [nonceSize]byte
+	if nonceInput != nil {
+		nonce = *nonceInput
+	} else {
+		sk.deriveNonceLocked(&nonce, ctxStr, msg)
+	}
+	defer clearBytes(nonce[:])
+	var err error
 	pub := sk.pub
 	skey := fndsaSignKey{
 		params: sk.params,
@@ -443,17 +522,7 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 }
 
 // +checklocksread:sk.mu
-func (sk *PrivateKey) deriveNonceLocked(r io.Reader, ctxStr string, msg []byte, deterministic bool) ([nonceSize]byte, error) {
-	var nonce [nonceSize]byte
-	if !deterministic {
-		if r == nil {
-			r = rand.Reader
-		}
-		if _, err := io.ReadFull(r, nonce[:]); err != nil {
-			return nonce, err
-		}
-		return nonce, nil
-	}
+func (sk *PrivateKey) deriveNonceLocked(nonce *[nonceSize]byte, ctxStr string, msg []byte) {
 	paramID := sk.params.id
 	seed := sk.seed
 	defer clearBytes(seed[:])
@@ -467,7 +536,6 @@ func (sk *PrivateKey) deriveNonceLocked(r io.Reader, ctxStr string, msg []byte, 
 		_, _ = xof.Write(msg)
 		_, _ = xof.Read(nonce[:])
 	})
-	return nonce, nil
 }
 
 type fndsaSignKey struct {
@@ -575,26 +643,22 @@ func clearInt16Slice(s []int16) {
 	subtleext.ClearI16(s)
 }
 
-func validateVerifyInputs(pk *PublicKey, sig []byte, opts *pqc.SignOptions) (string, int, error) {
-	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
-		return "", 0, pqc.ErrInvalidKey
+// Verify checks a padded FN-DSA signature against msg with an empty context.
+func (pk *PublicKey) Verify(msg, sig []byte) error {
+	return pk.VerifyContext(msg, sig, "")
+}
+
+// VerifyContext verifies sig against msg and the exact context used when signing.
+func (pk *PublicKey) VerifyContext(msg, sig []byte, ctxStr string) error {
+	if pk == nil || len(pk.raw) == 0 {
+		return pqc.ErrInvalidKey
 	}
-	ctxStr, err := resolveContext(opts)
-	if err != nil {
-		return "", 0, err
+	if !validFNDSAContextLen(len(ctxStr)) {
+		return pqc.ErrContextTooLong
 	}
 	compOff, _, ok := validateFNDSASigHeader(pk.params.coreSpec(), sig)
 	if !ok {
-		return "", 0, pqc.ErrInvalidSignature
-	}
-	return ctxStr, compOff, nil
-}
-
-// Verify checks a padded FN-DSA signature against pk, msg, and optional context.
-func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-	ctxStr, compOff, err := validateVerifyInputs(pk, sig, opts)
-	if err != nil {
-		return err
+		return pqc.ErrInvalidSignature
 	}
 	p := pk.params
 	nonce := sig[1:compOff]

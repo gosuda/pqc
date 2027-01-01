@@ -3,7 +3,9 @@
 package sigtest
 
 import (
+	"bytes"
 	"crypto"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha3"
 	"encoding/binary"
@@ -97,12 +99,12 @@ func VerifyMetaSizes(metaPath string, want map[string]int) error {
 	return nil
 }
 
-// CheckSignerContract verifies crypto.Signer, crypto.MessageSigner, rand==nil fallback,
-// crypto.Hash(0), and negative SignOptions rejection on sk/verifyFn.
+// CheckSignerContract verifies crypto.Signer, crypto.MessageSigner, default entropy,
+// pure-message opts, context binding, and rejection of unsupported options.
 func CheckSignerContract(
 	t *testing.T,
 	sk crypto.MessageSigner,
-	verifyFn func(msg, sig []byte, opts *pqc.SignOptions) error,
+	verifyFn func(msg, sig []byte, ctx string) error,
 ) {
 	t.Helper()
 	msg := []byte("signer-contract-msg")
@@ -110,21 +112,44 @@ func CheckSignerContract(
 	if err != nil {
 		t.Fatalf("Sign(nil, Hash(0)): %v", err)
 	}
-	if err := verifyFn(msg, sig1, nil); err != nil {
+	if err := verifyFn(msg, sig1, ""); err != nil {
 		t.Fatalf("Verify Sign output: %v", err)
 	}
 	sig2, err := sk.SignMessage(nil, msg, nil)
 	if err != nil {
 		t.Fatalf("SignMessage(nil, nil): %v", err)
 	}
-	if err := verifyFn(msg, sig2, nil); err != nil {
+	if err := verifyFn(msg, sig2, ""); err != nil {
 		t.Fatalf("Verify SignMessage output: %v", err)
 	}
+	checkSignerContext(t, sk, msg, verifyFn)
 	checkBadSignerOpts(t, sk, msg)
+}
+
+func checkSignerContext(t *testing.T, sk crypto.MessageSigner, msg []byte, verifyFn func([]byte, []byte, string) error) {
+	t.Helper()
+	const ctx = "test"
+	sig, err := sk.SignMessage(rand.Reader, msg, &pqc.SignOptions{Context: ctx})
+	if err != nil {
+		t.Fatalf("SignMessage with context: %v", err)
+	}
+	if err := verifyFn(msg, sig, ctx); err != nil {
+		t.Fatalf("Verify SignMessage output: %v", err)
+	}
+	if err := verifyFn(msg, sig, ""); !errors.Is(err, pqc.ErrInvalidSignature) {
+		t.Fatalf("SignMessage signature did not bind its context: %v", err)
+	}
 }
 
 func checkBadSignerOpts(t *testing.T, sk crypto.MessageSigner, msg []byte) {
 	t.Helper()
+	r := bytes.NewReader([]byte{1})
+	if sig, err := sk.Sign(r, msg, nil); sig != nil || !errors.Is(err, pqc.ErrRandomSourceNotAllowed) {
+		t.Fatalf("Sign with external reader = %x, %v", sig, err)
+	}
+	if sig, err := sk.SignMessage(r, msg, nil); sig != nil || !errors.Is(err, pqc.ErrRandomSourceNotAllowed) || r.Len() != 1 {
+		t.Fatalf("SignMessage with external reader = %x, %v; %d bytes left", sig, err, r.Len())
+	}
 	if _, err := sk.SignMessage(nil, msg, &pqc.SignOptions{Context: strings.Repeat("a", 256)}); !errors.Is(err, pqc.ErrContextTooLong) {
 		t.Fatalf("256-byte context err = %v, want ErrContextTooLong", err)
 	}

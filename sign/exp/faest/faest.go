@@ -10,15 +10,18 @@ package faest
 
 import (
 	"crypto"
-	"crypto/rand"
 	"crypto/sha3"
 	"crypto/subtle"
 	"io"
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/signadapter"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
+	"gosuda.org/pqc/sign/exp/internal/sigapi"
 	"gosuda.org/pqc/sign/exp/internal/voleith"
 )
 
@@ -169,34 +172,18 @@ func hashMu(p Parameters, pkRaw []byte, ctxStr string, msg []byte) []byte {
 	return out
 }
 
-func resolveContext(opts crypto.SignerOpts) (string, error) {
-	switch o := opts.(type) {
-	case nil:
-		return "", nil
-	case *pqc.SignOptions:
-		return resolveSignOptions(o)
-	case crypto.Hash:
-		if o != 0 {
-			return "", pqc.ErrInvalidInput
-		}
-		return "", nil
+// Support reports which key creation operations use the local implementation.
+// It does not evaluate caller-supplied entropy or report FIPS approval.
+func (p Parameters) Support(op pqc.Operation) pqc.OperationSupport {
+	if !p.valid() {
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+	switch op {
+	case pqc.OpGenerateKey, pqc.OpImportPublicKey, pqc.OpImportSeed:
+		return policy.Allow(pqc.BackendLocal)
 	default:
-		return "", pqc.ErrInvalidInput
+		return policy.Deny(pqc.ErrUnsupportedSuite)
 	}
-}
-
-func resolveSignOptions(o *pqc.SignOptions) (string, error) {
-	if o == nil {
-		return "", nil
-	}
-	ph, err := o.Validate()
-	if err != nil {
-		return "", err
-	}
-	if o.ExternalMu || ph != pqc.PreHashNone || o.Hash != 0 || !validFAESTContextLen(len(o.Context)) {
-		return "", pqc.ErrInvalidInput
-	}
-	return o.Context, nil
 }
 
 // PublicKey is an immutable FAEST AES-OWF public key (x || y).
@@ -205,7 +192,8 @@ type PublicKey struct {
 	raw    []byte
 }
 
-func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
+// ImportPublicKey parses a raw FAEST public key for p and copies its encoding.
+func (p Parameters) ImportPublicKey(encoded []byte) (*PublicKey, error) {
 	if !p.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -215,6 +203,7 @@ func NewPublicKey(p Parameters, encoded []byte) (*PublicKey, error) {
 	return &PublicKey{params: p, raw: append([]byte(nil), encoded...)}, nil
 }
 
+// Parameters returns the public key parameter set.
 func (pk *PublicKey) Parameters() Parameters {
 	if pk == nil {
 		return Parameters{}
@@ -222,13 +211,28 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-func (pk *PublicKey) Bytes() []byte {
-	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
-		return nil
+// ExportRaw returns a caller-owned copy of the raw public key.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
+	if pk == nil || len(pk.raw) == 0 {
+		return nil, pqc.ErrInvalidKey
 	}
-	return append([]byte(nil), pk.raw...)
+	return append([]byte(nil), pk.raw...), nil
 }
 
+// Support reports whether pk can export or verify using the local implementation.
+func (pk *PublicKey) Support(op pqc.Operation) pqc.OperationSupport {
+	if pk == nil || len(pk.raw) == 0 {
+		return policy.Deny(pqc.ErrInvalidKey)
+	}
+	switch op {
+	case pqc.OpExportRaw, pqc.OpVerify:
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+// Equal reports whether x is the same public key.
 func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(*PublicKey)
 	if !ok || pk == nil || other == nil || !pk.params.valid() || pk.params != other.params || len(pk.raw) == 0 || len(other.raw) == 0 {
@@ -237,7 +241,7 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw, other.raw) == 1
 }
 
-// PrivateKey is a FAEST AES-OWF signing key implementing crypto.Signer and crypto.MessageSigner.
+// PrivateKey is a FAEST signing key. Use AsSigner to borrow it as a standard signer.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -250,19 +254,33 @@ type PrivateKey struct {
 	x []byte // OWF input block(s)
 }
 
+// GenerateKey generates a FAEST keypair with crypto/rand.
 func GenerateKey(p Parameters) (*PrivateKey, error) {
+	return generateKey(p, nil)
+}
+
+// GenerateKeyWithRNG generates a FAEST keypair with the required provider.
+func GenerateKeyWithRNG(p Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if provider == nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	return generateKey(p, provider)
+}
+
+func generateKey(p Parameters, provider rng.Provider) (*PrivateKey, error) {
 	if !p.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 	raw := make([]byte, p.PrivateKeySize())
-	if _, err := rand.Read(raw); err != nil {
+	defer subtleext.ClearBytes(raw[:])
+	if err := sigapi.Fill(provider, raw[:]); err != nil {
 		return nil, err
 	}
-	defer subtleext.ClearBytes(raw)
-	return NewPrivateKey(p, raw)
+	return p.ImportSeed(raw[:])
 }
 
-func NewPrivateKey(p Parameters, raw []byte) (*PrivateKey, error) {
+// ImportSeed constructs a FAEST key from the compact private encoding (k || x) for p.
+func (p Parameters) ImportSeed(raw []byte) (*PrivateKey, error) {
 	spec, ok := faestParamSpecForID(p.id)
 	if !ok {
 		return nil, pqc.ErrUnsupportedSuite
@@ -302,6 +320,7 @@ func NewPrivateKey(p Parameters, raw []byte) (*PrivateKey, error) {
 	}, nil
 }
 
+// Parameters returns the private key parameter set.
 func (sk *PrivateKey) Parameters() Parameters {
 	if sk == nil {
 		return Parameters{}
@@ -309,6 +328,7 @@ func (sk *PrivateKey) Parameters() Parameters {
 	return sk.params
 }
 
+// PublicKey returns the immutable verification key, even after Destroy.
 func (sk *PrivateKey) PublicKey() *PublicKey {
 	if sk == nil {
 		return nil
@@ -316,6 +336,7 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
+// Public returns the verification key as a crypto.PublicKey.
 func (sk *PrivateKey) Public() crypto.PublicKey {
 	if sk == nil || sk.pub == nil {
 		return nil
@@ -323,12 +344,8 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return sk.pub
 }
 
-// Seed returns a fresh copy of the raw FAEST private key (k || x).
-func (sk *PrivateKey) Seed() ([]byte, error) {
-	return sk.Bytes()
-}
-
-// SeedTo writes the raw FAEST private key (k || x) into dst without allocating.
+// SeedTo writes the compact FAEST private key (k || x) directly to dst.
+// dst must be exactly Parameters().PrivateKeySize() bytes.
 func (sk *PrivateKey) SeedTo(dst []byte) error {
 	if sk == nil || !sk.params.valid() {
 		return pqc.ErrInvalidKey
@@ -349,8 +366,8 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	return nil
 }
 
-// Bytes returns a fresh copy of the raw FAEST private key (k || x).
-func (sk *PrivateKey) Bytes() ([]byte, error) {
+// ExportSeed returns a caller-owned copy of the compact FAEST key (k || x).
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
 	if sk == nil || !sk.params.valid() {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -367,6 +384,7 @@ func (sk *PrivateKey) Bytes() ([]byte, error) {
 	return append(out, sk.x...), nil
 }
 
+// Destroy erases the private key and prevents further signing or seed export.
 func (sk *PrivateKey) Destroy() {
 	if sk == nil {
 		return
@@ -387,6 +405,7 @@ func (sk *PrivateKey) sameParams(other *PrivateKey) bool {
 	return sk != nil && other != nil && sk.params.valid() && sk.params == other.params
 }
 
+// Equal reports whether x is a live key with the same parameters and seed.
 func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	other, ok := x.(*PrivateKey)
 	if !ok || !sk.sameParams(other) {
@@ -398,58 +417,115 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		sk.mu.RUnlock()
 		return alive
 	}
-	a, errA := sk.Bytes()
-	b, errB := other.Bytes()
+	a, errA := sk.ExportSeed()
+	b, errB := other.ExportSeed()
 	defer subtleext.ClearBytes(a)
 	defer subtleext.ClearBytes(b)
 	return errA == nil && errB == nil && len(a) > 0 && len(b) > 0 && subtle.ConstantTimeCompare(a, b) == 1
 }
 
-func (sk *PrivateKey) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(r, msg, opts, false)
-}
-
-func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(r, msg, opts, false)
-}
-
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(nil, msg, opts, true)
-}
-
-func readExtraNonce(r io.Reader, deterministic bool) ([32]byte, error) {
-	var extra [32]byte
-	if deterministic {
-		return extra, nil
+// Support reports availability of seed export and signing with default entropy.
+func (sk *PrivateKey) Support(op pqc.Operation) pqc.OperationSupport {
+	if err := sk.checkLive(); err != nil {
+		return policy.Deny(err)
 	}
-	if r == nil {
-		r = rand.Reader
+	switch op {
+	case pqc.OpExportSeed, pqc.OpSign, pqc.OpSignDeterministic:
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
 	}
-	_, err := io.ReadFull(r, extra[:])
-	return extra, err
 }
 
-func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, deterministic bool) ([]byte, error) {
-	if sk == nil || !sk.params.valid() {
-		return nil, pqc.ErrInvalidKey
-	}
-	ctxStr, err := resolveContext(opts)
-	if err != nil {
-		return nil, err
+func (sk *PrivateKey) checkLive() error {
+	if sk == nil || sk.pub == nil {
+		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
+	return sk.checkLiveLocked()
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) checkLiveLocked() error {
 	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
+		return pqc.ErrKeyDestroyed
 	}
-	if sk.pub == nil {
-		return nil, pqc.ErrInvalidKey
+	return nil
+}
+
+// Options configures a message signature. An empty context selects the default
+// domain; RNG, if non-nil, replaces crypto/rand for this call only.
+type Options struct {
+	Context string
+	RNG     rng.Provider
+}
+
+// Sign signs msg with crypto/rand and an empty context.
+func (sk *PrivateKey) Sign(msg []byte) ([]byte, error) {
+	return sk.SignWithOptions(msg, Options{})
+}
+
+// SignWithOptions signs msg in opts.Context, using opts.RNG if specified.
+func (sk *PrivateKey) SignWithOptions(msg []byte, opts Options) ([]byte, error) {
+	if err := sk.checkLive(); err != nil {
+		return nil, err
 	}
-	extra, err := readExtraNonce(r, deterministic)
+	if !validFAESTContextLen(len(opts.Context)) {
+		return nil, pqc.ErrContextTooLong
+	}
+	var extra [32]byte
 	defer subtleext.ClearBytes(extra[:])
+	if err := sigapi.Fill(opts.RNG, extra[:]); err != nil {
+		return nil, err
+	}
+	return sk.signCore(msg, opts.Context, &extra)
+}
+
+// SignDeterministic signs msg without using an entropy source.
+func (sk *PrivateKey) SignDeterministic(msg []byte) ([]byte, error) {
+	return sk.SignDeterministicWithOptions(msg, Options{})
+}
+
+// SignDeterministicWithOptions signs msg in opts.Context without using entropy.
+// opts.RNG must be nil.
+func (sk *PrivateKey) SignDeterministicWithOptions(msg []byte, opts Options) ([]byte, error) {
+	if opts.RNG != nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	if !validFAESTContextLen(len(opts.Context)) {
+		return nil, pqc.ErrContextTooLong
+	}
+	return sk.signCore(msg, opts.Context, nil)
+}
+
+// AsSigner borrows sk as a crypto.MessageSigner. FAEST does not support prehashing.
+func (sk *PrivateKey) AsSigner() crypto.MessageSigner {
+	return signadapter.New(sk.Public, sk.signAdapter, sk.signAdapter)
+}
+
+func (sk *PrivateKey) signAdapter(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	ctx, err := sigapi.Context(opts)
 	if err != nil {
 		return nil, err
 	}
+	return sk.SignWithOptions(msg, Options{Context: ctx})
+}
+
+func (sk *PrivateKey) signCore(msg []byte, ctxStr string, extraInput *[32]byte) ([]byte, error) {
+	if sk == nil || sk.pub == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if err := sk.checkLiveLocked(); err != nil {
+		return nil, err
+	}
+	var extra [32]byte
+	if extraInput != nil {
+		extra = *extraInput
+	}
+	defer subtleext.ClearBytes(extra[:])
 	p := sk.params
 	key, xIn := sk.key, sk.x
 	pubRaw := sk.pub.raw
@@ -495,14 +571,18 @@ func deriveFAESTRho(paramID uint8, key, mu, extra []byte) []byte {
 	return rho
 }
 
-// Verify checks a FAEST VOLEitH signature against pk, msg, and optional context.
-func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-	if pk == nil || !pk.params.valid() || len(pk.raw) == 0 {
+// Verify checks a FAEST VOLEitH signature against msg with an empty context.
+func (pk *PublicKey) Verify(msg, sig []byte) error {
+	return pk.VerifyContext(msg, sig, "")
+}
+
+// VerifyContext verifies sig against msg and the exact context used when signing.
+func (pk *PublicKey) VerifyContext(msg, sig []byte, ctxStr string) error {
+	if pk == nil || len(pk.raw) == 0 {
 		return pqc.ErrInvalidKey
 	}
-	ctxStr, err := resolveContext(opts)
-	if err != nil {
-		return err
+	if !validFAESTContextLen(len(ctxStr)) {
+		return pqc.ErrContextTooLong
 	}
 	p := pk.params
 	spec, ok := faestParamSpecForID(p.id)

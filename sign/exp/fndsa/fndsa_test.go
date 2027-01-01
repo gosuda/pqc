@@ -1,20 +1,14 @@
 package fndsa_test
 
 import (
-	"crypto"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"testing"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/rng"
 	"gosuda.org/pqc/sign/exp/fndsa"
 	"gosuda.org/pqc/sign/exp/internal/sigtest"
-)
-
-var (
-	_ crypto.Signer        = (*fndsa.PrivateKey)(nil)
-	_ crypto.MessageSigner = (*fndsa.PrivateKey)(nil)
 )
 
 func ExampleGenerateKey() {
@@ -24,11 +18,11 @@ func ExampleGenerateKey() {
 	}
 	defer sk.Destroy()
 
-	sig, err := sk.SignMessage(rand.Reader, []byte("fndsa message"), nil)
+	sig, err := sk.Sign([]byte("fndsa message"))
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(fndsa.Verify(sk.PublicKey(), []byte("fndsa message"), sig, nil) == nil)
+	fmt.Println(sk.PublicKey().Verify([]byte("fndsa message"), sig) == nil)
 	// Output:
 	// true
 }
@@ -53,14 +47,16 @@ func verifyFNDSAParams(t *testing.T, p fndsa.Parameters) {
 	sk, pk2, sk2 := genAndRoundTripFNDSA(t, p)
 	checkFNDSASignVerify(t, p, sk, pk2)
 	if p == fndsa.FNDSA512() {
-		sigtest.CheckSignerContract(t, sk, func(msg, sig []byte, opts *pqc.SignOptions) error {
-			return fndsa.Verify(pk2, msg, sig, opts)
-		})
+		sigtest.CheckSignerContract(t, sk.AsSigner(), pk2.VerifyContext)
 		checkFNDSAZeroValue(t)
 	}
+	adapter := sk2.AsSigner()
 	sk2.Destroy()
-	if _, err := sk2.SignMessage(rand.Reader, []byte("x"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk2.Sign([]byte("x")); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Sign err = %v, want ErrKeyDestroyed", err)
+	}
+	if _, err := adapter.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed adapter SignMessage err = %v, want ErrKeyDestroyed", err)
 	}
 }
 
@@ -68,16 +64,16 @@ func checkFNDSAZeroValue(t *testing.T) {
 	t.Helper()
 	var zsk fndsa.PrivateKey
 	var zpk fndsa.PublicKey
-	if _, err := zsk.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero-value FN-DSA Seed err = %v", err)
+	if _, err := zsk.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value FN-DSA ExportSeed err = %v", err)
 	}
-	if zpk.Bytes() != nil {
-		t.Fatal("zero-value FN-DSA pk returned non-nil Bytes")
+	if raw, err := zpk.ExportRaw(); raw != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value ExportRaw = %x, %v", raw, err)
 	}
-	if _, err := zsk.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zsk.Sign([]byte("x")); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Sign err = %v, want ErrInvalidKey", err)
 	}
-	if err := fndsa.Verify(&zpk, []byte("x"), nil, nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if err := zpk.Verify([]byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Verify err = %v, want ErrInvalidKey", err)
 	}
 }
@@ -98,21 +94,26 @@ func genAndRoundTripFNDSA(t *testing.T, p fndsa.Parameters) (*fndsa.PrivateKey, 
 	}
 	t.Cleanup(sk.Destroy)
 
-	pkBytes := sk.PublicKey().Bytes()
+	pkBytes, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatalf("ExportRaw: %v", err)
+	}
 	if len(pkBytes) != p.PublicKeySize() {
 		t.Fatalf("pk len = %d, want %d", len(pkBytes), p.PublicKeySize())
 	}
-	pk2, err := fndsa.NewPublicKey(p, pkBytes)
+	pk2, err := p.ImportPublicKey(pkBytes)
+	clear(pkBytes)
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip: %v", err)
+		t.Fatalf("ImportPublicKey round-trip: %v", err)
 	}
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil {
-		t.Fatalf("Seed: %v", err)
+		t.Fatalf("ExportSeed: %v", err)
 	}
-	sk2, err := fndsa.NewPrivateKey(p, seed)
+	sk2, err := p.ImportSeed(seed)
+	pqc.ClearBytes(seed)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKey round-trip: %v", err)
+		t.Fatalf("ImportSeed round-trip: %v", err)
 	}
 	t.Cleanup(sk2.Destroy)
 	return sk, pk2, sk2
@@ -120,23 +121,23 @@ func genAndRoundTripFNDSA(t *testing.T, p fndsa.Parameters) (*fndsa.PrivateKey, 
 
 func checkFNDSASignVerify(t *testing.T, p fndsa.Parameters, sk *fndsa.PrivateKey, pk *fndsa.PublicKey) {
 	t.Helper()
-	opts := &pqc.SignOptions{Context: "fndsa-ctx"}
-	sig, err := sk.SignDeterministic([]byte("ntru lattice signature"), opts)
+	opts := fndsa.Options{Context: "fndsa-ctx"}
+	sig, err := sk.SignDeterministicWithOptions([]byte("ntru lattice signature"), opts)
 	if err != nil {
 		t.Fatalf("SignDeterministic: %v", err)
 	}
 	if len(sig) != p.SignatureSize() {
 		t.Fatalf("sig len = %d, want %d", len(sig), p.SignatureSize())
 	}
-	if err := fndsa.Verify(pk, []byte("ntru lattice signature"), sig, opts); err != nil {
+	if err := pk.VerifyContext([]byte("ntru lattice signature"), sig, opts.Context); err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
 	bad := append([]byte(nil), sig...)
 	bad[50] ^= 0x01
-	if err := fndsa.Verify(pk, []byte("ntru lattice signature"), bad, opts); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := pk.VerifyContext([]byte("ntru lattice signature"), bad, opts.Context); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("tampered sig err = %v, want ErrInvalidSignature", err)
 	}
-	if err := fndsa.Verify(pk, []byte("wrong msg"), sig, opts); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := pk.VerifyContext([]byte("wrong msg"), sig, opts.Context); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("wrong msg err = %v, want ErrInvalidSignature", err)
 	}
 }
@@ -144,24 +145,55 @@ func checkFNDSASignVerify(t *testing.T, p fndsa.Parameters, sk *fndsa.PrivateKey
 func TestFNDSADeterministicKAT(t *testing.T) {
 	p := fndsa.FNDSA512()
 	digest, err := sigtest.ComputeSigTestVectorsSHA256("FN-DSA-512", p.PrivateKeySize(), 32, func(keySeed, msg []byte) ([]byte, []byte, error) {
-		sk, err := fndsa.NewPrivateKey(p, keySeed)
+		sk, err := p.ImportSeed(keySeed)
 		if err != nil {
 			return nil, nil, err
 		}
 		defer sk.Destroy()
-		sig, err := sk.SignDeterministic(msg, nil)
+		sig, err := sk.SignDeterministic(msg)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := fndsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+		if err := sk.PublicKey().Verify(msg, sig); err != nil {
 			return nil, nil, err
 		}
-		return sk.PublicKey().Bytes(), sig, nil
+		raw, err := sk.PublicKey().ExportRaw()
+		return raw, sig, err
 	})
 	if err != nil {
 		t.Fatalf("ComputeSigTestVectorsSHA256: %v", err)
 	}
 	if err := sigtest.VerifyMetaDigest("META.yml", digest); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEntropyAndSupport(t *testing.T) {
+	p := fndsa.FNDSA512()
+	sigtest.CheckKeygenEntropy(t, func(provider rng.Provider) (*fndsa.PrivateKey, error) {
+		return fndsa.GenerateKeyWithRNG(p, provider)
+	})
+	sk, err := fndsa.GenerateKey(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	pk := sk.PublicKey()
+	sigtest.CheckSupport(t, p.Support, pqc.OpGenerateKey, pqc.OpImportSeed, pqc.OpImportPublicKey)
+	sigtest.CheckSupport(t, pk.Support, pqc.OpVerify, pqc.OpExportRaw)
+	sigtest.CheckSupport(t, sk.Support, pqc.OpSign, pqc.OpSignDeterministic, pqc.OpExportSeed)
+	sigtest.CheckSigningEntropy(t, sigtest.Signing{
+		Sign: func(msg []byte, ctx string, provider rng.Provider) ([]byte, error) {
+			return sk.SignWithOptions(msg, fndsa.Options{Context: ctx, RNG: provider})
+		},
+		Verify:  pk.VerifyContext,
+		Destroy: sk.Destroy,
+	})
+	sk.Destroy()
+	if support := sk.Support(pqc.OpExportSeed); support.Allowed || !errors.Is(support.Reason, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed ExportSeed support: %+v", support)
+	}
+	if raw, err := sk.ExportSeed(); raw != nil || !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed ExportSeed: %v", err)
 	}
 }

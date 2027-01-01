@@ -1,20 +1,14 @@
 package mayo_test
 
 import (
-	"crypto"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"testing"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/rng"
 	"gosuda.org/pqc/sign/exp/internal/sigtest"
 	"gosuda.org/pqc/sign/exp/mayo"
-)
-
-var (
-	_ crypto.Signer        = (*mayo.PrivateKey)(nil)
-	_ crypto.MessageSigner = (*mayo.PrivateKey)(nil)
 )
 
 func ExampleGenerateKey() {
@@ -24,11 +18,11 @@ func ExampleGenerateKey() {
 	}
 	defer sk.Destroy()
 
-	sig, err := sk.SignMessage(rand.Reader, []byte("mayo message"), nil)
+	sig, err := sk.Sign([]byte("mayo message"))
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(mayo.Verify(sk.PublicKey(), []byte("mayo message"), sig, nil) == nil)
+	fmt.Println(sk.PublicKey().Verify([]byte("mayo message"), sig) == nil)
 	// Output:
 	// true
 }
@@ -55,14 +49,16 @@ func verifyMAYOParams(t *testing.T, p mayo.Parameters) {
 	sk, pk2, sk2 := genAndRoundTripMAYO(t, p)
 	checkMAYOSignVerify(t, p, sk, pk2)
 	if p == mayo.MAYO2() {
-		sigtest.CheckSignerContract(t, sk, func(msg, sig []byte, opts *pqc.SignOptions) error {
-			return mayo.Verify(pk2, msg, sig, opts)
-		})
+		sigtest.CheckSignerContract(t, sk.AsSigner(), pk2.VerifyContext)
 		checkMAYOZeroValue(t)
 	}
+	adapter := sk2.AsSigner()
 	sk2.Destroy()
-	if _, err := sk2.SignMessage(rand.Reader, []byte("x"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk2.Sign([]byte("x")); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Sign err = %v, want ErrKeyDestroyed", err)
+	}
+	if _, err := adapter.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed adapter SignMessage err = %v, want ErrKeyDestroyed", err)
 	}
 }
 
@@ -70,16 +66,16 @@ func checkMAYOZeroValue(t *testing.T) {
 	t.Helper()
 	var zsk mayo.PrivateKey
 	var zpk mayo.PublicKey
-	if _, err := zsk.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero-value MAYO Seed err = %v", err)
+	if _, err := zsk.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value MAYO ExportSeed err = %v", err)
 	}
-	if zpk.Bytes() != nil {
-		t.Fatal("zero-value MAYO pk returned non-nil Bytes")
+	if raw, err := zpk.ExportRaw(); raw != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value ExportRaw = %x, %v", raw, err)
 	}
-	if _, err := zsk.SignMessage(nil, []byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zsk.Sign([]byte("x")); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Sign err = %v, want ErrInvalidKey", err)
 	}
-	if err := mayo.Verify(&zpk, []byte("x"), nil, nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if err := zpk.Verify([]byte("x"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero-value Verify err = %v, want ErrInvalidKey", err)
 	}
 }
@@ -100,17 +96,23 @@ func genAndRoundTripMAYO(t *testing.T, p mayo.Parameters) (*mayo.PrivateKey, *ma
 	}
 	t.Cleanup(sk.Destroy)
 
-	pk2, err := mayo.NewPublicKey(p, sk.PublicKey().Bytes())
-	if err != nil || !pk2.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip: %v", err)
-	}
-	seed, err := sk.Seed()
+	pkBytes, err := sk.PublicKey().ExportRaw()
 	if err != nil {
-		t.Fatalf("Seed: %v", err)
+		t.Fatalf("ExportRaw: %v", err)
 	}
-	sk2, err := mayo.NewPrivateKey(p, seed)
+	pk2, err := p.ImportPublicKey(pkBytes)
+	clear(pkBytes)
+	if err != nil || !pk2.Equal(sk.PublicKey()) {
+		t.Fatalf("ImportPublicKey round-trip: %v", err)
+	}
+	seed, err := sk.ExportSeed()
+	if err != nil {
+		t.Fatalf("ExportSeed: %v", err)
+	}
+	sk2, err := p.ImportSeed(seed)
+	pqc.ClearBytes(seed)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKey round-trip: %v", err)
+		t.Fatalf("ImportSeed round-trip: %v", err)
 	}
 	t.Cleanup(sk2.Destroy)
 	return sk, pk2, sk2
@@ -118,23 +120,23 @@ func genAndRoundTripMAYO(t *testing.T, p mayo.Parameters) (*mayo.PrivateKey, *ma
 
 func checkMAYOSignVerify(t *testing.T, p mayo.Parameters, sk *mayo.PrivateKey, pk *mayo.PublicKey) {
 	t.Helper()
-	opts := &pqc.SignOptions{Context: "mayo-ctx"}
-	sig, err := sk.SignDeterministic([]byte("whipped uov msg"), opts)
+	opts := mayo.Options{Context: "mayo-ctx"}
+	sig, err := sk.SignDeterministicWithOptions([]byte("whipped uov msg"), opts)
 	if err != nil {
 		t.Fatalf("SignDeterministic: %v", err)
 	}
 	if len(sig) != p.SignatureSize() {
 		t.Fatalf("sig len = %d, want %d", len(sig), p.SignatureSize())
 	}
-	if err := mayo.Verify(pk, []byte("whipped uov msg"), sig, opts); err != nil {
+	if err := pk.VerifyContext([]byte("whipped uov msg"), sig, opts.Context); err != nil {
 		t.Fatalf("Verify failed: %v", err)
 	}
 	bad := append([]byte(nil), sig...)
 	bad[0] ^= 0x01
-	if err := mayo.Verify(pk, []byte("whipped uov msg"), bad, opts); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := pk.VerifyContext([]byte("whipped uov msg"), bad, opts.Context); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("tampered sig err = %v, want ErrInvalidSignature", err)
 	}
-	if err := mayo.Verify(pk, []byte("wrong msg"), sig, opts); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := pk.VerifyContext([]byte("wrong msg"), sig, opts.Context); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("wrong msg err = %v, want ErrInvalidSignature", err)
 	}
 }
@@ -142,24 +144,55 @@ func checkMAYOSignVerify(t *testing.T, p mayo.Parameters, sk *mayo.PrivateKey, p
 func TestMAYODeterministicKAT(t *testing.T) {
 	p := mayo.MAYO2()
 	digest, err := sigtest.ComputeSigTestVectorsSHA256("MAYO-2", p.PrivateKeySize(), 32, func(keySeed, msg []byte) ([]byte, []byte, error) {
-		sk, err := mayo.NewPrivateKey(p, keySeed)
+		sk, err := p.ImportSeed(keySeed)
 		if err != nil {
 			return nil, nil, err
 		}
 		defer sk.Destroy()
-		sig, err := sk.SignDeterministic(msg, nil)
+		sig, err := sk.SignDeterministic(msg)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := mayo.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+		if err := sk.PublicKey().Verify(msg, sig); err != nil {
 			return nil, nil, err
 		}
-		return sk.PublicKey().Bytes(), sig, nil
+		raw, err := sk.PublicKey().ExportRaw()
+		return raw, sig, err
 	})
 	if err != nil {
 		t.Fatalf("ComputeSigTestVectorsSHA256: %v", err)
 	}
 	if err := sigtest.VerifyMetaDigest("META.yml", digest); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEntropyAndSupport(t *testing.T) {
+	p := mayo.MAYO1()
+	sigtest.CheckKeygenEntropy(t, func(provider rng.Provider) (*mayo.PrivateKey, error) {
+		return mayo.GenerateKeyWithRNG(p, provider)
+	})
+	sk, err := mayo.GenerateKey(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	pk := sk.PublicKey()
+	sigtest.CheckSupport(t, p.Support, pqc.OpGenerateKey, pqc.OpImportSeed, pqc.OpImportPublicKey)
+	sigtest.CheckSupport(t, pk.Support, pqc.OpVerify, pqc.OpExportRaw)
+	sigtest.CheckSupport(t, sk.Support, pqc.OpSign, pqc.OpSignDeterministic, pqc.OpExportSeed)
+	sigtest.CheckSigningEntropy(t, sigtest.Signing{
+		Sign: func(msg []byte, ctx string, provider rng.Provider) ([]byte, error) {
+			return sk.SignWithOptions(msg, mayo.Options{Context: ctx, RNG: provider})
+		},
+		Verify:  pk.VerifyContext,
+		Destroy: sk.Destroy,
+	})
+	sk.Destroy()
+	if support := sk.Support(pqc.OpExportSeed); support.Allowed || !errors.Is(support.Reason, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed ExportSeed support: %+v", support)
+	}
+	if raw, err := sk.ExportSeed(); raw != nil || !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed ExportSeed: %v", err)
 	}
 }
