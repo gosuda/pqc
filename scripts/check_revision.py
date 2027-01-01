@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -17,7 +18,11 @@ GATES = ('.github/workflows/ci.yml', 'scripts/check_lean_baseline.py',
          'verify/production.yml', 'verify/symbol-migration.json', 'verify/memory-contracts.json',
          'scripts/check_memory_sites.py', 'scripts/check_cascade_schedule.py', 'scripts/cv_replay.py',
          'scripts/box_histories.py', 'scripts/cascade_histories.py', 'scripts/check_release.py',
-         'scripts/check_byteexchange.sh', 'scripts/test_interop40.sh')
+         'scripts/check_byteexchange.sh', 'scripts/test_interop40.sh', 'scripts/production_matrix.sh',
+         'scripts/check_api_surface.py', 'scripts/check_strict.py', 'scripts/check_snapshot.py',
+         'scripts/collect_matrix.py', 'scripts/protocol_overlay.py', 'scripts/reproduce_audit.sh',
+         'scripts/test_official_vectors.sh', 'scripts/bench_public.py', 'scripts/bench_destroy.py',
+         'verify/buffer-contracts.json')
 
 
 def unique(pairs):
@@ -45,18 +50,21 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def bindings(root, closure):
+def bindings(root, closure, *, reference=False):
     baseline = root / 'scripts/lean_baseline.json'
     if digest(baseline) != BASELINE_SHA:
         raise ValueError('original Lean inventory changed')
     original = load(baseline)['sha256']
+    if reference and digest(root / 'scripts/lean_additions.json') != ADDITIONS_SHA:
+        raise ValueError('not the reference additions inventory')
     additions = load(root / 'scripts/lean_additions.json')['sha256']
     if len(original) != 225 or not additions or original.keys() & additions.keys():
         raise ValueError('incomplete or overlapping source inventories')
     statements = original | additions
     if any(not re.fullmatch('[0-9a-f]{64}', value) for value in statements.values()):
         raise ValueError('invalid statement digest')
-    theorems = load(closure)['theorems']
+    evidence = load(closure)
+    theorems = evidence['theorems']
     expected = {key.split(':', 1)[1] for key in statements if key.startswith('Refinement/')}
     if expected != theorems.keys():
         raise ValueError('closure inventory does not exactly cover the public theorems')
@@ -65,23 +73,39 @@ def bindings(root, closure):
         if not re.fullmatch('[0-9a-f]{64}', v['sha256']) or not isinstance(v['axioms'], list):
             raise ValueError(f'incomplete definition evidence for {k}')
         result['closure:' + k] = fingerprint([v['sha256'], sorted(v['axioms'])])
-    result.update({'gate:' + name: digest(root / name) for name in GATES})
-    for directory in ('tools/go2lean', 'tools/ctaudit', 'spec/lean4/Spec/GoModel', 'scripts/testdata'):
+    if not evidence.get('toolchain'):
+        raise ValueError('missing Lean toolchain')
+    result['toolchain'] = fingerprint(evidence['toolchain'])
+    result.update({'gate:' + name: digest(root / name) for name in GATES if not reference or (root / name).is_file()})
+    for directory in ('tools/go2lean', 'tools/ctaudit', 'spec/lean4/Spec/GoModel', 'scripts/testdata', 'test/interop40'):
         for path in sorted((root / directory).rglob('*')):
-            if path.suffix in ('.go', '.lean', '.mod', '.sum'):
+            if path.suffix in ('.go', '.lean', '.mod', '.sum', '.java', '.c', '.py', '.sh', '.json', '.sha256'):
                 result['input:' + path.relative_to(root).as_posix()] = digest(path)
     return result
+
+
+def delta(before, after):
+    return {key: {'before': before.get(key), 'after': after.get(key)}
+            for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)}
+
+
+def require_pin(env: dict) -> str:
+    repo, sha = env.get('REVIEW_REPO', ''), env.get('REVIEW_SHA', '')
+    candidate = env.get('GITHUB_REPOSITORY', '')
+    if (not candidate or not re.fullmatch('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo)
+            or candidate.lower() == repo.lower() or not re.fullmatch('[a-f0-9]{40}', sha)):
+        raise ValueError('independent review requires a separate repository and a full commit ID')
+    return f'{repo}@{sha}'
 
 
 def compare(before, after, record):
     if record.get('base') != BASE or record.get('decision') != 'APPROVED':
         raise ValueError('review is not an approval for the required base')
-    if not record.get('authority') or not record.get('evidence') or not record.get('reason'):
+    if not all(isinstance(record.get(k), str) and record[k].strip() for k in ('authority', 'evidence', 'reason')):
         raise ValueError('missing reviewing authority, reason or evidence')
     if any(key not in after for key in before if key.startswith(('statement:', 'closure:'))):
         raise ValueError('existing theorem or specification removed')
-    changes = {key: {'before': before.get(key), 'after': after.get(key)}
-               for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)}
+    changes = delta(before, after)
     if (record.get('before_sha256') != fingerprint(before) or record.get('after_sha256') != fingerprint(after)
             or record.get('changes') != changes):
         raise ValueError('approval does not cover these exact statements, definitions, axioms and gates')
@@ -93,12 +117,20 @@ def main():
     parser.add_argument('--candidate', type=Path, required=True)
     parser.add_argument('--closure', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--inventory-only', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--inventory-only', action='store_true')
+    mode.add_argument('--reference', action='store_true')
+    mode.add_argument('--request', type=Path, help='prepare a pending delta against this reviewed inventory')
     args = parser.parse_args()
-    after = bindings(args.candidate, args.closure)
-    if args.inventory_only:
+    after = bindings(args.candidate, args.closure, reference=args.reference)
+    if args.inventory_only or args.reference:
         result = {'base': BASE, 'bindings': after, 'sha256': fingerprint(after)}
+    elif args.request:
+        before = load(args.request)['bindings']
+        result = {'base': BASE, 'decision': 'PENDING', 'before_sha256': fingerprint(before),
+                  'after_sha256': fingerprint(after), 'changes': delta(before, after)}
     else:
+        source = require_pin(os.environ)
         trusted = Path(__file__).resolve().parent
         before = load(trusted / 'baseline.json')['bindings']
         additions = trusted / 'lean_additions.json'
@@ -116,9 +148,8 @@ def main():
         approved = load(trusted / 'approval.json')
         count = compare(before, after, approved)
         result = {'base': BASE, 'decision': 'APPROVED', 'changed': count, 'sha256': fingerprint(after),
-                  'approval_sha256': digest(trusted / 'approval.json')}
+                  'approval_sha256': digest(trusted / 'approval.json'), 'review_source': source}
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
-
 
 if __name__ == '__main__':
     main()

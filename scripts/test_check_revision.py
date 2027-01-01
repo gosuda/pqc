@@ -1,6 +1,6 @@
 import unittest
 
-from check_revision import BASE, compare, fingerprint
+from check_revision import BASE, compare, fingerprint, require_pin
 
 
 class ReviewTests(unittest.TestCase):
@@ -33,3 +33,17 @@ class ReviewTests(unittest.TestCase):
                       after_sha256=fingerprint(new))
         with self.assertRaisesRegex(ValueError, 'removed'):
             compare(self.old, new, record)
+
+    def test_no_authority_cannot_approve(self):
+        env = dict(GITHUB_REPOSITORY='example/project', REVIEW_REPO='example/checks', REVIEW_SHA='2' * 40)
+        self.assertEqual(require_pin(env), 'example/checks@' + '2' * 40)
+        for field, bad in [('REVIEW_REPO', x) for x in ('', 'example/project', 'EXAMPLE/Project', 'other', 'a/b/c')] + [
+                ('REVIEW_SHA', ''), ('REVIEW_SHA', 'f' * 39), ('REVIEW_SHA', 'z' * 40), ('GITHUB_REPOSITORY', '')]:
+            with self.subTest(field=field, value=bad), self.assertRaises(ValueError):
+                require_pin(dict(env, **{field: bad}))
+
+    def test_decision_and_fingerprints(self):
+        for field, bad in {'decision': 'PENDING', 'base': 'a' * 40, 'before_sha256': 'b' * 64,
+                           'after_sha256': 'c' * 64, 'authority': True, 'evidence': [], 'reason': ' '}.items():
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                compare(self.old, self.new, dict(self.record, **{field: bad}))
