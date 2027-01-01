@@ -305,12 +305,33 @@ func checkStrictHybridAPI(t *testing.T, s suite) {
 
 func checkStrictX25519(t *testing.T, s suite) {
 	t.Helper()
+	checkStrictProviderPrecedence(t, s)
 	seed := scriptedSeed()
 	if pair, err := s.importSeed(seed[:]); pair.priv != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("strict X25519 import: %v", err)
 	}
 	if support := s.support(pqc.OpImportSeed); support.Allowed || !errors.Is(support.Reason, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("strict X25519 support: %+v", support)
+	}
+}
+
+func checkStrictProviderPrecedence(t *testing.T, s suite) {
+	t.Helper()
+	// Strict mode won't import either X25519 key. Check refusal on the
+	// zero value as well, without constructing a key outside the policy.
+	var pk publicKey = new(xwing.PublicKey)
+	size := xwing.PublicKeySize
+	if s.name == "openssh" {
+		pk = new(openssh.PublicKey)
+		size = openssh.PublicKeySize
+	}
+	if _, err := s.importPublic(make([]byte, size)); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("strict public import: %v", err)
+	}
+	p := new(scriptedProvider)
+	ss, ct, err := pk.EncapsulateWithRNG(p)
+	if ss != nil || ct != nil || !errors.Is(err, pqc.ErrPolicyViolation) || p.calls != 0 {
+		t.Fatalf("strict provider precedence: calls=%d err=%v", p.calls, err)
 	}
 }
 

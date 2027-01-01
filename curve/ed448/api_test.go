@@ -105,6 +105,28 @@ func checkSignerReaderPolicy(t *testing.T, a crypto.MessageSigner, msg []byte) {
 	}
 }
 
+func TestEd448ContextModes(t *testing.T) {
+	sk, err := ed448.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	pk := sk.PublicKey()
+	msg := []byte("record")
+	ctx := "v3"
+	pure, err := sk.SignWithOptions(msg, ed448.Options{Context: ctx})
+	if err != nil || pk.VerifyContext(msg, pure, ctx) != nil {
+		t.Fatalf("pure: %v", err)
+	}
+	pre, err := sk.SignPreHash(msg, []byte(ctx))
+	if err != nil || pk.VerifyPreHash(msg, pre, []byte(ctx)) != nil {
+		t.Fatalf("prehash: %v", err)
+	}
+	if pk.VerifyContext(msg, pre, ctx) == nil || pk.VerifyPreHash(msg, pure, []byte(ctx)) == nil {
+		t.Fatal("signature verified in a different domain")
+	}
+}
+
 func TestSignToOverlap(t *testing.T) {
 	sk, err := ed448.ImportSeed(make([]byte, ed448.SeedSize))
 	if err != nil {

@@ -20,7 +20,6 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/aead/aegis256"
-	"gosuda.org/pqc/internal/kemtest"
 	"gosuda.org/pqc/kem/hybrid/mlkemecdh"
 	"gosuda.org/pqc/kem/hybrid/xwing"
 	"gosuda.org/pqc/kem/mlkem"
@@ -97,15 +96,15 @@ func checkMLKEM768DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ourSK, err := mlkem.NewPrivateKey(mlkem.MLKEM768(), seed)
+	ourSK, err := mlkem.MLKEM768().ImportSeed(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	exp, err := ourSK.ExpandedBytes()
+	exp, err := ourSK.ExportExpanded()
 	if fips140.Enabled() {
-		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("FIPS ML-KEM-768 ExpandedBytes err = %v, want ErrUnsupportedSuite", err)
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("FIPS ML-KEM-768 ExportExpanded err = %v, want ErrKeyNotExportable", err)
 		}
 		checkMLKEM768RoundOutputs(t, mlkem768DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: ourSK, encSeed: encSeed})
 		return
@@ -113,7 +112,7 @@ func checkMLKEM768DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleanSK, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM768(), exp)
+	cleanSK, err := mlkem.MLKEM768().ImportExpandedKey(exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +131,7 @@ type mlkem768DiffCtx struct {
 func checkMLKEM768RoundOutputs(t *testing.T, c mlkem768DiffCtx) {
 	t.Helper()
 	stdSS, stdCT, err := mlkemtest.Encapsulate768(c.stdDK.EncapsulationKey(), c.encSeed)
-	ourSS, ourCT, err2 := kemtest.EncapsulateDeterministic(c.ourSK.PublicKey(), c.encSeed)
+	ourSS, ourCT, err2 := c.ourSK.PublicKey().EncapsulateWithSeedForKAT(c.encSeed)
 	if err != nil || err2 != nil || !bytes.Equal(stdSS, ourSS) || !bytes.Equal(stdCT, ourCT) {
 		t.Fatalf("round %d ML-KEM-768 encaps divergence", c.round)
 	}
@@ -160,15 +159,15 @@ func checkMLKEM1024DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ourSK, err := mlkem.NewPrivateKey(mlkem.MLKEM1024(), seed)
+	ourSK, err := mlkem.MLKEM1024().ImportSeed(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	exp, err := ourSK.ExpandedBytes()
+	exp, err := ourSK.ExportExpanded()
 	if fips140.Enabled() {
-		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("FIPS ML-KEM-1024 ExpandedBytes err = %v, want ErrUnsupportedSuite", err)
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("FIPS ML-KEM-1024 ExportExpanded err = %v, want ErrKeyNotExportable", err)
 		}
 		checkMLKEM1024RoundOutputs(t, mlkem1024DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: ourSK, encSeed: encSeed})
 		return
@@ -176,7 +175,7 @@ func checkMLKEM1024DiffRound(t *testing.T, round int, seed, encSeed []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleanSK, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM1024(), exp)
+	cleanSK, err := mlkem.MLKEM1024().ImportExpandedKey(exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +194,7 @@ type mlkem1024DiffCtx struct {
 func checkMLKEM1024RoundOutputs(t *testing.T, c mlkem1024DiffCtx) {
 	t.Helper()
 	stdSS, stdCT, err := mlkemtest.Encapsulate1024(c.stdDK.EncapsulationKey(), c.encSeed)
-	ourSS, ourCT, err2 := kemtest.EncapsulateDeterministic(c.ourSK.PublicKey(), c.encSeed)
+	ourSS, ourCT, err2 := c.ourSK.PublicKey().EncapsulateWithSeedForKAT(c.encSeed)
 	if err != nil || err2 != nil || !bytes.Equal(stdSS, ourSS) || !bytes.Equal(stdCT, ourCT) {
 		t.Fatalf("round %d ML-KEM-1024 encaps divergence", c.round)
 	}
@@ -235,12 +234,12 @@ func checkXWingHPKEExport(t *testing.T, round int, seed []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ourSK, err := xwing.NewPrivateKey(seed)
+	ourSK, err := xwing.ImportSeed(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	if !bytes.Equal(stdPriv.PublicKey().Bytes(), ourSK.PublicKey().Bytes()) {
+	if !bytes.Equal(stdPriv.PublicKey().Bytes(), exportPublic(t, ourSK.PublicKey())) {
 		t.Fatalf("round %d X-Wing PK mismatch", round)
 	}
 	checkBidirectionalHPKEExport(t, hpkeBidirectionalCtx{
@@ -258,8 +257,10 @@ type hpkeBidirectionalCtx struct {
 	round   int
 	kemID   uint16
 	stdPriv hpke.PrivateKey
-	ourEnc  interface{ Encapsulate() ([]byte, []byte) }
-	ourDec  interface{ Decapsulate([]byte) ([]byte, error) }
+	ourEnc  interface {
+		Encapsulate() ([]byte, []byte, error)
+	}
+	ourDec interface{ Decapsulate([]byte) ([]byte, error) }
 }
 
 func checkBidirectionalHPKEExport(t *testing.T, c hpkeBidirectionalCtx) {
@@ -285,7 +286,10 @@ func checkBidirectionalHPKEExport(t *testing.T, c hpkeBidirectionalCtx) {
 
 func checkOurEncToStdlibHPKE(t *testing.T, c hpkeBidirectionalCtx, info []byte) {
 	t.Helper()
-	ourSendSS, ourCT := c.ourEnc.Encapsulate()
+	ourSendSS, ourCT, err := c.ourEnc.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	recip, err := hpke.NewRecipient(ourCT, c.stdPriv, hpke.SHAKE256(), hpke.ExportOnly(), info)
 	if err != nil {
 		t.Fatalf("round %d %s stdlib NewRecipient(ourCT) failed: %v", c.round, c.label, err)
@@ -312,12 +316,12 @@ func checkMLKEMECDHHPKEExport(t *testing.T, tc ecdhDiffCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ourSK, err := mlkemecdh.NewPrivateKey(tc.params, tc.seed)
+	ourSK, err := tc.params.ImportSeed(tc.seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	if !bytes.Equal(stdPriv.PublicKey().Bytes(), ourSK.PublicKey().Bytes()) {
+	if !bytes.Equal(stdPriv.PublicKey().Bytes(), exportPublic(t, ourSK.PublicKey())) {
 		t.Fatalf("round %d %s PK mismatch", tc.round, tc.params)
 	}
 	checkBidirectionalHPKEExport(t, hpkeBidirectionalCtx{
@@ -343,12 +347,12 @@ func FuzzMLKEM512InterestingValues(f *testing.F) {
 
 func fuzzMLKEM512Round(t *testing.T, seed, encSeed []byte, badCoeff uint16) {
 	t.Helper()
-	sk, err := mlkem.NewPrivateKey(mlkem.MLKEM512(), seed)
+	sk, err := mlkem.MLKEM512().ImportSeed(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	ss1, ct, err := kemtest.EncapsulateDeterministic(sk.PublicKey(), encSeed)
+	ss1, ct, err := sk.PublicKey().EncapsulateWithSeedForKAT(encSeed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,10 +361,10 @@ func fuzzMLKEM512Round(t *testing.T, seed, encSeed []byte, badCoeff uint16) {
 		t.Fatal("ML-KEM-512 roundtrip mismatch")
 	}
 	if badCoeff >= 3329 && badCoeff < 4096 {
-		badPK := sk.PublicKey().Bytes()
+		badPK := exportPublic(t, sk.PublicKey())
 		badPK[0] = byte(badCoeff & 0xFF)
 		badPK[1] = (badPK[1] & 0xF0) | byte((badCoeff>>8)&0x0F)
-		if _, err := mlkem.NewPublicKey(mlkem.MLKEM512(), badPK); err == nil {
+		if _, err := mlkem.MLKEM512().ImportPublicKey(badPK); err == nil {
 			t.Fatalf("accepted non-canonical ML-KEM-512 coeff %d", badCoeff)
 		}
 	}
@@ -373,14 +377,14 @@ func TestSLHDSAMetamorphicNonMalleability(t *testing.T) {
 	}
 	defer sk.Destroy()
 	msg := []byte("diffuzz-slhdsa-metamorphic")
-	sig, err := sk.SignDeterministic(msg, nil)
+	sig, err := sk.SignDeterministic(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, pos := range []int{0, 16, 1000, len(sig) / 2, len(sig) - 1} {
 		tampered := append([]byte(nil), sig...)
 		tampered[pos] ^= 0x01
-		if err := slhdsa.Verify(sk.PublicKey(), msg, tampered, nil); err == nil {
+		if err := sk.PublicKey().Verify(msg, tampered); err == nil {
 			t.Fatalf("SLH-DSA accepted bit flip at offset %d", pos)
 		}
 	}
@@ -460,7 +464,10 @@ func dudectMLKEM(t *testing.T, cfg dudectCfg) {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	_, validCT := sk.PublicKey().Encapsulate()
+	_, validCT, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	invalidCT := append([]byte(nil), validCT...)
 	invalidCT[0] ^= 0xFF
 	var ss [mlkem.SharedKeySize]byte
@@ -477,12 +484,12 @@ func dudectMLDSA(t *testing.T, cfg dudectCfg) {
 	t.Helper()
 	var seed0, seed1 [mldsa.SeedSize]byte
 	seed1[0] = 0xFF
-	sk0, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), seed0[:])
+	sk0, err := mldsa.MLDSA44().ImportSeed(seed0[:])
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk0.Destroy()
-	sk1, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), seed1[:])
+	sk1, err := mldsa.MLDSA44().ImportSeed(seed1[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,10 +503,10 @@ func dudectMLDSA(t *testing.T, cfg dudectCfg) {
 		ctr++
 		binary.LittleEndian.PutUint64(msg[:8], ctr)
 		if cls == 0 {
-			_, _ = sk0.SignDeterministic(msg[:], nil)
+			_, _ = sk0.SignDeterministic(msg[:])
 			return
 		}
-		_, _ = sk1.SignDeterministic(msg[:], nil)
+		_, _ = sk1.SignDeterministic(msg[:])
 	})
 }
 
