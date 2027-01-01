@@ -18,14 +18,14 @@ func newDeterministicSecretboxKeys(f *testing.F, suite secretbox.Suite) (*secret
 	for i := range raw {
 		raw[i] = byte(i + 29)
 	}
-	key, err := suite.NewKey(raw[:])
+	key, err := suite.ImportKey(raw[:])
 	if err != nil {
-		f.Fatalf("NewKey: %v", err)
+		f.Fatalf("ImportKey: %v", err)
 	}
-	detKey, err := secretbox.NewDeterministicKey(raw[:])
+	detKey, err := secretbox.ImportDeterministicKey(raw[:])
 	if err != nil {
 		key.Destroy()
-		f.Fatalf("NewDeterministicKey: %v", err)
+		f.Fatalf("ImportDeterministicKey: %v", err)
 	}
 	return key, detKey
 }
@@ -33,12 +33,12 @@ func newDeterministicSecretboxKeys(f *testing.F, suite secretbox.Suite) (*secret
 func makeValidSecretStream(f *testing.F, key *secretbox.Key, aad []byte) []byte {
 	f.Helper()
 	var buf bytes.Buffer
-	sw, err := key.NewWriter(&buf, aad, secretbox.WithChunkSize(1024))
+	sw, err := key.NewWriterWithConfig(&buf, aad, secretbox.WriterConfig{ChunkSize: 1024})
 	if err != nil {
 		f.Fatalf("NewWriter: %v", err)
 	}
 	if _, err := sw.Write([]byte("secretstream-fuzz-payload")); err != nil {
-		sw.Destroy()
+		_ = sw.Abort()
 		f.Fatalf("StreamWriter.Write: %v", err)
 	}
 	if err := sw.Close(); err != nil {
@@ -89,10 +89,10 @@ func FuzzSecretboxOpenAndStream(f *testing.F) {
 		}
 		_, _ = key.Open(data, aad)
 		_, _ = detKey.Open(data, aad)
-		if k, err := suite.UnmarshalKey(data); err == nil {
+		if k, err := suite.ParseKey(data); err == nil {
 			k.Destroy()
 		}
-		if dk, err := secretbox.UnmarshalDeterministicKey(data); err == nil {
+		if dk, err := secretbox.ParseDeterministicKey(data); err == nil {
 			dk.Destroy()
 		}
 		if sr, err := key.NewReader(bytes.NewReader(data), aad); err == nil {

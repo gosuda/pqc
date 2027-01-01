@@ -62,18 +62,18 @@ func verifySecretBoxSuiteSecurity(t *testing.T, s secretbox.Suite, k1 *secretbox
 	if k1.Security() != s.Security() || !k1.Security().Has(pqc.AttrCMT4) {
 		t.Fatalf("Security mismatch: %+v vs %+v", k1.Security(), s.Security())
 	}
-	if s.ID() == pqc.SuiteSecretBoxXAES256GCMCTX && !s.Security().IsFIPS() {
-		t.Fatalf("FIPS() suite should report IsFIPS() == true")
+	if s.ID() == pqc.SuiteSecretBoxXAES256GCMCTX && s.Security().FIPS != pqc.FIPSDelegated {
+		t.Fatalf("NIST suite should report delegated primitives")
 	}
 }
 
-func verifySecretBoxHeader(t *testing.T, s secretbox.Suite, ct []byte, msgLen int) {
+func verifySecretBoxHeader(t *testing.T, k *secretbox.Key, ct []byte, msgLen int) {
 	t.Helper()
-	if len(ct)-msgLen != s.SealOverhead() {
-		t.Fatalf("overhead = %d, want %d", len(ct)-msgLen, s.SealOverhead())
+	if len(ct)-msgLen != k.Overhead() {
+		t.Fatalf("overhead = %d, want %d", len(ct)-msgLen, k.Overhead())
 	}
 	info, err := pqc.InspectPacket(ct)
-	if err != nil || info.SuiteID != s.ID() || info.Mode != pqc.ModeSingle || info.Family != pqc.FamilySecretBox {
+	if err != nil || info.SuiteID != k.SuiteID() || info.Mode != pqc.ModeSingle || info.Family != pqc.FamilySecretBox {
 		t.Fatalf("InspectPacket = (%+v, %v)", info, err)
 	}
 }
@@ -101,7 +101,7 @@ func verifySecretBoxSuite(t *testing.T, s secretbox.Suite) {
 	if err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
-	verifySecretBoxHeader(t, s, ct, len(msg))
+	verifySecretBoxHeader(t, k1, ct, len(msg))
 
 	pt, err := k1Parsed.Open(ct, aad)
 	if err != nil || !bytes.Equal(pt, msg) {
@@ -110,35 +110,24 @@ func verifySecretBoxSuite(t *testing.T, s secretbox.Suite) {
 	verifySecretBoxTampering(t, [2]*secretbox.Key{k1, k2}, ct, aad)
 }
 
-func verifySecretKeyRawBytes(t *testing.T, k *secretbox.Key) {
-	t.Helper()
-	var rawBuf [secretbox.KeySize]byte
-	if err := k.BytesTo(rawBuf[:]); err != nil {
-		t.Fatalf("BytesTo: %v", err)
-	}
-	rawCopy, err := k.Bytes()
-	if err != nil || !bytes.Equal(rawCopy, rawBuf[:]) {
-		t.Fatalf("Bytes mismatch: %v", err)
-	}
-}
-
 func roundTripSecretKey(t *testing.T, s secretbox.Suite, k1, k2 *secretbox.Key) *secretbox.Key {
 	t.Helper()
-	encoded, err := k1.MarshalBinary()
+	encoded, err := k1.ExportBinary()
 	if err != nil {
-		t.Fatalf("MarshalBinary: %v", err)
+		t.Fatalf("ExportBinary: %v", err)
 	}
+	defer clear(encoded)
 	if len(encoded) != 2+secretbox.KeySize {
 		t.Fatalf("encoded len = %d, want %d", len(encoded), 2+secretbox.KeySize)
 	}
-	appended, err := k1.AppendBinary([]byte("pre"))
-	if err != nil || !bytes.Equal(appended[3:], encoded) {
-		t.Fatalf("AppendBinary mismatch: %v", err)
+	raw, err := k1.ExportRaw()
+	if err != nil || !bytes.Equal(raw, encoded[2:]) {
+		t.Fatalf("raw payload mismatch: %v", err)
 	}
-	verifySecretKeyRawBytes(t, k1)
-	parsed, err := s.UnmarshalKey(encoded)
+	defer clear(raw)
+	parsed, err := s.ParseKey(encoded)
 	if err != nil {
-		t.Fatalf("UnmarshalKey: %v", err)
+		t.Fatalf("ParseKey: %v", err)
 	}
 	if !k1.Equal(parsed) || k1.Equal(k2) {
 		t.Fatalf("Equal mismatch")
@@ -196,8 +185,8 @@ func verifyDeterministicSealOpenAndAlias(t *testing.T, dk, dk2 *secretbox.Determ
 	if err != nil || !bytes.Equal(ct1, ct2) {
 		t.Fatalf("deterministic seal must repeat identically")
 	}
-	if len(ct1)-len(msg) != dk.SealOverhead() || dk.SealOverhead() != 50 {
-		t.Fatalf("overhead = %d, want %d (50)", len(ct1)-len(msg), dk.SealOverhead())
+	if len(ct1)-len(msg) != dk.Overhead() || dk.Overhead() != 50 {
+		t.Fatalf("overhead = %d, want %d (50)", len(ct1)-len(msg), dk.Overhead())
 	}
 	pt, err := dk2.Open(ct1, aad)
 	if err != nil || !bytes.Equal(pt, msg) {
@@ -221,16 +210,17 @@ func TestDeterministicKeyRoundTripAndAlias(t *testing.T) {
 	if !dk.Security().Has(pqc.AttrDAE) || !dk.Security().Has(pqc.AttrMRAE) {
 		t.Fatalf("DeterministicKey.Security() = %+v", dk.Security())
 	}
-	bin, err := dk.MarshalBinary()
+	bin, err := dk.ExportBinary()
 	if err != nil {
-		t.Fatalf("MarshalBinary: %v", err)
+		t.Fatalf("ExportBinary: %v", err)
 	}
+	defer clear(bin)
 	if len(bin) != 2+secretbox.KeySize {
 		t.Fatalf("encoded len = %d, want %d", len(bin), 2+secretbox.KeySize)
 	}
-	dk2, err := secretbox.UnmarshalDeterministicKey(bin)
+	dk2, err := secretbox.ParseDeterministicKey(bin)
 	if err != nil || !dk.Equal(dk2) {
-		t.Fatalf("UnmarshalDeterministicKey: %v", err)
+		t.Fatalf("ParseDeterministicKey: %v", err)
 	}
 	defer dk2.Destroy()
 	verifyDeterministicSealOpenAndAlias(t, dk, dk2)
@@ -245,7 +235,7 @@ func TestAppendSealOpenZeroAllocAEGISAndAliasing(t *testing.T) {
 
 	pt := bytes.Repeat([]byte{0x42}, 64)
 	aad := []byte("short-aad")
-	ctBuf := make([]byte, 0, len(pt)+secretbox.Default().SealOverhead())
+	ctBuf := make([]byte, 0, len(pt)+k.Overhead())
 	ptBuf := make([]byte, 0, len(pt))
 
 	// Alias rejection on framed AppendSeal / AppendOpen.
@@ -299,7 +289,7 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	}
 	verifyZeroKeys(t)
 	var zeroSW secretbox.StreamWriter
-	zeroSW.Destroy()
+	_ = zeroSW.Abort()
 	if _, err := zeroSW.Write([]byte("x")); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("zero StreamWriter Write = %v, want ErrInvalidInput", err)
 	}
@@ -367,7 +357,7 @@ func verifySecretStreamSuite(t *testing.T, s secretbox.Suite) {
 func verifyEmptySecretStream(t *testing.T, key *secretbox.Key) {
 	t.Helper()
 	var emptyBuf bytes.Buffer
-	ew, err := key.NewWriter(&emptyBuf, []byte("empty"), secretbox.WithChunkSize(1024))
+	ew, err := key.NewWriterWithConfig(&emptyBuf, []byte("empty"), secretbox.WriterConfig{ChunkSize: 1024})
 	if err != nil {
 		t.Fatalf("empty NewWriter: %v", err)
 	}
@@ -387,7 +377,7 @@ func verifyEmptySecretStream(t *testing.T, key *secretbox.Key) {
 func writeMultiChunkSecretStream(t *testing.T, key *secretbox.Key) (raw, want []byte) {
 	t.Helper()
 	var wireBuf bytes.Buffer
-	sw, err := key.NewWriter(&wireBuf, []byte("aad"), secretbox.WithChunkSize(1024))
+	sw, err := key.NewWriterWithConfig(&wireBuf, []byte("aad"), secretbox.WriterConfig{ChunkSize: 1024})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
@@ -528,7 +518,7 @@ func verifyDeterministicBYOB(t *testing.T, buf []byte) {
 func writeSecretStreamWithChunk(t *testing.T, key *secretbox.Key, aad, msg []byte) []byte {
 	t.Helper()
 	var wireBuf bytes.Buffer
-	sw, err := key.NewWriter(&wireBuf, aad, secretbox.WithChunkSize(4096))
+	sw, err := key.NewWriterWithConfig(&wireBuf, aad, secretbox.WriterConfig{ChunkSize: 4096})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
@@ -552,13 +542,13 @@ func TestStreamReaderChunkSizeCap(t *testing.T) {
 	msg := bytes.Repeat([]byte("S"), 6000)
 	raw := writeSecretStreamWithChunk(t, key, aad, msg)
 
-	if _, err := key.NewReader(bytes.NewReader(raw), aad, secretbox.WithChunkSize(2048)); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("NewReader(WithChunkSize(2048)) on 4096 stream err = %v, want ErrInvalidInput", err)
+	if _, err := key.NewReaderWithConfig(bytes.NewReader(raw), aad, secretbox.ReaderConfig{MaxChunkSize: 2048}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("NewReaderWithConfig(MaxChunkSize: 2048) on 4096 stream err = %v, want ErrInvalidInput", err)
 	}
-	for _, capBytes := range []int{4096, 8192} {
-		sr, err := key.NewReader(bytes.NewReader(raw), aad, secretbox.WithChunkSize(capBytes))
+	for _, capBytes := range []int{0, 4096, 8192} {
+		sr, err := key.NewReaderWithConfig(bytes.NewReader(raw), aad, secretbox.ReaderConfig{MaxChunkSize: capBytes})
 		if err != nil {
-			t.Fatalf("NewReader(WithChunkSize(%d)): %v", capBytes, err)
+			t.Fatalf("NewReaderWithConfig(MaxChunkSize: %d): %v", capBytes, err)
 		}
 		got, err := io.ReadAll(sr)
 		if err != nil || !bytes.Equal(got, msg) {
