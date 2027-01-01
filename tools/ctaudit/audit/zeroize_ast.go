@@ -255,7 +255,7 @@ func isClearingCallName(name string) bool {
 		}
 	}
 	switch name {
-	case "Close", "cleanup", "release", "Free":
+	case "Close", "Abort", "cleanup", "release", "Free":
 		return true
 	}
 	return false
@@ -565,7 +565,7 @@ func resolveSelectorHelper(pkgAST *parsedPkgAST, recvType, recvName string, fun 
 	if id, ok := fun.X.(*ast.Ident); ok && id.Name == recvName {
 		return lookupMethodSym(pkgAST, recvType, fun.Sel.Name)
 	}
-	// Deterministic method lookup on a same-package field (e.g., s.ctx.destroy(), sw.cw.Destroy()).
+	// Deterministic method lookup on a same-package field (e.g., s.ctx.destroy(), sw.cw.Abort()).
 	innerSel, ok := fun.X.(*ast.SelectorExpr)
 	if !ok {
 		return ""
@@ -763,7 +763,7 @@ func isSecretElemType(elt ast.Expr) bool {
 	case *ast.ArrayType:
 		return isSecretElemType(e.Elt)
 	case *ast.SelectorExpr:
-		return e.Sel.Name == "KEMDecapsulator" || e.Sel.Name == "AEAD"
+		return e.Sel.Name == "KEMDecapsulator" || e.Sel.Name == "AEAD" || e.Sel.Name == "Uint64"
 	}
 	return false
 }
@@ -774,7 +774,7 @@ var (
 		"Key": true, "DeterministicKey": true, "PSK": true,
 		"Identity": true, "Handshake": true, "Session": true, "CookieGuard": true,
 		"StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
-		"stdPrivateBackend": true, "ldlTree": true, "basisFFT": true,
+		"stdPrivateBackend": true, "localKeyMaterial": true, "ldlTree": true, "basisFFT": true,
 		"pendingRatchet": true, "transcriptState": true, "classicalEph": true, "Scalar": true,
 	}
 	secretSelectorPtrTypes = map[string]bool{

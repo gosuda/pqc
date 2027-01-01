@@ -15,7 +15,7 @@ import (
 )
 
 var zeroizeLeafSuffixes = []string{
-	".ClearBytes", ".Clear32", ".Clear56", ".ClearU64",
+	".ClearBytes", ".Clear32", ".Clear56", ".ClearU64", ".ClearAtomicU64",
 	".ClearI8", ".ClearI16", ".ClearU16", ".ClearU32", ".Clear32Slice",
 	".Zeroize", ".Clear", ".clear",
 	".clearExpandedSK", ".clearSignScratch", ".clearSeedSlice", ".clearScratchLocked",

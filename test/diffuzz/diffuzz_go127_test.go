@@ -59,12 +59,12 @@ func checkMLDSADiffRound(t *testing.T, r mldsaDiffRound) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ourSK, err := mldsa.NewPrivateKey(r.p, r.seed)
+	ourSK, err := r.p.ImportSeed(r.seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	if !bytes.Equal(stdSK.PublicKey().Bytes(), ourSK.PublicKey().Bytes()) {
+	if !bytes.Equal(stdSK.PublicKey().Bytes(), exportPublic(t, ourSK.PublicKey())) {
 		t.Fatalf("round %d %s PK mismatch vs stdlib", r.round, r.p)
 	}
 	checkMLDSADiffSignVerify(t, r, stdSK, ourSK)
@@ -73,16 +73,16 @@ func checkMLDSADiffRound(t *testing.T, r mldsaDiffRound) {
 func mldsaDiffSigner(t *testing.T, r mldsaDiffRound, ourSK *mldsa.PrivateKey) *mldsa.PrivateKey {
 	t.Helper()
 	if fips140.Enabled() {
-		if _, err := ourSK.ExpandedBytes(); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("round %d %s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", r.round, r.p, err)
+		if _, err := ourSK.ExportExpanded(); !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("round %d %s FIPS ExportExpanded err = %v, want ErrKeyNotExportable", r.round, r.p, err)
 		}
 		return ourSK
 	}
-	exp, err := ourSK.ExpandedBytes()
+	exp, err := ourSK.ExportExpanded()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleanSK, err := mldsa.NewPrivateKeyFromExpanded(r.p, exp)
+	cleanSK, err := r.p.ImportExpandedKey(exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,11 +98,11 @@ func checkMLDSADiffSignVerify(t *testing.T, r mldsaDiffRound, stdSK *stdmldsa.Pr
 	}
 	signSK := mldsaDiffSigner(t, r, ourSK)
 	stdSig, err := stdSK.SignDeterministic(r.msg, &stdmldsa.Options{Context: ctxStr})
-	ourSig, err2 := signSK.SignDeterministic(r.msg, &pqc.SignOptions{Context: ctxStr})
+	ourSig, err2 := signSK.SignDeterministicWithOptions(r.msg, mldsa.Options{Context: ctxStr})
 	if err != nil || err2 != nil || !bytes.Equal(stdSig, ourSig) {
 		t.Fatalf("round %d %s SignDeterministic divergence vs stdlib: %v / %v", r.round, r.p, err, err2)
 	}
-	if err := mldsa.Verify(ourSK.PublicKey(), r.msg, stdSig, &pqc.SignOptions{Context: ctxStr}); err != nil {
+	if err := ourSK.PublicKey().VerifyContext(r.msg, stdSig, ctxStr); err != nil {
 		t.Fatalf("round %d %s Verify failed: %v", r.round, r.p, err)
 	}
 	if err := stdmldsa.Verify(stdSK.PublicKey(), r.msg, ourSig, &stdmldsa.Options{Context: ctxStr}); err != nil {

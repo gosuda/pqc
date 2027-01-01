@@ -16,6 +16,7 @@ var (
 	destructorMethodNames = map[string]bool{
 		"Destroy":      true,
 		"Close":        true,
+		"Abort":        true,
 		"destroyState": true,
 		"cleanup":      true,
 		"destroy":      true,
@@ -23,7 +24,7 @@ var (
 		"clear":        true,
 		"Zeroize":      true,
 	}
-	delegateDestroyRe = regexp.MustCompile(`\.(Destroy|Close|destroyState|cleanup|destroy|Clear|clear|Zeroize|clearScratchLocked)\b`)
+	delegateDestroyRe = regexp.MustCompile(`\.(Destroy|Close|Abort|destroyState|cleanup|destroy|Clear|clear|Zeroize|clearScratchLocked)\b`)
 	indCallAmd64Re    = regexp.MustCompile(`\bCALL\s+(?:[A-Z0-9]+|[^(\n]*\([^)\n]+\))`)
 )
 

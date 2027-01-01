@@ -243,9 +243,7 @@ func (sk *PrivateKey) Destroy() {
 		return
 	}
 	sk.destroyed.Store(true)
-	for i := range sk.secret {
-		sk.secret[i].Store(0)
-	}
+	subtleext.ClearAtomicU64(sk.secret[:])
 }
 
 // Equal reports whether x has the same live secret, public key, and mode as sk.

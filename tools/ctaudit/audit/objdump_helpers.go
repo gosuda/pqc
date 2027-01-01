@@ -19,6 +19,7 @@ var (
 	immZeroRegRe       = regexp.MustCompile(`\b(?:MOV[BWLQD]|V?MOVI|FMOV[DQ])\s+\$0x0?,\s*([A-Z0-9.]+)\b`)
 	copyZero2OpRe      = regexp.MustCompile(`\b(?:MOV[BWLQD]|VMOVQ|VMOVD|VMOVDQA|VMOV|VPBROADCAST[BWDQ]|VDUP)\s+([A-Z0-9.\[\]]+),\s*([A-Z][A-Z0-9.\[\]]+)\s*$`)
 	amd64StoreRe       = regexp.MustCompile(`\b(?:MOV[BWLQ]|MOVUPS|MOVAPS|MOVDQU|MOVDQA|VMOVDQU|VMOVDQA|VMOVUPS)\s+([A-Z0-9]+),\s*[^,\n]*\(`)
+	atomicStoreRe      = regexp.MustCompile(`\b(?:XCHGQ|STLR)\s+([A-Z0-9]+),\s*[^,\n]*\(`)
 	arm64StoreRe       = regexp.MustCompile(`\b(?:VST1|VST2|STP(?:\.[PW])?|STR[BHW]?|MOV[BHWDU](?:\.[PW])?|FMOV[DQ])\s+(?:\[?([A-Z0-9.]+)(?:,\s*([A-Z0-9.]+))?\]?|\(([A-Z0-9.]+),\s*([A-Z0-9.]+)\)),\s*[^,\n]*\(`)
 	trailingRegWriteRe = regexp.MustCompile(`,\s*\[?([A-Z][A-Z0-9.\[\]]+)\]?\s*$`)
 	unaryRegWriteRe    = regexp.MustCompile(`\b(?:INC[BWLQ]?|DEC[BWLQ]?|NEG[BWLQ]?|NOT[BWLQ]?|POP[LQ]?)\s+([A-Z][A-Z0-9]+)\s*$`)
@@ -334,35 +335,37 @@ func isDirectZeroMemStore(line string) bool {
 	return !stackFrameStoreRe.MatchString(line)
 }
 
-func updateZeroRegs(line string, zeroRegs map[string]bool) bool {
+func updateZeroRegs(line string, zeroRegs map[string]bool) {
 	if callInstRe.MatchString(line) {
 		clear(zeroRegs)
 		zeroRegs["X15"] = true
 		zeroRegs["ZR"] = true
-		return false
+		return
 	}
 	if dst := matchedSelfZeroDst(line); dst != "" {
 		zeroRegs[dst] = true
-		return true
+		return
 	}
 	if m := copyZero2OpRe.FindStringSubmatch(line); m != nil {
-		return applyCopyZeroReg(m[1], m[2], zeroRegs)
+		src, dst := normRegName(m[1]), normRegName(m[2])
+		if zeroRegs[src] {
+			zeroRegs[dst] = true
+		} else {
+			clobberZeroReg(zeroRegs, dst)
+		}
+		return
 	}
 	clobberNonZeroWrite(line, zeroRegs)
-	return false
-}
-
-func applyCopyZeroReg(rawSrc, rawDst string, zeroRegs map[string]bool) bool {
-	src, dst := normRegName(rawSrc), normRegName(rawDst)
-	if zeroRegs[src] {
-		zeroRegs[dst] = true
-		return true
-	}
-	clobberZeroReg(zeroRegs, dst)
-	return false
 }
 
 func clobberNonZeroWrite(line string, zeroRegs map[string]bool) {
+	// XCHG replaces the source register with the old memory word.
+	if strings.Contains(line, "XCHGQ") {
+		if m := atomicStoreRe.FindStringSubmatch(line); m != nil {
+			clobberZeroReg(zeroRegs, normRegName(m[1]))
+			return
+		}
+	}
 	// ARM64 multi-register loads (LDP, VLD1..VLD4) clobber all destination registers.
 	if m := arm64MultiLoadRe.FindStringSubmatch(line); m != nil {
 		for tok := range strings.SplitSeq(m[1], ",") {
@@ -404,6 +407,9 @@ func isStoreFromZeroReg(line string, zeroRegs map[string]bool) bool {
 		return false
 	}
 	if m := amd64StoreRe.FindStringSubmatch(line); m != nil {
+		return zeroRegs[normRegName(m[1])]
+	}
+	if m := atomicStoreRe.FindStringSubmatch(line); m != nil {
 		return zeroRegs[normRegName(m[1])]
 	}
 	if m := arm64StoreRe.FindStringSubmatch(line); m != nil {
