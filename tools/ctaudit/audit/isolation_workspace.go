@@ -18,6 +18,7 @@ import (
 var isolatedTestModules = [...]struct{ dir, dependency string }{
 	{"test/circlinterop", "github.com/cloudflare/circl"},
 	{"test/wycheproof", "github.com/c2sp/wycheproof"},
+	{"test/interop40", "gosuda.org/pqc/test/interop40"},
 }
 
 func requireIsolationRegularFile(path string) error {

@@ -3,11 +3,20 @@
 A green `audit-gate` means the thirteen formal jobs produced acceptable receipts. It doesn't mean the release passed. Check `release-gate` on the pull request and again on `main`. The audit runs without the review pin. Require `release-gate` on the PR and on `main` even if the audit is green. The commit IDs normally differ after a merge. The `tree_sha256` values in `release-evidence.json` must match.
 
 ## What to download
+
 `consumer-evidence` contains `production-coverage.json` and `cascade-histories.json`. The first joins 13 profiles with four native builds. The second counts 96 native sessions: six Cascade profiles, two handshake patterns, two transports and four builds. Each peer pair counts once. Cross-build exchanges and failure cases have separate records.
+
+Use `api-1.26` and `api-1.27` to check the source selection. Each contains `targets.json` and `targets-purego.json` for ten build targets. The [input digests](../verify/target-inputs.json) include the compiler version, package graph, selected files, build constraints and file contents. Changing a toolchain can change the set even if the application hasn't changed.
+
+The [route policy](../verify/production.yml) names the allowed backend calls and their assumptions. The report checks selected branches in Go SSA and looks up symbols in each consumer executable. Finding a symbol shows that the code is linked. It doesn't show which branch ran on a particular CPU. Only the four native builds supply execution evidence for the production profiles.
 
 `protocol-correspondence/cascade-schedules.json` is an instrumented archive replay. It shows where the two parties generate, encapsulate and decapsulate keys, mix secrets and split traffic keys. A schedule match for `0x23` doesn't extend the ML-KEM CryptoVerif model to sntrup. The uninstrumented programs in the native jobs run separately.
 
 To repeat the consumer checks on a supported Linux runner, select one Go toolchain on `PATH`, put the absolute path to the other compiler in `OTHER_GO`, and set `GITHUB_SHA` to the checked-out revision. Run `./scripts/production_matrix.sh "$OTHER_GO" reports`. The native and alternate executables use the same sources. Only the alternate build selects `purego`. Rerun your own link and deployment checks after adding application code or changing build flags.
+
+For each pairing, compare the recorded peer versions, tags and FIPS state with `native.json`. The [history digests](../verify/consumer-histories.json) bind scenario names to expected public outcomes. A failed `purego` startup under strict FIPS counts only as the expected runtime refusal. The native executable still has to run the strict Box cases.
+
+The `bytes-*` artifacts distinguish native runs, 32-bit compatibility mode and big-endian emulation. The digest covers fixed inputs and deterministic outputs. The Cascade probe checks archived first flights, then uses fresh sessions to test later traffic. It doesn't reproduce old ephemeral randomness.
 
 `memory-evidence.json` lists residual SSA diagnostics by function and line. The contract names point to the assumptions behind those sites and the checks exercised for them. A matching inventory records an outstanding obligation, not a proof that the access is safe. Changing a source or substituting one diagnostic for another requires review even if the count hasn't changed.
 
