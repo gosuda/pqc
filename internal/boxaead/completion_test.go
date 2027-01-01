@@ -30,14 +30,8 @@ func TestReaderCompletion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := bytes.NewReader(tc.input)
+			checkEarlyClose(t, cfg, src)
 			r := NewChunkReader(src, mustInitStreamState(t, cfg))
-			if r.Complete() || !errors.Is(r.Close(), pqc.ErrStreamIncomplete) || src.Len() != len(tc.input) {
-				t.Fatal("early Close consumed input or authenticated")
-			}
-			if err := r.Abort(); err != nil || !errors.Is(r.Close(), pqc.ErrStreamIncomplete) {
-				t.Fatal("abort changed result")
-			}
-			r = NewChunkReader(src, mustInitStreamState(t, cfg))
 			if err := r.VerifyEnd(); !errors.Is(err, tc.want) {
 				t.Fatal(err)
 			}
@@ -61,5 +55,17 @@ func TestReaderCompletion(t *testing.T) {
 	}
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func checkEarlyClose(t *testing.T, cfg StreamConfig, src *bytes.Reader) {
+	t.Helper()
+	n := src.Len()
+	r := NewChunkReader(src, mustInitStreamState(t, cfg))
+	if r.Complete() || !errors.Is(r.Close(), pqc.ErrStreamIncomplete) || src.Len() != n {
+		t.Fatal("early Close consumed input or authenticated")
+	}
+	if err := r.Abort(); err != nil || !errors.Is(r.Close(), pqc.ErrStreamIncomplete) {
+		t.Fatal("abort changed result")
 	}
 }

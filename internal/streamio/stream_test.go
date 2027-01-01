@@ -44,12 +44,7 @@ func TestCommit(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, io.ErrShortWrite) || dst.aborts != 1 || dst.Len() != 0 {
-				t.Fatalf("aborted output: %v", err)
-			}
-			if (fail == "commit") != (dst.commits == 1) {
-				t.Fatalf("commit count: %d", dst.commits)
-			}
+			checkFailure(t, &dst, err, fail == "commit")
 		})
 	}
 }
@@ -59,5 +54,19 @@ func TestSourceFailureNeverFinalizes(t *testing.T) {
 	err := streamio.Encrypt(&w, nil, io.MultiReader(bytes.NewBufferString("partial"), iotest.ErrReader(io.ErrUnexpectedEOF)))
 	if !errors.Is(err, io.ErrUnexpectedEOF) || w.commits != 0 || w.aborts != 1 {
 		t.Fatalf("incomplete stream: %v", err)
+	}
+}
+
+func checkFailure(t *testing.T, dst *destination, err error, commit bool) {
+	t.Helper()
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, io.ErrShortWrite) || dst.aborts != 1 || dst.Len() != 0 {
+		t.Fatalf("aborted output: %v", err)
+	}
+	want := 0
+	if commit {
+		want = 1
+	}
+	if dst.commits != want {
+		t.Fatalf("commit count: %d", dst.commits)
 	}
 }

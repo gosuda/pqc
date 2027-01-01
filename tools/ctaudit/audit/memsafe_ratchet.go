@@ -43,7 +43,7 @@ var memSafePackageRatchet = map[string]map[string]int{
 	"sign/exp/mayo":                    {"make-slice": 6, "oob-index": 67, "oob-slice": 42},
 	"sign/exp/sdith":                   {"make-slice": 3, "nil-field": 7, "oob-index": 19, "oob-slice": 9},
 	"sign/exp/uov":                     {"make-slice": 3, "oob-index": 35, "oob-slice": 25},
-	"sign/mldsa":                       {"nil-field": 1, "oob-index": 3},
+	"sign/mldsa":                       {"oob-index": 3},
 	"sign/slhdsa":                      {"oob-index": 1, "oob-slice": 5},
 	"sign/stateful":                    {"nil-field": 20},
 	"sign/stateful/internal/statecore": {"oob-slice": 3},

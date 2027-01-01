@@ -11,22 +11,32 @@ import (
 func TestDecodeOffsets(t *testing.T) {
 	b := []byte{0xff, 0, 0x81, 0xa5, 0x7f}
 	for _, off := range []int{math.MinInt, -1, 0, 1, 2, 3, 4, 5, math.MaxInt - 1, math.MaxInt} {
-		a, ok := decodeU16BE(b, off)
-		if off < 0 || off > len(b)-2 {
-			if ok || a != 0 {
-				t.Fatalf("u16 at invalid offset %d", off)
-			}
-		} else if !ok || a != binary.BigEndian.Uint16(b[off:]) {
-			t.Fatalf("u16 at %d", off)
+		check16(t, b, off)
+		check32(t, b, off)
+	}
+}
+
+func check16(t *testing.T, b []byte, off int) {
+	t.Helper()
+	a, ok := decodeU16BE(b, off)
+	if off < 0 || off > len(b)-2 {
+		if ok || a != 0 {
+			t.Fatalf("u16 at invalid offset %d", off)
 		}
-		v, ok := decodeU32BE(b, off)
-		if off < 0 || off > len(b)-4 {
-			if ok || v != 0 {
-				t.Fatalf("u32 at invalid offset %d", off)
-			}
-		} else if !ok || v != binary.BigEndian.Uint32(b[off:]) {
-			t.Fatalf("u32 at %d", off)
+	} else if !ok || a != binary.BigEndian.Uint16(b[off:]) {
+		t.Fatalf("u16 at %d", off)
+	}
+}
+
+func check32(t *testing.T, b []byte, off int) {
+	t.Helper()
+	v, ok := decodeU32BE(b, off)
+	if off < 0 || off > len(b)-4 {
+		if ok || v != 0 {
+			t.Fatalf("u32 at invalid offset %d", off)
 		}
+	} else if !ok || v != binary.BigEndian.Uint32(b[off:]) {
+		t.Fatalf("u32 at %d", off)
 	}
 }
 

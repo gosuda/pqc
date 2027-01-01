@@ -184,6 +184,11 @@ func (sk *PrivateKey) signWithProvider(req signCall, backend pqc.Backend) ([]byt
 func (sk *PrivateKey) signChecked(req signCall, rnd *[32]byte) ([]byte, error) {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
+	return sk.signLocked(req, rnd)
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) signLocked(req signCall, rnd *[32]byte) ([]byte, error) {
 	pub, err := sk.activePublicLocked()
 	if err != nil {
 		return nil, err

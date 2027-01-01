@@ -18,16 +18,17 @@ func Validate(p rng.Provider) error {
 		return pqc.ErrInvalidInput
 	}
 	v := reflect.ValueOf(p)
-	switch v.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
-		if v.IsNil() {
-			return pqc.ErrInvalidInput
-		}
+	if nilable(v.Kind()) && v.IsNil() {
+		return pqc.ErrInvalidInput
 	}
 	if fips140.Enforced() {
 		return pqc.ErrPolicyViolation
 	}
 	return nil
+}
+
+func nilable(k reflect.Kind) bool {
+	return k == reflect.Chan || k == reflect.Func || k == reflect.Map || k == reflect.Pointer || k == reflect.Slice
 }
 
 // Fill obtains the whole input from a required provider, wiping any partial result.
