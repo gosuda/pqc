@@ -85,133 +85,100 @@ func TestDiffMLKEMStdlib10000Rounds(t *testing.T) {
 	for i := range rounds {
 		_, _ = xof.Read(seed[:])
 		_, _ = xof.Read(encSeed[:])
-		checkMLKEM768DiffRound(t, i, seed[:], encSeed[:])
-		checkMLKEM1024DiffRound(t, i, seed[:], encSeed[:])
+		checkMLKEMDiffRound(t, kemRound{i, mlkem.MLKEM768(), seed[:], encSeed[:], 0x80})
+		checkMLKEMDiffRound(t, kemRound{i, mlkem.MLKEM1024(), seed[:], encSeed[:], 0x40})
 	}
 }
 
-func checkMLKEM768DiffRound(t *testing.T, round int, seed, encSeed []byte) {
+type kemRound struct {
+	round         int
+	params        mlkem.Parameters
+	seed, encSeed []byte
+	flip          byte
+}
+
+type standardResult struct {
+	ss, ct      []byte
+	decapsulate func([]byte) ([]byte, error)
+}
+
+func (c kemRound) standard(t *testing.T) standardResult {
 	t.Helper()
-	stdDK, err := stdmlkem.NewDecapsulationKey768(seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ourSK, err := mlkem.MLKEM768().ImportSeed(seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ourSK.Destroy()
-	exp, err := ourSK.ExportExpanded()
-	if fips140.Enabled() {
-		if !errors.Is(err, pqc.ErrKeyNotExportable) {
-			t.Fatalf("FIPS ML-KEM-768 ExportExpanded err = %v, want ErrKeyNotExportable", err)
+	var result standardResult
+	var err error
+	switch c.params {
+	case mlkem.MLKEM768():
+		dk, e := stdmlkem.NewDecapsulationKey768(c.seed)
+		if e != nil {
+			t.Fatal(e)
 		}
-		checkMLKEM768RoundOutputs(t, mlkem768DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: ourSK, encSeed: encSeed})
-		return
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	cleanSK, err := mlkem.MLKEM768().ImportExpandedKey(exp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanSK.Destroy()
-	checkMLKEM768RoundOutputs(t, mlkem768DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: cleanSK, encSeed: encSeed})
-}
-
-type mlkem768DiffCtx struct {
-	round   int
-	stdDK   *stdmlkem.DecapsulationKey768
-	ourSK   *mlkem.PrivateKey
-	cleanSK *mlkem.PrivateKey
-	encSeed []byte
-}
-
-func checkMLKEM768RoundOutputs(t *testing.T, c mlkem768DiffCtx) {
-	t.Helper()
-	stdSS, stdCT, err := mlkemtest.Encapsulate768(c.stdDK.EncapsulationKey(), c.encSeed)
-	ourSS, ourCT, err2 := c.ourSK.PublicKey().EncapsulateWithSeedForKAT(c.encSeed)
-	if err != nil || err2 != nil || !bytes.Equal(stdSS, ourSS) || !bytes.Equal(stdCT, ourCT) {
-		t.Fatalf("round %d ML-KEM-768 encaps divergence", c.round)
-	}
-	cleanSS, err := c.cleanSK.Decapsulate(stdCT)
-	if err != nil || !bytes.Equal(cleanSS, stdSS) {
-		t.Fatalf("round %d ML-KEM-768 cleanroom decaps divergence", c.round)
-	}
-	checkMLKEM768ImplicitReject(t, c, stdCT)
-}
-
-func checkMLKEM768ImplicitReject(t *testing.T, c mlkem768DiffCtx, stdCT []byte) {
-	t.Helper()
-	badCT := append([]byte(nil), stdCT...)
-	badCT[c.round%len(badCT)] ^= 0x80
-	rejStd, err1 := c.stdDK.Decapsulate(badCT)
-	rejClean, err2 := c.cleanSK.Decapsulate(badCT)
-	if err1 != nil || err2 != nil || !bytes.Equal(rejStd, rejClean) {
-		t.Fatalf("round %d ML-KEM-768 implicit reject divergence", c.round)
-	}
-}
-
-func checkMLKEM1024DiffRound(t *testing.T, round int, seed, encSeed []byte) {
-	t.Helper()
-	stdDK, err := stdmlkem.NewDecapsulationKey1024(seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ourSK, err := mlkem.MLKEM1024().ImportSeed(seed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ourSK.Destroy()
-	exp, err := ourSK.ExportExpanded()
-	if fips140.Enabled() {
-		if !errors.Is(err, pqc.ErrKeyNotExportable) {
-			t.Fatalf("FIPS ML-KEM-1024 ExportExpanded err = %v, want ErrKeyNotExportable", err)
+		result.ss, result.ct, err = mlkemtest.Encapsulate768(dk.EncapsulationKey(), c.encSeed)
+		result.decapsulate = dk.Decapsulate
+	case mlkem.MLKEM1024():
+		dk, e := stdmlkem.NewDecapsulationKey1024(c.seed)
+		if e != nil {
+			t.Fatal(e)
 		}
-		checkMLKEM1024RoundOutputs(t, mlkem1024DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: ourSK, encSeed: encSeed})
-		return
+		result.ss, result.ct, err = mlkemtest.Encapsulate1024(dk.EncapsulationKey(), c.encSeed)
+		result.decapsulate = dk.Decapsulate
+	default:
+		t.Fatal("missing standard implementation")
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleanSK, err := mlkem.MLKEM1024().ImportExpandedKey(exp)
+	return result
+}
+
+func roundDecapsulator(t *testing.T, sk *mlkem.PrivateKey) *mlkem.PrivateKey {
+	t.Helper()
+	exp, err := sk.ExportExpanded()
+	if fips140.Enabled() {
+		if exp != nil || !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("%s delegated expanded export: %v", sk.Parameters(), err)
+		}
+		return sk
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cleanSK.Destroy()
-	checkMLKEM1024RoundOutputs(t, mlkem1024DiffCtx{round: round, stdDK: stdDK, ourSK: ourSK, cleanSK: cleanSK, encSeed: encSeed})
-}
-
-type mlkem1024DiffCtx struct {
-	round   int
-	stdDK   *stdmlkem.DecapsulationKey1024
-	ourSK   *mlkem.PrivateKey
-	cleanSK *mlkem.PrivateKey
-	encSeed []byte
-}
-
-func checkMLKEM1024RoundOutputs(t *testing.T, c mlkem1024DiffCtx) {
-	t.Helper()
-	stdSS, stdCT, err := mlkemtest.Encapsulate1024(c.stdDK.EncapsulationKey(), c.encSeed)
-	ourSS, ourCT, err2 := c.ourSK.PublicKey().EncapsulateWithSeedForKAT(c.encSeed)
-	if err != nil || err2 != nil || !bytes.Equal(stdSS, ourSS) || !bytes.Equal(stdCT, ourCT) {
-		t.Fatalf("round %d ML-KEM-1024 encaps divergence", c.round)
+	defer clear(exp)
+	key, err := sk.Parameters().ImportExpandedKey(exp)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if cleanSS, err := c.cleanSK.Decapsulate(stdCT); err != nil || !bytes.Equal(cleanSS, stdSS) {
-		t.Fatalf("round %d ML-KEM-1024 cleanroom decaps divergence", c.round)
-	}
-	checkMLKEM1024ImplicitReject(t, c, stdCT)
+	return key
 }
 
-func checkMLKEM1024ImplicitReject(t *testing.T, c mlkem1024DiffCtx, stdCT []byte) {
+func checkMLKEMDiffRound(t *testing.T, c kemRound) {
 	t.Helper()
-	badCT := append([]byte(nil), stdCT...)
-	badCT[c.round%len(badCT)] ^= 0x40
-	rejStd, err1 := c.stdDK.Decapsulate(badCT)
-	rejClean, err2 := c.cleanSK.Decapsulate(badCT)
-	if err1 != nil || err2 != nil || !bytes.Equal(rejStd, rejClean) {
-		t.Fatalf("round %d ML-KEM-1024 implicit reject divergence", c.round)
+	ref := c.standard(t)
+	sk, err := c.params.ImportSeed(c.seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	local := roundDecapsulator(t, sk)
+	if local != sk {
+		defer local.Destroy()
+	}
+	ss, ct, err := sk.PublicKey().EncapsulateWithSeedForKAT(c.encSeed)
+	if err != nil || !bytes.Equal(ref.ss, ss) || !bytes.Equal(ref.ct, ct) {
+		t.Fatalf("round %d %s encaps divergence", c.round, c.params)
+	}
+	if got, err := local.Decapsulate(ref.ct); err != nil || !bytes.Equal(got, ref.ss) {
+		t.Fatalf("round %d %s decaps divergence", c.round, c.params)
+	}
+	c.checkImplicitReject(t, local, ref)
+}
+
+func (c kemRound) checkImplicitReject(t *testing.T, sk *mlkem.PrivateKey, ref standardResult) {
+	t.Helper()
+	ref.ct[c.round%len(ref.ct)] ^= c.flip
+	want, e1 := ref.decapsulate(ref.ct)
+	got, e2 := sk.Decapsulate(ref.ct)
+	if e1 != nil || e2 != nil || !bytes.Equal(want, got) {
+		t.Fatalf("round %d %s implicit reject divergence", c.round, c.params)
 	}
 }
 
