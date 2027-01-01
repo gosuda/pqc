@@ -60,10 +60,11 @@ The `statecore_reservation_trace_refines` theorem in `Conservative.lean` relates
 
 `StreamHistory.lean` tracks authenticated release and closure across direct and delegated AuthBox streams and transport rekeys. Authentication results are inputs to the model. The proof doesn't cover buffering, EOF handling or erasure. See the [release evidence](docs/release-evidence.md) for separate consumer checks.
 
-`CascadeHistory.lean` models one receive direction after handshake split. It uses full epoch numbers and treats authentication and parsing results as inputs. Rejecting authentication does not mark a sequence number or promote a pending epoch. A real call may still select datagram mode or cache a derived key. A failure installing keys **after** authentication is different: the receiver may already have marked the packet. Stream closure affects one direction. A datagram Close is an event, not `Session.Destroy`. The session model does not prove the lock and copy operations in `NextPSK`.
+`CascadeHistory.lean` models one receive direction after handshake split. It uses full epoch numbers and treats authentication and parsing results as inputs. Rejecting authentication does not mark a sequence number or promote a pending epoch. A real call may still select datagram mode or cache a derived key. A failure installing keys **after** authentication is different: the receiver may already have marked the packet. A datagram Close is an event, not `Session.Destroy`. The session model does not prove the lock and copy operations in `NextPSK`.
+
+Create the Cascade writer before closing the reader if you need to keep sending. Closing or failing the reader leaves an existing writer usable, but Go rejects a new writer with `pqc.ErrInvalidInput`. The history model treats closure as directional and doesn't model this restriction on acquiring the other role.
 
 Known limits outside formal proof:
-
 - `GOEXPERIMENT=simd` Go 1.27 paths aren't lifted by CryptoLine or `smt-asm`. They rely on `ctaudit objdump` and `zeroize`, KATs, and differential tests against pure Go.
 - Untrusted wire parsers and non-lifted architectures (`386`, `riscv64`, `s390x`, `ppc64`, `wasip1/wasm`) rely on bounded parser fuzzing (`scripts/fuzz_parsers.sh`), L2 32/64-bit LE/BE SSA proofs, cross-arch builds, C23/UBSan `test/diffuzz`, `test/circlinterop`, and `META.yml` KATs rather than full-scheme ITP proofs.
 - Deterministic binary CT cannot prove rejection-sampling branches directly, so those branches go through explicit `DeclassifyBool` hooks. `ctaudit declassify` ties every callsite 1:1 to a uniformity proof in `Spec/ProbabilisticCT.lean` (11 theorems).

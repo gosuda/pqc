@@ -52,6 +52,71 @@ func TestCascadeVerifyEnd(t *testing.T) {
 	}
 }
 
+func TestWriterAfterReaderShutdown(t *testing.T) {
+	s := cascade.Default()
+	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
+	for _, existing := range []bool{false, true} {
+		for _, truncated := range []bool{false, true} {
+			sp := runIKHandshake(t,
+				cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+				cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},
+			)
+			checkReaderShutdown(t, sp, existing, truncated)
+		}
+	}
+}
+
+func checkReaderShutdown(t *testing.T, sp sessionPair, existing, truncated bool) {
+	t.Helper()
+	var reply bytes.Buffer
+	var w *cascade.StreamWriter
+	if existing {
+		var err error
+		w, err = sp.rSess.NewWriter(&reply, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Abort()
+	}
+	wire := streamBytesForVerify(t, sp.iSess)
+	var want error
+	if truncated {
+		wire = wire[:len(wire)-1]
+		want = pqc.ErrTruncatedStream
+	}
+	r, err := sp.rSess.NewReader(bytes.NewReader(wire), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Abort()
+	if err := r.VerifyEnd(); !errors.Is(err, want) {
+		t.Fatalf("VerifyEnd: got %v, want %v", err, want)
+	}
+	if existing {
+		verifyReply(t, sp.iSess, w, &reply)
+	} else if _, err := sp.rSess.NewWriter(&reply, nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("new writer after reader shutdown: %v", err)
+	}
+}
+
+func verifyReply(t *testing.T, peer *cascade.Session, w *cascade.StreamWriter, reply *bytes.Buffer) {
+	t.Helper()
+	if _, err := w.Write([]byte("reply")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := peer.NewReader(reply, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Abort()
+	if msg, err := io.ReadAll(r); err != nil || string(msg) != "reply" {
+		t.Fatalf("existing writer reply: %q, %v", msg, err)
+	}
+}
+
 func TestCascadeZeroStreamConfig(t *testing.T) {
 	s := cascade.Default()
 	alice, bob := mustIdentity(t, s), mustIdentity(t, s)

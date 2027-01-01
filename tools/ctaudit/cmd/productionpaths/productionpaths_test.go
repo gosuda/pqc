@@ -13,6 +13,32 @@ import (
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
+func TestSignedHistoryRequiresAuthBox(t *testing.T) {
+	const claim = "Spec.Refinement.StreamHistory.initialized_history_refines"
+	for _, source := range []string{"operation", "component"} {
+		c := component{Backend: "Local"}
+		op := operationDef{Name: "Read", Group: "stream_read"}
+		if source == "component" {
+			c.Functional = []string{claim}
+		} else {
+			op.Theorems = []string{claim}
+		}
+		m := &policy{Components: map[string]component{"stream": c}}
+		s := suitePolicy{Routes: map[string][]string{op.Group: {"stream"}}, Backends: map[string]string{op.Group: "Local"}}
+		for _, family := range []string{"secretbox", "sealbox", "cascade"} {
+			s.Family = family
+			if _, err := linkOperation(m, s, op, nil); err == nil || !strings.Contains(err.Error(), "requires AuthBox") {
+				t.Fatalf("%s claim for %s: %v", source, family, err)
+			}
+		}
+		s.Family = "authbox"
+		row, err := linkOperation(m, s, op, nil)
+		if err != nil || !slices.Contains(row.Functional, claim) {
+			t.Fatalf("lost AuthBox %s claim: %v", source, err)
+		}
+	}
+}
+
 func TestOperationRejectsChangedBackendDespiteValidEvidence(t *testing.T) {
 	m := &policy{Components: map[string]component{
 		"envelope":  {Backend: "Local", Anchors: []string{"local.seal"}},

@@ -306,6 +306,11 @@ func linkOperation(m *policy, suite suitePolicy, op operationDef, syms []string)
 		r.ConstantTime = append(r.ConstantTime, c.ConstantTime...)
 		r.Assumptions = append(r.Assumptions, c.Assumptions...)
 	}
+	for _, claim := range r.Functional {
+		if suite.Family != "authbox" && strings.HasPrefix(claim, "Spec.Refinement.StreamHistory.") {
+			return operationRow{}, errors.New("signed stream history requires AuthBox")
+		}
+	}
 	return r, nil
 }
 
