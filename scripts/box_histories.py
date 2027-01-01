@@ -191,6 +191,7 @@ class Peer:
 class Report:
     def __init__(self):
         self.cases = []
+        self.peers = []
 
     def record(self, sid, scenario, expected, observed):
         # This is a whitelist of public result types, never the transport reply.
@@ -596,8 +597,10 @@ def matrix(sender, receiver, report):
         peers = [stack.enter_context(Peer(p)) for p in (sender, receiver)]
         for label, peer in zip(STRICT_LABELS, peers, strict=True):
             settings, packet = peer.call(0x11, "build")
-            if settings.keys() != {"purego"} or type(settings["purego"]) is not bool or packet:
+            if (settings.keys() != {"go", "os", "arch", "purego", "fips"} or settings["fips"] is not False
+                    or type(settings["purego"]) is not bool or packet):
                 raise RuntimeError("consumer returned invalid build configuration")
+            report.peers.append(settings)
             if settings["purego"]:
                 purego.add(label)
         for index, direction in enumerate(DIRECTIONS):
@@ -750,7 +753,7 @@ def main():
     try:
         purego = matrix(args.sender, args.receiver, report)
     finally:
-        args.out.write_text(json.dumps({"cases": report.cases}, separators=(",", ":")) + "\n", encoding="utf-8")
+        args.out.write_text(json.dumps({"cases": report.cases, "peers": report.peers}, separators=(",", ":")) + "\n", encoding="utf-8")
     validate_coverage(report.cases, purego)
     failed = [row for row in report.cases if not row["passed"]]
     if failed:

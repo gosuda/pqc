@@ -15,6 +15,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/cascade"
 	"gosuda.org/pqc/registry"
+	"gosuda.org/pqc/scripts/testdata/internal/consumerinfo"
 	"gosuda.org/pqc/suites"
 )
 
@@ -277,6 +278,8 @@ var flightPayload = []byte("peer-matrix-flight")
 
 func (p *peer) execute(c command) (observation, error) {
 	switch c.Op {
+	case "build":
+		return consumerinfo.Current(), nil
 	case "identity":
 		pk, err := p.selectIdentity(pqc.SuiteID(c.ID))
 		return observation{"public": pk, "identity_roundtrip": err == nil}, err

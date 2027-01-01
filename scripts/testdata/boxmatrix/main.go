@@ -9,12 +9,10 @@ import (
 	"errors"
 	"io"
 	"os"
-	"runtime/debug"
-	"slices"
-	"strings"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
+	"gosuda.org/pqc/scripts/testdata/internal/consumerinfo"
 )
 
 var (
@@ -111,16 +109,7 @@ func run(p profile, q request) response {
 	plain, aad := inputs(q)
 	switch q.Action {
 	case "build":
-		info, ok := debug.ReadBuildInfo()
-		require(ok)
-		for _, setting := range info.Settings {
-			if setting.Key == "-tags" && slices.Contains(strings.FieldsFunc(setting.Value, func(r rune) bool {
-				return r == ',' || r == ' '
-			}), "purego") {
-				return response{Result: observation{"purego": true}}
-			}
-		}
-		return response{Result: observation{"purego": false}}
+		return response{Result: consumerinfo.Current()}
 	case "policy":
 		return response{Result: policy(b)}
 	case "keys":

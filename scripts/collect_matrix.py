@@ -93,6 +93,14 @@ def native_config(directory, arch, version, sha):
     return native
 
 
+def check_peers(data: dict, pair: str, native: dict) -> None:
+    expected = [{'go': native['go'] if mode == 'native' else native['alternate'],
+                 'os': native['os'], 'arch': native['arch'], 'purego': mode == 'purego', 'fips': False}
+                for mode in pair.split('-')]
+    if not same_result(expected, data['peers']):
+        raise ValueError(f'{pair}: actual peer configuration differs from build metadata')
+
+
 def aggregate(root, sha):
     profiles, histories, api = [], [], {}
     catalog = load(Path(__file__).resolve().parents[1] / 'verify/consumer-histories.json')
@@ -106,7 +114,9 @@ def aggregate(root, sha):
         for pair in PAIRS:
             for family in ('box', 'cascade'):
                 path = directory / f'{family}-{pair}.json'
-                cases = checked_events(load(path), family)
+                data = load(path)
+                check_peers(data, pair, native)
+                cases = checked_events(data, family)
                 evidence[path.name] = digest(path)
                 if family == 'cascade':
                     check_catalog(cases, ('pattern', 'transport', 'scenario'), catalog[family])
@@ -133,6 +143,15 @@ def byte_exchange(directory):
     hashes = {arch: (directory / f'bytes-{arch}' / 'corpus.sha256').read_text().strip() for arch in paths}
     if len(set(hashes.values())) != 1 or not re.fullmatch('[0-9a-f]{64}', hashes['amd64']):
         raise ValueError('corpus bytes differ across native, compatibility and emulated builds')
+    for arch, checksum in hashes.items():
+        report = (directory / f'bytes-{arch}' / 'exchange.txt').read_text().splitlines()
+        mode = {'s390x': r'emulated \([^)]+.*\)', '386': 'native-compatibility'}.get(arch, 'native')
+        if len(report) != 3 or report[-1] != checksum:
+            raise ValueError(f'{arch}: incomplete byte-exchange record')
+        for flavor, line in zip(('default', 'purego'), report[:2], strict=True):
+            pattern = rf'target=linux/{arch} build={flavor} execution={mode} compiler=go1\.27\.\d+ corpus_sha256={checksum}'
+            if not re.fullmatch(pattern, line):
+                raise ValueError(f'{arch}: wrong byte-exchange configuration')
     return hashes
 
 

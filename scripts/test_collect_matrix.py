@@ -1,7 +1,9 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 from check_revision import fingerprint
-from collect_matrix import BASIC, BOX, CASCADE, check_catalog, checked_events, checked_paths
+from collect_matrix import BASIC, BOX, CASCADE, byte_exchange, check_catalog, checked_events, checked_paths
 
 
 def case(suite, scenario='basic'):
@@ -33,6 +35,26 @@ class MatrixTests(unittest.TestCase):
                       [dict(row, expected=events[:1])], [dict(row, expected=events[::-1])]):
             with self.subTest(rows=cases), self.assertRaises(ValueError):
                 check_catalog(cases, ('scenario',), catalog)
+
+    def test_byte_exchange_requires_execution_in_both_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            digest = 'f' * 64
+            for arch, mode in [('amd64', 'native'), ('arm64', 'native'), ('386', 'native-compatibility'),
+                               ('s390x', 'emulated (qemu-s390x version 8 (user mode))')]:
+                directory = root / f'bytes-{arch}'
+                directory.mkdir()
+                (directory / 'corpus.sha256').write_text(digest)
+                rows = [f'target=linux/{arch} build={flavor} execution={mode} compiler=go1.27.5 corpus_sha256={digest}'
+                        for flavor in ('default', 'purego')]
+                (directory / 'exchange.txt').write_text('\n'.join([*rows, digest]))
+            self.assertEqual(byte_exchange(root)['s390x'], digest)
+            path = root / 'bytes-s390x/exchange.txt'
+            original = path.read_text()
+            for before, after in [('emulated', 'native'), ('purego', 'default'), (digest, 'e' * 64)]:
+                path.write_text(original.replace(before, after, 1))
+                with self.subTest(field=before), self.assertRaises(ValueError):
+                    byte_exchange(root)
 
     def test_backend_evidence(self):
         op = dict(backend='Local', operation='Open', assumptions=['AEAD'], functional='core',

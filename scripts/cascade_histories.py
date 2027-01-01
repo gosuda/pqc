@@ -831,6 +831,11 @@ def run(initiator, responder):
         try:
             for binary, role in ((initiator, 'initiator'), (responder, 'responder')):
                 peers.append(Peer(binary, role, fixture))
+            settings = [peer.call('build') for peer in peers]
+            for item in settings:
+                if (item.pop('status', None) != 'ok' or item.keys() != {'go', 'os', 'arch', 'purego', 'fips'}
+                        or item['fips'] is not False or type(item['purego']) is not bool):
+                    raise RuntimeError('unexpected peer build configuration')
             for suite in PROFILES:
                 identities = [peer.call('identity', id=suite) for peer in peers]
                 public = tuple(wire(answer, 'public') for answer in identities)
@@ -852,12 +857,12 @@ def run(initiator, responder):
         finally:
             for peer in peers:
                 peer.close()
-    return cases
+    return cases, settings
 
 
-def write_cases(path, cases):
+def write_cases(path, cases, settings):
     with path.open('w', encoding='utf-8') as out:
-        json.dump({'cases': cases}, out, sort_keys=True, separators=(',', ':'))
+        json.dump({'cases': cases, 'peers': settings}, out, sort_keys=True, separators=(',', ':'))
         out.write('\n')
 
 
@@ -868,14 +873,14 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
     try:
-        cases = run(str(args.initiator.resolve()), str(args.responder.resolve()))
+        cases, settings = run(str(args.initiator.resolve()), str(args.responder.resolve()))
     except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
         # Process exceptions can embed absolute command lines. Keep those and
         # all peer stderr out of the public report.
         detail = str(exc) if type(exc) is RuntimeError else type(exc).__name__
         print(f'Cascade peer matrix could not complete: {detail}', file=sys.stderr)
         return 1
-    write_cases(args.out, cases)
+    write_cases(args.out, cases, settings)
     passed = sum(row['passed'] for row in cases)
     print(f'Cascade peer matrix: {passed}/{len(cases)} histories passed')
     return int(passed != len(cases))
