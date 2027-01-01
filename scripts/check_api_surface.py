@@ -4,6 +4,7 @@
 import argparse
 from pathlib import Path
 
+from bench_public import budgets
 from check_revision import BASE, fingerprint, load
 
 PREFIX = 'gosuda.org/pqc'
@@ -25,6 +26,11 @@ def verify(before, after, record, approved):
     if len([name for name in before if name.endswith('To')]) != 44:
         raise ValueError('wrong reference API')
     changed = {key for key, value in before.items() if after.get(key) != value}
+    direct = {key for key in after if key.endswith(('.SeedTo', '.BytesTo'))}
+    if direct != {f'{PREFIX}/sign/exp/{name}.PrivateKey.SeedTo' for name in budgets()[2]}:
+        raise ValueError('direct output API differs from the measured consumer contract')
+    if len(changed) != 324:
+        raise ValueError('wrong number of migrated declarations')
     if approved.keys() != changed:
         raise ValueError(f'unmapped API changes: {sorted(approved.keys() ^ changed)}')
     for key, targets in approved.items():
@@ -37,7 +43,9 @@ def verify(before, after, record, approved):
                 raise ValueError(f'protocol exposed an entropy provider: {name}')
         if fields[0] == '/authbox' and 'Deterministic' in name:
             raise ValueError(f'AuthBox exposed a deterministic signing option: {name}')
-        if len(fields) == 3 and fields[-2] in SECRET_KINDS and fields[-1] in ('MarshalBinary', 'AppendBinary'):
+        owner = name.rpartition('.')[0]
+        if (len(fields) == 3 and (fields[-2] in SECRET_KINDS or owner + '.Destroy' in after)
+                and fields[-1] in ('MarshalBinary', 'AppendBinary')):
             raise ValueError(f'implicit secret serialization: {name}')
     if fingerprint(before) != record['before_sha256'] or fingerprint(after) != record['after_sha256']:
         raise ValueError('declaration fingerprints changed')

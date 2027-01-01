@@ -1,9 +1,14 @@
 import copy
+import io
+import json
+import os
+import zipfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from proof_receipt import fingerprint, restore, seal, verify
+from proof_receipt import fingerprint, main, origin_receipt, restore, seal, verify
 
 
 class ProofReceiptTests(unittest.TestCase):
@@ -50,3 +55,68 @@ class ProofReceiptTests(unittest.TestCase):
                     verify(data, 'proverif', self.inputs, self.env)
         with self.assertRaises(ValueError):
             verify(self.receipt, 'proverif', self.inputs, dict(self.env, GITHUB_RUN_ATTEMPT='2'))
+
+    def archive(self, attempt):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, 'w') as z:
+            z.writestr('audit-receipt-proverif.json', json.dumps(dict(self.receipt, attempt=attempt)))
+        return stream.getvalue()
+
+    def test_producer_attempt_and_job(self):
+        items = [{'id': n, 'name': 'audit-receipt-proverif', 'expired': False} for n in (1, 2)]
+        listings = json.dumps({'artifacts': items}).encode()
+        step = {'name': 'Upload proverif proof receipt', 'conclusion': 'success'}
+        for result in ('success', 'skipped', 'failure'):
+            jobs = json.dumps({'jobs': [{'conclusion': result, 'steps': [step]}]}).encode()
+            with patch('subprocess.check_output', side_effect=[listings, self.archive('2'), self.archive('1'), jobs]) as gh:
+                if result == 'success':
+                    origin_receipt('proverif', self.receipt['origin'], 'owner/project')
+                    self.assertIn('/attempts/1/jobs?', gh.call_args.args[0][-1])
+                else:
+                    with self.assertRaisesRegex(ValueError, 'did not succeed'):
+                        origin_receipt('proverif', self.receipt['origin'], 'owner/project')
+        for attempts in [('1', '1'), ('2', '3')]:
+            replies = [listings, *(self.archive(x) for x in attempts)]
+            with patch('subprocess.check_output', side_effect=replies), self.assertRaisesRegex(ValueError, 'ambiguous'):
+                origin_receipt('proverif', self.receipt['origin'], 'owner/project')
+
+    def test_expired_origin_forces_fresh_run(self):
+        env = dict(self.env, GITHUB_RUN_ID='44', GITHUB_REPOSITORY='owner/project')
+        reply = b'{"artifacts":[{"name":"audit-receipt-proverif","expired":true}]}'
+        with patch('subprocess.check_output', return_value=reply):
+            self.assertFalse(restore(self.cache, self.inputs, True, layer='proverif', env=env))
+        self.assertFalse(self.cache.exists())
+
+    def test_invalid_restore_modes(self):
+        for layer, mode in [('proverif', 'incremental'), ('lean4-refinement', 'reused'), ('ctaudit', 'reused'),
+                            ('proverif', 'fresh')]:
+            with self.subTest(layer=layer, execution=mode), self.assertRaises(ValueError):
+                verify(dict(self.receipt, layer=layer, cache_hit='true', execution=mode), layer, self.inputs, self.env)
+        verify(dict(self.receipt, layer='lean4-specs', cache_hit='true', execution='incremental'),
+               'lean4-specs', self.inputs, self.env)
+
+    def test_missing_report_is_not_a_hit(self):
+        self.report.rename(self.cache / 'other.txt')
+        seal(self.receipt, self.cache, self.inputs, self.env)
+        self.assertFalse(restore(self.cache, self.inputs, True, layer='proverif', env=self.env))
+        self.assertFalse(self.cache.exists())
+
+    def test_key_and_restore_environment(self):
+        envfile = self.cache.parent / 'step-env'
+        tree, version = 'f' * 64, 'tool-v1'
+        key = fingerprint('proverif', tree + ':' + version)
+        with patch.dict(os.environ, GITHUB_ENV=str(envfile)), patch('sys.argv', ['proof', 'key', 'proverif']), \
+                patch('proof_receipt.tree_digest', return_value=tree), patch('proof_receipt.toolchain', return_value=version):
+            main()
+        self.assertEqual(envfile.read_text().splitlines(),
+                         ['PROOF_KEY='+key, 'PROOF_TREE='+tree, 'PROOF_TOOLCHAIN='+version])
+        with patch.dict(os.environ, GITHUB_ENV=str(envfile), CACHE_HIT='false', PROOF_KEY=key), \
+                patch('sys.argv', ['proof', 'restore', 'proverif']), patch('proof_receipt.cache_path', return_value=self.cache.resolve()):
+            main()
+        self.assertEqual(envfile.read_text().splitlines()[-1], 'PROOF_RESTORED=false')
+        self.assertFalse(self.cache.exists())
+
+    def test_wrong_tree_rejected_before_origin_lookup(self):
+        with patch('sys.argv', ['proof', 'verify']), patch('proof_receipt.tree_digest', return_value='f' * 64), \
+                patch.object(Path, 'read_bytes', return_value=b'{"tree_sha256":"stale"}'), self.assertRaisesRegex(ValueError, 'wrong source tree'):
+            main()

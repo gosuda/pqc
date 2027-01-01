@@ -51,7 +51,7 @@ def valid_origin(origin, inputs):
             and bool(origin.get('tool')))
 
 
-def restore(directory, inputs, exact):
+def restore(directory, inputs, exact, *, layer=None, env=None):
     if not directory.exists():
         return False
     if directory.is_symlink() or not directory.is_dir():
@@ -59,10 +59,17 @@ def restore(directory, inputs, exact):
     if exact:
         try:
             origin = json.loads((directory / STAMP).read_bytes())
-            if valid_origin(origin, inputs) and origin['output_sha256'] == content_hash(directory):
-                return True
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
+            if not valid_origin(origin, inputs) or origin['output_sha256'] != content_hash(directory):
+                raise ValueError('proof stamp or output mismatch')
+            if layer is not None:
+                if not layer.startswith('lean4-') and not (directory / 'report.txt').stat().st_size:
+                    raise ValueError('empty proof report')
+                if origin['run_id'] == env['GITHUB_RUN_ID']:
+                    raise ValueError('rerunning the producer requires a fresh proof')
+                origin_receipt(layer, origin, env['GITHUB_REPOSITORY'])
+            return True
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as err:
+            print(f'Proof cache declined: {type(err).__name__}; running fresh')
     # Never offer unverified per-target files to a verifier, even on a miss.
     shutil.rmtree(directory)
     return False
@@ -93,6 +100,8 @@ def verify(receipt, layer, inputs, env):
         raise ValueError(f'{layer}: invalid origin')
     mode = receipt.get('execution')
     if mode == 'fresh':
+        if receipt.get('cache_hit') != 'false':
+            raise ValueError(f'{layer}: fresh proof cannot claim cache reuse')
         if (origin['sha'], origin['run_id'], origin['attempt']) != (receipt['commit_sha'], receipt['run_id'], receipt['attempt']):
             raise ValueError(f'{layer}: stale fresh proof')
     elif (layer == 'ctaudit' or receipt.get('cache_hit') != 'true'
@@ -116,16 +125,20 @@ def origin_receipt(layer, origin, repo):
     endpoint = f'repos/{repo}/actions/runs/{run}'
     artifacts = json.loads(subprocess.check_output(['gh', 'api', f'{endpoint}/artifacts?name={name}']))
     items = [a for a in artifacts['artifacts'] if a['name'] == name and not a['expired']]
-    if len(items) != 1:
-        raise ValueError(f'{layer}: original receipt not available')
-    blob = subprocess.check_output(['gh', 'api', f"repos/{repo}/actions/artifacts/{items[0]['id']}/zip"])
-    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-        previous = json.loads(archive.read(f'{name}.json'))
-    if (previous.get('origin') != origin or previous.get('execution') != 'fresh'
-            or previous.get('commit_sha') != origin['sha'] or previous.get('layer') != layer
-            or previous.get('run_id') != run or previous.get('attempt') != origin['attempt']
-            or previous.get('status') != 'LIVE_PROVED'):
-        raise ValueError(f'{layer}: source receipt mismatch')
+    matched = 0
+    for item in items:
+        blob = subprocess.check_output(['gh', 'api', f"repos/{repo}/actions/artifacts/{item['id']}/zip"])
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            previous = json.loads(archive.read(f'{name}.json'))
+        if previous.get('attempt') != origin['attempt']:
+            continue
+        verify(previous, layer, origin['inputs'], {'GITHUB_RUN_ID': run, 'GITHUB_RUN_ATTEMPT': origin['attempt'],
+                                                   'GITHUB_SHA': origin['sha']})
+        if previous['origin'] != origin or previous['execution'] != 'fresh':
+            raise ValueError(f'{layer}: source receipt mismatch')
+        matched += 1
+    if matched != 1:
+        raise ValueError(f'{layer}: missing or ambiguous original receipt')
     jobs = json.loads(subprocess.check_output([
         'gh', 'api', f"{endpoint}/attempts/{origin['attempt']}/jobs?per_page=100"]))
     if not any(j['conclusion'] == 'success' and any(
@@ -186,7 +199,7 @@ def main():
         path = cache_path(layer)
         if path.resolve() != path:
             raise ValueError('unexpected restore directory')
-        ok = restore(path, env['PROOF_KEY'], env['CACHE_HIT'] == 'true')
+        ok = restore(path, env['PROOF_KEY'], env['CACHE_HIT'] == 'true', layer=layer, env=env)
         with open(env['GITHUB_ENV'], 'a', encoding='utf-8') as out:
             print(f'PROOF_RESTORED={str(ok).lower()}', file=out)
         return

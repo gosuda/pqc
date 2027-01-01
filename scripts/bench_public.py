@@ -84,6 +84,26 @@ func check(b *testing.B, err error) {{ if err!=nil {{b.Fatal(err)}} }}
 '''
 
 
+def budgets():
+    path = Path(__file__).resolve().parents[1] / 'verify/buffer-contracts.json'
+    rules = json.loads(path.read_bytes())
+    zero = set(rules['required_zero'])
+    measured = set(rules['report_only'])
+    if len(zero) != 54 or len(measured) != 34 or zero & measured or not rules['reason']:
+        raise ValueError('inconsistent buffer contracts')
+    return zero, measured, set(rules['direct'])
+
+
+def validate_budget(results, legacy):
+    zero, measured, _ = budgets()
+    if results.keys() != zero | measured:
+        raise ValueError(f'wrong API benchmark names: {sorted(results.keys() ^ (zero | measured))}')
+    if not legacy:
+        lost = [k for k in sorted(zero) if results[k]['allocs/op'] or results[k]['B/op']]
+        if lost:
+            raise ValueError(f'nonzero cost for a required zero-allocation path: {lost}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
@@ -92,13 +112,7 @@ def main():
     parser.add_argument('--benchtime', default='100ms')
     parser.add_argument('--compare', type=Path)
     args = parser.parse_args()
-    direct = set()
-    for path in [*SEEDS, 'secretbox']:
-        for f in (args.root / path).glob('*.go'):
-            if f.name.endswith('_test.go'):
-                continue
-            for key in re.findall(r'^func \(\w+ \*(\w+)\) (?:Seed|Bytes)To\(', f.read_text(), re.M):
-                direct.add(path.split('/')[-1] if path != 'secretbox' else path + key)
+    _, _, direct = budgets()
     with tempfile.TemporaryDirectory() as tmp:
         test = Path(tmp) / 'cost_test.go'
         test.write_text(source(args.legacy, direct))
@@ -110,9 +124,8 @@ def main():
     results = {}
     for name, ns, size, count in re.findall(r'^BenchmarkAPI_(\S+?)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op\s+(\d+) B/op\s+(\d+) allocs/op', run.stdout, re.M):
         results[name] = {'ns/op': float(ns), 'B/op': int(size), 'allocs/op': int(count)}
-    # 22 output methods have three ownership cases. The other 22 have one each.
-    if len(results) != 88:
-        raise SystemExit(f'incomplete API benchmark: {len(results)} measurements\n{run.stdout}')
+    # Retained exports transfer ownership. Their allocation counts are report-only.
+    validate_budget(results, args.legacy)
     args.out.write_text(json.dumps(results, sort_keys=True, indent=2) + '\n')
     if args.compare:
         before = json.loads(args.compare.read_text())
