@@ -10,7 +10,36 @@ import (
 	"testing"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/secretmem"
 )
+
+func BenchmarkExpandedPair(b *testing.B) {
+	p := MLKEM768()
+	if !p.Support(pqc.OpImportExpandedKey).Allowed {
+		b.Skip("backend does not accept expanded keys")
+	}
+	sk, err := GenerateKey(p)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer sk.Destroy()
+	dk, err := sk.ExportExpanded()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer pqc.ClearBytes(dk)
+	spec := paramTable[p.id]
+	if !validateExpandedDK(spec, dk) {
+		b.Fatal("invalid key encoding")
+	}
+	for b.Loop() {
+		var ok bool
+		secretmem.Do(func() { ok = checkExpandedPair(spec, dk) })
+		if !ok {
+			b.Fatal("pairwise check failed")
+		}
+	}
+}
 
 func TestRFC9935ExpandedPairwiseImport(t *testing.T) {
 	good, bad := rfc9935ExpandedControls(t)
