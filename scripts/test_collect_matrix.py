@@ -1,6 +1,7 @@
 import unittest
 
-from collect_matrix import BASIC, BOX, CASCADE, checked_events, checked_paths
+from check_revision import fingerprint
+from collect_matrix import BASIC, BOX, CASCADE, check_catalog, checked_events, checked_paths
 
 
 def case(suite, scenario='basic'):
@@ -22,6 +23,16 @@ class MatrixTests(unittest.TestCase):
         rows[0]['observed']['delivered'] = 1
         with self.assertRaisesRegex(ValueError, 'failed or incomplete'):
             checked_events({'cases': rows}, 'box')
+
+    def test_variant_identity_and_public_events(self):
+        events = [{'event': 'failed-auth', 'delivered': 0}, {'event': 'retry', 'delivered': 1}]
+        catalog = {'0x21': {'cases': 1, 'events': 2, 'sha256': fingerprint([['retry', events]])}}
+        row = {'id': '0x21', 'scenario': 'retry', 'expected': events}
+        check_catalog([row], ('scenario',), catalog)
+        for cases in ([], [row, row], [dict(row, scenario='unused')], [dict(row, expected=[])],
+                      [dict(row, expected=events[:1])], [dict(row, expected=events[::-1])]):
+            with self.subTest(rows=cases), self.assertRaises(ValueError):
+                check_catalog(cases, ('scenario',), catalog)
 
     def test_backend_evidence(self):
         op = dict(backend='Local', operation='Open', assumptions=['AEAD'], functional='core',

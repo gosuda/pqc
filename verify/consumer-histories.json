@@ -1,0 +1,34 @@
+{
+  "cascade": {
+    "0x21": {
+      "cases": 88,
+      "events": 3836,
+      "sha256": "1076d311a9a1709473b09a33c158505a613188327eca49c0905683110b61b0d7"
+    },
+    "0x22": {
+      "cases": 86,
+      "events": 3682,
+      "sha256": "a4bf0b1dc3b2d3af3c9b36d256acc72e2281609b5fb3d4274508f564c1a42d31"
+    },
+    "0x23": {
+      "cases": 88,
+      "events": 3836,
+      "sha256": "6c5fa949f056deec3c06cb991aaa40898019047cf9b421af9765966fd5221189"
+    },
+    "0x24": {
+      "cases": 90,
+      "events": 3966,
+      "sha256": "1840f23ee45f16536c4c854e6c966041f8f056c0f47c18ac8426954727addc45"
+    },
+    "0x25": {
+      "cases": 90,
+      "events": 3966,
+      "sha256": "72ed0b0339383af11a13b7a971baf43722c839703862c8bac9389bd3ab5102ac"
+    },
+    "0x26": {
+      "cases": 88,
+      "events": 3836,
+      "sha256": "1d275db656b841aa56674714ad380e2ab357f2bd254f35c0b81ed2599d017540"
+    }
+  }
+}

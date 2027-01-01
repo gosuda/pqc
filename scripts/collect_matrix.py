@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from check_revision import digest, load
+from check_revision import digest, fingerprint, load
 
 BOX = {'0x11', '0x12', '0x13', '0x31', '0x32', '0x41', '0x42'}
 CASCADE = {hex(i) for i in range(0x21, 0x27)}
@@ -32,6 +32,23 @@ def checked_events(data, family):
         if {r['id'] for r in rows if r['scenario'] != 'basic'} != CASCADE:
             raise ValueError('Cascade variants missing')
     return rows
+
+
+def check_catalog(rows: list[dict], fields: tuple[str, ...], catalog: dict) -> None:
+    grouped = {}
+    for row in rows:
+        identity = tuple(row[key] for key in fields)
+        cases = grouped.setdefault(row['id'], {})
+        if identity in cases or not row['expected']:
+            raise ValueError(f"duplicate or empty history for {row['id']}: {identity}")
+        cases[identity] = row['expected']
+    for suite, cases in grouped.items():
+        ordered = [(*key, events) for key, events in sorted(cases.items())]
+        record = {'cases': len(cases), 'events': sum(map(len, cases.values())), 'sha256': fingerprint(ordered)}
+        if record != catalog.get(suite):
+            raise ValueError(f'{suite}: expected history changed')
+    if grouped.keys() != catalog.keys():
+        raise ValueError('incomplete history catalog')
 
 
 def checked_paths(data):
@@ -69,6 +86,7 @@ def native_config(directory, arch, version, sha):
 
 def aggregate(root, sha):
     profiles, histories, api = [], [], {}
+    catalog = load(Path(__file__).resolve().parents[1] / 'verify/consumer-histories.json')
     for arch, version in CONFIGS:
         directory = root / f'native-{arch}-{version}'
         native = native_config(directory, arch, version, sha)
@@ -82,8 +100,16 @@ def aggregate(root, sha):
                 cases = checked_events(load(path), family)
                 evidence[path.name] = digest(path)
                 if family == 'cascade':
+                    check_catalog(cases, ('pattern', 'transport', 'scenario'), catalog[family])
                     histories.append({'native': native, 'pair': pair, 'cases': cases})
-        for row in checked_paths(load(directory / 'paths.json')):
+        paths = load(directory / 'paths.json')
+        if ((paths['goos'], paths['goarch'], paths['go']) != ('linux', arch, native['go'])
+                or paths['tags'] or paths['word_bits'] != 64 or paths['endian'] != 'little'):
+            raise ValueError('backend evidence is not for the native consumer build')
+        for kind, binary in [('box', 'boxmatrix-native'), ('cascade', 'peermatrix-native')]:
+            if paths['binaries'][kind]['sha256'] != native['binaries'][binary]:
+                raise ValueError('backend evidence and executed binaries differ')
+        for row in checked_paths(paths):
             family = 'cascade' if row['id'] in CASCADE else 'box'
             profiles.append({'native': native, 'profile': row,
                              'evidence': {k: v for k, v in evidence.items() if k.startswith(family + '-')}})
@@ -109,7 +135,9 @@ def main():
     coverage['corpus'] = byte_exchange(args.evidence)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, data in [('production-coverage', coverage), ('cascade-histories', histories)]:
-        (args.out / f'{name}.json').write_text(json.dumps(data, sort_keys=True, indent=2) + '\n')
+        with (args.out / f'{name}.json').open('w', encoding='utf-8') as out:
+            json.dump(data, out, sort_keys=True, separators=(',', ':'))
+            out.write('\n')
     print('52 native profiles, 96 native Cascade sessions and both cross-build directions passed')
 
 
