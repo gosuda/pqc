@@ -256,6 +256,7 @@ func proVerifScenarioBuilders(doms ProtocolDomainSet) map[string]func(string) (P
 		"cascade_v3_ik_normal_fs":          emitCascadeV3IK(doms, false),
 		"cascade_v3_ik_crqc_stage0":        emitCascadeV3IK(doms, true),
 		"cascade_v3_ik_weakpsk":            emitCascadeV3IKWeakPSK(doms),
+		"cascade_v3_ik_3stage":             emitCascadeV3IKThreeStage(doms),
 		"cascade_v3_downgrade":             emitCascadeV3Downgrade(doms),
 		"cascade_v3_xx_to_ik_resume":       emitCascadeV3XXToIKResume(doms),
 		"cascade_v3_3stage":                emitCascadeV3ThreeStage(doms),

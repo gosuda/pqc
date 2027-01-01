@@ -37,29 +37,12 @@ while IFS= read -r line; do
   QUERIES=$((QUERIES + expected))
 done < "$MANIFEST"
 
-if [ "$COUNT" -ne 37 ] || [ "$QUERIES" -ne 112 ]; then
-  echo "proverif FAIL: expected 37 generated models and 112 manifest queries, found $COUNT and $QUERIES" >&2
+if [ "$COUNT" -ne 40 ] || [ "$QUERIES" -ne 124 ]; then
+  echo "proverif FAIL: expected 40 generated models and 124 manifest queries, found $COUNT and $QUERIES" >&2
   exit 1
 fi
 
-python3 - "$GEN_DIR" "$MANIFEST" <<'PY'
-import re, sys
-from pathlib import Path
-
-gen_dir, manifest = Path(sys.argv[1]), Path(sys.argv[2])
-ev_re = re.compile(
-    r"^event\s+([A-Za-z0-9_]*(?:Accepted|Verified|Opened|Confirmed|Done|Recv)[A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\.",
-    re.MULTILINE,
-)
-for raw in manifest.read_text(encoding="utf-8").splitlines():
-    line = raw.strip()
-    if not line or line.startswith("#"):
-        continue
-    fname = line.split()[0]
-    text = (gen_dir / fname).read_text(encoding="utf-8")
-    if not ev_re.findall(text):
-        raise SystemExit(f"proverif FAIL ({fname}): declares 0 reachability acceptance events (fail closed)")
-PY
+python3 "$ROOT/verify/proverif/check_manifest.py" "$GEN_DIR"
 
 if ! command -v proverif >/dev/null 2>&1; then
   if [ "$REQUIRE_TOOLS" -eq 1 ]; then
@@ -70,33 +53,37 @@ if ! command -v proverif >/dev/null 2>&1; then
   exit 0
 fi
 
+# The same wall-clock bound applies on systems without a timeout executable.
+run_model() {
+  python3 - "$1" <<'PY'
+import subprocess, sys
+try:
+    result = subprocess.run(["proverif", sys.argv[1]], timeout=120)
+except subprocess.TimeoutExpired:
+    sys.exit("ProVerif exceeded 120 seconds")
+sys.exit(result.returncode)
+PY
+}
+
 verify_one() {
   local line="$1"
   local fname expected
   read -r fname expected <<< "$line"
   local out
-  if command -v timeout >/dev/null 2>&1; then
-    out="$(timeout 120 proverif "$GEN_DIR/$fname" 2>&1)" || {
-      echo "proverif FAIL ($fname): non-zero exit or timeout" >&2
-      printf '%s\n' "$out" | tail -n 80 >&2
-      return 1
-    }
-  else
-    out="$(proverif "$GEN_DIR/$fname" 2>&1)" || {
-      echo "proverif FAIL ($fname): non-zero exit" >&2
-      printf '%s\n' "$out" | tail -n 80 >&2
-      return 1
-    }
-  fi
-  if printf '%s\n' "$out" | grep -qE "is false\.|cannot be proved\.|^Error:|Syntax error"; then
+  out="$(run_model "$GEN_DIR/$fname" 2>&1)" || {
+    echo "proverif FAIL ($fname): non-zero exit or timeout" >&2
+    printf '%s\n' "$out" | tail -n 80 >&2
+    return 1
+  }
+  if grep -qE "is false\.|cannot be proved\.|^Error:|Syntax error" <<< "$out"; then
     echo "proverif FAIL ($fname): failed or unproved query" >&2
     printf '%s\n' "$out" | tail -n 80 >&2
     return 1
   fi
   local trues
   trues="$(printf '%s\n' "$out" | grep -cE '^RESULT .* is true\.$' || true)"
-  if [ "$trues" -lt "$expected" ]; then
-    echo "proverif FAIL ($fname): got $trues true results, expected >= $expected" >&2
+  if [ "$trues" -ne "$expected" ]; then
+    echo "proverif FAIL ($fname): got $trues true results, expected $expected" >&2
     printf '%s\n' "$out" | tail -n 80 >&2
     return 1
   fi
@@ -104,20 +91,18 @@ verify_one() {
 
   # Reachability sanity check: ensure terminal acceptance events are genuinely reachable (non-vacuous).
   local tmp_reach_dir tmp_reach
-  tmp_reach_dir="$(mktemp -d /tmp/pqc-pv-reach-XXXXXX)"
+  tmp_reach_dir="$(mktemp -d "${TMPDIR:-/tmp}/pqc-pv-reach-XXXXXX")"
   tmp_reach="$tmp_reach_dir/reach.pv"
   trap 'rm -rf "$tmp_reach_dir"' RETURN
   local reach_expected
-  reach_expected="$(python3 - "$GEN_DIR/$fname" "$tmp_reach" <<'PY'
+  reach_expected="$(python3 -B - "$GEN_DIR/$fname" "$tmp_reach" <<'PY'
 import re, sys
 from pathlib import Path
 
 src_path, dst_path = sys.argv[1:]
+sys.path.insert(0, str(Path(src_path).parent.parent))
+from check_manifest import ACCEPTANCE as ev_re
 text = Path(src_path).read_text(encoding="utf-8")
-ev_re = re.compile(
-    r"^event\s+([A-Za-z0-9_]*(?:Accepted|Verified|Opened|Confirmed|Done|Recv)[A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\.",
-    re.MULTILINE,
-)
 # Strip (* ... *) comments before extracting acceptance events or stripping security queries
 # so commented text or weaksecret/noninterf directives cannot break reachability checks.
 no_comments = re.sub(r"(?s)\(\*.*?\*\)", "", text)
@@ -181,34 +166,26 @@ PY
     return 1
   fi
   local rout
-  if command -v timeout >/dev/null 2>&1; then
-    rout="$(timeout 120 proverif "$tmp_reach" 2>&1)" || {
-      echo "proverif FAIL ($fname reachability): non-zero exit or timeout" >&2
-      printf '%s\n' "$rout" | tail -n 80 >&2
-      return 1
-    }
-  else
-    rout="$(proverif "$tmp_reach" 2>&1)" || {
-      echo "proverif FAIL ($fname reachability): non-zero exit" >&2
-      printf '%s\n' "$rout" | tail -n 80 >&2
-      return 1
-    }
-  fi
-  if printf '%s\n' "$rout" | grep -qE "is true\.|cannot be proved\.|^Error:|Syntax error"; then
+  rout="$(run_model "$tmp_reach" 2>&1)" || {
+    echo "proverif FAIL ($fname reachability): non-zero exit or timeout" >&2
+    printf '%s\n' "$rout" | tail -n 80 >&2
+    return 1
+  }
+  if grep -qE "is true\.|cannot be proved\.|^Error:|Syntax error" <<< "$rout"; then
     echo "proverif FAIL ($fname reachability): vacuous or unproved acceptance event" >&2
     printf '%s\n' "$rout" | tail -n 80 >&2
     return 1
   fi
   local falses
   falses="$(printf '%s\n' "$rout" | grep -cE '^RESULT not event\(.*\) is false\.$' || true)"
-  if [ "$falses" -lt "$reach_expected" ]; then
+  if [ "$falses" -ne "$reach_expected" ]; then
     echo "proverif FAIL ($fname reachability): got $falses reachable events, expected $reach_expected" >&2
     printf '%s\n' "$rout" | tail -n 80 >&2
     return 1
   fi
   echo "proverif REACHABLE: $fname ($falses/$reach_expected acceptance events reachable)"
 }
-export -f verify_one
+export -f verify_one run_model
 export GEN_DIR
 
 grep -vE '^[[:space:]]*(#|$)' "$MANIFEST" | xargs -P 4 -I{} bash -c 'verify_one "$1"' _ {}

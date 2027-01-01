@@ -71,6 +71,7 @@ security_scenarios:
   - cascade_v3_ik_normal_fs
   - cascade_v3_ik_crqc_stage0
   - cascade_v3_ik_weakpsk
+  - cascade_v3_ik_3stage
   - cascade_v3_downgrade
   - cascade_v3_xx_to_ik_resume
   - cascade_v3_3stage

@@ -35,3 +35,5 @@ security_scenarios:
   - authbox_stream_chunks
   - authbox_stream_rekey_fs
   - authbox_stream_rekey_pcs
+  - authbox_stream_direct_rekey
+  - authbox_stream_delegate_rekey

@@ -361,56 +361,56 @@ func buildPropagationCases(base loadedProtocolSet) []propagationCase {
 			name: "aead_commit/stream_init", orig: base.aeadCommitSpec.Domains["stream_init"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["stream_init"] = v },
 			goPaths: []string{"internal/boxaead/domains_gen.go"},
-			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "authbox_stream_chunks.pv"},
+			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "authbox_stream_chunks.pv", "authbox_stream_direct_rekey.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		{
 			name: "aead_commit/stream_ctx", orig: base.aeadCommitSpec.Domains["stream_ctx"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["stream_ctx"] = v },
 			goPaths: []string{"internal/boxaead/domains_gen.go"},
-			pvFiles: []string{"aead_cmt4_key_context_binding.pv"},
+			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "authbox_stream_direct_rekey.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		{
 			name: "aead_commit/stream_rekey", orig: base.aeadCommitSpec.Domains["stream_rekey"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.aeadCommitSpec.Domains["stream_rekey"] = v },
 			goPaths: []string{"internal/boxaead/domains_gen.go"},
-			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "authbox_stream_rekey_fs.pv"},
+			pvFiles: []string{"aead_cmt4_key_context_binding.pv", "authbox_stream_rekey_fs.pv", "authbox_stream_direct_rekey.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		// authbox_stream.yml (6/6)
 		{
 			name: "authbox_stream/init", orig: base.authBoxStreamSpec.Domains["init"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.authBoxStreamSpec.Domains["init"] = v },
 			goPaths: []string{"authbox/domains_gen.go"},
-			pvFiles: []string{"authbox_stream_chunks.pv"},
+			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_direct_rekey.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		{
 			name: "authbox_stream/delegate", orig: base.authBoxStreamSpec.Domains["delegate"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.authBoxStreamSpec.Domains["delegate"] = v },
 			goPaths: []string{"authbox/domains_gen.go"},
-			pvFiles: []string{"authbox_stream_chunks.pv"},
+			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		{
 			name: "authbox_stream/delegate_sig", orig: base.authBoxStreamSpec.Domains["delegate_sig"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.authBoxStreamSpec.Domains["delegate_sig"] = v },
 			goPaths: []string{"authbox/domains_gen.go"},
-			pvFiles: []string{"authbox_stream_chunks.pv"},
+			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		{
 			name: "authbox_stream/chunk_msg", orig: base.authBoxStreamSpec.Domains["chunk_msg"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.authBoxStreamSpec.Domains["chunk_msg"] = v },
 			goPaths: []string{"authbox/domains_gen.go"},
-			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_rekey_fs.pv", "authbox_stream_rekey_pcs.pv"},
+			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_rekey_fs.pv", "authbox_stream_rekey_pcs.pv", "authbox_stream_direct_rekey.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		{
 			name: "authbox_stream/chunk_sig", orig: base.authBoxStreamSpec.Domains["chunk_sig"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.authBoxStreamSpec.Domains["chunk_sig"] = v },
 			goPaths: []string{"authbox/domains_gen.go"},
-			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_rekey_fs.pv", "authbox_stream_rekey_pcs.pv"},
+			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_rekey_fs.pv", "authbox_stream_rekey_pcs.pv", "authbox_stream_direct_rekey.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 		{
 			name: "authbox_stream/chain", orig: base.authBoxStreamSpec.Domains["chain"],
 			mutate:  func(s *loadedProtocolSet, v string) { s.authBoxStreamSpec.Domains["chain"] = v },
 			goPaths: []string{"authbox/domains_gen.go"},
-			pvFiles: []string{"authbox_stream_chunks.pv"},
+			pvFiles: []string{"authbox_stream_chunks.pv", "authbox_stream_direct_rekey.pv", "authbox_stream_delegate_rekey.pv"},
 		},
 	}
 }
@@ -702,6 +702,35 @@ func assertEqualProVerifArtifacts(t *testing.T, a, b []emit.ProVerifArtifact) {
 	}
 }
 
+func TestProtocolSecurityQueryInventory(t *testing.T) {
+	specs, err := loadAllProtocolSpecs(filepath.Join("..", "..", "spec", "protocol"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := emit.ProVerifModels(specs.scenarios, specs.domainSet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	required := map[string]int{
+		"cascade_v3_ik_3stage.pv":          4,
+		"authbox_stream_direct_rekey.pv":   4,
+		"authbox_stream_delegate_rekey.pv": 4,
+	}
+	total := 0
+	for _, model := range models {
+		total += model.ExpectedTrues
+		if n, ok := required[model.Filename]; ok {
+			if model.ExpectedTrues != n {
+				t.Errorf("%s: want %d security queries, got %d", model.Filename, n, model.ExpectedTrues)
+			}
+			delete(required, model.Filename)
+		}
+	}
+	if len(required) != 0 || total != 124 {
+		t.Fatalf("missing scenarios %v, total security queries %d, want 124", required, total)
+	}
+}
+
 func TestProtocolEmitterDeterminism(t *testing.T) {
 	specDir := filepath.Join("..", "..", "spec", "protocol")
 	loaded, err := loadAllProtocolSpecs(specDir)
@@ -766,20 +795,20 @@ func pqsPropagationCase(base loadedProtocolSet, key string, pvFiles ...string) p
 
 func buildCascadePQSPropagationCases(base loadedProtocolSet) []propagationCase {
 	return []propagationCase{
-		pqsPropagationCase(base, "ctx_handshake", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "h", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "k", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "confirm", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv"),
-		pqsPropagationCase(base, "psk_salt", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_downgrade.pv"),
-		pqsPropagationCase(base, "cpace", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv"),
-		pqsPropagationCase(base, "sym", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_downgrade.pv", "cascade_v3_xx_to_ik_resume.pv"),
-		pqsPropagationCase(base, "cpace_ci", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv"),
-		pqsPropagationCase(base, "cpace_ad", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv"),
-		pqsPropagationCase(base, "h0", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv"),
-		pqsPropagationCase(base, "ck0", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv"),
+		pqsPropagationCase(base, "ctx_handshake", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "h", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "k", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "confirm", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "psk_salt", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_downgrade.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "cpace", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "sym", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_downgrade.pv", "cascade_v3_xx_to_ik_resume.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "cpace_ci", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "cpace_ad", "cascade_v3_xx_weakpsk.pv", "cascade_v3_xx_weakpsk_active.pv", "cascade_v3_xx_auth_before_decaps.pv", "cascade_v3_ik_weakpsk.pv", "cascade_v3_downgrade.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "h0", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "ck0", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv", "cascade_v3_ik_3stage.pv"),
 		pqsPropagationCase(base, "id", "cascade_v3_xx_normal_fs.pv", "cascade_v3_ik_normal_fs.pv", "cascade_v3_3stage.pv"),
-		pqsPropagationCase(base, "tr_i2r", "cascade_v3_xx_normal_fs.pv", "cascade_v3_pcs_2epoch.pv"),
-		pqsPropagationCase(base, "tr_r2i", "cascade_v3_xx_normal_fs.pv", "cascade_v3_pcs_2epoch.pv"),
+		pqsPropagationCase(base, "tr_i2r", "cascade_v3_xx_normal_fs.pv", "cascade_v3_pcs_2epoch.pv", "cascade_v3_ik_3stage.pv"),
+		pqsPropagationCase(base, "tr_r2i", "cascade_v3_xx_normal_fs.pv", "cascade_v3_pcs_2epoch.pv", "cascade_v3_ik_3stage.pv"),
 		pqsPropagationCase(base, "hp_i2r", "cascade_v3_pcs_2epoch.pv"),
 		pqsPropagationCase(base, "hp_r2i", "cascade_v3_pcs_2epoch.pv"),
 		pqsPropagationCase(base, "ratchet_0", "cascade_v3_pcs_2epoch.pv"),
@@ -804,8 +833,8 @@ func TestCascadePQSV3PropagationAndScenarios(t *testing.T) {
 	if len(cases) != 29 || len(base.specs.pqsSpec.Domains) != 29 {
 		t.Fatalf("expected 29 CascadePQS v3 domains, got spec=%d cases=%d", len(base.specs.pqsSpec.Domains), len(cases))
 	}
-	if len(base.pvMap) != 37 {
-		t.Fatalf("expected 37 total ProVerif models, got %d", len(base.pvMap))
+	if len(base.pvMap) != 40 {
+		t.Fatalf("expected 40 total ProVerif models, got %d", len(base.pvMap))
 	}
 	for name := range base.pvMap {
 		if strings.HasPrefix(name, "cascade_pqs_") {

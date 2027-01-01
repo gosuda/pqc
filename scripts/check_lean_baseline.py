@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the reviewed Lean sources and public refinement statements with v0.3.0."""
+"""Check Lean sources and public refinement statements against the reviewed inventories."""
 
 import hashlib
 import json
@@ -9,6 +9,8 @@ from check_lean_nonvacuity import is_rule1_independent_spec_file, parse_lean_fil
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / 'scripts' / 'lean_baseline.json'
+ADDITIONS = ROOT / 'scripts' / 'lean_additions.json'
+MISMATCH = 'Lean baseline mismatch; review specification changes:\n'
 
 
 def digest(data: bytes) -> str:
@@ -39,14 +41,43 @@ def fingerprints(spec: Path) -> dict[str, str]:
     return result
 
 
-def main(root: Path = ROOT, manifest: Path = BASELINE) -> None:
-    baseline = json.loads(manifest.read_text(encoding='utf-8'))
-    expected = baseline['sha256']
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'duplicate JSON key: {key}')
+        result[key] = value
+    return result
+
+
+def load_inventory(path: Path) -> tuple[str, dict[str, str]]:
+    try:
+        inventory = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+        revision = inventory['revision']
+        entries = inventory['sha256']
+        if not isinstance(revision, str) or not revision or not isinstance(entries, dict) or not entries:
+            raise ValueError('expected a nonempty revision and sha256 map')
+        for key, value in entries.items():
+            if not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value):
+                raise ValueError(f'invalid SHA-256 fingerprint: {key}')
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise SystemExit(f'{MISMATCH}{path.name}: {exc}') from exc
+    return revision, entries
+
+
+def main(root: Path = ROOT, manifest: Path = BASELINE, additions_manifest: Path = ADDITIONS) -> None:
+    baseline_revision, baseline = load_inventory(manifest)
+    additions_revision, additions = load_inventory(additions_manifest)
+    overlap = sorted(baseline.keys() & additions.keys())
+    if overlap:
+        raise SystemExit(f'{MISMATCH}duplicate fingerprints across inventories:\n' + '\n'.join(overlap))
+    expected = baseline | additions
     current = fingerprints(root / 'spec' / 'lean4' / 'Spec')
     changed = sorted(k for k in expected.keys() | current.keys() if expected.get(k) != current.get(k))
-    if changed or not expected:
-        raise SystemExit('Lean baseline mismatch; review specification changes:\n' + '\n'.join(changed))
-    print(f"Lean source baseline {baseline['revision']}: {len(current)} fingerprints match")
+    if changed:
+        raise SystemExit(MISMATCH + '\n'.join(changed))
+    print(f'Lean source baseline {baseline_revision}: {len(baseline)} original + '
+          f'{len(additions)} additions ({additions_revision}) = {len(current)} fingerprints match')
 
 
 if __name__ == '__main__':

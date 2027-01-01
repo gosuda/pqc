@@ -4907,6 +4907,102 @@ theorem statecore_reserve_and_split_safety_refines
 
 #print axioms Spec.Refinement.Conservative.statecore_reserve_and_split_safety_refines
 
+/-- Successful cursor operations, with the epoch returned by each operation. -/
+inductive ReservationEvent where
+  | acquire (lo hi epoch : UInt64)
+  | reserve (lo hi count epoch : UInt64)
+
+/-- Successful extracted transitions, recording each issued half-open interval in order.
+    Failed operations, splits, and file I/O are not part of this trace. -/
+inductive StateCoreReservationTrace : Spec.GoModel.StateCore.RangeState →
+    List ReservationEvent → Spec.GoModel.StateCore.RangeState → List (Nat × Nat) → Prop where
+  | nil (st : Spec.GoModel.StateCore.RangeState) : StateCoreReservationTrace st [] st []
+  | acquire {st next final : Spec.GoModel.StateCore.RangeState} {lo hi epoch : UInt64}
+      {events : List ReservationEvent} {ranges : List (Nat × Nat)} :
+      Spec.GoModel.StateCore.AcquireLeaseState st lo hi = (next, epoch, true) →
+      StateCoreReservationTrace next events final ranges →
+      StateCoreReservationTrace st (.acquire lo hi epoch :: events) final ranges
+  | reserve {st next final : Spec.GoModel.StateCore.RangeState} {lo hi count start epoch : UInt64}
+      {events : List ReservationEvent} {ranges : List (Nat × Nat)} :
+      Spec.GoModel.StateCore.ReserveRangeState st lo hi count = (next, start, epoch, true) →
+      StateCoreReservationTrace next events final ranges →
+      StateCoreReservationTrace st (.reserve lo hi count epoch :: events) final
+        ((start.toNat, start.toNat + count.toNat) :: ranges)
+
+/-- Interpret the same event log using only the independent reservation operations. -/
+def specReservationTrace (st : Spec.StatefulHBS.RangeStateSpec) :
+    List ReservationEvent → Spec.StatefulHBS.RangeStateSpec → List (Nat × Nat) → Prop
+  | [], final, ranges => st = final ∧ ranges = []
+  | .acquire lo hi epoch :: events, final, ranges =>
+      ∃ next, Spec.StatefulHBS.acquireLeaseState st lo.toNat hi.toNat =
+        (next, epoch.toNat, true) ∧ specReservationTrace next events final ranges
+  | .reserve lo hi count epoch :: events, final, ranges =>
+      ∃ next start, Spec.StatefulHBS.reserveRangeState st lo.toNat hi.toNat count.toNat =
+        (next, start, epoch.toNat, true) ∧
+        ∃ rest, ranges = (start, start + count.toNat) :: rest ∧
+          specReservationTrace next events final rest
+
+/-- Lease replacement preserves the cursor; a reservation advances it strictly.
+    The resulting ordered half-open ranges are pairwise disjoint. -/
+theorem statecore_reservation_trace_refines
+    (st final : Spec.GoModel.StateCore.RangeState)
+    (events : List ReservationEvent) (ranges : List (Nat × Nat))
+    (h : StateCoreReservationTrace st events final ranges) :
+    specReservationTrace (stateCoreToSpec st) events (stateCoreToSpec final) ranges ∧
+    st.NextIndex.toNat ≤ final.NextIndex.toNat ∧
+    (ranges = [] → final.NextIndex = st.NextIndex) ∧
+    (ranges ≠ [] → st.NextIndex.toNat < final.NextIndex.toNat) ∧
+    (∀ r ∈ ranges, st.NextIndex.toNat ≤ r.1 ∧ r.1 < r.2 ∧ r.2 ≤ final.NextIndex.toNat) ∧
+    ranges.Pairwise (fun earlier later => earlier.2 ≤ later.1) ∧
+    (Spec.GoModel.StateCore.ValidRangeState st = true →
+      Spec.StatefulHBS.validRangeState (stateCoreToSpec final) = true) := by
+  induction h with
+  | nil st =>
+    have hvalid := (statecore_rangeState_init_lease_refines st 0 0 0 0 0 0).1
+    simp [specReservationTrace, ← hvalid]
+  | @acquire st next final lo hi epoch events ranges step _ ih =>
+    have href := (statecore_rangeState_init_lease_refines st 0 0 lo hi lo hi).2.2.2.2
+    rw [step] at href
+    have hcursor : next.NextIndex = st.NextIndex := (href.2 rfl).2.2.2.2.1
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hleaseValid⟩ :=
+      Spec.StatefulHBS.acquireLeaseState_epoch_strict_mono
+        (stateCoreToSpec st) (stateCoreToSpec next) lo.toNat hi.toNat epoch.toNat href.1.symm
+    obtain ⟨hreplay, hmono, hunchanged, hstrict, hbounds, hpair, hvalid⟩ := ih
+    refine ⟨⟨stateCoreToSpec next, href.1.symm, hreplay⟩, ?_, ?_, ?_, ?_, hpair, ?_⟩
+    · simpa only [hcursor] using hmono
+    · simpa only [hcursor] using hunchanged
+    · simpa only [hcursor] using hstrict
+    · simpa only [hcursor] using hbounds
+    · exact fun hv => hvalid (hleaseValid hv)
+  | @reserve st next final lo hi count start epoch events ranges step _ ih =>
+    have href := stateCore_reserve_eq st lo hi count
+    rw [step] at href
+    obtain ⟨_, hcount, hstart, hnext, hstep, _, _, _, hnextValid, _⟩ :=
+      (Spec.StatefulHBS.reserveRangeState_mono_and_exhaustion
+        (stateCoreToSpec st) (stateCoreToSpec next) lo.toNat hi.toNat count.toNat
+        start.toNat epoch.toNat).1 href.symm
+    change start.toNat = st.NextIndex.toNat at hstart
+    change next.NextIndex.toNat = st.NextIndex.toNat + count.toNat at hnext
+    change st.NextIndex.toNat < next.NextIndex.toNat at hstep
+    obtain ⟨hreplay, hfinal, _, _, hbounds, hpair, hvalid⟩ := ih
+    refine ⟨⟨stateCoreToSpec next, start.toNat, href.symm, ranges, rfl, hreplay⟩,
+      by omega, by simp, fun _ => by omega, ?_, List.pairwise_cons.mpr ⟨?_, hpair⟩,
+      fun _ => hvalid hnextValid⟩
+    · intro r hr
+      rcases List.mem_cons.mp hr with hr | hr
+      · subst r
+        change st.NextIndex.toNat ≤ start.toNat ∧ start.toNat < start.toNat + count.toNat ∧
+          start.toNat + count.toNat ≤ final.NextIndex.toNat
+        exact ⟨by omega, by omega, by omega⟩
+      · obtain ⟨hlo, hnonempty, hhi⟩ := hbounds r hr
+        exact ⟨by omega, hnonempty, hhi⟩
+    · intro r hr
+      have hlo := (hbounds r hr).1
+      change start.toNat + count.toNat ≤ r.1
+      omega
+
+#print axioms Spec.Refinement.Conservative.statecore_reservation_trace_refines
+
 private theorem blob_write_loop (dst : GoSlice UInt8) (base : Nat) (src : Array UInt8)
     (hbase : (base : Int) + (src.size : Int) ≤ sLen dst)
     (hdata : dst.off + base + src.size ≤ dst.data.size) :

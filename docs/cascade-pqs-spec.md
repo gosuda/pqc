@@ -246,12 +246,17 @@ Epoch promotion is staged so packets reordered across the boundary aren't droppe
 
 Key-schedule constants, transcript helpers, and formal models are generated together from [cascade_pqs.yml](../spec/protocol/cascade_pqs.yml).
 
-The 13 ProVerif models in `verify/proverif/generated/` cover these symbolic CascadePQS v3 scenarios:
+Fourteen of the 40 [ProVerif models](../verify/proverif/generated/manifest.txt) cover CascadePQS v3:
 
 - `ModeXX` secrecy, forward secrecy, and mutual authentication under normal assumptions, CRQC Stage-0 compromise, Stage-1 PQ compromise, and 3-stage Stage-0+PQ1 compromise (`cascade_v3_xx_normal_fs`, `cascade_v3_xx_crqc_stage0`, `cascade_v3_xx_pq1_broken`, `cascade_v3_3stage`).
 - `ModeXX` Block3A gating before static PQ decapsulation (`cascade_v3_xx_auth_before_decaps`).
 - `ModeIK` secrecy, forward secrecy, KCI, and CRQC Stage-0 compromise (`cascade_v3_ik_normal_fs`, `cascade_v3_ik_crqc_stage0`).
+- In three-stage IK, the initiator accepts only after the responder has finished with the same peer keys and traffic keys. The responder confirms the initiator on authenticated traffic. This correspondence is non-injective: it doesn't establish replay protection.
 - Weak-PSK offline dictionary resistance under passive and active attackers (`cascade_v3_xx_weakpsk`, `cascade_v3_xx_weakpsk_active`, `cascade_v3_ik_weakpsk`).
 - Downgrade resistance (`cascade_v3_downgrade`), `ModeXX` to `ModeIK` resumption (`cascade_v3_xx_to_ik_resume`), and 2-epoch PCS KEM ratcheting (`cascade_v3_pcs_2epoch`).
+
+The [three-stage IK model](../verify/proverif/generated/cascade_v3_ik_3stage.pv) checks secrecy in both traffic directions for a pinned pair with uncompromised static and ephemeral keys. Sessions share one configuration: the same suite header, context, mode and PSK input. This covers either CPace suite (`0x24` or `0x25`) in PSK or NOPSK mode, not a switch between configurations. The model treats the PSK and the CPace shared point as public. It relies on neither for secrecy.
+
+The symbolic handshake key includes the transcript hash through its derivation. Its label identifies that derivation, not an extra field in the wire AAD. The Go trace check follows both roles through the key split using archived PSK handshakes. It doesn't replay NOPSK flights or invoke a PSK resolver. Password guessing is a separate model.
 
 The 5 CryptoVerif `.ocv` models in `verify/cryptoverif/generated/` use a two-stage Cascade abstraction (30 queries): classical and post-quantum soundness for `ModeXX` (`cascade_v3_xx_classical_sound.ocv`, `cascade_v3_xx_pq_sound.ocv`), classical and post-quantum soundness with KCI and FS for `ModeIK` (`cascade_v3_ik_classical_sound.ocv`, `cascade_v3_ik_pq_sound.ocv`), and independent `k_hp` header-masking `IND-CPA` and `INT-CTXT` across `KEMRatchet` epoch rotation (`cascade_v3_header_mask.ocv`). Neither prover establishes algorithm-specific guarantees for the concrete profiles. CryptoVerif does not cover the three-stage construction.
