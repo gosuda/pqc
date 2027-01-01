@@ -5,7 +5,7 @@ from pathlib import Path
 
 from bench_public import budgets, validate_budget
 from check_revision import BASE, fingerprint
-from check_release import JOBS, check_jobs, check_review, verify_costs, verify_external
+from check_release import EXCHANGE_FIELDS, external_contract, JOBS, PLATFORMS, check_jobs, check_review, check_target_inputs, check_targets, verify_costs, verify_external
 
 
 class ReleaseTests(unittest.TestCase):
@@ -21,6 +21,41 @@ class ReleaseTests(unittest.TestCase):
                 for result in ('skipped', 'cancelled', 'failure'):
                     with self.assertRaises(ValueError):
                         check_jobs({**jobs, name: {'result': result}})
+
+    def test_platform_characteristics_and_coverage(self):
+        rows = []
+        for target in sorted(PLATFORMS):
+            system, arch = target.split('/')
+            rows.append(dict(goos=system, goarch=arch, packages=['consumer'], tags=[], dispatch=[],
+                             word_bits=32 if arch == '386' else 64,
+                             endian='big' if arch in ('ppc64', 's390x') else 'little'))
+        report = {'go': 'go1.27.5', 'targets': rows}
+        check_targets(report, '1.27', [])
+        for bad in (rows[:-1], rows[:-1] + rows[:1],
+                    [dict(row, word_bits=64) for row in rows],
+                    [dict(row, endian='little') for row in rows]):
+            with self.assertRaises(ValueError):
+                check_targets(dict(report, targets=bad), '1.27', [])
+        with self.assertRaises(ValueError):
+            check_targets(report, '1.27', ['purego'])
+
+    def test_dispatch_and_source_changes_require_review(self):
+        rule = dict(name='accelerated', package='local', file='compute.go', function='compute',
+                    predicate='hasCPU', on_true=['accelerated'], on_false=['generic'])
+        site = dict(rule, file='local/compute.go', function='local.compute')
+        packages = [{'path': 'local', 'files': [{'name': 'compute.go', 'sha256': 'a' * 64}]}]
+        target = dict(goarch='amd64', goos='linux', tags=[], dispatch=[site], packages=packages)
+        report = dict(go='go1.27.5', targets=[target])
+        pinned = {'go1.27.5/linux/amd64/default': fingerprint(packages)}
+        check_target_inputs(report, [rule], pinned)
+        for changes in ({'packages': []}, {'dispatch': []}, {'dispatch': [site, site]},
+                        {'dispatch': [dict(site, predicate='always')]},
+                        {'dispatch': [dict(site, on_false=['accelerated'])]}):
+            with self.subTest(change=changes), self.assertRaises(ValueError):
+                check_target_inputs(dict(report, targets=[dict(target, **changes)]), [rule], pinned)
+        packages[0]['files'][0]['sha256'] = 'f' * 64
+        with self.assertRaisesRegex(ValueError, 'source'):
+            check_target_inputs(report, [rule], pinned)
 
     def test_buffer_coverage_and_zero_allocation_are_mandatory(self):
         samples = {str(i): {'B/op': 0, 'ns/op': 10, 'allocs/op': 0} for i in range(88)}
@@ -44,12 +79,18 @@ class ReleaseTests(unittest.TestCase):
             validate_budget(samples, False)
 
     def test_interop_requires_operations_and_directions(self):
-        records = [dict(algorithm='ML-KEM-768', operation='decapsulate', implementation=lib,
-                        version='1', format='raw', direction='receive', passed=True) for lib in ('a', 'b', 'c')]
-        verify_external({'cases': records})
-        for field in ('algorithm', 'operation', 'implementation', 'version', 'format', 'direction', 'passed'):
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                verify_external({'cases': [*records[:2], dict(records[2], **{field: ''})]})
+        records = [dict(zip(EXCHANGE_FIELDS, row, strict=True), passed=True) for row in sorted(external_contract())]
+        self.assertEqual(len(records), 428)
+        report = {'cases': records, 'complete': True}
+        verify_external(report)
+        for key in (*EXCHANGE_FIELDS, 'passed'):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                verify_external(dict(report, cases=[*records[:-1], dict(records[-1], **{key: ''})]))
+        with self.assertRaises(ValueError):
+            verify_external(dict(report, cases=[*records[:-1], records[0]]))
+        for missing in (dict(report, complete=False), dict(report, cases=records[:-1])):
+            with self.assertRaises(ValueError):
+                verify_external(missing)
 
     def test_review_must_match_pin_and_current_inventory(self):
         env = dict(GITHUB_REPOSITORY='example/project', REVIEW_REPO='example/checks', REVIEW_SHA='2' * 40)

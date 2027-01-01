@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -31,6 +32,7 @@ jobs:
             test/diffuzz/go.sum
             test/circlinterop/go.sum
             test/wycheproof/go.sum
+            test/interop40/go.sum
             tools/pqcgen/go.mod
             tools/pqctv/go.sum
             tools/ctaudit/go.sum
@@ -58,22 +60,31 @@ jobs:
           tar -xzf "$TMPD/sloplint.tar.gz" -C "$TMPD"
           find "$TMPD" -type f -name sloplint -exec install -m 0755 {} "$HOME/.local/pqc-linters/sloplint" \;
 
+      - name: Verify release gate regressions
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_proof_receipt.py
+          python3 -B -m unittest discover -s scripts -p test_check_revision.py
+          python3 -B -m unittest discover -s scripts -p test_check_memory_sites.py
+          python3 -B -m unittest discover -s scripts -p test_box_histories.py
+          python3 -B -m unittest discover -s scripts -p test_cascade_histories.py
+          python3 -B -m unittest discover -s scripts -p test_collect_matrix.py
+          python3 -B -m unittest discover -s scripts -p test_check_release.py
       - name: Run sloplint
         run: |
           export PATH="$HOME/.local/pqc-linters:$PATH"
           sloplint check .
 
-      - name: Run strict gglint across all 8 modules
+      - name: Run strict gglint across all 9 modules
         run: |
           export PATH="$HOME/.local/pqc-linters:$PATH"
           for d in . test/diffuzz tools/pqcgen tools/pqctv tools/ctaudit tools/go2lean; do
             echo "=== gglint $d ==="
             (cd "$d" && gglint run -mode strict ./...)
           done
-          echo "=== gglint test/circlinterop ==="
-          (cd test/circlinterop && GOWORK=off gglint run -mode strict ./...)
-          echo "=== gglint test/wycheproof ==="
-          (cd test/wycheproof && GOWORK=off gglint run -mode strict ./...)
+          for d in test/circlinterop test/wycheproof test/interop40; do
+            echo "=== gglint $d ==="
+            (cd "$d" && GOWORK=off gglint run -mode strict ./...)
+          done
 
       - name: Enforce 100% Tier 1/2 GoDoc coverage (ctaudit docs)
         run: |
@@ -221,10 +232,7 @@ jobs:
         run: |
           export GODEBUG=fips140=only CGO_ENABLED=0
           go test -count=1 ./kem/mlkem ./aead/aesgcmsiv ./kem/hybrid/mlkemecdh ./x509key
-          go test -count=1 -run '^TestFIPS140OnlyContract' \
-            ./aead/xaes256gcm ./secretbox ./sealbox ./authbox ./suites ./cascade ./hpke \
-            ./kem/hybrid/xwing ./kem/hybrid/openssh ./sign/stateful/internal/statecore \
-            ./sign/stateful/lms ./sign/stateful/xmss
+          python3 -B scripts/check_strict.py
           if [ "${{ matrix.go-version }}" = "1.27.x" ]; then
             go test -count=1 ./sign/mldsa ./sign/mldsa/stdinterop ./sign/hybrid/mldsaed25519
           fi
@@ -335,6 +343,8 @@ jobs:
             echo "=== race -short $d ==="
             (cd "$d" && go test -race -short ./...)
           done
+          go test -tags=pqckat -race -count=1 ./rng/drbg
+          python3 -B scripts/check_snapshot.py
           PQC_CASCADE_FUZZ_ITERS=8192 go test -race -count=1 -run TestConcurrentRaceFuzz ./cascade
           go test -race -count=1 ./cascade/cookie ./cascade/netconn
 
@@ -522,12 +532,21 @@ jobs:
           unzip -q "$TMPD/z3.zip" -d "$TMPD/z3"
           find "$TMPD/z3" -type f -path '*/bin/z3' -exec install -m 0755 {} "$HOME/.local/pqc-solvers/z3" \;
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key pqctv
+
       - name: Cache pqctv verification results
         id: cache-pqctv-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-pqctv-verified
-          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/pqctv*.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'verify/cryptoline/elf_abi_check.py', 'spec/generated/*.smt2', 'internal/kernels/**', 'aead/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'kem/mlkem/**', 'sign/mldsa/**', 'tools/pqctv/**') }}
+          key: pqctv-proofs-linux-x86_64-go${{ steps.setup-go.outputs.go-version }}-bw0.11.1-z3-5.4.0-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/pqctv*.yml', 'verify/c_harness/**', 'verify/smt_asm/**', 'verify/cryptoline/elf_abi_check.py', 'spec/generated/*.smt2', 'internal/kernels/**', 'aead/aegis256/**', 'internal/keccak/**', 'internal/cpu/**', 'internal/subtleext/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/prehash/**', 'kem/mlkem/**', 'sign/mldsa/**', 'tools/pqctv/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-pqctv-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore pqctv
 
       - name: Run live Layer 2 tools/pqctv-ci & Layer 3 smt-asm-ci (Bitwuzla + Z3 + Clang)
         run: |
@@ -536,7 +555,7 @@ jobs:
           bitwuzla --version
           z3 --version
           clang --version
-          if [ "${{ steps.cache-pqctv-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-pqctv-verified/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-pqctv-verified/report.txt" ]; then
             echo "pqctv+smt-asm cache hit: inputs unchanged; reusing verified Bitwuzla+Z3+Clang proof report"
             echo "proof_execution=reused" >> "$GITHUB_ENV"
             cat "$HOME/.cache/pqc-pqctv-verified/report.txt"
@@ -558,8 +577,9 @@ jobs:
         run: |
           mkdir -p receipts
           cat > receipts/audit-receipt-pqctv.json <<EOF
-          {"layer":"pqctv","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"bitwuzla-0.11.1+z3-5.4.0+clang","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-pqctv-proofs.outputs.cache-hit }}"}
+          {"layer":"pqctv","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"bitwuzla-0.11.1+z3-5.4.0+clang","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal pqctv
 
       - name: Upload audit bundle manifest
         uses: actions/upload-artifact@v4
@@ -571,9 +591,10 @@ jobs:
       - name: Upload pqctv proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-pqctv
           path: receipts/audit-receipt-pqctv.json
-          retention-days: 7
+          retention-days: 30
 
   formal-lean4-specs:
     name: Formal Verification (Lean 4 Specs, GoModel Extraction & KATs)
@@ -617,22 +638,28 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --default-toolchain "$TOOLCHAIN"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key lean4-specs
+
       - name: Cache Lean 4 specs and GoModel build artifacts
         id: cache-lean4-specs-build
         uses: actions/cache@v4
         with:
           path: spec/lean4/.lake/build
-          key: lean4-specs-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-${{ hashFiles('spec/lean4/Spec/*.lean', 'spec/lean4/Spec/GoModel/**', 'Makefile', 'scripts/lean4_ci.sh', 'scripts/check_lean_nonvacuity.py', 'scripts/test_check_lean_nonvacuity.py', 'verify/go2lean.yml', 'tools/go2lean/**') }}
-          restore-keys: |
-            lean4-specs-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
+          key: lean4-specs-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-${{ hashFiles('spec/lean4/Spec/*.lean', 'spec/lean4/Spec/GoModel/**', 'Makefile', 'scripts/lean4_ci.sh', 'scripts/check_lean_nonvacuity.py', 'scripts/test_check_lean_nonvacuity.py', 'verify/go2lean.yml', 'tools/go2lean/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-lean4-specs-build.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore lean4-specs
 
       - name: Run live Lean 4 specs, GoModel KATs, kernel axiom gate, and artifact export
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
-          # Prefix restores also populate the build directory without an exact cache hit.
           proof_execution=fresh
-          if [ -d spec/lean4/.lake/build ]; then
+          if [ "$PROOF_RESTORED" = true ]; then
             proof_execution=incremental
           fi
           ./scripts/lean4_ci.sh --specs --incremental
@@ -642,15 +669,17 @@ jobs:
           mkdir -p receipts
           TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
           cat > receipts/audit-receipt-lean4-specs.json <<EOF
-          {"layer":"lean4-specs","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-lean4-specs-build.outputs.cache-hit }}"}
+          {"layer":"lean4-specs","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal lean4-specs
 
       - name: Upload lean4-specs proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-lean4-specs
           path: receipts/audit-receipt-lean4-specs.json
-          retention-days: 7
+          retention-days: 30
 
   formal-lean4-refinement:
     name: Formal Verification (Lean 4 Non-Vacuous Refinement Proofs)
@@ -658,6 +687,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: tools/go2lean/go.sum
 
       - name: Cache elan and Lean 4 toolchain
         id: cache-elan
@@ -673,37 +706,61 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --default-toolchain "$TOOLCHAIN"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key lean4-refinement
+
       - name: Cache Lean 4 refinement build artifacts
         id: cache-lean4-refinement-build
         uses: actions/cache@v4
         with:
           path: spec/lean4/.lake/build
-          key: lean4-refinement-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-${{ hashFiles('spec/lean4/Spec/**', 'Makefile', 'scripts/lean4_ci.sh', 'scripts/check_lean_nonvacuity.py', 'scripts/test_check_lean_nonvacuity.py', 'verify/go2lean.yml', 'tools/go2lean/**') }}
-          restore-keys: |
-            lean4-refinement-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
-            lean4-specs-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-
+          key: lean4-refinement-build-linux-x86_64-${{ hashFiles('spec/lean4/lean-toolchain', 'spec/lean4/lakefile.lean') }}-${{ hashFiles('spec/lean4/Spec/**', 'Makefile', 'scripts/lean4_ci.sh', 'scripts/check_lean_nonvacuity.py', 'scripts/test_check_lean_nonvacuity.py', 'verify/go2lean.yml', 'tools/go2lean/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-lean4-refinement-build.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore lean4-refinement
 
       - name: Run live Lean 4 non-vacuity gate, refinement proofs, and kernel axiom sweep
         run: |
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
           proof_execution=fresh
-          if [ -d spec/lean4/.lake/build ]; then
+          if [ "$PROOF_RESTORED" = true ]; then
             proof_execution=incremental
           fi
           ./scripts/lean4_ci.sh --refinement --incremental
           mkdir -p receipts
           TOOLCHAIN="$(tr -d '[:space:]' < spec/lean4/lean-toolchain)"
           cat > receipts/audit-receipt-lean4-refinement.json <<EOF
-          {"layer":"lean4-refinement","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-lean4-refinement-build.outputs.cache-hit }}"}
+          {"layer":"lean4-refinement","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${TOOLCHAIN}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+
+      - name: Check Wire translation and collect definition dependencies
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          ./scripts/check_wire_translation.sh
+          python3 -B -m unittest discover -s scripts -p test_check_lean_closure.py
+          python3 -B scripts/check_lean_closure.py --out lean-closure.json
+          python3 -B scripts/proof_receipt.py seal lean4-refinement
+          python3 -B scripts/check_revision.py --candidate . --closure lean-closure.json --inventory-only --out candidate-review.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-inputs
+          path: |
+            lean-closure.json
+            candidate-review.json
+          if-no-files-found: error
 
       - name: Upload lean4-refinement proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-lean4-refinement
           path: receipts/audit-receipt-lean4-refinement.json
-          retention-days: 7
+          retention-days: 30
 
   formal-proverif:
     name: Formal Verification (ProVerif Live Symbolic Proofs)
@@ -743,12 +800,21 @@ jobs:
             install -m 0755 "$(command -v proverif)" "$HOME/.local/pqc-proverif/proverif"
           fi
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key proverif
+
       - name: Cache ProVerif verification results
         id: cache-proverif-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-proverif-verified
-          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'aead/xaes256gcm/domains_gen.go', 'aead/aesgcmsiv/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}
+          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'aead/xaes256gcm/domains_gen.go', 'aead/aesgcmsiv/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-proverif-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore proverif
 
       - name: Verify protocol codegen parity and run fail-closed ProVerif suite
         run: |
@@ -761,7 +827,9 @@ jobs:
           test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/)"
           python3 -B -m unittest discover -s scripts -p test_check_protocol_traces.py
           python3 -B scripts/check_protocol_traces.py --out protocol-traces.json
-          if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
+          python3 -B -m unittest discover -s scripts -p test_check_cascade_schedule.py
+          python3 -B scripts/check_cascade_schedule.py --out cascade-schedules.json
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
             echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-proverif-verified/report.txt"
@@ -774,8 +842,9 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-proverif.json <<EOF
-          {"layer":"proverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"proverif-2.05","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-proverif-proofs.outputs.cache-hit }}"}
+          {"layer":"proverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"proverif-2.05","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal proverif
 
       - name: Upload protocol correspondence evidence
         uses: actions/upload-artifact@v4
@@ -783,15 +852,16 @@ jobs:
           name: protocol-correspondence
           path: |
             protocol-traces.json
+            cascade-schedules.json
             verify/proverif/generated/manifest.txt
           if-no-files-found: error
-
       - name: Upload proverif proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-proverif
           path: receipts/audit-receipt-proverif.json
-          retention-days: 7
+          retention-days: 30
 
   formal-cryptoverif:
     name: Formal Verification (CryptoVerif Live Computational Proofs)
@@ -833,12 +903,21 @@ jobs:
             install -m 0644 "$TMPD/cryptoverif2.09/$lib" "$HOME/.local/pqc-cryptoverif/$lib"
           done
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key cryptoverif
+
       - name: Cache CryptoVerif verification results
         id: cache-cryptoverif-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoverif
-          key: cryptoverif-proofs-2.09-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/cryptoverif/**', 'scripts/cv_inventory.py', 'scripts/cv_syntax.py', 'cascade/protocol_gen.go') }}
+          key: cryptoverif-proofs-2.09-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/cryptoverif/**', 'scripts/cv_inventory.py', 'scripts/cv_syntax.py', 'cascade/protocol_gen.go') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore cryptoverif
 
       - name: Verify protocol codegen parity and run fail-closed CryptoVerif suite
         run: |
@@ -852,7 +931,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_cv_*.py'
           python3 -B -m unittest discover -s scripts -p test_check_cryptoverif_traces.py
           python3 -B scripts/check_cryptoverif_traces.py --out cryptoverif-traces.json
-          if [ "${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoverif/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoverif/report.txt" ]; then
             echo "CryptoVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-cryptoverif/report.txt"
@@ -865,8 +944,9 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-cryptoverif.json <<EOF
-          {"layer":"cryptoverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"cryptoverif-2.09","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}"}
+          {"layer":"cryptoverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"cryptoverif-2.09","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal cryptoverif
 
       - name: Upload computational correspondence evidence
         uses: actions/upload-artifact@v4
@@ -880,9 +960,10 @@ jobs:
       - name: Upload cryptoverif proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-cryptoverif
           path: receipts/audit-receipt-cryptoverif.json
-          retention-days: 7
+          retention-days: 30
 
   formal-gobra-core:
     name: Formal Verification (Gobra Core Shard)
@@ -904,14 +985,21 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key gobra-core
+
       - name: Cache Gobra core verification results
         id: cache-gobra-core-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-core
-          key: gobra-core-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'internal/keccak/**', 'internal/wire/**', 'internal/subtleext/**', 'internal/cascade/**', 'internal/slicealias/**', 'internal/ed448/**', 'internal/boxaead/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'curve/x448/**', 'kem/mlkem/**', 'kem/hybrid/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'sign/hybrid/**', 'hpke/**', 'authbox/**', 'x509key/**') }}
-          restore-keys: |
-            gobra-core-v26.09-5e96431b-linux-x86_64-
+          key: gobra-core-v26.09-5e96431b-linux-x86_64-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportGobra.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'internal/keccak/**', 'internal/wire/**', 'internal/subtleext/**', 'internal/cascade/**', 'internal/slicealias/**', 'internal/ed448/**', 'internal/boxaead/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'curve/x448/**', 'kem/mlkem/**', 'kem/hybrid/**', 'sign/mldsa/**', 'sign/slhdsa/**', 'sign/hybrid/**', 'hpke/**', 'authbox/**', 'x509key/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore gobra-core
 
       - name: Run live Layer 1 Gobra core shard verifier
         run: |
@@ -919,7 +1007,7 @@ jobs:
           export PATH="$HOME/.local/pqc-gobra:$PATH"
           gobra --version || gobra --help | head -n 10
           python3 verify/gobra/validate_and_merge.py --root . --shard core
-          if [ "${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-core/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-core/report.txt" ]; then
             echo "Gobra core cache hit: verified files and stubs unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-gobra-core/report.txt"
@@ -932,15 +1020,17 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-gobra-core.json <<EOF
-          {"layer":"gobra-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-gobra-core-proofs.outputs.cache-hit }}"}
+          {"layer":"gobra-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal gobra-core
 
       - name: Upload gobra-core proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-gobra-core
           path: receipts/audit-receipt-gobra-core.json
-          retention-days: 7
+          retention-days: 30
 
   formal-gobra-stateful:
     name: Formal Verification (Gobra Stateful Shard)
@@ -962,14 +1052,21 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key gobra-stateful
+
       - name: Cache Gobra stateful verification results
         id: cache-gobra-stateful-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-stateful
-          key: gobra-stateful-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportPhase2.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'sign/stateful/**', 'suites/**', 'kem/sntrup/**', 'kem/hybrid/openssh/**', 'kem/hqc/**', 'kem/frodo/**', 'kem/mceliece/**') }}
-          restore-keys: |
-            gobra-stateful-v26.09-5e96431b-linux-x86_64-
+          key: gobra-stateful-v26.09-5e96431b-linux-x86_64-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportPhase2.lean', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'sign/stateful/**', 'suites/**', 'kem/sntrup/**', 'kem/hybrid/openssh/**', 'kem/hqc/**', 'kem/frodo/**', 'kem/mceliece/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore gobra-stateful
 
       - name: Run live Layer 1 Gobra stateful shard verifier
         run: |
@@ -977,7 +1074,7 @@ jobs:
           export PATH="$HOME/.local/pqc-gobra:$PATH"
           gobra --version || gobra --help | head -n 10
           python3 verify/gobra/validate_and_merge.py --root . --shard stateful
-          if [ "${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-stateful/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-stateful/report.txt" ]; then
             echo "Gobra stateful cache hit: verified files and stubs unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-gobra-stateful/report.txt"
@@ -990,15 +1087,17 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-gobra-stateful.json <<EOF
-          {"layer":"gobra-stateful","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-gobra-stateful-proofs.outputs.cache-hit }}"}
+          {"layer":"gobra-stateful","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal gobra-stateful
 
       - name: Upload gobra-stateful proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-gobra-stateful
           path: receipts/audit-receipt-gobra-stateful.json
-          retention-days: 7
+          retention-days: 30
 
   formal-gobra-cascade-exp:
     name: Formal Verification (Gobra Cascade & Exp Shard)
@@ -1020,14 +1119,21 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-gobra/gobra"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key gobra-cascade-exp
+
       - name: Cache Gobra cascade-exp verification results
         id: cache-gobra-cascade-exp-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-gobra-cascade-exp
-          key: gobra-cascade-exp-v26.09-5e96431b-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'cascade/**', 'sign/exp/**') }}
-          restore-keys: |
-            gobra-cascade-exp-v26.09-5e96431b-linux-x86_64-
+          key: gobra-cascade-exp-v26.09-5e96431b-linux-x86_64-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/gobra/**', 'spec/lean4/Spec/ExportBitopsRoot.lean', 'cascade/**', 'sign/exp/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore gobra-cascade-exp
 
       - name: Run live Layer 1 Gobra cascade-exp shard verifier
         run: |
@@ -1035,7 +1141,7 @@ jobs:
           export PATH="$HOME/.local/pqc-gobra:$PATH"
           gobra --version || gobra --help | head -n 10
           python3 verify/gobra/validate_and_merge.py --root . --shard cascade_exp
-          if [ "${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-cascade-exp/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-gobra-cascade-exp/report.txt" ]; then
             echo "Gobra cascade-exp cache hit: verified files and stubs unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-gobra-cascade-exp/report.txt"
@@ -1048,15 +1154,17 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-gobra-cascade-exp.json <<EOF
-          {"layer":"gobra-cascade-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-gobra-cascade-exp-proofs.outputs.cache-hit }}"}
+          {"layer":"gobra-cascade-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"${GOBRA_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal gobra-cascade-exp
 
       - name: Upload gobra-cascade-exp proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-gobra-cascade-exp
           path: receipts/audit-receipt-gobra-cascade-exp.json
-          retention-days: 7
+          retention-days: 30
 
   formal-cryptoline:
     name: Formal Verification (CryptoLine Live Assembly/Algebra)
@@ -1119,12 +1227,21 @@ jobs:
           ldd "$HOME/.local/pqc-cryptoline/cv" | awk '/\/\.opam\// {print $3}' | xargs -r -I{} cp -L {} "$HOME/.local/pqc-cryptoline/lib/"
           LD_LIBRARY_PATH="$HOME/.local/pqc-cryptoline/lib" ldd "$HOME/.local/pqc-cryptoline/cv" | tee /dev/stderr | grep -q "not found" && exit 1 || true
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key cryptoline
+
       - name: Cache CryptoLine verification results
         id: cache-cryptoline-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoline-verified
-          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'spec/generated/simd_contracts.json', 'internal/kernels/**', 'internal/cpu/**') }}
+          key: cryptoline-proofs-4e56a0bd-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', 'Makefile', 'verify/cryptoline/**', 'spec/generated/*.cl', 'spec/generated/simd_contracts.json', 'internal/kernels/**', 'internal/cpu/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore cryptoline
 
       - name: Run live Layer 3 CryptoLine verifier (cryptoline-ci)
         run: |
@@ -1135,7 +1252,7 @@ jobs:
           export CRYPTOLINE_JOBS=4
           export CRYPTOLINE_HEAVY_JOBS=2
           cv -help | head -n 20
-          if [ "${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoline-verified/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoline-verified/report.txt" ]; then
             echo "CryptoLine cache hit: specs, lifters, and kernels unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-cryptoline-verified/report.txt"
@@ -1148,15 +1265,17 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-cryptoline.json <<EOF
-          {"layer":"cryptoline","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"cryptoline-${CRYPTOLINE_COMMIT}+bitwuzla-0.11.1+singular","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-cryptoline-proofs.outputs.cache-hit }}"}
+          {"layer":"cryptoline","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"cryptoline-${CRYPTOLINE_COMMIT}+bitwuzla-0.11.1+singular","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal cryptoline
 
       - name: Upload cryptoline proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-cryptoline
           path: receipts/audit-receipt-cryptoline.json
-          retention-days: 7
+          retention-days: 30
 
   formal-binsec-core:
     name: Formal Verification (Binsec/Rel Live Binary CT - Core Shard)
@@ -1186,19 +1305,28 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-binsec/binsec"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key binsec-core
+
       - name: Cache Binsec core shard verification results
         id: cache-binsec-core-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-core-verified
-          key: binsec-core-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/decaf448/**', 'curve/x448/**', 'internal/cpu/**', 'internal/ctxaead/**', 'internal/ed448/**', 'internal/keccak/**', 'internal/acvptest/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/prehash/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/mlkem/**', 'sign/mldsa/**', 'sign/slhdsa/**') }}
+          key: binsec-core-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/decaf448/**', 'curve/x448/**', 'internal/cpu/**', 'internal/ctxaead/**', 'internal/ed448/**', 'internal/keccak/**', 'internal/acvptest/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/prehash/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/mlkem/**', 'sign/mldsa/**', 'sign/slhdsa/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore binsec-core
 
       - name: Run live Binsec/Rel core shard verifier (binsec-core-ci)
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-binsec:$PATH"
           binsec -version
-          if [ "${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-core-verified/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-core-verified/report.txt" ]; then
             echo "Binsec core shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-binsec-core-verified/report.txt"
@@ -1211,15 +1339,17 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-binsec-core.json <<EOF
-          {"layer":"binsec-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-binsec-core-proofs.outputs.cache-hit }}"}
+          {"layer":"binsec-core","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal binsec-core
 
       - name: Upload binsec-core proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-binsec-core
           path: receipts/audit-receipt-binsec-core.json
-          retention-days: 7
+          retention-days: 30
 
   formal-binsec-conservative:
     name: Formal Verification (Binsec/Rel Live Binary CT - Conservative Shard)
@@ -1249,19 +1379,28 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-binsec/binsec"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key binsec-conservative
+
       - name: Cache Binsec conservative shard verification results
         id: cache-binsec-conservative-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-conservative-verified
-          key: binsec-conservative-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/cpu/**', 'internal/keccak/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/frodo/**', 'kem/hqc/**', 'kem/mceliece/**', 'kem/sntrup/**', 'sign/stateful/**') }}
+          key: binsec-conservative-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/cpu/**', 'internal/keccak/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/frodo/**', 'kem/hqc/**', 'kem/mceliece/**', 'kem/sntrup/**', 'sign/stateful/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore binsec-conservative
 
       - name: Run live Binsec/Rel conservative shard verifier (binsec-conservative-ci)
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-binsec:$PATH"
           binsec -version
-          if [ "${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-conservative-verified/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-conservative-verified/report.txt" ]; then
             echo "Binsec conservative shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-binsec-conservative-verified/report.txt"
@@ -1274,15 +1413,17 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-binsec-conservative.json <<EOF
-          {"layer":"binsec-conservative","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-binsec-conservative-proofs.outputs.cache-hit }}"}
+          {"layer":"binsec-conservative","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal binsec-conservative
 
       - name: Upload binsec-conservative proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-binsec-conservative
           path: receipts/audit-receipt-binsec-conservative.json
-          retention-days: 7
+          retention-days: 30
 
   formal-binsec-exp:
     name: Formal Verification (Binsec/Rel Live Binary CT - Exp Shard)
@@ -1312,19 +1453,28 @@ jobs:
           SH
           chmod 0755 "$HOME/.local/pqc-binsec/binsec"
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key binsec-exp
+
       - name: Cache Binsec exp shard verification results
         id: cache-binsec-exp-proofs
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-exp-verified
-          key: binsec-exp-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'sign/exp/faest/**', 'sign/exp/internal/fndsaint/**', 'sign/exp/internal/sigtest/**', 'sign/exp/internal/voleith/**', 'sign/exp/mayo/**', 'sign/exp/sdith/**', 'sign/exp/uov/**') }}
+          key: binsec-exp-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('internal/entropy/**', 'internal/policy/**', 'internal/signadapter/**', 'internal/streamio/**', 'rng/**', 'go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'sign/exp/faest/**', 'sign/exp/internal/fndsaint/**', 'sign/exp/internal/sigapi/**', 'sign/exp/internal/sigtest/**', 'sign/exp/internal/voleith/**', 'sign/exp/mayo/**', 'sign/exp/sdith/**', 'sign/exp/uov/**') }}-${{ env.PROOF_KEY }}
+
+      - name: Check cached outputs and producer identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_HIT: ${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}
+        run: python3 -B scripts/proof_receipt.py restore binsec-exp
 
       - name: Run live Binsec/Rel exp shard verifier (binsec-exp-ci)
         run: |
           set -euo pipefail
           export PATH="$HOME/.local/pqc-binsec:$PATH"
           binsec -version
-          if [ "${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-exp-verified/report.txt" ]; then
+          if [ "${PROOF_RESTORED}" = "true" ] && [ -s "$HOME/.cache/pqc-binsec-exp-verified/report.txt" ]; then
             echo "Binsec exp shard cache hit: harnesses and target packages unchanged; reusing verified proof report"
             proof_execution=reused
             cat "$HOME/.cache/pqc-binsec-exp-verified/report.txt"
@@ -1337,15 +1487,17 @@ jobs:
           fi
           mkdir -p receipts
           cat > receipts/audit-receipt-binsec-exp.json <<EOF
-          {"layer":"binsec-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-binsec-exp-proofs.outputs.cache-hit }}"}
+          {"layer":"binsec-exp","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"${BINSEC_IMAGE}","execution":"${proof_execution:-fresh}","cache_hit":"${PROOF_RESTORED}"}
           EOF
+          python3 -B scripts/proof_receipt.py seal binsec-exp
 
       - name: Upload binsec-exp proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-binsec-exp
           path: receipts/audit-receipt-binsec-exp.json
-          retention-days: 7
+          retention-days: 30
 
   formal-ctaudit:
     name: Formal Verification (ctaudit 4-Target Binary CT, Zeroize, MemSafe Gate & Declassify)
@@ -1366,6 +1518,9 @@ jobs:
       - name: Populate workspace checksums for isolation checks
         run: go list -m all > /dev/null
 
+      - name: Fingerprint proof inputs
+        run: python3 -B scripts/proof_receipt.py key ctaudit
+
       - name: Run full ctaudit suite, fail-closed MemSafe gate, and regression tests
         run: |
           set -euo pipefail
@@ -1375,15 +1530,253 @@ jobs:
           cat > receipts/audit-receipt-ctaudit.json <<EOF
           {"layer":"ctaudit","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","go_version":"${{ steps.setup-go.outputs.go-version }}","tool":"ctaudit-4target-memsafe-gate-dit-declassify","memsafe_mode":"zero-boundary-panic-plus-ssa-ratchet","execution":"fresh","cache_hit":"false"}
           EOF
+          python3 -B scripts/proof_receipt.py seal ctaudit
+
+      - name: Match individual SSA sites to reviewed memory contracts
+        run: |
+          go run ./tools/ctaudit memsafe-report . > memory-sites.json
+          python3 -B scripts/check_memory_sites.py memory-sites.json --out memory-evidence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memory-evidence
+          path: memory-evidence.json
+          if-no-files-found: error
 
       - name: Upload ctaudit proof receipt
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: audit-receipt-ctaudit
           path: receipts/audit-receipt-ctaudit.json
-          retention-days: 7
+          retention-days: 30
+
+  api-compatibility:
+    name: Public API and buffer costs (Go ${{ matrix.go }})
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.26', '1.27']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go == '1.26' && '1.26.12' || '1.27.5' }}
+          cache-dependency-path: |
+            go.sum
+            tools/ctaudit/go.sum
+      - name: Compare with the v0.3.3 consumer API and allocation baseline
+        run: |
+          set -euo pipefail
+          baseline=$(mktemp -d)
+          trap 'rm -rf "$baseline"' EXIT
+          git archive 97ee93484d1d1e69ff9b340ef43137b4370e84e3 | tar -x -C "$baseline"
+          mkdir api
+          go run ./tools/ctaudit/cmd/apisurface -root "$baseline" > api/before.json
+          go run ./tools/ctaudit/cmd/apisurface > api/after.json
+          python3 -B scripts/check_api_surface.py '${{ matrix.go }}' api/before.json api/after.json
+          python3 -B scripts/bench_public.py --legacy --root "$baseline" --out api/baseline-costs.json
+          python3 -B scripts/bench_public.py --compare api/baseline-costs.json --out api/costs.json
+      - name: Inventory normal and pure-Go build paths for all ten targets
+        run: |
+          set -euo pipefail
+          go run ./tools/ctaudit/cmd/productionpaths -manifest verify/production.yml -inventory -out api/targets.json
+          go run ./tools/ctaudit/cmd/productionpaths -manifest verify/production.yml -inventory -tags purego -out api/targets-purego.json
+      - name: Measure shared keys, provider use and frame costs
+        run: |
+          set -euo pipefail
+          go test -run '^$' -bench . -benchmem -benchtime=100ms ./scripts/testdata/keycost ./scripts/testdata/boxcost > api/caller-costs.txt
+          GODEBUG=fips140=on go test -run '^$' -bench 'KeyOwnership|KeySharing' -benchmem -benchtime=100ms ./scripts/testdata/keycost > api/delegated-costs.txt
+          go test -run '^$' -bench 'DRBG|MLDSASignOptions' -benchmem -benchtime=50ms ./rng/drbg ./sign/mldsa > api/generator-costs.txt
+          go test -run '^$' -bench 'MLKEMCodec|ExpandedPair' -benchmem -benchtime=50ms ./x509key ./kem/mlkem > api/encoding-costs.txt
+          python3 -B scripts/bench_destroy.py > api/destroy-costs.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-${{ matrix.go }}
+          path: api/
+          if-no-files-found: error
+
+  production-matrix:
+    name: Native consumers (${{ matrix.host.arch }}, Go ${{ matrix.tool.primary }})
+    runs-on: ${{ matrix.host.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - {arch: amd64, runner: depot-ubuntu-24.04-8}
+          - {arch: arm64, runner: depot-ubuntu-24.04-arm-8}
+        tool:
+          - {primary: '1.26', alternate: '1.27'}
+          - {primary: '1.27', alternate: '1.26'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.tool.alternate == '1.26' && '1.26.12' || '1.27.5' }}
+          cache: false
+      - name: Record alternate compiler for cross-build peers
+        run: echo "ALTERNATE_GO=$(go env GOROOT)/bin/go" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.tool.primary == '1.26' && '1.26.12' || '1.27.5' }}
+          cache-dependency-path: |
+            go.sum
+            tools/ctaudit/go.sum
+      - name: Check separate Box and Cascade consumers in both directions
+        run: ./scripts/production_matrix.sh "$ALTERNATE_GO" reports
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.host.arch }}-${{ matrix.tool.primary }}
+          path: reports/
+          if-no-files-found: error
+
+  byte-exchange:
+    name: Public corpus (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: depot-ubuntu-24.04-4}
+          - {arch: arm64, runner: depot-ubuntu-24.04-arm-8}
+          - {arch: '386', runner: depot-ubuntu-24.04-4}
+          - {arch: s390x, runner: depot-ubuntu-24.04-4}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: go.sum
+      - name: Populate the module cache before offline consumer builds
+        run: GOWORK=off go mod download
+      - name: Check the pinned byte corpus and archive mutation
+        if: matrix.arch == 'amd64'
+        run: GOWORK=off CGO_ENABLED=0 go test -count=1 ./scripts/testdata/byteexchange
+      - name: Install the big-endian user-mode emulator
+        if: matrix.arch == 's390x'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+      - name: Decode and re-encode the shared corpus
+        run: |
+          set -euo pipefail
+          emulator=()
+          if [[ '${{ matrix.arch }}' == s390x ]]; then emulator=(qemu-s390x); fi
+          if [[ '${{ matrix.arch }}' == 386 ]]; then
+            GOOS=linux GOARCH=386 CGO_ENABLED=0 go test -count=1 ./internal/wire
+          fi
+          ./scripts/check_byteexchange.sh '${{ matrix.arch }}' "${emulator[@]}" | tee exchange.txt
+          tail -n 1 exchange.txt > corpus.sha256
+          grep -Ex '[0-9a-f]{64}' corpus.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bytes-${{ matrix.arch }}
+          path: |
+            corpus.sha256
+            exchange.txt
+          if-no-files-found: error
+
+  external-interop:
+    name: External key and operation exchanges
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Run OpenSSL, JVM and C interoperability tests
+        run: |
+          set -euo pipefail
+          GOWORK=off go mod download
+          ./scripts/test_interop40.sh interop.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: external-interop
+          path: interop.json
+          if-no-files-found: error
+
+  consumer-evidence:
+    name: Verify 52 native profiles and 96 Cascade sessions
+    timeout-minutes: 15
+    needs: [production-matrix, byte-exchange]
+    runs-on: depot-ubuntu-24.04-4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{native,bytes}-*'
+          path: evidence
+      - run: python3 -B scripts/collect_matrix.py --evidence evidence --sha "$GITHUB_SHA" --out combined
+      - uses: actions/upload-artifact@v4
+        with:
+          name: consumer-evidence
+          path: combined/
+          if-no-files-found: error
+
+  independent-review:
+    name: Verify protected specification approval
+    timeout-minutes: 10
+    runs-on: depot-ubuntu-24.04-4
+    needs: formal-lean4-refinement
+    permissions:
+      contents: read
+      actions: read
+    env:
+      REVIEW_REPO: ${{ vars.PQC_REVIEW_REPOSITORY }}
+      REVIEW_SHA: ${{ vars.PQC_REVIEW_SHA }}
+    steps:
+      - name: Require a separate repository and immutable revision
+        run: |
+          if [[ ! "$REVIEW_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ || "${REVIEW_REPO,,}" = "${GITHUB_REPOSITORY,,}" || ! "$REVIEW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Independent approval missing. Set PQC_REVIEW_REPOSITORY and PQC_REVIEW_SHA after review."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.REVIEW_REPO }}
+          ref: ${{ env.REVIEW_SHA }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: review-inputs
+          path: evidence
+      - name: Run the pinned checker outside the candidate checkout
+        run: |
+          set -euo pipefail
+          test "$(git -C trusted rev-parse HEAD)" = "$REVIEW_SHA"
+          REVIEW_APPROVAL_SHA256=$(git -C trusted show "$REVIEW_SHA:approval.json" | sha256sum | cut -d' ' -f1)
+          export REVIEW_APPROVAL_SHA256
+          python3 -I -B trusted/check_revision.py --candidate candidate --closure evidence/lean-closure.json --out reviewed.json
+          printf '%s@%s\n' "$REVIEW_REPO" "$REVIEW_SHA" > review-source.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: specification-approval
+          path: |
+            reviewed.json
+            review-source.txt
+          if-no-files-found: error
 
   audit-gate:
+    permissions:
+      actions: read
+      contents: read
     name: Formal Audit Gate (All 7 Layers + ctaudit LIVE_PROVED)
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 5
@@ -1404,12 +1797,18 @@ jobs:
       - formal-cryptoverif
       - formal-ctaudit
     steps:
+      - uses: actions/checkout@v4
       - name: Download all formal layer proof receipts
         uses: actions/download-artifact@v4
         with:
           pattern: audit-receipt-*
           path: receipts
           merge-multiple: true
+
+      - name: Verify producer run, input digest and target for all receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/proof_receipt.py verify
 
       - name: Validate all 7 formal layers and ctaudit reported LIVE_PROVED for this commit
         run: |
@@ -1452,9 +1851,9 @@ jobs:
               cached = data["cache_hit"] == "true"
               allowed = {"fresh"}
               if layer.startswith("lean4-"):
-                  allowed = {"incremental"} if cached else {"fresh", "incremental"}
+                  allowed = {"incremental"} if cached else {"fresh"}
               elif cached and layer != "ctaudit":
-                  allowed = {"fresh", "reused"}
+                  allowed = {"reused"}
               if execution not in allowed or (layer == "ctaudit" and cached):
                   raise SystemExit(f"audit-gate FAIL: inconsistent proof execution for {layer}: {execution}")
               summary.append(data)
@@ -1462,3 +1861,56 @@ jobs:
           for item in summary:
               print(f"  - {item['layer']}: {item['status']} ({item['tool']}, {item['execution']})")
           PY
+
+  release-gate:
+    name: Release evidence and all required jobs
+    if: always()
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 10
+    needs:
+      - lint-and-hygiene
+      - test-linux-amd64
+      - official-vectors
+      - production-check
+      - test-wycheproof
+      - test-linux-amd64-race
+      - fuzz-parsers
+      - test-linux-arm64
+      - test-windows-amd64
+      - cross-compile-and-docs
+      - formal-pqctv-and-audit
+      - formal-lean4-specs
+      - formal-lean4-refinement
+      - formal-proverif
+      - formal-cryptoverif
+      - formal-gobra-core
+      - formal-gobra-stateful
+      - formal-gobra-cascade-exp
+      - formal-cryptoline
+      - formal-binsec-core
+      - formal-binsec-conservative
+      - formal-binsec-exp
+      - formal-ctaudit
+      - api-compatibility
+      - production-matrix
+      - byte-exchange
+      - external-interop
+      - consumer-evidence
+      - independent-review
+      - audit-gate
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: evidence
+      - name: Check all proof, consumer and interoperability evidence
+        env:
+          REVIEW_REPO: ${{ vars.PQC_REVIEW_REPOSITORY }}
+          REVIEW_SHA: ${{ vars.PQC_REVIEW_SHA }}
+          REQUIRED_JOBS: ${{ toJSON(needs) }}
+        run: python3 -B scripts/check_release.py evidence --out release-evidence.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-evidence
+          path: release-evidence.json
+          if-no-files-found: error

@@ -13,8 +13,12 @@ BASELINE_SHA = '16f1e74c1a96841e00d5290dda71cf95887e4c0622f4645a43e14bf4b80ebd3b
 ADDITIONS_SHA = 'bd19073e45324382e1a5eaeffd093150ecd99a0b6bd22a26c6b4137dead2792a'
 # The v0.3.3 reference includes 26 specification or runtime files, 199
 # original statements, one addition and their 200 kernel closures.
-REFERENCE_SHA = '8bf96aef6ff491a6645e42da72c2d04f295f4d0d8ae22338089b1ea9477f0930'
-GATES = ('.github/workflows/ci.yml', 'scripts/check_lean_baseline.py',
+REFERENCE_SHA = '712a06375561d02e0206cfb0311604c37d88bd791bc0c0e5f0055e9410584773'
+GATES = ('Makefile', 'go.mod', 'go.sum', 'go.work', 'spec/lean4/Spec/GoModel.lean',
+         'scripts/check_revision.py', 'scripts/check_protocol_traces.py', 'scripts/check_cryptoverif_traces.py',
+         'scripts/cv_inventory.py', 'scripts/cv_syntax.py', 'scripts/cv_datagrams.py',
+         'scripts/cv_header.py', 'scripts/cv_handshake.py', 'scripts/protocol_roles.py',
+         '.github/workflows/ci.yml', 'scripts/check_lean_baseline.py',
          'scripts/check_lean_nonvacuity.py', 'scripts/lean4_ci.sh', 'scripts/check_lean_closure.py',
          'spec/lean4/TrustInventory.lean', 'spec/lean4/lakefile.lean', 'spec/lean4/lean-toolchain',
          'scripts/proof_receipt.py', 'scripts/check_wire_translation.sh', 'verify/go2lean.yml',
@@ -80,10 +84,17 @@ def bindings(root, closure, *, reference=False):
         raise ValueError('missing Lean toolchain')
     result['toolchain'] = fingerprint(evidence['toolchain'])
     result.update({'gate:' + name: digest(root / name) for name in GATES if not reference or (root / name).is_file()})
-    for directory in ('tools/go2lean', 'tools/ctaudit', 'spec/lean4/Spec/GoModel', 'scripts/testdata', 'test/interop40'):
-        for path in sorted((root / directory).rglob('*')):
-            if path.suffix in ('.go', '.lean', '.mod', '.sum', '.java', '.c', '.py', '.sh', '.json', '.sha256'):
-                result['input:' + path.relative_to(root).as_posix()] = digest(path)
+    # Include imported checker modules, standalone proof runners and their
+    # generated inputs. Refinement proof bodies are outside the statement pin.
+    for directory in ('tools', 'scripts', 'verify', 'spec/protocol', 'spec/generated',
+                      'spec/lean4/Spec/GoModel', 'test/interop40'):
+        for path in (root / directory).rglob('*'):
+            if path.suffix not in ('.go', '.lean', '.mod', '.sum', '.java', '.c', '.py', '.sh', '.json',
+                                    '.sha256', '.gobra', '.ini', '.txt', '.yml', '.pv', '.ocv', '.cl', '.smt2'):
+                continue
+            name = path.relative_to(root).as_posix()
+            if name not in GATES:
+                result['input:' + name] = digest(path)
     return result
 
 
