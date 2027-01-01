@@ -458,6 +458,8 @@ func parsePKCS8Envelope(der []byte) (oid asn1.ObjectIdentifier, pkBytes, wantPub
 // private key into a Tier 1 private key.
 // Rejects [0] IMPLICIT Attributes, rejects [1] publicKey in v0, verifies [1] publicKey in v1
 // against the derived public key, and supports all three RFC 9881/9935 CHOICE forms for ML-DSA/ML-KEM.
+// Expanded-only ML-KEM import checks the encoding and public key hash, not pairwise
+// consistency. RFC 9935 Appendix C.4.1 example 2 passes those structural checks.
 func ParsePKCS8PrivateKey(der []byte) (any, error) {
 	oid, pkBytes, wantPub, err := parsePKCS8Envelope(der)
 	if err != nil {
