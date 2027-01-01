@@ -2,7 +2,7 @@ package hpke
 
 import (
 	"bytes"
-	"crypto"
+	"crypto/ecdh"
 	"crypto/fips140"
 	stdhpke "crypto/hpke"
 	"crypto/rand"
@@ -32,7 +32,7 @@ func verifyDeriveKeyPairAndStdlib(t *testing.T, k KEM, ikm []byte) {
 	}
 	defer sk.Destroy()
 
-	stdK, _ := stdlibKEM(k.ID())
+	stdK := stdlibKEM(k.ID())
 	stdSK, err := stdK.DeriveKeyPair(ikm)
 	if err != nil {
 		t.Fatalf("%s std DeriveKeyPair: %v", k.Name(), err)
@@ -41,6 +41,12 @@ func verifyDeriveKeyPairAndStdlib(t *testing.T, k KEM, ikm []byte) {
 		t.Fatalf("%s DeriveKeyPair public key diverged from Go stdlib crypto/hpke", k.Name())
 	}
 
+	verifyStdlibKeyConversions(t, sk, stdSK)
+}
+
+func verifyStdlibKeyConversions(t *testing.T, sk PrivateKey, stdSK stdhpke.PrivateKey) {
+	t.Helper()
+	k := sk.KEM()
 	fromPK, err := FromStdlibPublicKey(stdSK.PublicKey())
 	if err != nil || !fromPK.Equal(sk.PublicKey()) {
 		t.Fatalf("%s FromStdlibPublicKey failed: %v", k.Name(), err)
@@ -51,20 +57,19 @@ func verifyDeriveKeyPairAndStdlib(t *testing.T, k KEM, ikm []byte) {
 	}
 	defer fromSK.Destroy()
 
-	buf := make([]byte, k.PrivateKeySize())
-	if err := sk.BytesTo(buf); err != nil {
-		t.Fatalf("%s BytesTo: %v", k.Name(), err)
+	buf, err := sk.Bytes()
+	want, stdErr := stdSK.Bytes()
+	if err != nil || stdErr != nil || !bytes.Equal(buf, want) {
+		t.Fatalf("%s private encoding differs from crypto/hpke: %v, %v", k.Name(), err, stdErr)
 	}
 }
 
 func TestDeriveKeyPairAndStdlibInterop(t *testing.T) {
 	ikm := bytes.Repeat([]byte{0x33}, 64)
-	for _, k := range []KEM{MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), XWing()} {
+	for _, k := range dropInKEMs() {
 		verifyDeriveKeyPairAndStdlib(t, k, ikm)
 	}
-	if _, err := MLKEM1024().DeriveKeyPair(ikm[:16]); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("short ikm err = %v, want ErrInvalidInput", err)
-	}
+	verifyDeriveKeyPairAndStdlib(t, MLKEM1024(), ikm[:16])
 }
 
 func TestAppendSealOpenZeroAllocAndInPlace(t *testing.T) {
@@ -121,14 +126,21 @@ func TestAppendSealOpenZeroAllocAndInPlace(t *testing.T) {
 }
 
 type parityBundle struct {
-	sk    *PrivateKey
+	sk    PrivateKey
 	stdPK stdhpke.PublicKey
 	stdSK stdhpke.PrivateKey
 }
 
+func dropInKEMs() []KEM {
+	return []KEM{
+		MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), MLKEM768X25519(),
+		DHKEM(ecdh.P256()), DHKEM(ecdh.P384()), DHKEM(ecdh.P521()), DHKEM(ecdh.X25519()),
+	}
+}
+
 func makeParityBundles(t *testing.T) []parityBundle {
 	t.Helper()
-	kems := []KEM{MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), XWing()}
+	kems := dropInKEMs()
 	bundles := make([]parityBundle, len(kems))
 	for i, k := range kems {
 		sk, err := k.GenerateKey()
@@ -198,7 +210,7 @@ func verifyOurToStd(t *testing.T, b parityBundle, in parityInput) {
 		t.Fatalf("std NewRecipient: %v", err)
 	}
 	assertExportEqual(t, [2]exportFn{sender.Export, stdR.Export}, "parity-ctx", 32)
-	if in.aead.isExportOnly() {
+	if in.aead.ID() == aeadIDExportOnly {
 		return
 	}
 	ct, err := sender.Seal(in.aad, in.msg)
@@ -225,7 +237,7 @@ func verifyStdToOur(t *testing.T, b parityBundle, in parityInput) {
 	}
 	defer ourR.Destroy()
 	assertExportEqual(t, [2]exportFn{stdS.Export, ourR.Export}, "parity-ctx-2", 48)
-	if in.aead.isExportOnly() {
+	if in.aead.ID() == aeadIDExportOnly {
 		return
 	}
 	ct, err := stdS.Seal(in.aad, in.msg)
@@ -303,7 +315,7 @@ func TestModePSKAllKDFsAndValidation(t *testing.T) {
 	}
 }
 
-func verifyPSKRoundTrip(t *testing.T, sk *PrivateKey, kdf KDF, cred PSK) {
+func verifyPSKRoundTrip(t *testing.T, sk PrivateKey, kdf KDF, cred PSK) {
 	t.Helper()
 	ct, err := SealPSK(sk.PublicKey(), kdf, AES256GCM(), cred, []byte("info-binding"), []byte("authenticated via PSK"))
 	if err != nil {
@@ -321,14 +333,7 @@ func verifyPSKRoundTrip(t *testing.T, sk *PrivateKey, kdf KDF, cred PSK) {
 }
 
 func TestPrivateKEMDomainSeparationAndNonceOverflow(t *testing.T) {
-	privKEM, err := NewPrivateKEM(KEMDesc{
-		ID: 0xFF99, Name: "TestPrivateKEM",
-		PublicKeySize: xwing.PublicKeySize, PrivateKeySize: xwing.SeedSize,
-		EncSize: xwing.CiphertextSize, SharedSecretSize: xwing.SharedKeySize,
-		GenerateKey:   func() (crypto.Decapsulator, error) { return xwing.GenerateKey() },
-		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return xwing.NewPublicKey(b) },
-		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return xwing.NewPrivateKey(b) },
-	})
+	privKEM, err := NewPrivateKEM(privateMLKEMDescriptor(0xFF99, pqc.Security{}))
 	if err != nil {
 		t.Fatalf("NewPrivateKEM: %v", err)
 	}
@@ -389,14 +394,14 @@ func verifySessionSealOpenAndOverflow(t *testing.T, sender *Sender, r *Recipient
 }
 
 func TestZeroValueAndNilSafety(t *testing.T) {
-	var zeroKEM KEM
+	var zeroKEM kem
 	if zeroKEM.Name() != "hpke-invalid" {
 		t.Fatalf("zero KEM Name = %q", zeroKEM.Name())
 	}
 	if _, err := zeroKEM.GenerateKey(); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("zero KEM GenerateKey = %v, want ErrUnsupportedSuite", err)
 	}
-	var zeroSK PrivateKey
+	var zeroSK privateKey
 	if _, err := zeroSK.Bytes(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.Bytes = %v, want ErrInvalidKey", err)
 	}
@@ -485,7 +490,7 @@ func TestSecurityIntrospection(t *testing.T) {
 
 func verifyKEMSecurity(t *testing.T) {
 	t.Helper()
-	var zeroKEM KEM
+	var zeroKEM kem
 	if zeroKEM.Security() != (pqc.Security{}) {
 		t.Fatalf("zero KEM Security = %+v, want zero", zeroKEM.Security())
 	}
@@ -591,14 +596,7 @@ func checkSessionSecurityCase(t *testing.T, tc sessionSecurityCase) {
 
 func newCustomSecPrivateKEM(t *testing.T, customSec pqc.Security) KEM {
 	t.Helper()
-	privKEM, err := NewPrivateKEM(KEMDesc{
-		ID: 0xFF9A, Name: "CustomSecKEM", Security: customSec,
-		PublicKeySize: xwing.PublicKeySize, PrivateKeySize: xwing.SeedSize,
-		EncSize: xwing.CiphertextSize, SharedSecretSize: xwing.SharedKeySize,
-		GenerateKey:   func() (crypto.Decapsulator, error) { return xwing.GenerateKey() },
-		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return xwing.NewPublicKey(b) },
-		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return xwing.NewPrivateKey(b) },
-	})
+	privKEM, err := NewPrivateKEM(privateMLKEMDescriptor(0xFF9A, customSec))
 	if err != nil {
 		t.Fatalf("NewPrivateKEM: %v", err)
 	}

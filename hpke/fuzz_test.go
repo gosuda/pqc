@@ -8,7 +8,7 @@ import (
 
 const maxFuzzInput = 65536
 
-func newDeterministicHPKEKey(f *testing.F, kem hpke.KEM) *hpke.PrivateKey {
+func newDeterministicHPKEKey(f *testing.F, kem hpke.KEM) hpke.PrivateKey {
 	f.Helper()
 	ikm := make([]byte, kem.PrivateKeySize())
 	for i := range ikm {
@@ -26,7 +26,7 @@ type hpkeFuzzEnv struct {
 	kdf  hpke.KDF
 	aead hpke.AEAD
 	info []byte
-	sk   *hpke.PrivateKey
+	sk   hpke.PrivateKey
 }
 
 func seedHPKECorpus(f *testing.F, env hpkeFuzzEnv) {

@@ -1,6 +1,11 @@
 package hpke
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"gosuda.org/pqc"
+)
 
 func assertZeroSlice(t *testing.T, name string, b []byte) {
 	t.Helper()
@@ -28,10 +33,11 @@ func verifyPSKDestroyZeroize(t *testing.T) {
 func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	verifyPSKDestroyZeroize(t)
 
-	sk, err := MLKEM768().GenerateKey()
+	key, err := MLKEM768().GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
+	sk := key.(*privateKey)
 	_, sender, err := NewSender(sk.PublicKey(), HKDFSHA256(), AES256GCM(), []byte("info"))
 	if err != nil {
 		t.Fatalf("NewSender: %v", err)
@@ -47,7 +53,13 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	sender.ctx.mu.Unlock()
 	assertZeroSlice(t, "exporterSecret", expRef)
 
+	sk.mu.RLock()
+	native := sk.dec.native
+	sk.mu.RUnlock()
 	sk.Destroy()
+	if b, err := native.ExportSeed(); b != nil || !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("underlying native private key survived Destroy: %v", err)
+	}
 	sk.mu.RLock()
 	destroyed := sk.destroyed
 	dec := sk.dec

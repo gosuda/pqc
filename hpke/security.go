@@ -2,7 +2,7 @@ package hpke
 
 import "gosuda.org/pqc"
 
-func combineHPKESecurity(kemSec pqc.Security, kdf KDF, aead AEAD) pqc.Security {
+func combineHPKESecurity(kemSec pqc.Security, kdf kdfAlgorithm, aead aeadAlgorithm) pqc.Security {
 	sec := kemSec
 	sec.Reject = pqc.RejectExplicit
 	sec.SymmetricBits = aead.KeySize() * 8
@@ -15,7 +15,7 @@ func combineHPKESecurity(kemSec pqc.Security, kdf KDF, aead AEAD) pqc.Security {
 		sec.IND = pqc.INDCCA3
 		sec.Attrs |= pqc.AttrINTCTXT
 	}
-	if sec.SymmetricBits == 128 || kdf.id == pqc.KDFIDSHAKE128 || kdf.id == pqc.KDFIDTurboSHAKE128 {
+	if sec.SymmetricBits == 128 || kdf.ID() == pqc.KDFIDSHAKE128 || kdf.ID() == pqc.KDFIDTurboSHAKE128 {
 		if sec.Category > pqc.Category1 {
 			sec.Category = pqc.Category1
 		}

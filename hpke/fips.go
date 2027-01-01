@@ -3,128 +3,117 @@ package hpke
 import (
 	"crypto/fips140"
 	stdhpke "crypto/hpke"
+	"errors"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/policy"
 )
 
-func stdlibKEM(id uint16) (stdhpke.KEM, bool) {
-	switch id {
-	case pqc.KEMIDMLKEM768:
-		return stdhpke.MLKEM768(), true
-	case pqc.KEMIDMLKEM1024:
-		return stdhpke.MLKEM1024(), true
-	case pqc.KEMIDMLKEM768P256:
-		return stdhpke.MLKEM768P256(), true
-	case pqc.KEMIDMLKEM1024P384:
-		return stdhpke.MLKEM1024P384(), true
-	case pqc.KEMIDXWing:
-		return stdhpke.MLKEM768X25519(), true
-	default:
-		return nil, false
-	}
+var errHPKEPolicy = errors.Join(pqc.ErrPolicyViolation, pqc.ErrUnsupportedSuite)
+
+func stdlibKEM(id uint16) stdhpke.KEM {
+	k, _ := stdhpke.NewKEM(id)
+	return k
 }
 
 func stdlibKDF(id uint16) (stdhpke.KDF, bool) {
-	switch id {
-	case pqc.KDFIDHKDFSHA256:
-		return stdhpke.HKDFSHA256(), true
-	case pqc.KDFIDHKDFSHA384:
-		return stdhpke.HKDFSHA384(), true
-	case pqc.KDFIDHKDFSHA512:
-		return stdhpke.HKDFSHA512(), true
-	case pqc.KDFIDSHAKE128:
-		return stdhpke.SHAKE128(), true
-	case pqc.KDFIDSHAKE256:
-		return stdhpke.SHAKE256(), true
-	default:
-		return nil, false
-	}
+	k, err := stdhpke.NewKDF(id)
+	return k, err == nil
 }
 
 func stdlibAEAD(id uint16) (stdhpke.AEAD, bool) {
-	switch id {
-	case aeadIDAES128GCM:
-		return stdhpke.AES128GCM(), true
-	case aeadIDAES256GCM:
-		return stdhpke.AES256GCM(), true
-	case aeadIDChaCha20Poly1305:
-		return stdhpke.ChaCha20Poly1305(), true
-	case aeadIDExportOnly:
-		return stdhpke.ExportOnly(), true
-	default:
-		return nil, false
-	}
+	a, err := stdhpke.NewAEAD(id)
+	return a, err == nil
 }
 
-func canDelegateFIPS(kemID uint16, kdf KDF, aead AEAD) (stdhpke.KDF, stdhpke.AEAD, bool) {
-	if !fips140.Enabled() {
-		return nil, nil, false
+func concreteAlgorithms(kdf KDF, aead AEAD) (kdfAlgorithm, aeadAlgorithm) {
+	if policy.IsNil(kdf) || policy.IsNil(aead) {
+		return kdfAlgorithm{}, aeadAlgorithm{}
 	}
-	if _, ok := stdlibKEM(kemID); !ok {
-		return nil, nil, false
-	}
-	skdf, ok := stdlibKDF(kdf.id)
-	if !ok {
-		return nil, nil, false
-	}
-	saead, ok := stdlibAEAD(aead.id)
-	if !ok {
-		return nil, nil, false
-	}
-	return skdf, saead, true
+	return kdf.hpkeKDF(), aead.hpkeAEAD()
 }
 
-func checkSenderSuite(mode uint8, pk *PublicKey, kdf KDF, aead AEAD) error {
-	if !pk.valid() {
-		return pqc.ErrInvalidKey
+type standardSuite struct {
+	kdf  stdhpke.KDF
+	aead stdhpke.AEAD
+}
+
+func delegation(pk *publicKey, kdf kdfAlgorithm, aead aeadAlgorithm) (standardSuite, bool) {
+	if pk.std == nil {
+		if !fips140.Enabled() {
+			return standardSuite{}, false
+		}
+		if stdlibKEM(pk.kem.ID()) == nil {
+			return standardSuite{}, false
+		}
 	}
-	if err := checkSuite(mode, pk.kem.desc.ID, kdf, aead); err != nil {
+	skdf, kdfOK := stdlibKDF(kdf.ID())
+	saead, aeadOK := stdlibAEAD(aead.ID())
+	return standardSuite{kdf: skdf, aead: saead}, kdfOK && aeadOK
+}
+
+func checkSenderSuite(mode uint8, pk *publicKey, kdf kdfAlgorithm, aead aeadAlgorithm) error {
+	if err := pk.check(); err != nil {
 		return err
+	}
+	if err := checkSuite(mode, pk, kdf, aead); err != nil {
+		return err
+	}
+	if pk.std == nil {
+		if err := pk.Support(pqc.OpEncapsulate).Reason; err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func checkRecipientSuite(mode uint8, sk *PrivateKey, kdf KDF, aead AEAD) error {
+func checkRecipientSuite(mode uint8, sk *privateKey, kdf kdfAlgorithm, aead aeadAlgorithm) error {
 	if err := sk.checkAlive(); err != nil {
 		return err
 	}
-	if err := checkSuite(mode, sk.kem.desc.ID, kdf, aead); err != nil {
+	if err := checkSuite(mode, sk.pub, kdf, aead); err != nil {
 		return err
+	}
+	if sk.pub.std == nil {
+		if err := sk.Support(pqc.OpDecapsulate).Reason; err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func checkSuite(mode uint8, kemID uint16, kdf KDF, aead AEAD) error {
+func checkSuite(mode uint8, pk *publicKey, kdf kdfAlgorithm, aead aeadAlgorithm) error {
 	if !kdf.valid() || !aead.valid() {
 		return pqc.ErrUnsupportedSuite
 	}
-	return checkFIPSRuntimeSupport(mode, kemID, kdf, aead)
+	if pk.std != nil {
+		if _, ok := delegation(pk, kdf, aead); mode != ModeBase || !ok {
+			return pqc.ErrUnsupportedSuite
+		}
+	}
+	return checkFIPSRuntimeSupport(mode, pk, kdf, aead)
 }
 
-// checkFIPSRuntimeSupport rejects tuples that cannot run under Go's strict FIPS
-// enforcement. It does not change a suite's Security metadata.
-func checkFIPSRuntimeSupport(mode uint8, kemID uint16, kdf KDF, aead AEAD) error {
+func checkFIPSRuntimeSupport(mode uint8, pk *publicKey, kdf kdfAlgorithm, aead aeadAlgorithm) error {
 	if !fips140.Enforced() {
 		return nil
 	}
-	if kemID == pqc.KEMIDXWing || aead.id == aeadIDChaCha20Poly1305 {
-		return pqc.ErrUnsupportedSuite
+	if pk.kem.ID() == pqc.KEMIDXWing || pk.kem == kemX25519 || aead.ID() == aeadIDChaCha20Poly1305 {
+		return errHPKEPolicy
 	}
 	if aead.isExportOnly() {
 		return nil
 	}
-	// Local AES-GCM requires caller-supplied nonces, which are only allowed
-	// through the standard library's delegated HPKE implementation.
-	if mode == ModeBase {
-		if _, _, ok := canDelegateFIPS(kemID, kdf, aead); ok {
-			return nil
-		}
+	// Local AES-GCM requires caller-supplied nonces; only delegated HPKE can
+	// use it with strict enforcement.
+	if _, ok := delegation(pk, kdf, aead); mode == ModeBase && ok {
+		return nil
 	}
-	return pqc.ErrUnsupportedSuite
+	return errHPKEPolicy
 }
 
-func tryFIPSSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) ([]byte, *stdhpke.Sender, bool, error) {
-	skdf, saead, ok := canDelegateFIPS(pk.kem.desc.ID, kdf, aead)
+func tryStandardSender(pk *publicKey, kdf kdfAlgorithm, aead aeadAlgorithm, info []byte) ([]byte, *stdhpke.Sender, bool, error) {
+	suite, ok := delegation(pk, kdf, aead)
 	if !ok {
 		return nil, nil, false, nil
 	}
@@ -135,29 +124,29 @@ func tryFIPSSender(pk *PublicKey, kdf KDF, aead AEAD, info []byte) ([]byte, *std
 	if err != nil {
 		return nil, nil, true, err
 	}
-	enc, sender, err := stdhpke.NewSender(stdPK, skdf, saead, info)
+	enc, sender, err := stdhpke.NewSender(stdPK, suite.kdf, suite.aead, info)
 	if err != nil {
 		return nil, nil, true, pqc.ErrInvalidInput
 	}
 	return enc, sender, true, nil
 }
 
-func tryFIPSRecipient(args recipientSetup) (*stdhpke.Recipient, bool, error) {
-	skdf, saead, ok := canDelegateFIPS(args.sk.kem.desc.ID, args.kdf, args.aead)
+func tryStandardRecipient(sk *privateKey, args recipientSetup) (*stdhpke.Recipient, bool, error) {
+	suite, ok := delegation(sk.pub, args.kdf, args.aead)
 	if !ok {
 		return nil, false, nil
 	}
-	if len(args.enc) != args.sk.kem.desc.EncSize {
+	if len(args.enc) != sk.kem.EncSize() {
 		return nil, true, pqc.ErrInvalidCiphertext
 	}
 	if args.kdf.OneStage() && len(args.info) > maxExportLen {
 		return nil, true, pqc.ErrInvalidInput
 	}
-	stdSK, err := args.sk.ToStdlibHPKEKey()
+	stdSK, err := sk.ToStdlibHPKEKey()
 	if err != nil {
 		return nil, true, err
 	}
-	r, err := stdhpke.NewRecipient(args.enc, stdSK, skdf, saead, args.info)
+	r, err := stdhpke.NewRecipient(args.enc, stdSK, suite.kdf, suite.aead, args.info)
 	if err != nil {
 		return nil, true, pqc.ErrInvalidCiphertext
 	}

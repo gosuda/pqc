@@ -54,9 +54,9 @@ func verifyOfficialEncapsulation(t *testing.T, v officialHPKEVector) {
 	verifyOfficialHybridKAT(t, v, pk, seed)
 }
 
-func verifyOfficialHybridKAT(t *testing.T, v officialHPKEVector, pk *PublicKey, seed []byte) {
+func verifyOfficialHybridKAT(t *testing.T, v officialHPKEVector, pk PublicKey, seed []byte) {
 	t.Helper()
-	encapsulator, ok := pk.Encapsulator().(interface {
+	encapsulator, ok := pk.(*publicKey).enc.(interface {
 		EncapsulateWithSeedForKAT([]byte) ([]byte, []byte, error)
 	})
 	if !ok {
@@ -71,7 +71,7 @@ func verifyOfficialHybridKAT(t *testing.T, v officialHPKEVector, pk *PublicKey, 
 	}
 }
 
-func verifyOfficialSenderKAT(t *testing.T, v officialHPKEVector, pk *PublicKey, seed []byte) {
+func verifyOfficialSenderKAT(t *testing.T, v officialHPKEVector, pk PublicKey, seed []byte) {
 	t.Helper()
 	a := v.scheduleArgs(t)
 	enc, sender, err := NewSenderWithSeedForKAT(pk, a.kdf, a.aead, a.info, seed)

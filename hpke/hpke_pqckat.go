@@ -16,10 +16,12 @@ import (
 // ikmE must be 32 bytes and is not modified.
 //
 //nolint:complexity // exported API signature requires 5 parameters
-func NewSenderWithSeedForKAT(pk *PublicKey, kdf KDF, aead AEAD, info, ikmE []byte) ([]byte, *Sender, error) {
-	if pk == nil || !pk.valid() {
-		return nil, nil, pqc.ErrInvalidKey
+func NewSenderWithSeedForKAT(key PublicKey, kd KDF, cipher AEAD, info, ikmE []byte) ([]byte, *Sender, error) {
+	pk := concretePublicKey(key)
+	if err := pk.check(); err != nil {
+		return nil, nil, err
 	}
+	kdf, aead := concreteAlgorithms(kd, cipher)
 	if !kdf.valid() || !aead.valid() {
 		return nil, nil, pqc.ErrUnsupportedSuite
 	}
