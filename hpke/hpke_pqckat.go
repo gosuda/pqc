@@ -28,7 +28,7 @@ func NewSenderWithSeedForKAT(key PublicKey, kd KDF, cipher AEAD, info, ikmE []by
 	if fips140.Enforced() {
 		return nil, nil, pqc.ErrUnsupportedSuite
 	}
-	switch pk.kem.desc.ID {
+	switch pk.kem.ID() {
 	case pqc.KEMIDMLKEM512, pqc.KEMIDMLKEM768, pqc.KEMIDMLKEM1024:
 	default:
 		return nil, nil, pqc.ErrUnsupportedSuite
@@ -42,7 +42,7 @@ func NewSenderWithSeedForKAT(key PublicKey, kd KDF, cipher AEAD, info, ikmE []by
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.desc.ID, kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info})
+	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.ID(), kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info})
 	if err != nil {
 		return nil, nil, err
 	}

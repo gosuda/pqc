@@ -202,6 +202,7 @@ func testFIPS140OnlyXWing(t *testing.T) {
 	kem := XWing()
 	_, err := kem.GenerateKey()
 	requireHPKEError(t, "GenerateKey", err, pqc.ErrUnsupportedSuite)
+	requireHPKEError(t, "GenerateKey policy", err, pqc.ErrPolicyViolation)
 	for _, n := range []int{0, kem.PrivateKeySize()} {
 		input := make([]byte, n)
 		_, err = kem.DeriveKeyPair(input)

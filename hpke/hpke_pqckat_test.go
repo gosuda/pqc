@@ -19,7 +19,7 @@ func TestSenderWithSeedForKATValidation(t *testing.T) {
 	pk := katRecipientKey(t, MLKEM512()).PublicKey().(*publicKey)
 	xwingPK := katRecipientKey(t, XWing()).PublicKey().(*publicKey)
 	p256PK := katRecipientKey(t, MLKEM768P256()).PublicKey()
-	privateKEM := newFIPSContractPrivateKEM(t).(*kem)
+	privateKEM := newFIPSContractPrivateKEM(t).hpkeKEM()
 	seed := make([]byte, mlkem.EncapsulationSeedSize)
 	kdf, aead := HKDFSHA256(), AES128GCM()
 	for _, tc := range []struct {

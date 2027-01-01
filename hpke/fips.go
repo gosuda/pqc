@@ -3,13 +3,22 @@ package hpke
 import (
 	"crypto/fips140"
 	stdhpke "crypto/hpke"
-	"errors"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/policy"
 )
 
-var errHPKEPolicy = errors.Join(pqc.ErrPolicyViolation, pqc.ErrUnsupportedSuite)
+// hpkePolicyError preserves the earlier unsupported-suite classification
+// while making the policy denial distinguishable.
+type hpkePolicyError struct{}
+
+func (hpkePolicyError) Error() string {
+	return pqc.ErrPolicyViolation.Error() + "\n" + pqc.ErrUnsupportedSuite.Error()
+}
+
+func (hpkePolicyError) Is(target error) bool {
+	return target == pqc.ErrPolicyViolation || target == pqc.ErrUnsupportedSuite
+}
 
 func stdlibKEM(id uint16) stdhpke.KEM {
 	k, _ := stdhpke.NewKEM(id)
@@ -98,8 +107,8 @@ func checkFIPSRuntimeSupport(mode uint8, pk *publicKey, kdf kdfAlgorithm, aead a
 	if !fips140.Enforced() {
 		return nil
 	}
-	if pk.kem.ID() == pqc.KEMIDXWing || pk.kem == kemX25519 || aead.ID() == aeadIDChaCha20Poly1305 {
-		return errHPKEPolicy
+	if pk.kem.ID() == pqc.KEMIDXWing || pk.kem.ID() == dhkemX25519 || aead.ID() == aeadIDChaCha20Poly1305 {
+		return hpkePolicyError{}
 	}
 	if aead.isExportOnly() {
 		return nil
@@ -109,7 +118,7 @@ func checkFIPSRuntimeSupport(mode uint8, pk *publicKey, kdf kdfAlgorithm, aead a
 	if _, ok := delegation(pk, kdf, aead); mode == ModeBase && ok {
 		return nil
 	}
-	return errHPKEPolicy
+	return hpkePolicyError{}
 }
 
 func tryStandardSender(pk *publicKey, kdf kdfAlgorithm, aead aeadAlgorithm, info []byte) ([]byte, *stdhpke.Sender, bool, error) {

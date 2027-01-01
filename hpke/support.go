@@ -62,7 +62,7 @@ func (c *hpkeCtx) delegatedLocked() bool {
 // +checklocks:c.mu
 func (c *hpkeCtx) messagePolicyLocked() error {
 	if fips140.Enforced() && (!c.delegatedLocked() || c.aead.ID() == aeadIDChaCha20Poly1305) {
-		return errHPKEPolicy
+		return hpkePolicyError{}
 	}
 	return nil
 }

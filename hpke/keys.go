@@ -86,7 +86,7 @@ type privateMaterial struct {
 	customDestroy func(crypto.Decapsulator)
 }
 
-func customPrivate(desc KEMDesc, sk crypto.Decapsulator, err error) (*privateMaterial, error) {
+func customPrivate(desc *KEMDesc, sk crypto.Decapsulator, err error) (*privateMaterial, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (m *privateMaterial) decapsulate(enc []byte) ([]byte, error) {
 }
 
 type publicKey struct {
-	kem *kem
+	kem kem
 	enc encapsulationKey
 	std stdhpke.PublicKey
 }
@@ -128,7 +128,7 @@ func concretePublicKey(key PublicKey) *publicKey {
 }
 
 func (pk *publicKey) check() error {
-	if pk == nil || pk.kem == nil || (pk.enc == nil && pk.std == nil) {
+	if pk == nil || pk.kem.ID() == 0 || (pk.enc == nil && pk.std == nil) {
 		return pqc.ErrInvalidKey
 	}
 	return nil
@@ -179,7 +179,7 @@ func (pk *publicKey) Equal(x crypto.PublicKey) bool {
 }
 
 func (pk *publicKey) encapsulate() ([]byte, []byte, error) {
-	if pk == nil || pk.kem == nil || pk.enc == nil {
+	if pk == nil || pk.kem.ID() == 0 || pk.enc == nil {
 		return nil, nil, pqc.ErrInvalidKey
 	}
 	ss, ct, err := pk.enc.Encapsulate()
@@ -229,7 +229,7 @@ type privateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
 	destroyed bool
-	kem       *kem
+	kem       kem
 	pub       *publicKey
 	// +checklocks:mu
 	dec *privateMaterial
@@ -251,7 +251,7 @@ func concretePrivateKey(key PrivateKey) *privateKey {
 }
 
 func (sk *privateKey) KEM() KEM {
-	if sk == nil || sk.kem == nil {
+	if sk == nil || sk.kem.ID() == 0 {
 		return nil
 	}
 	return sk.kem
@@ -315,7 +315,7 @@ func (m *privateMaterial) exportBytes() ([]byte, error) {
 }
 
 func (sk *privateKey) checkAlive() error {
-	if sk == nil || sk.kem == nil || sk.pub == nil {
+	if sk == nil || sk.kem.ID() == 0 || sk.pub == nil {
 		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
@@ -341,7 +341,7 @@ func (sk *privateKey) checkAliveLocked() error {
 }
 
 func (sk *privateKey) decapsulate(enc []byte) ([]byte, error) {
-	if sk == nil || sk.kem == nil {
+	if sk == nil || sk.kem.ID() == 0 {
 		return nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()

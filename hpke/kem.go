@@ -24,7 +24,7 @@ type kemKeyImport interface {
 	NewPublicKey([]byte) (PublicKey, error)
 	NewPrivateKey([]byte) (PrivateKey, error)
 	DeriveKeyPair(ikm []byte) (PrivateKey, error)
-	kemImplementation()
+	hpkeKEM() kem
 }
 
 type kemMetadata interface {
@@ -61,13 +61,11 @@ type KEMDesc struct {
 	DestroyPrivateKey func(crypto.Decapsulator)
 }
 
+// A built-in handle contains only its code point. A private handle additionally
+// holds the descriptor copied at construction; keys share that immutable copy.
 type kem struct {
-	desc          KEMDesc
-	std           stdhpke.KEM
-	generate      func() (*privateMaterial, error)
-	importPrivate func([]byte) (*privateMaterial, error)
-	importPublic  func([]byte) (encapsulationKey, error)
-	support       func(pqc.Operation) pqc.OperationSupport
+	id      uint16
+	private *KEMDesc
 }
 
 // NewPrivateKEM constructs a private-use KEM without registering it globally.
@@ -83,85 +81,57 @@ func NewPrivateKEM(desc KEMDesc) (KEM, error) {
 	if !descOK {
 		return nil, pqc.ErrInvalidInput
 	}
-	return &kem{
-		desc: desc,
-		generate: func() (*privateMaterial, error) {
-			sk, err := desc.GenerateKey()
-			return customPrivate(desc, sk, err)
-		},
-		importPrivate: func(b []byte) (*privateMaterial, error) {
-			sk, err := desc.NewPrivateKey(b)
-			return customPrivate(desc, sk, err)
-		},
-		importPublic: func(b []byte) (encapsulationKey, error) {
-			pk, err := desc.NewPublicKey(b)
-			if err != nil {
-				return nil, err
-			}
-			return validatedEncapsulator(pk, desc.PublicKeySize)
-		},
-		support: func(pqc.Operation) pqc.OperationSupport { return policy.Allow(pqc.BackendExternal) },
-	}, nil
+	return kem{id: desc.ID, private: &desc}, nil
 }
 
-func (*kem) kemImplementation() {}
-func (k *kem) valid() bool {
-	return k != nil && (k.std != nil || (k.generate != nil && validHPKEKEMIDCore(k.ID())))
-}
+func (k kem) hpkeKEM() kem { return k }
+func (k kem) ID() uint16   { return k.id }
 
-func (k *kem) ID() uint16 {
-	if k == nil {
-		return 0
+func (k kem) Name() string {
+	if d := k.private; d != nil {
+		return d.Name
 	}
-	return k.desc.ID
+	if info, ok := dhkemProfile(k.id); ok {
+		return info.name
+	}
+	return k.nativeName()
 }
 
-func (k *kem) Name() string {
-	if !k.valid() {
-		return "hpke-invalid"
+func (k kem) Security() pqc.Security {
+	if d := k.private; d != nil {
+		return d.Security
 	}
-	return k.desc.Name
+	if info, ok := dhkemProfile(k.id); ok {
+		fips := pqc.FIPSDelegated
+		if k.id == dhkemX25519 {
+			fips = pqc.FIPSNone
+		}
+		return pqc.Security{
+			ClassicalBits: info.bits, Assumptions: pqc.AssumptionECC,
+			Status: pqc.StatusFinal, IND: pqc.INDCCA2, Reject: pqc.RejectExplicit, FIPS: fips,
+		}
+	}
+	return k.nativeSecurity()
 }
 
-func (k *kem) Security() pqc.Security {
-	if !k.valid() {
-		return pqc.Security{}
+type kemSizesInfo struct{ public, private, enc, secret int }
+
+func (k kem) sizes() kemSizesInfo {
+	if d := k.private; d != nil {
+		return kemSizesInfo{d.PublicKeySize, d.PrivateKeySize, d.EncSize, d.SharedSecretSize}
 	}
-	return k.desc.Security
+	if info, ok := dhkemProfile(k.id); ok {
+		return kemSizesInfo{info.public, info.private, info.public, info.secret}
+	}
+	return k.nativeSizes()
 }
 
-func (k *kem) PublicKeySize() int {
-	if k == nil {
-		return 0
-	}
-	return k.desc.PublicKeySize
-}
+func (k kem) PublicKeySize() int    { return k.sizes().public }
+func (k kem) PrivateKeySize() int   { return k.sizes().private }
+func (k kem) EncSize() int          { return k.sizes().enc }
+func (k kem) SharedSecretSize() int { return k.sizes().secret }
 
-func (k *kem) PrivateKeySize() int {
-	if k == nil {
-		return 0
-	}
-	return k.desc.PrivateKeySize
-}
-
-func (k *kem) EncSize() int {
-	if k == nil {
-		return 0
-	}
-	return k.desc.EncSize
-}
-
-func (k *kem) SharedSecretSize() int {
-	if k == nil {
-		return 0
-	}
-	return k.desc.SharedSecretSize
-}
-
-func (k *kem) Support(op pqc.Operation) pqc.OperationSupport {
-	if !k.valid() {
-		return policy.Deny(pqc.ErrUnsupportedSuite)
-	}
+func (k kem) Support(op pqc.Operation) pqc.OperationSupport {
 	switch op {
 	case pqc.OpGenerateKey, pqc.OpImportPublicKey, pqc.OpImportRaw, pqc.OpParseKey:
 		return k.operationSupport(op)
@@ -170,61 +140,62 @@ func (k *kem) Support(op pqc.Operation) pqc.OperationSupport {
 	}
 }
 
-func (k *kem) operationSupport(op pqc.Operation) pqc.OperationSupport {
-	if k != nil {
-		if check := k.support; check != nil {
-			return check(op)
-		}
+func (k kem) operationSupport(op pqc.Operation) pqc.OperationSupport {
+	if k.private != nil {
+		return policy.Allow(pqc.BackendExternal)
 	}
-	return policy.Deny(pqc.ErrUnsupportedSuite)
+	if _, ok := dhkemProfile(k.id); ok {
+		if k.id == dhkemX25519 && fips140.Enforced() {
+			return policy.Deny(pqc.ErrPolicyViolation)
+		}
+		return policy.Allow(pqc.BackendStandard)
+	}
+	return k.nativeSupport(op)
 }
 
-func (k *kem) require(op pqc.Operation) error {
-	if k == nil {
-		return pqc.ErrUnsupportedSuite
-	}
+func (k kem) require(op pqc.Operation) error {
 	if s := k.Support(op); !s.Allowed {
 		return s.Reason
 	}
 	return nil
 }
 
-func (k *kem) GenerateKey() (PrivateKey, error) {
+func (k kem) GenerateKey() (PrivateKey, error) {
 	if err := k.require(pqc.OpGenerateKey); err != nil {
 		return nil, err
 	}
-	if k.std != nil {
-		sk, err := k.std.GenerateKey()
+	if std := k.standardDHKEM(); std != nil {
+		sk, err := std.GenerateKey()
 		return wrapStandardPrivate(k, sk, err, true)
 	}
 	mat, err := k.generate()
 	return k.wrapPrivate(mat, err)
 }
 
-func (k *kem) NewPrivateKey(b []byte) (PrivateKey, error) {
+func (k kem) NewPrivateKey(b []byte) (PrivateKey, error) {
 	if err := k.require(pqc.OpParseKey); err != nil {
 		return nil, err
 	}
-	if k.PrivateKeySize() != 0 && len(b) != k.PrivateKeySize() {
+	if size := k.PrivateKeySize(); size != 0 && len(b) != size {
 		return nil, pqc.ErrInvalidKey
 	}
-	if k.std != nil {
-		sk, err := k.std.NewPrivateKey(b)
+	if std := k.standardDHKEM(); std != nil {
+		sk, err := std.NewPrivateKey(b)
 		return wrapStandardPrivate(k, sk, err, true)
 	}
 	mat, err := k.importPrivate(b)
 	return k.wrapPrivate(mat, err)
 }
 
-func (k *kem) NewPublicKey(b []byte) (PublicKey, error) {
+func (k kem) NewPublicKey(b []byte) (PublicKey, error) {
 	if err := k.require(pqc.OpImportPublicKey); err != nil {
 		return nil, err
 	}
 	if len(b) != k.PublicKeySize() {
 		return nil, pqc.ErrInvalidKey
 	}
-	if k.std != nil {
-		pk, err := k.std.NewPublicKey(b)
+	if std := k.standardDHKEM(); std != nil {
+		pk, err := std.NewPublicKey(b)
 		return wrapStandardPublic(k, pk, err)
 	}
 	enc, err := k.importPublic(b)
@@ -234,30 +205,28 @@ func (k *kem) NewPublicKey(b []byte) (PublicKey, error) {
 	return &publicKey{kem: k, enc: enc}, nil
 }
 
-func (k *kem) DeriveKeyPair(ikm []byte) (PrivateKey, error) {
+func (k kem) DeriveKeyPair(ikm []byte) (PrivateKey, error) {
 	if err := k.require(pqc.OpParseKey); err != nil {
 		return nil, err
 	}
-	if k.std != nil {
-		sk, err := k.std.DeriveKeyPair(ikm)
+	if std := k.standardDHKEM(); std != nil {
+		sk, err := std.DeriveKeyPair(ikm)
 		return wrapStandardPrivate(k, sk, err, true)
-	}
-	if (k.ID() == pqc.KEMIDMLKEM512 || k.ID() >= privateKEMMinID) && len(ikm) < k.PrivateKeySize() {
-		return nil, pqc.ErrInvalidInput
 	}
 	return k.derivePQKey(ikm)
 }
 
-func (k *kem) derivePQKey(ikm []byte) (PrivateKey, error) {
-	if k.PrivateKeySize() <= 0 {
+func (k kem) derivePQKey(ikm []byte) (PrivateKey, error) {
+	size := k.PrivateKeySize()
+	if size <= 0 || ((k.id == pqc.KEMIDMLKEM512 || k.private != nil) && len(ikm) < size) {
 		return nil, pqc.ErrInvalidInput
 	}
-	l16, err := toUint16Len(k.PrivateKeySize())
+	l16, err := toUint16Len(size)
 	if err != nil {
 		return nil, err
 	}
 	var suiteID [hpkeCoreKEMSuiteIDLen]byte
-	encodeHPKEKEMSuiteIDCore(&suiteID, k.ID())
+	encodeHPKEKEMSuiteIDCore(&suiteID, k.id)
 	op := kdfOp{ver: stdVersionLabel, sid: suiteID[:], ikm: ikm, label: "DeriveKeyPair", length: l16}
 	var dk []byte
 	if fips140.Enabled() {
@@ -272,15 +241,22 @@ func (k *kem) derivePQKey(ikm []byte) (PrivateKey, error) {
 	return k.NewPrivateKey(dk)
 }
 
-func (k *kem) wrapPrivate(mat *privateMaterial, err error) (PrivateKey, error) {
+func (k kem) wrapPrivate(mat *privateMaterial, err error) (PrivateKey, error) {
 	if err != nil || mat == nil {
 		return nil, invalidKeyUnless(err)
 	}
 	var external *callbackLifetime
-	if k.ID() >= privateKEMMinID {
+	if k.private != nil {
 		external = new(callbackLifetime)
 	}
 	return &privateKey{kem: k, dec: mat, pub: &publicKey{kem: k, enc: mat.public}, external: external}, nil
+}
+
+func (k kem) standardDHKEM() stdhpke.KEM {
+	if info, ok := dhkemProfile(k.id); ok {
+		return stdhpke.DHKEM(info.curve)
+	}
+	return nil
 }
 
 func invalidKeyUnless(err error) error {

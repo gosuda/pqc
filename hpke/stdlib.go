@@ -13,26 +13,30 @@ import (
 	"gosuda.org/pqc/internal/subtleext"
 )
 
-var (
-	kemP256        = dhkem(ecdh.P256(), 0x0010, "DHKEM(P-256, HKDF-SHA256)", dhkemSizes{65, 32, 32, 128})
-	kemP384        = dhkem(ecdh.P384(), 0x0011, "DHKEM(P-384, HKDF-SHA384)", dhkemSizes{97, 48, 48, 192})
-	kemP521        = dhkem(ecdh.P521(), 0x0012, "DHKEM(P-521, HKDF-SHA512)", dhkemSizes{133, 66, 64, 256})
-	kemX25519      = dhkem(ecdh.X25519(), 0x0020, "DHKEM(X25519, HKDF-SHA256)", dhkemSizes{32, 32, 32, 128})
-	unsupportedKEM = &kem{}
-
-	builtInKEMs = map[uint16]*kem{
-		kemP256.ID(): kemP256, kemP384.ID(): kemP384, kemP521.ID(): kemP521, kemX25519.ID(): kemX25519,
-		pqc.KEMIDMLKEM512: kem512, pqc.KEMIDMLKEM768: kem768, pqc.KEMIDMLKEM1024: kem1024,
-		pqc.KEMIDMLKEM768P256: kem768P256, pqc.KEMIDMLKEM1024P384: kem1024P384, pqc.KEMIDXWing: kemXWing,
-	}
+const (
+	dhkemP256   = 0x0010
+	dhkemP384   = 0x0011
+	dhkemP521   = 0x0012
+	dhkemX25519 = 0x0020
 )
 
 // NewKEM returns a built-in HPKE KEM by its ID.
 func NewKEM(id uint16) (KEM, error) {
-	if k := builtInKEMs[id]; k != nil {
-		return k, nil
+	if id < privateKEMMinID && validHPKEKEMIDCore(id) {
+		return newPQKEM(id)
 	}
-	return nil, pqc.ErrUnsupportedSuite
+	switch id {
+	case dhkemP256:
+		return kem{id: dhkemP256}, nil
+	case dhkemP384:
+		return kem{id: dhkemP384}, nil
+	case dhkemP521:
+		return kem{id: dhkemP521}, nil
+	case dhkemX25519:
+		return kem{id: dhkemX25519}, nil
+	default:
+		return nil, pqc.ErrUnsupportedSuite
+	}
 }
 
 // DHKEM returns the RFC 9180 KEM for P-256, P-384, P-521, or X25519.
@@ -41,40 +45,36 @@ func NewKEM(id uint16) (KEM, error) {
 func DHKEM(curve ecdh.Curve) KEM {
 	switch curve {
 	case ecdh.P256():
-		return kemP256
+		return kem{id: dhkemP256}
 	case ecdh.P384():
-		return kemP384
+		return kem{id: dhkemP384}
 	case ecdh.P521():
-		return kemP521
+		return kem{id: dhkemP521}
 	case ecdh.X25519():
-		return kemX25519
+		return kem{id: dhkemX25519}
 	default:
-		return unsupportedKEM
+		return kem{}
 	}
 }
 
-type dhkemSizes struct{ public, private, secret, classicalBits int }
+type dhkemInfo struct {
+	curve                         ecdh.Curve
+	name                          string
+	public, private, secret, bits int
+}
 
-func dhkem(curve ecdh.Curve, id uint16, name string, sizes dhkemSizes) *kem {
-	sec := pqc.Security{
-		ClassicalBits: sizes.classicalBits, Assumptions: pqc.AssumptionECC,
-		Status: pqc.StatusFinal, IND: pqc.INDCCA2, Reject: pqc.RejectExplicit, FIPS: pqc.FIPSDelegated,
-	}
-	if curve == ecdh.X25519() {
-		sec.FIPS = pqc.FIPSNone
-	}
-	return &kem{
-		desc: KEMDesc{
-			ID: id, Name: name, Security: sec, PublicKeySize: sizes.public,
-			PrivateKeySize: sizes.private, EncSize: sizes.public, SharedSecretSize: sizes.secret,
-		},
-		std: stdhpke.DHKEM(curve),
-		support: func(pqc.Operation) pqc.OperationSupport {
-			if curve == ecdh.X25519() && fips140.Enforced() {
-				return policy.Deny(pqc.ErrPolicyViolation)
-			}
-			return policy.Allow(pqc.BackendStandard)
-		},
+func dhkemProfile(id uint16) (dhkemInfo, bool) {
+	switch id {
+	case dhkemP256:
+		return dhkemInfo{ecdh.P256(), "DHKEM(P-256, HKDF-SHA256)", 65, 32, 32, 128}, true
+	case dhkemP384:
+		return dhkemInfo{ecdh.P384(), "DHKEM(P-384, HKDF-SHA384)", 97, 48, 48, 192}, true
+	case dhkemP521:
+		return dhkemInfo{ecdh.P521(), "DHKEM(P-521, HKDF-SHA512)", 133, 66, 64, 256}, true
+	case dhkemX25519:
+		return dhkemInfo{ecdh.X25519(), "DHKEM(X25519, HKDF-SHA256)", 32, 32, 32, 128}, true
+	default:
+		return dhkemInfo{}, false
 	}
 }
 
@@ -117,7 +117,7 @@ func NewMLKEMPrivateKey(priv crypto.Decapsulator) (PrivateKey, error) {
 		case *stdmlkem.DecapsulationKey768, *stdmlkem.DecapsulationKey1024:
 			// Standard decapsulators already return an owned copy.
 		default:
-			priv = copyingDecapsulator{priv, func() []byte { return export.Bytes() }}
+			priv = copyingDecapsulator{priv, export}
 		}
 	}
 	key, err := stdhpke.NewMLKEMPrivateKey(priv)
@@ -126,10 +126,10 @@ func NewMLKEMPrivateKey(priv crypto.Decapsulator) (PrivateKey, error) {
 
 type copyingDecapsulator struct {
 	crypto.Decapsulator
-	export func() []byte
+	export interface{ Bytes() []byte }
 }
 
-func (d copyingDecapsulator) Bytes() []byte { return bytes.Clone(d.export()) }
+func (d copyingDecapsulator) Bytes() []byte { return bytes.Clone(d.export.Bytes()) }
 
 // NewHybridPublicKey wraps compatible standard ML-KEM and ECDH public keys.
 func NewHybridPublicKey(pq crypto.Encapsulator, classical *ecdh.PublicKey) (PublicKey, error) {
@@ -146,7 +146,7 @@ func NewHybridPrivateKey(pq crypto.Decapsulator, classical ecdh.KeyExchanger) (P
 		return nil, pqc.ErrInvalidKey
 	}
 	if fips140.Enforced() && classical.Curve() == ecdh.X25519() {
-		return nil, errHPKEPolicy
+		return nil, hpkePolicyError{}
 	}
 	key, err := stdhpke.NewHybridPrivateKey(pq, classical)
 	return standardPrivate(key, err, false)
@@ -180,24 +180,25 @@ func standardPrivate(sk stdhpke.PrivateKey, err error, exportable bool) (Private
 	return wrapStandardPrivate(k, sk, nil, exportable)
 }
 
-func fromStandardKEM(std stdhpke.KEM) (*kem, error) {
+func fromStandardKEM(std stdhpke.KEM) (kem, error) {
 	if policy.IsNil(std) {
-		return nil, pqc.ErrInvalidKey
+		return kem{}, pqc.ErrInvalidKey
 	}
-	if k := builtInKEMs[std.ID()]; k != nil {
-		return k, nil
+	k, err := NewKEM(std.ID())
+	if err != nil {
+		return kem{}, err
 	}
-	return nil, pqc.ErrUnsupportedSuite
+	return k.hpkeKEM(), nil
 }
 
-func wrapStandardPublic(k *kem, pk stdhpke.PublicKey, err error) (PublicKey, error) {
+func wrapStandardPublic(k kem, pk stdhpke.PublicKey, err error) (PublicKey, error) {
 	if err != nil || pk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
 	return &publicKey{kem: k, std: pk}, nil
 }
 
-func wrapStandardPrivate(k *kem, sk stdhpke.PrivateKey, err error, exportable bool) (PrivateKey, error) {
+func wrapStandardPrivate(k kem, sk stdhpke.PrivateKey, err error, exportable bool) (PrivateKey, error) {
 	if err != nil || sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}

@@ -139,6 +139,22 @@ func dropInKEMs() []KEM {
 	return kems
 }
 
+func TestBuiltInKEMSelectionAllocations(t *testing.T) {
+	kems := append(dropInKEMs(), MLKEM512())
+	var selected KEM
+	if allocs := testing.AllocsPerRun(50, func() {
+		for _, k := range kems {
+			var err error
+			selected, err = NewKEM(k.ID())
+			if err != nil || selected == nil || selected.ID() != k.ID() {
+				t.Fatalf("NewKEM(%#x) = %v, %v", k.ID(), selected, err)
+			}
+		}
+	}); allocs != 0 {
+		t.Fatalf("built-in KEM selection allocates %.1f times", allocs)
+	}
+}
+
 func makeParityBundles(t *testing.T) []parityBundle {
 	t.Helper()
 	kems := dropInKEMs()

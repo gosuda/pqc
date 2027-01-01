@@ -308,14 +308,14 @@ func NewSender(key PublicKey, kd KDF, cipher AEAD, info []byte) (enc []byte, sen
 			return nil, nil, err
 		}
 		sec := combineHPKESecurity(pk.kem.Security(), kdf, aead)
-		return enc, &Sender{ctx: &hpkeCtx{kemID: pk.kem.desc.ID, sec: sec, kdf: kdf, aead: aead, stdSender: stdS}}, nil
+		return enc, &Sender{ctx: &hpkeCtx{kemID: pk.kem.ID(), sec: sec, kdf: kdf, aead: aead, stdSender: stdS}}, nil
 	}
 	ss, enc, err := pk.encapsulate()
 	if err != nil {
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.desc.ID, kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info})
+	ctx, err := newContext(keyScheduleArgs{mode: ModeBase, sharedSecret: ss, kemID: pk.kem.ID(), kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -351,7 +351,7 @@ func newRecipient(sk *privateKey, args recipientSetup) (*Recipient, error) {
 				return nil, err
 			}
 			sec := combineHPKESecurity(sk.kem.Security(), kdf, aead)
-			return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.desc.ID, sec: sec, kdf: kdf, aead: aead, stdRecipient: stdR}}, nil
+			return &Recipient{ctx: &hpkeCtx{kemID: sk.kem.ID(), sec: sec, kdf: kdf, aead: aead, stdRecipient: stdR}}, nil
 		}
 	} else if err := validatePSKArgs(args.mode, args.psk); err != nil {
 		return nil, err
@@ -361,7 +361,7 @@ func newRecipient(sk *privateKey, args recipientSetup) (*Recipient, error) {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: args.mode, sharedSecret: ss, kemID: sk.kem.desc.ID, kemSec: sk.kem.Security(), kdf: kdf, aead: aead, info: args.info, psk: args.psk})
+	ctx, err := newContext(keyScheduleArgs{mode: args.mode, sharedSecret: ss, kemID: sk.kem.ID(), kemSec: sk.kem.Security(), kdf: kdf, aead: aead, info: args.info, psk: args.psk})
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +385,7 @@ func NewSenderPSK(key PublicKey, kd KDF, cipher AEAD, psk PSK, info []byte) (enc
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ss)
-	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: pk.kem.desc.ID, kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info, psk: psk})
+	ctx, err := newContext(keyScheduleArgs{mode: ModePSK, sharedSecret: ss, kemID: pk.kem.ID(), kemSec: pk.kem.Security(), kdf: kdf, aead: aead, info: info, psk: psk})
 	if err != nil {
 		return nil, nil, err
 	}
