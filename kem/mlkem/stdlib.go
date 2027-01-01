@@ -102,7 +102,7 @@ func (pk *PublicKey) ToStdlib1024() (*stdmlkem.EncapsulationKey1024, error) {
 
 func wrapStdlib768(dk *stdmlkem.DecapsulationKey768) *PrivateKey {
 	ek := dk.EncapsulationKey()
-	pub := &PublicKey{params: MLKEM768(), rawLen: MLKEM768PublicKeySize, std768: ek}
+	pub := &PublicKey{params: MLKEM768(), std768: ek}
 	copy(pub.raw[:], ek.Bytes())
 	seed := dk.Bytes()
 	sk := &PrivateKey{params: pub.params, hasSeed: true, pub: pub, std768: dk}
@@ -113,7 +113,7 @@ func wrapStdlib768(dk *stdmlkem.DecapsulationKey768) *PrivateKey {
 
 func wrapStdlib1024(dk *stdmlkem.DecapsulationKey1024) *PrivateKey {
 	ek := dk.EncapsulationKey()
-	pub := &PublicKey{params: MLKEM1024(), rawLen: MLKEM1024PublicKeySize, std1k: ek}
+	pub := &PublicKey{params: MLKEM1024(), std1k: ek}
 	copy(pub.raw[:], ek.Bytes())
 	seed := dk.Bytes()
 	sk := &PrivateKey{params: pub.params, hasSeed: true, pub: pub, std1k: dk}

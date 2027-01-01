@@ -20,7 +20,6 @@ import (
 type PublicKey struct {
 	params Parameters
 	raw    [MLKEM1024PublicKeySize]byte
-	rawLen int
 	std768 *stdmlkem.EncapsulationKey768
 	std1k  *stdmlkem.EncapsulationKey1024
 }
@@ -30,7 +29,7 @@ func (p Parameters) ImportPublicKey(raw []byte) (*PublicKey, error) {
 	if s := p.Support(pqc.OpImportPublicKey); !s.Allowed {
 		return nil, s.Reason
 	}
-	spec := paramTable[p.id]
+	spec := paramTable[p.tableIndex()]
 	if len(raw) != spec.pkSize {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -38,7 +37,7 @@ func (p Parameters) ImportPublicKey(raw []byte) (*PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	pk := &PublicKey{params: p, rawLen: spec.pkSize, std768: std768, std1k: std1k}
+	pk := &PublicKey{params: p, std768: std768, std1k: std1k}
 	copy(pk.raw[:], raw)
 	return pk, nil
 }
@@ -52,10 +51,19 @@ func (pk *PublicKey) Parameters() Parameters {
 }
 
 func (pk *PublicKey) rawBytes() []byte {
-	if pk == nil || pk.rawLen == 0 {
+	if pk == nil {
 		return nil
 	}
-	return pk.raw[:pk.rawLen]
+	switch pk.params.id {
+	case param512:
+		return pk.raw[:MLKEM512PublicKeySize]
+	case param768:
+		return pk.raw[:MLKEM768PublicKeySize]
+	case param1024:
+		return pk.raw[:]
+	default:
+		return nil
+	}
 }
 
 // ExportRaw returns a fresh copy of the encoded encapsulation key.
@@ -125,29 +133,22 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	return sharedKey, ciphertext, nil
 }
 
-func (pk *PublicKey) validateEncapToArgs(sharedKey, ciphertext []byte) (paramSpec, error) {
-	if pk == nil {
-		return paramSpec{}, pqc.ErrInvalidKey
-	}
-	if support := pk.Support(pqc.OpEncapsulate); !support.Allowed {
-		return paramSpec{}, support.Reason
-	}
-	spec := paramTable[pk.params.id]
-	if len(sharedKey) != SharedKeySize || len(ciphertext) != spec.ctSize {
-		return paramSpec{}, pqc.ErrShortBuffer
-	}
-	if slicealias.AnyOverlap(sharedKey, ciphertext) {
-		return paramSpec{}, pqc.ErrInvalidInput
-	}
-	return spec, nil
-}
-
 // EncapsulateTo writes the shared secret and ciphertext into exact-length,
 // non-overlapping output buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	spec, err := pk.validateEncapToArgs(sharedKey, ciphertext)
-	if err != nil {
-		return err
+	if pk == nil {
+		return pqc.ErrInvalidKey
+	}
+	if support := pk.Support(pqc.OpEncapsulate); !support.Allowed {
+		return support.Reason
+	}
+	spec := paramTable[pk.params.tableIndex()]
+	n := len(ciphertext)
+	if len(sharedKey) != SharedKeySize || n != spec.ctSize || n > MLKEM1024CiphertextSize {
+		return pqc.ErrShortBuffer
+	}
+	if slicealias.AnyOverlap(sharedKey, ciphertext) {
+		return pqc.ErrInvalidInput
 	}
 	if std := pk.stdEncapsulator(); std != nil {
 		ss, ct := std.Encapsulate()
@@ -156,16 +157,12 @@ func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 		subtleext.ClearBytes(ss)
 		return nil
 	}
-	encapsulateToLocal(spec, pk.rawBytes(), sharedKey, ciphertext)
-	return nil
-}
-
-func encapsulateToLocal(spec paramSpec, raw, sharedKey, ciphertext []byte) {
 	var m [EncapsulationSeedSize]byte
 	_, _ = rand.Read(m[:])
 	var ss [SharedKeySize]byte
 	var scratch [MLKEM1024CiphertextSize]byte
-	ct := scratch[:spec.ctSize]
+	ct := scratch[:n]
+	raw := pk.rawBytes()
 	secretmem.Do(func() {
 		spec.encapsInternal(raw, &m, &ss, ct)
 		subtleext.Clear32(&m)
@@ -173,10 +170,11 @@ func encapsulateToLocal(spec paramSpec, raw, sharedKey, ciphertext []byte) {
 	copy(sharedKey, ss[:])
 	copy(ciphertext, ct)
 	subtleext.Clear32(&ss)
+	return nil
 }
 
 func encapsulateLocal(p Parameters, raw []byte, m *[EncapsulationSeedSize]byte) (sharedKey, ciphertext []byte) {
-	spec := paramTable[p.id]
+	spec := paramTable[p.tableIndex()]
 	ss := new([SharedKeySize]byte)
 	ct := make([]byte, spec.ctSize)
 	secretmem.Do(func() {
@@ -219,7 +217,7 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
-	sk := newPrivateKeyLocal(params, paramTable[params.id], &seed)
+	sk := newPrivateKeyLocal(params, &seed)
 	subtleext.ClearBytes(seed[:])
 	return sk, nil
 }
@@ -253,17 +251,20 @@ func (p Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
 		}
 		return newPrivateKeyStdlib1024(seed)
 	}
-	return newPrivateKeyLocal(p, paramTable[p.id], (*[SeedSize]byte)(seed)), nil
+	return newPrivateKeyLocal(p, (*[SeedSize]byte)(seed)), nil
 }
 
-func newPrivateKeyLocal(params Parameters, spec paramSpec, seed *[SeedSize]byte) *PrivateKey {
-	pub := &PublicKey{params: params, rawLen: spec.pkSize}
-	ek := pub.raw[:spec.pkSize]
+func newPrivateKeyLocal(params Parameters, seed *[SeedSize]byte) *PrivateKey {
+	spec := paramTable[params.tableIndex()]
+	pub := &PublicKey{params: params}
+	ek := pub.rawBytes()
 	dk := make([]byte, spec.dkSize)
+	sk := &PrivateKey{params: params, hasSeed: true, seed: *seed, dk: dk, pub: pub}
+	ownedSeed := &sk.seed
 	secretmem.Do(func() {
-		keyGenInternal(spec, seed, ek, dk)
+		keyGenInternal(spec, ownedSeed, ek, dk)
 	})
-	return &PrivateKey{params: params, hasSeed: true, seed: *seed, dk: dk, pub: pub}
+	return sk
 }
 
 // ImportExpandedKey imports an expanded FIPS 203 decapsulation key. It checks
@@ -273,7 +274,7 @@ func (p Parameters) ImportExpandedKey(dk []byte) (*PrivateKey, error) {
 	if support := p.Support(pqc.OpImportExpandedKey); !support.Allowed {
 		return nil, support.Reason
 	}
-	spec := paramTable[p.id]
+	spec := paramTable[p.tableIndex()]
 	var valid bool
 	secretmem.Do(func() {
 		valid = validateExpandedDK(spec, dk) && checkExpandedPair(spec, dk)
@@ -281,7 +282,7 @@ func (p Parameters) ImportExpandedKey(dk []byte) (*PrivateKey, error) {
 	if !valid {
 		return nil, pqc.ErrInvalidKey
 	}
-	pub := &PublicKey{params: p, rawLen: spec.pkSize}
+	pub := &PublicKey{params: p}
 	copy(pub.raw[:], sliceRange(dk, spec.dkPKELen, spec.dkPKELen+spec.pkSize))
 	return &PrivateKey{params: p, dk: bytes.Clone(dk), pub: pub}, nil
 }
@@ -293,7 +294,11 @@ func checkExpandedPair(spec paramSpec, dk []byte) bool {
 	var message [EncapsulationSeedSize]byte
 	var ciphertext [MLKEM1024CiphertextSize]byte
 	var want, got [SharedKeySize]byte
-	ct := ciphertext[:spec.ctSize]
+	n := spec.ctSize
+	if n < 0 || n > len(ciphertext) {
+		return false
+	}
+	ct := ciphertext[:n]
 	spec.encapsInternal(ek, &message, &want, ct)
 	decapsInternal(spec, dk, ct, &got)
 	valid := subtleext.Equal32(&want, &got) == 1
@@ -374,7 +379,7 @@ func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	if !support.Allowed {
 		return nil, support.Reason
 	}
-	spec := paramTable[sk.params.id]
+	spec := paramTable[sk.params.tableIndex()]
 	if len(ciphertext) != spec.ctSize {
 		return nil, pqc.ErrInvalidCiphertext
 	}
@@ -404,7 +409,7 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if len(sharedKey) != SharedKeySize {
 		return pqc.ErrShortBuffer
 	}
-	spec := paramTable[sk.params.id]
+	spec := paramTable[sk.params.tableIndex()]
 	if len(ciphertext) != spec.ctSize {
 		return pqc.ErrInvalidCiphertext
 	}

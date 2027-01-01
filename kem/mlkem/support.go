@@ -17,8 +17,8 @@ func operationPolicy(backend pqc.Backend) pqc.OperationSupport {
 // Support reports whether the parameter set can perform op with the selected
 // backend and current runtime policy. It does not inspect input or draw entropy.
 func (p Parameters) Support(op pqc.Operation) pqc.OperationSupport {
-	if _, err := p.spec(); err != nil {
-		return policy.Deny(err)
+	if !p.valid() {
+		return policy.Deny(pqc.ErrInvalidKey)
 	}
 	backend := p.backend()
 	switch op {
@@ -45,7 +45,7 @@ func (p Parameters) backend() pqc.Backend {
 
 // Support reports whether this public key can perform op under current policy.
 func (pk *PublicKey) Support(op pqc.Operation) pqc.OperationSupport {
-	if pk.rawBytes() == nil {
+	if pk == nil || !pk.params.valid() {
 		return policy.Deny(pqc.ErrInvalidKey)
 	}
 	backend := pqc.BackendLocal
