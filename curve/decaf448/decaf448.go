@@ -3,12 +3,16 @@ package decaf448
 import (
 	"crypto/rand"
 	"sync"
+	"sync/atomic"
 
 	"gosuda.org/pqc"
 	internaled448 "gosuda.org/pqc/internal/ed448"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 )
 
 const (
@@ -312,16 +316,24 @@ func hashToGroup(dst *internaled448.ProjPoint, uniform112 *[WideSeedLen]byte) {
 	internaled448.ClearProjPoint(&p2)
 }
 
+// Support reports the availability of scalar generation and raw point decoding.
+func Support(op pqc.Operation) pqc.OperationSupport {
+	switch op {
+	case pqc.OpGenerateKey, pqc.OpImportRaw:
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
 // Scalar is a canonical non-zero decaf448 private scalar modulo L.
 // It is safe for concurrent use and wipes its secret material on Destroy.
+// A Scalar must not be copied.
 type Scalar struct {
-	mu sync.RWMutex
-	// +checklocks:mu
-	destroyed bool
-	// +checklocks:mu
-	ok bool
-	// +checklocks:mu
-	val internaled448.Scalar
+	words     [ScalarSize / 8]atomic.Uint64
+	destroyed atomic.Bool
+	destroyMu sync.Mutex
+	ok        bool // immutable
 }
 
 // GenerateScalar samples a fresh uniform non-zero decaf448 scalar by drawing
@@ -329,17 +341,33 @@ type Scalar struct {
 func GenerateScalar() (*Scalar, error) {
 	var wide [WideSeedLen]byte
 	for range maxRandTries {
-		if _, err := rand.Read(wide[:]); err != nil {
-			subtleext.ClearBytes(wide[:])
-			return nil, err
-		}
-		sc, err := NewScalarFromUniformBytes(wide[:])
-		subtleext.ClearBytes(wide[:])
-		if err == nil {
+		_, _ = rand.Read(wide[:])
+		if sc, err := reduceRandomScalar(&wide); err == nil {
 			return sc, nil
 		}
 	}
 	return nil, pqc.ErrInvalidKey
+}
+
+// GenerateScalarWithRNG samples a non-zero scalar using provider and the same
+// wide reduction as GenerateScalar.
+func GenerateScalarWithRNG(provider rng.Provider) (*Scalar, error) {
+	var wide [WideSeedLen]byte
+	for range maxRandTries {
+		if err := entropy.Fill(provider, wide[:]); err != nil {
+			return nil, err
+		}
+		if sc, err := reduceRandomScalar(&wide); err == nil {
+			return sc, nil
+		}
+	}
+	return nil, pqc.ErrInvalidKey
+}
+
+func reduceRandomScalar(wide *[WideSeedLen]byte) (*Scalar, error) {
+	sc, err := NewScalarFromUniformBytes(wide[:])
+	subtleext.ClearBytes(wide[:])
+	return sc, err
 }
 
 // NewScalarFromUniformBytes reduces 112 uniform little-endian bytes modulo the
@@ -362,25 +390,47 @@ func NewScalarFromUniformBytes(wide112 []byte) (*Scalar, error) {
 		subtleext.ClearU64(val[:])
 		return nil, pqc.ErrInvalidKey
 	}
-	sc := &Scalar{ok: true, val: val}
+	sc := &Scalar{ok: true}
+	for i := range val {
+		sc.words[i].Store(val[i])
+	}
 	internaled448.ClearScalar(&val)
 	subtleext.ClearU64(val[:])
 	return sc, nil
 }
 
-func (s *Scalar) copyValTo(dst *internaled448.Scalar) error {
-	if s == nil {
-		return pqc.ErrInvalidKey
+// Support reports whether s can perform a Diffie-Hellman operation.
+func (s *Scalar) Support(op pqc.Operation) pqc.OperationSupport {
+	if op != pqc.OpECDH {
+		return policy.Deny(pqc.ErrUnsupportedSuite)
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.destroyed {
+	if err := s.state(); err != nil {
+		return policy.Deny(err)
+	}
+	return policy.Allow(pqc.BackendLocal)
+}
+
+func (s *Scalar) copyValTo(dst *internaled448.Scalar) error {
+	if err := s.state(); err != nil {
+		return err
+	}
+	for i := range s.words {
+		dst[i] = s.words[i].Load()
+	}
+	if s.destroyed.Load() {
+		internaled448.ClearScalar(dst)
 		return pqc.ErrKeyDestroyed
 	}
-	if !s.ok {
+	return nil
+}
+
+func (s *Scalar) state() error {
+	if s == nil || !s.ok {
 		return pqc.ErrInvalidKey
 	}
-	*dst = s.val
+	if s.destroyed.Load() {
+		return pqc.ErrKeyDestroyed
+	}
 	return nil
 }
 
@@ -421,17 +471,14 @@ func (s *Scalar) DH(peer BasePoint) ([ElementSize]byte, error) {
 //
 //go:noinline
 func (s *Scalar) Destroy() {
-	if s == nil {
+	if s == nil || !s.ok {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.destroyed || !s.ok {
-		return
+	s.destroyMu.Lock()
+	defer s.destroyMu.Unlock()
+	if s.destroyed.CompareAndSwap(false, true) {
+		subtleext.ClearAtomicU64(s.words[:])
 	}
-	internaled448.ClearScalar(&s.val)
-	subtleext.ClearU64(s.val[:])
-	s.destroyed = true
 }
 
 func scalarMultToBytes(s *Scalar, pt *internaled448.ProjPoint, ptOK bool) ([ElementSize]byte, error) {

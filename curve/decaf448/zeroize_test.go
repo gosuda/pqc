@@ -8,14 +8,12 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 		t.Fatalf("GenerateScalar: %v", err)
 	}
 	sc.Destroy()
-	sc.mu.RLock()
-	defer sc.mu.RUnlock()
-	for i, limb := range sc.val {
-		if limb != 0 {
-			t.Fatalf("sc.val[%d] = %#x after Destroy, want 0", i, limb)
+	for i := range sc.words {
+		if word := sc.words[i].Load(); word != 0 {
+			t.Fatalf("sc.words[%d] = %#x after Destroy, want 0", i, word)
 		}
 	}
-	if !sc.destroyed {
+	if !sc.destroyed.Load() {
 		t.Fatal("sc.destroyed = false after Destroy")
 	}
 }
