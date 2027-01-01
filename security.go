@@ -40,7 +40,7 @@ type Status uint8
 // Standardization maturity levels.
 const (
 	StatusFinal        Status = iota // Finalized external standard (FIPS 203/204/205, RFC, ISO) or stable library profile
-	StatusProvisional                // Selected upstream standard awaiting final wire freeze (HQC FIPS 207) or pre-1.0 protocol (Cascade v2)
+	StatusProvisional                // Selected upstream standard awaiting final wire freeze (HQC FIPS 207) or pre-1.0 protocol (Cascade v3)
 	StatusExperimental               // Unselected candidate or non-CT draft (sign/exp/*)
 )
 

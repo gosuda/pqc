@@ -12,13 +12,17 @@ Please open a private GitHub security advisory rather than a public issue, and i
 
 ## Operational hazards
 
+Prefer seed keys for ML-KEM. Expanded-only import checks the encoding and hash of the public key, not whether the private key matches it. [RFC 9935 C.4.1](https://www.rfc-editor.org/rfc/rfc9935#appendix-C.4.1) example 2 passes import but fails a pairwise check.
+
+Upgrade raw McEliece readers before writers. v0.3.0 cannot read newly generated non-`f` expanded keys. This restriction does not affect box or Cascade keys.
+
 Stateful hash-based signatures (`sign/stateful/lms` and `sign/stateful/xmss`) lose forgery resistance completely if a leaf index is ever reused. `FileStateStore` is meant strictly for a single local host filesystem: restoring a VM snapshot, cloning a volume, or mounting over NFS/SMB can rewind state and break one-time security. Stateful private keys omit `Bytes()` and `NewPrivateKey(seed)` so raw state cannot be copied out by accident. Before signing, `FileStateStore` takes an exclusive lock (`flock`/`LockFileEx`), writes alternating CRC32C+SHA-256 slots with `fsync`/`F_FULLFSYNC`, and aborts if the PID changes across `fork()`, but it cannot detect an external disk rollback. Use a rollback-resistant store or HSM if the host can be restored or cloned.
 
 HQC-5 tracks HQC Specification v5.1 (reference `v5.1.1`) and its suites in `suites` carry `pqc.StatusProvisional` until NIST finalizes FIPS 207. Choose a profile without HQC-5 if you cannot accommodate changes to that primitive. Classic McEliece and FrodoKEM are raw KEMs only in v3.
 
 Raw KEMs under `kem/*` only encapsulate fresh internal randomness and use implicit rejection (`FO_not-perp`). Never feed passwords, application data, or existing keys into a raw KEM. Use `sealbox` (anonymous or PSK mode), `authbox`, `cascade`, or `hpke` when encrypting data to a public key.
 
-Call `Destroy()` when you finish with a private key, workspace, HPKE context, stream, or session. By default, ML-KEM and ML-DSA use cleanroom cores so `Destroy()` can wipe private buffers directly. See [FIPS 140 runtime modes](docs/security-models.md#fips-140-runtime-modes) before switching backends. On cleanroom secret compute paths, `internal/secretmem.Do` enables `subtle.WithDataIndependentTiming` everywhere and wraps execution in `runtime/secret.Do` on Linux `amd64`/`arm64` builds using `GOEXPERIMENT=runtimesecret`.
+Call `Destroy()` when you finish with a private key, workspace, HPKE context, stream, or session. By default, ML-KEM and ML-DSA use cleanroom cores so `Destroy()` can wipe private buffers directly. See [FIPS 140 runtime modes](docs/security-models.md#fips-140-runtime-modes) before switching backends. On cleanroom secret compute paths, `internal/secretmem.Do` calls `subtle.WithDataIndependentTiming` on both build paths and wraps execution in `runtime/secret.Do` on Linux `amd64`/`arm64` builds using `GOEXPERIMENT=runtimesecret`.
 
 All five `sign/exp/*` packages report `ConstantTime: false` in `Security()`. Pure-integer leaves in `fndsaint`, `voleith`, `faest`, `mayo`, `sdith`, and `uov` have hardware-division-free arithmetic checked by `ctaudit objdump` and Binsec/Rel Shard 3 (`exp`). The main side-channel gap is `sign/exp/fndsa`, where floating-point FFT, NTRU tower keygen, discrete Gaussian `ffSampling`, and Golomb-Rice `compEncode` are not constant-time and remain excluded from Binsec/Rel and `ctaudit objdump`.
 
@@ -46,15 +50,21 @@ CI requires 13 `LIVE_PROVED` receipts for the commit: two Lean shards, three Gob
 3. Trivial proofs (`rfl`, `Eq.refl`, `trivial`, single-tactic `simp` variants) and soundness escape tokens are rejected, with `#print axioms` required on every public theorem.
 4. Every unit in `verify/go2lean.yml` must be refined, and `spec/lean4/lakefile.lean` must declare the `Refinement` library target.
 
+`scripts/check_lean_baseline.py` compares independent specifications, two runtime model files and public refinement statements with [the reviewed fingerprints](scripts/lean_baseline.json). A change needs review even when Lean still accepts the proof. This check does not establish semantic equivalence or pin every dependency of a theorem.
+
 Known limits outside formal proof:
 
 - `GOEXPERIMENT=simd` Go 1.27 paths aren't lifted by CryptoLine or `smt-asm`. They rely on `ctaudit objdump` and `zeroize`, KATs, and differential tests against pure Go.
 - Untrusted wire parsers and non-lifted architectures (`386`, `riscv64`, `s390x`, `ppc64`, `wasip1/wasm`) rely on bounded parser fuzzing (`scripts/fuzz_parsers.sh`), L2 32/64-bit LE/BE SSA proofs, cross-arch builds, C23/UBSan `test/diffuzz`, `test/circlinterop`, and `META.yml` KATs rather than full-scheme ITP proofs.
 - Deterministic binary CT cannot prove rejection-sampling branches directly, so those branches go through explicit `DeclassifyBool` hooks. `ctaudit declassify` ties every callsite 1:1 to a uniformity proof in `Spec/ProbabilisticCT.lean` (11 theorems).
+- The three-stage Cascade ProVerif model covers XX with Stage 0 and the first PQ stage compromised. It does not cover three-stage IK. The CPace models bind the header and application context, not a unique peer identity or a fresh session identifier. See [PSK and peer requirements](docs/cascade-pqs-spec.md#psk-derivation-and-cpace-448-pake).
+- `authbox_stream_chunks.pv` checks a delegated signing key and a fixed sequence of data and final frames. It does not model the direct signing path or interleaved `FrameRekey` operations. Wire tests exercise both paths with rekeying. The CMT-4 models assume commitment from the underlying construction. They do not establish per-record CMT-4 for Cascade.
 - `authbox_stream_rekey_pcs.pv` models a prospective bidirectional signed-KEM rekey design for post-compromise healing, separate from shipped `authbox` code. `authbox.StreamWriter.Rekey` performs unidirectional symmetric FS rekeying (verified in `authbox_stream_rekey_fs.pv`) and doesn't provide PCS.
 - `hpke_auth.pv` and `hpke_auth_psk.pv` are reference RFC 9180 models (6 of the 112 ProVerif queries), while shipped `gosuda.org/pqc/hpke` implements `ModeBase`, `ModePSK`, and `ExportOnly`.
 
 ## Bounded validation gates
+
+`ctaudit dit` checks wrapper selection in eight build configurations. For each of the five binary audit targets it looks for a non-stub `secretmem.Do` callback in 32 packages, including `authbox`. Review individual paths by hand: the syntax check can't resolve local import shadowing, reassignment or reachability. Hardware timing needs separate measurement.
 
 `ctaudit memsafe-gate` audits one module on `linux/amd64` with `CGO_ENABLED=0` and `GOFLAGS` and `GOEXPERIMENT` cleared. Both Go versions require zero fatal findings, at least 45 packages and 700 Gobra boundary calls. Go 1.27 enforces a cap per package and warning kind: a new unregistered finding fails, and a cap with zero remaining findings must be removed. Go 1.26 skips only the numeric ratchet because its SSA differs.
 
@@ -64,13 +74,15 @@ The Binsec source gate loads each manifest entry in its declared build mode on `
 
 In the 66 wrappers, secret inputs must reach production calls in the target package before control flow branches. The FN-DSA norm wrapper uses `s2Ptr` directly in its return value instead. This check tracks local assignments, not aliases, field or element writes, opaque pointer mutations or algebraic cancellation. Binsec/Rel checks bounded noninterference on the binary.
 
-Parser checks replay committed corpora and fuzz for two seconds per target in PR CI. The target floor is 21, including LMS and XMSS parsers. Linux `amd64` and `arm64` jobs run Clang/UBSan differential checks for `internal/kernels/cgodiff` and `test/diffuzz`. The Go 1.27 arm64 job checks Keccak with `GOEXPERIMENT=simd`.
+Parser checks replay committed corpora and fuzz for two seconds per target in PR CI. The minimum is 22 targets. `FuzzV3Profiles` takes packets up to 256 KiB so the signed 64 KiB frames fit. Linux `amd64` and `arm64` jobs run Clang/UBSan differential checks for `internal/kernels/cgodiff` and `test/diffuzz`. The Go 1.27 arm64 job checks Keccak with `GOEXPERIMENT=simd`.
 
 Timing tests in `test/diffuzz` are smoke tests. They run Welch's t-test with interleaved input classes under `subtle.WithDataIndependentTiming`, at 200 samples per class by default. The symmetric test uses two keys and takes the rejection path in both classes. CI does not gate on the magnitude of the t-statistic. A controlled local run can set `PQC_DUDECT_SAMPLES` and `PQC_DUDECT_STRICT=1` to fail on `|t| > 4.5`. Neither result establishes that a path is constant-time. The SLH-DSA stream benchmark measures signing cost, not leakage.
 
 Independent Lean tables check the extracted Go model against the approved wire profiles, including rejected headers and reachable valid inputs. The refinements cover the extracted subset of Go. Neither the CI receipts nor the model checks constitute an independent external audit.
 
 ## Package and binary isolation
+
+To check a deployment, inspect the binary you actually ship. The [CI probe](scripts/check_production.sh) builds a baseline consumer with `GOFIPS140=certified`, checks the standard-library module version and registry, and runs ML-KEM-768/1024 round trips. It rejects test tags and unexpected linked symbols. The module's certification doesn't extend to the library or your application. [Vector tests](docs/verification-vectors.md) run in a separate build.
 
 Never enable `-tags=pqckat` in production builds or downstream workspaces. It exposes deterministic test entry points that let callers supply randomness. The `*_pqckat.go` files are outside the DIT and memory-safety audits. Run `./scripts/test_wycheproof.sh` to exercise them in an isolated test module.
 

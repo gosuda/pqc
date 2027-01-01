@@ -2,6 +2,19 @@
 
 All notable changes to `gosuda.org/pqc` are documented in this file.
 
+## [0.3.1]
+
+### Compatibility
+- New non-`f` Classic McEliece expanded private keys use the round-four submission's 32-bit pivot mask. This version still reads v0.3.0 keys. Upgrade readers before writers: v0.3.0 rejects new non-`f` expanded keys. The change does not affect `f` keys or Wire v3 suites.
+
+### Verification
+- RFC 9935 Appendix C.4.1 example 2 illustrates an existing limit: expanded-only ML-KEM import checks the encoding and public key hash, not pairwise consistency. Prefer seed keys.
+- Added [published NIST, RFC and submission tests](docs/verification-vectors.md), including both SLH-DSA-256s variants. The unsupported tr1 `-24` sets and LMS W1/W2 are excluded.
+- Added reference-generated LMS and XMSS fixtures where published examples do not cover a supported profile.
+- Wire v3 compatibility tests now replay archived v0.3.0 traffic for all 21 suite IDs, independently of the external vector tests. PR fuzzing includes full signed frames.
+- CI checks the default registry in a `GOFIPS140=certified` build and compares Lean specifications and theorem statements against a reviewed baseline.
+- Extended secret-memory handling and checks for the runtime and fallback implementations. No suite changed its assurance status.
+
 ## [0.3.0]
 
 ### Breaking Changes

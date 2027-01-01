@@ -235,6 +235,55 @@ jobs:
           GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short ./...
           GOEXPERIMENT=simd CGO_ENABLED=0 go test -short ./...
 
+  official-vectors:
+    name: Published vectors and full ACVP projections
+    runs-on: depot-ubuntu-24.04-8
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: go.sum
+      - name: Check pinned records and run all supported cases
+        run: |
+          set -euo pipefail
+          ./scripts/test_official_vectors.sh | tee official-vectors.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: official-vector-results
+          path: official-vectors.txt
+          if-no-files-found: error
+
+  production-check:
+    name: Certified module and baseline deployment probe
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: go.sum
+      - name: Verify baseline build and reject deterministic test tags
+        run: |
+          set -euo pipefail
+          ./scripts/check_production.sh | tee production-probe.txt
+          if GOFLAGS=-tags=pqckat ./scripts/check_production.sh > rejected.txt 2>&1; then
+            echo "Test-only configuration unexpectedly passed"
+            exit 1
+          fi
+          grep -F 'pqckat is a test-only build tag' rejected.txt
+          GOWORK=off go list -mod=readonly -deps -f '{{with .Module}}{{.Path}} {{.Version}}{{end}}' ./scripts/testdata/production | sort -u > modules.txt
+          grep -q '^gosuda.org/pqc' modules.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-evidence
+          path: |
+            production-probe.txt
+            modules.txt
+          if-no-files-found: error
+
   test-wycheproof:
     name: Wycheproof (${{ matrix.runner }}, Go ${{ matrix.go-version }})
     runs-on: ${{ matrix.runner }}
@@ -540,6 +589,12 @@ jobs:
           cache-dependency-path: |
             go.sum
             tools/go2lean/go.sum
+
+      - name: Compare public statements and independent specifications with v0.3.0
+        run: |
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 -m unittest discover -s scripts -p test_check_lean_baseline.py
+          python3 scripts/check_lean_baseline.py
 
       - name: Verify go2lean soundness and Spec/GoModel drift parity
         run: |
@@ -1113,7 +1168,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-binsec-core-verified
-          key: binsec-core-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/decaf448/**', 'curve/x448/**', 'internal/cpu/**', 'internal/ctxaead/**', 'internal/ed448/**', 'internal/keccak/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/prehash/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/mlkem/**', 'sign/mldsa/**', 'sign/slhdsa/**') }}
+          key: binsec-core-proofs-2a51e455-go${{ steps.setup-go.outputs.go-version }}-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', '*.go', 'Makefile', 'verify/binsec/**', 'aead/aegis256/**', 'aead/aesgcmsiv/**', 'aead/xaes256gcm/**', 'curve/decaf448/**', 'curve/x448/**', 'internal/cpu/**', 'internal/ctxaead/**', 'internal/ed448/**', 'internal/keccak/**', 'internal/acvptest/**', 'internal/kemtest/**', 'internal/kernels/**', 'internal/prehash/**', 'internal/secretmem/**', 'internal/slicealias/**', 'internal/subtleext/**', 'kem/mlkem/**', 'sign/mldsa/**', 'sign/slhdsa/**') }}
 
       - name: Run live Binsec/Rel core shard verifier (binsec-core-ci)
         run: |
@@ -1310,6 +1365,8 @@ jobs:
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 5
     needs:
+      - official-vectors
+      - production-check
       - formal-lean4-specs
       - formal-lean4-refinement
       - formal-gobra-core
