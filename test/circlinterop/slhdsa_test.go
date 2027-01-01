@@ -130,9 +130,10 @@ func verifySLHDSARandomized(t *testing.T, kb slhdsaKeyBundle, msg []byte, ctxStr
 	mustOK(t, kb.pqcPK.VerifyContext(msg, sigCircl, ctxStr), "pqc VerifyContext circl randomized sig")
 }
 
-func verifySLHDSAPreHashSHA256(t *testing.T, tc slhdsaInteropCase, kb slhdsaKeyBundle, seed, msg []byte, ctxStr string) {
+func verifySLHDSAPreHashSHA256(t *testing.T, kb slhdsaKeyBundle, seed, msg []byte) {
 	t.Helper()
-	params, err := tc.params.WithPreHash(pqc.PreHashSHA256)
+	const ctxStr = "prehash-ctx"
+	params, err := kb.pqcPK.Parameters().WithPreHash(pqc.PreHashSHA256)
 	mustOK(t, err, "pqc WithPreHash")
 	sk, err := params.ImportSeed(seed)
 	mustOK(t, err, "pqc HashSLH-DSA ImportSeed")
@@ -179,7 +180,7 @@ func TestSLHDSAInterop(t *testing.T) {
 			}
 			if tc.fast {
 				verifySLHDSADeterministic(t, kb, []byte{}, "non-empty-ctx")
-				verifySLHDSAPreHashSHA256(t, tc, kb, seed, msg, "prehash-ctx")
+				verifySLHDSAPreHashSHA256(t, kb, seed, msg)
 			}
 		})
 	}

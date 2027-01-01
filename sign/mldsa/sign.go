@@ -118,9 +118,6 @@ func (req signCall) operation() pqc.Operation {
 }
 
 func (req signCall) validate() error {
-	if len(req.opts.Context) > pqc.MaxContextLength {
-		return pqc.ErrContextTooLong
-	}
 	if req.deterministic && req.opts.RNG != nil {
 		return pqc.ErrInvalidInput
 	}
@@ -147,6 +144,11 @@ func (req signCall) validateDigest() error {
 func (sk *PrivateKey) signInternal(req signCall) ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
+	}
+	// Context limits are part of the input format, independent of whether
+	// the selected backend can sign with an expanded-only key.
+	if len(req.opts.Context) > pqc.MaxContextLength {
+		return nil, pqc.ErrContextTooLong
 	}
 	support := sk.Support(req.operation())
 	if !support.Allowed {

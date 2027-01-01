@@ -2,8 +2,8 @@ package x509key
 
 import (
 	"bytes"
-	"encoding/pem"
-	"strings"
+	"encoding/base64"
+	"slices"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/subtleext"
@@ -14,65 +14,146 @@ const (
 	pemTypePrivateKey = "PRIVATE KEY"
 )
 
-// MarshalPublicKeyPEM encodes pub as a PEM "PUBLIC KEY" block.
-func MarshalPublicKeyPEM(pub any) ([]byte, error) {
-	der, err := MarshalPKIXPublicKey(pub)
+// MarshalPublicPEM encodes pk as one PEM PUBLIC KEY block, with LF endings.
+func (c Codec[P, S]) MarshalPublicPEM(pk P) ([]byte, error) {
+	der, err := c.MarshalSPKI(pk)
 	if err != nil {
 		return nil, err
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: pemTypePublicKey, Bytes: der}), nil
+	return encodeKeyPEM(der, pemTypePublicKey), nil
 }
 
-func validStrictSinglePEM(pemBytes []byte, wantType string) bool {
-	trimmed := bytes.TrimSpace(pemBytes)
-	begin := "-----BEGIN " + wantType + "-----"
-	end := "\n-----END " + wantType + "-----"
-	if !bytes.HasPrefix(trimmed, []byte(begin+"\n")) && !bytes.HasPrefix(trimmed, []byte(begin+"\r\n")) {
-		return false
+// ParsePublicPEM parses one PEM PUBLIC KEY block with no headers or extra text.
+func (c Codec[P, S]) ParsePublicPEM(text []byte) (P, error) {
+	var zero P
+	if err := c.ready(); err != nil {
+		return zero, err
 	}
-	if !bytes.HasSuffix(trimmed, []byte(end)) {
-		return false
+	der, err := decodeKeyPEM(text, pemTypePublicKey, maxSPKIDER)
+	if err != nil {
+		return zero, err
 	}
-	return bytes.Count(trimmed, []byte("-----BEGIN ")) == 1 && bytes.Count(trimmed, []byte("-----END ")) == 1
+	return c.ParseSPKI(der)
 }
 
-// ParsePublicKeyPEM strictly decodes a single PEM "PUBLIC KEY" block with no preamble or trailing data.
-func ParsePublicKeyPEM(pemBytes []byte) (any, error) {
-	if !validStrictSinglePEM(pemBytes, pemTypePublicKey) {
-		return nil, pqc.ErrInvalidKey
-	}
-	blk, rest := pem.Decode(pemBytes)
-	if blk == nil || blk.Type != pemTypePublicKey || len(blk.Headers) != 0 || strings.TrimSpace(string(rest)) != "" {
-		return nil, pqc.ErrInvalidKey
-	}
-	return ParsePKIXPublicKey(blk.Bytes)
+// MarshalPrivatePEM encodes sk as one PEM PRIVATE KEY block using Canonical
+// material. The caller owns and clears the returned private key bytes.
+func (c Codec[P, S]) MarshalPrivatePEM(sk S) ([]byte, error) {
+	return c.MarshalPrivatePEMWithOptions(sk, PrivateOptions{})
 }
 
-// MarshalPrivateKeyPEM encodes priv as a PEM "PRIVATE KEY" block.
-//
+// MarshalPrivatePEMWithOptions encodes sk as one PEM PRIVATE KEY block using
+// the requested material. The caller owns and clears the returned bytes.
+func (c Codec[P, S]) MarshalPrivatePEMWithOptions(sk S, opts PrivateOptions) ([]byte, error) {
+	der, err := c.MarshalPKCS8WithOptions(sk, opts)
+	if err != nil {
+		return nil, err
+	}
+	return encodePrivatePEM(der), nil
+}
+
 //go:noinline
-func MarshalPrivateKeyPEM(priv any) ([]byte, error) {
-	der, err := MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return nil, err
-	}
+func encodePrivatePEM(der []byte) []byte {
 	defer subtleext.ClearBytes(der)
-	return pem.EncodeToMemory(&pem.Block{Type: pemTypePrivateKey, Bytes: der}), nil
+	return encodeKeyPEM(der, pemTypePrivateKey)
 }
 
-// ParsePrivateKeyPEM strictly decodes a single PEM "PRIVATE KEY" block with no preamble or trailing data.
-//
+// ParsePrivatePEM parses one PEM PRIVATE KEY block with no headers or extra
+// text. It does not retain or clear text.
+func (c Codec[P, S]) ParsePrivatePEM(text []byte) (S, error) {
+	var zero S
+	if err := c.ready(); err != nil {
+		return zero, err
+	}
+	der, err := decodeKeyPEM(text, pemTypePrivateKey, maxPKCS8DER)
+	if err != nil {
+		return zero, err
+	}
+	defer clearPrivateDER(der)
+	return c.ParsePKCS8(der)
+}
+
 //go:noinline
-func ParsePrivateKeyPEM(pemBytes []byte) (any, error) {
-	if !validStrictSinglePEM(pemBytes, pemTypePrivateKey) {
+func clearPrivateDER(der []byte) {
+	subtleext.ClearBytes(der)
+}
+
+// Encode straight into the returned buffer. Growing an intermediate buffer
+// could leave discarded copies of a private key.
+func encodeKeyPEM(der []byte, label string) []byte {
+	const rawPerLine = 48 // 64 base64 characters.
+	header := "-----BEGIN " + label + "-----\n"
+	footer := "-----END " + label + "-----\n"
+	enc := base64.StdEncoding
+	lines := (len(der) + rawPerLine - 1) / rawPerLine
+	var text []byte
+	text = slices.Grow(text, len(header)+enc.EncodedLen(len(der))+lines+len(footer))
+	text = append(text, header...)
+	for len(der) > rawPerLine {
+		text = enc.AppendEncode(text, der[:rawPerLine])
+		text = append(text, '\n')
+		der = der[rawPerLine:]
+	}
+	text = enc.AppendEncode(text, der)
+	text = append(text, '\n')
+	return append(text, footer...)
+}
+
+func pemBody(text []byte, label string) ([]byte, bool) {
+	begin, rest, ok := bytes.Cut(bytes.TrimSpace(text), []byte{'\n'})
+	if !ok || string(bytes.TrimSuffix(begin, []byte{'\r'})) != "-----BEGIN "+label+"-----" {
+		return nil, false
+	}
+	return bytes.CutSuffix(rest, []byte("\n-----END "+label+"-----"))
+}
+
+// pemBodySize accepts LF and CRLF, not bare CR. The base64 decoder checks
+// that the remaining bytes are in the alphabet.
+func pemBodySize(body []byte) (int, bool) {
+	cr := bytes.Count(body, []byte{'\r'})
+	if cr != 0 && cr != bytes.Count(body, []byte("\r\n")) {
+		return 0, false
+	}
+	return len(body) - cr - bytes.Count(body, []byte{'\n'}), true
+}
+
+// Base64 padding leaves either two or four unused bits in the last digit.
+// The decoder checks syntax; require those bits to be zero as well.
+func canonicalPEMPadding(body []byte) bool {
+	body = bytes.TrimRight(body, "\r\n")
+	head, padded := bytes.CutSuffix(body, []byte{'='})
+	if !padded {
+		return true
+	}
+	head = bytes.TrimRight(head, "\r\n")
+	alphabet := "AEIMQUYcgkosw048"
+	if prev, twoPadding := bytes.CutSuffix(head, []byte{'='}); twoPadding {
+		head = bytes.TrimRight(prev, "\r\n")
+		alphabet = "AQgw"
+	}
+	return len(head) != 0 && bytes.IndexByte([]byte(alphabet), head[len(head)-1]) >= 0
+}
+
+//go:noinline
+func decodeKeyPEM(text []byte, label string, maxDER int) ([]byte, error) {
+	if len(text) > 2*maxDER {
 		return nil, pqc.ErrInvalidKey
 	}
-	blk, rest := pem.Decode(pemBytes)
-	if blk != nil {
-		defer subtleext.ClearBytes(blk.Bytes)
-	}
-	if blk == nil || blk.Type != pemTypePrivateKey || len(blk.Headers) != 0 || strings.TrimSpace(string(rest)) != "" {
+	body, ok := pemBody(text, label)
+	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
-	return ParsePKCS8PrivateKey(blk.Bytes)
+	// The LF in the footer separator was consumed by pemBody.
+	body = bytes.TrimSuffix(body, []byte{'\r'})
+	size, ok := pemBodySize(body)
+	enc := base64.StdEncoding
+	if !ok || size == 0 || enc.DecodedLen(size) > maxDER || !canonicalPEMPadding(body) {
+		return nil, pqc.ErrInvalidKey
+	}
+	der, err := enc.AppendDecode(nil, body)
+	if err != nil {
+		subtleext.ClearBytes(der)
+		return nil, pqc.ErrInvalidKey
+	}
+	return der, nil
 }
