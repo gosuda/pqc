@@ -9,5 +9,16 @@ sizes:
 kat-provenance: self-generated-cleanroom
 kat-source: ISO/IEC-18033-2:2006/Amd2:2026
 testvectors-sha256: 3cf4ed8b14ca1a2a47bb8c569f119b3de2362f2077b864fcbe2091b5b16ba682
+official-kat:
+  source: https://github.com/microsoft/PQCrypto-LWEKE/tree/c62e52498779ef52d567e0d65f9fa5cf808c7c8c/FrodoKEM/KAT
+  records: 6 salted FrodoKEM files, counts 0 through 99 in each
+  coverage: NIST harness seed replay, key and ciphertext digests, and exact encapsulated and decapsulated shared secrets
+  rsp-sha256:
+    PQCkemKAT_19888.rsp: ed46a5054b2dca53d60df524ffe3a7f8dfbee58c12ea6465a8ef7d59f8c2fbf4
+    PQCkemKAT_19888_shake.rsp: 712ed35063d8b8329f610c42d6e3037cd1c24346f85f21651e927d6cb7057b0d
+    PQCkemKAT_31296.rsp: d1bc19050269a99bfa84038ad466688428ebc98417ba35b48a06f3c05aefc9bd
+    PQCkemKAT_31296_shake.rsp: e29858b32dbd88f926e2a45d3d464812642e1df7cd45fcf9c3db4b4c683f45f0
+    PQCkemKAT_43088.rsp: 1c866df7985ef3e3ca1402d046778d49c643ec584b8bf25b30baf7a34bcdde34
+    PQCkemKAT_43088_shake.rsp: 05cdb3dad681f448da3b86eaa8404e6555593199b4311b6738fcfabf79f288dd
 pqclean-compat: n/a
 final-spec-delta: implements ISO/IEC 18033-2:2006/Amd 2:2026 salted FrodoKEM-640/976/1344 (AES and SHAKE) with 4-row tiled matrix multiplication

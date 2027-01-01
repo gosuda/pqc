@@ -5,9 +5,12 @@ package hqc_test
 import (
 	"bytes"
 	"crypto/aes"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -78,16 +81,81 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
+// The original RSP fixtures retain counts 0..2 byte for byte. For counts
+// 3..99, store the submission seed and SHA-256(pk || sk || ct || ss).
+func checkRemainingHQC(t *testing.T, p hqc.Parameters, kLen int) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", strings.ToLower(p.Name())+"_extra.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Count  int    `json:"count"`
+		Seed   string `json:"seed"`
+		Digest string `json:"sha256"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) != 97 {
+		t.Fatalf("expected 97 extra HQC vectors: %v", err)
+	}
+	for i, tc := range cases {
+		seed := mustHex(t, tc.Seed)
+		if tc.Count != i+3 || len(seed) != 48 {
+			t.Fatalf("invalid HQC case %d", i+3)
+		}
+		got := hqcDigest(t, p, kLen, seed)
+		if hex.EncodeToString(got) != tc.Digest {
+			t.Fatalf("HQC count %d: public key, private seed, ciphertext or shared secret mismatch", tc.Count)
+		}
+	}
+}
+
+type hqcResult struct {
+	pk, sk, ct, ss []byte
+}
+
+func runHQCVector(t *testing.T, p hqc.Parameters, kLen int, seed []byte) hqcResult {
+	t.Helper()
+	drbg := newNISTDRBG(seed)
+	var seedKEM [hqc.SeedSize]byte
+	drbg.read(seedKEM[:])
+	sk, err := hqc.NewPrivateKey(p, seedKEM[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	encSeed := make([]byte, kLen+hqc.SaltSize)
+	drbg.read(encSeed[:kLen])
+	drbg.read(encSeed[kLen:])
+	ss, ct, err := sk.PublicKey().EncapsulateWithSeedForKAT(encSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := sk.Decapsulate(ct)
+	if err != nil || !bytes.Equal(opened, ss) {
+		t.Fatalf("HQC decapsulation mismatch: %v", err)
+	}
+	return hqcResult{sk.PublicKey().Bytes(), seedKEM[:], ct, ss}
+}
+
+func hqcDigest(t *testing.T, p hqc.Parameters, kLen int, seed []byte) []byte {
+	t.Helper()
+	result := runHQCVector(t, p, kLen, seed)
+	h := sha256.New()
+	for _, field := range [][]byte{result.pk, result.sk, result.ct, result.ss} {
+		_, _ = h.Write(field)
+	}
+	return h.Sum(nil)
+}
+
 func TestHQCOfficialV511KATs(t *testing.T) {
 	cases := []struct {
-		p     hqc.Parameters
-		kLen  int
-		rsp   string
-		inter string
+		p    hqc.Parameters
+		kLen int
+		rsp  string
 	}{
-		{hqc.HQC1(), 16, "hqc-1_kat.rsp", "hqc-1_intermediates.txt"},
-		{hqc.HQC3(), 24, "hqc-3_kat.rsp", "hqc-3_intermediates.txt"},
-		{hqc.HQC5(), 32, "hqc-5_kat.rsp", "hqc-5_intermediates.txt"},
+		{hqc.HQC1(), 16, "hqc-1_kat.rsp"},
+		{hqc.HQC3(), 24, "hqc-3_kat.rsp"},
+		{hqc.HQC5(), 32, "hqc-5_kat.rsp"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.p.String(), func(t *testing.T) {
@@ -95,66 +163,43 @@ func TestHQCOfficialV511KATs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s: %v", tc.rsp, err)
 			}
-			var seed, wantPK, wantSK, wantCT, wantSS []byte
-			checked := 0
-			runOne := func() {
-				if seed == nil {
-					return
-				}
-				drbg := newNISTDRBG(seed)
-				seedKEM := make([]byte, hqc.SeedSize)
-				drbg.read(seedKEM)
-				if !bytes.Equal(seedKEM, wantSK) {
-					t.Fatalf("count %d DRBG seedKEM mismatch:\ngot:  %x\nwant: %x", checked, seedKEM, wantSK)
-				}
-				sk, err := hqc.NewPrivateKey(tc.p, seedKEM)
-				if err != nil {
-					t.Fatalf("count %d NewPrivateKey: %v", checked, err)
-				}
-				defer sk.Destroy()
-				if !bytes.Equal(sk.PublicKey().Bytes(), wantPK) {
-					t.Fatalf("count %d PK mismatch:\ngot:  %x...\nwant: %x...", checked, sk.PublicKey().Bytes()[:32], wantPK[:32])
-				}
-				encSeed := make([]byte, tc.kLen+hqc.SaltSize)
-				drbg.read(encSeed[:tc.kLen])
-				drbg.read(encSeed[tc.kLen:])
-				ss, ct, err := sk.PublicKey().EncapsulateWithSeedForKAT(encSeed)
-				if err != nil {
-					t.Fatalf("count %d EncapsulateWithSeedForKAT: %v", checked, err)
-				}
-				if !bytes.Equal(ct, wantCT) {
-					t.Fatalf("count %d CT mismatch:\ngot:  %x...\nwant: %x...", checked, ct[:32], wantCT[:32])
-				}
-				if !bytes.Equal(ss, wantSS) {
-					t.Fatalf("count %d SS mismatch:\ngot:  %x\nwant: %x", checked, ss, wantSS)
-				}
-				ssDec, err := sk.Decapsulate(ct)
-				if err != nil || !bytes.Equal(ssDec, wantSS) {
-					t.Fatalf("count %d Decapsulate mismatch: err=%v ss=%x", checked, err, ssDec)
-				}
-				checked++
-				seed, wantPK, wantSK, wantCT, wantSS = nil, nil, nil, nil, nil
+			records := strings.Split(string(raw), "count = ")
+			if len(records) != 4 {
+				t.Fatalf("expected counts 0..2 in %s", tc.rsp)
 			}
-			for _, line := range strings.Split(string(raw), "\n") {
-				line = strings.TrimSpace(line)
-				switch {
-				case strings.HasPrefix(line, "seed = "):
-					runOne()
-					seed = mustHex(t, strings.TrimPrefix(line, "seed = "))
-				case strings.HasPrefix(line, "pk = "):
-					wantPK = mustHex(t, strings.TrimPrefix(line, "pk = "))
-				case strings.HasPrefix(line, "sk = "):
-					wantSK = mustHex(t, strings.TrimPrefix(line, "sk = "))
-				case strings.HasPrefix(line, "ct = "):
-					wantCT = mustHex(t, strings.TrimPrefix(line, "ct = "))
-				case strings.HasPrefix(line, "ss = "):
-					wantSS = mustHex(t, strings.TrimPrefix(line, "ss = "))
+			for i, record := range records[1:] {
+				want := parseHQCRecord(t, record, i)
+				got := runHQCVector(t, tc.p, tc.kLen, want["seed"])
+				if !bytes.Equal(got.pk, want["pk"]) || !bytes.Equal(got.sk, want["sk"]) ||
+					!bytes.Equal(got.ct, want["ct"]) || !bytes.Equal(got.ss, want["ss"]) {
+					t.Fatalf("count %d: HQC key or encapsulation mismatch", i)
 				}
 			}
-			runOne()
-			if checked < 3 {
-				t.Fatalf("expected >= 3 KATs in %s, checked %d", tc.rsp, checked)
-			}
+			checkRemainingHQC(t, tc.p, tc.kLen)
+			t.Log("100 KEM cases")
 		})
 	}
+}
+
+func parseHQCRecord(t *testing.T, record string, index int) map[string][]byte {
+	t.Helper()
+	count, lines, ok := strings.Cut(record, "\n")
+	if !ok || strings.TrimSpace(count) != strconv.Itoa(index) {
+		t.Fatalf("expected count %d", index)
+	}
+	fields := make(map[string][]byte)
+	for line := range strings.SplitSeq(lines, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(line, " = ")
+		if !ok || fields[name] != nil {
+			t.Fatalf("count %d: malformed field %q", index, name)
+		}
+		fields[name] = mustHex(t, value)
+	}
+	if len(fields["seed"]) != 48 {
+		t.Fatalf("count %d: invalid DRBG seed length", index)
+	}
+	return fields
 }

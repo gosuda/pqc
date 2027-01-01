@@ -17,7 +17,8 @@ func validCMask(params Parameters, skEncoding []byte) bool {
 	if params.semiSys {
 		return bits.OnesCount64(cMask) == 32
 	}
-	return cMask == ^uint64(0)
+	// v0.3.0 used all ones for systematic keys. Keep those expanded keys importable.
+	return cMask == systematicPivotMask || cMask == ^uint64(0)
 }
 
 func (sk *PrivateKey) verifyExpandedConsistency(params Parameters, pub *PublicKey) bool {

@@ -478,9 +478,14 @@ func newPrivateKeyFromParts(params Parameters, skRaw []byte, pub *PublicKey) (*P
 	if sLen <= 0 || sLen > maxNBytes || cbB <= 0 || len(skRaw) < 40 {
 		return nil, pqc.ErrInvalidKey
 	}
-	sk := &PrivateKey{params: params, cbits: make([]byte, cbB), raw: make([]byte, params.skBytes), pub: pub}
-	copy(sk.raw, skRaw)
-	rem, ok := unpackGoppaPoly(&sk.g, skRaw[40:], params)
+	goppa := skRaw[40:]
+	var g [maxT + 1]uint16
+	defer subtleext.ClearU16(g[:])
+	var rem []byte
+	var ok bool
+	secretmem.Do(func() {
+		rem, ok = unpackGoppaPoly(&g, goppa, params)
+	})
 	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -492,6 +497,8 @@ func newPrivateKeyFromParts(params Parameters, skRaw []byte, pub *PublicKey) (*P
 	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
+	sk := &PrivateKey{params: params, g: g, cbits: make([]byte, cbB), raw: make([]byte, params.skBytes), pub: pub}
+	copy(sk.raw, skRaw)
 	copy(sk.cbits, cbPart)
 	copy(sk.s[:], sPart)
 	return sk, nil
@@ -715,5 +722,9 @@ func (sk *PrivateKey) copyRawSnapshot() ([]byte, uint8, bool) {
 	}
 	cp := make([]byte, len(sk.raw))
 	copy(cp, sk.raw)
+	// Equal compares keys, not the two accepted encodings of the same pivots.
+	if !sk.params.semiSys && len(cp) >= 40 {
+		binary.LittleEndian.PutUint64(cp[32:40], systematicPivotMask)
+	}
 	return cp, sk.params.id, true
 }

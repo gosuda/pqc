@@ -202,6 +202,9 @@ func (ws *Workspace) takeMatrixSlices() (gPoly, sup, invG []uint16, ok bool) {
 	return gPoly, sup, invG, n > 0 && t > 0 && ok1 && ok2 && ok3
 }
 
+// Systematic keys record the first 32 pivot positions in the 64-bit field.
+const systematicPivotMask uint64 = 0xffffffff
+
 // buildAndReduceMatrix constructs the mt x n Goppa parity-check matrix in ws.mat and performs
 // constant-time systematic (or semi-systematic 'f') Gaussian elimination using GF2XorBlock8.
 // Returns (pivotMask, ok).
@@ -225,7 +228,7 @@ func (ws *Workspace) buildAndReduceMatrix() (uint64, bool) {
 	if !ws.reduceSystematic(rowW) {
 		return 0, false
 	}
-	return 0xFFFFFFFFFFFFFFFF, true
+	return systematicPivotMask, true
 }
 
 // +checklocks:ws.mu
