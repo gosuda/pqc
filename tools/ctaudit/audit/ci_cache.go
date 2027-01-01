@@ -42,7 +42,7 @@ var (
 	}
 	fixedCacheInputs = map[string]cacheInputs{
 		"cache-proverif-proofs":    {files: []string{"go.mod", "go.sum", "Makefile", "internal/cascade/cascade_gen.go", "cascade/protocol_gen.go", "hpke/domains_gen.go", "kem/hybrid/xwing/domains_gen.go", "kem/hybrid/mlkemecdh/domains_gen.go", "sign/hybrid/mldsaed25519/domains_gen.go", "sign/hybrid/mldsaed448/domains_gen.go", "aead/aegis256/domains_gen.go", "aead/xaes256gcm/domains_gen.go", "aead/aesgcmsiv/domains_gen.go", "internal/boxaead/domains_gen.go", "authbox/domains_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/proverif"}},
-		"cache-cryptoverif-proofs": {files: []string{"go.work", "go.mod", "go.sum", "Makefile", "cascade/protocol_gen.go"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/cryptoverif"}},
+		"cache-cryptoverif-proofs": {files: []string{"go.work", "go.mod", "go.sum", "Makefile", "cascade/protocol_gen.go", "scripts/cv_inventory.py", "scripts/cv_syntax.py"}, dirs: []string{"spec/protocol", "tools/pqcgen", "verify/cryptoverif"}},
 		"cache-cryptoline-proofs":  {files: []string{"Makefile", "go.work", "go.mod", "go.sum", "spec/generated/simd_contracts.json"}, globs: []string{"spec/generated/*.cl"}, dirs: []string{"verify/cryptoline"}, pkgDirs: []string{"internal/kernels"}, envVar: "CRYPTOLINE_COMMIT"},
 	}
 )

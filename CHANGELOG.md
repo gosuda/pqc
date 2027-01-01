@@ -2,6 +2,13 @@
 
 All notable changes to `gosuda.org/pqc` are documented in this file.
 
+## [0.3.3]
+
+### Verification
+- CI now checks selected operations in all five Cascade CryptoVerif models against Go executions for suites `0x21`, `0x22` and `0x26`. The [comparison scope](docs/cascade-pqs-spec.md#computational-model-checks) explains where the model and implementation use different schedules.
+- Added masked datagram checks on both sides of a KEM ratchet, including a failed open followed by a valid retry and delivery of an old packet after rotation.
+- The proof runner now rejects a change in the expected query identities or result count for any of the five models.
+
 ## [0.3.2]
 
 ### Verification

@@ -260,3 +260,20 @@ The [three-stage IK model](../verify/proverif/generated/cascade_v3_ik_3stage.pv)
 The symbolic handshake key includes the transcript hash through its derivation. Its label identifies that derivation, not an extra field in the wire AAD. The Go trace check follows both roles through the key split using archived PSK handshakes. It doesn't replay NOPSK flights or invoke a PSK resolver. Password guessing is a separate model.
 
 The 5 CryptoVerif `.ocv` models in `verify/cryptoverif/generated/` use a two-stage Cascade abstraction (30 queries): classical and post-quantum soundness for `ModeXX` (`cascade_v3_xx_classical_sound.ocv`, `cascade_v3_xx_pq_sound.ocv`), classical and post-quantum soundness with KCI and FS for `ModeIK` (`cascade_v3_ik_classical_sound.ocv`, `cascade_v3_ik_pq_sound.ocv`), and independent `k_hp` header-masking `IND-CPA` and `INT-CTXT` across `KEMRatchet` epoch rotation (`cascade_v3_header_mask.ocv`). Neither prover establishes algorithm-specific guarantees for the concrete profiles. CryptoVerif does not cover the three-stage construction.
+
+### Computational model checks
+
+Run `python3 -B scripts/check_cryptoverif_traces.py` from the repository root to compare the five computational models with a temporary, instrumented Go build. It replays archived XX handshakes without a PSK and IK handshakes with a resumption PSK. Suites `0x21` and `0x26` exercise CPace. Suite `0x22` uses P-521. These are the three two-stage ML-KEM-1024 suites.
+
+The checker reads the initiator and responder oracles from each classical and PQ model. It checks the model and Go schedules separately before comparing the steps they share. In the report, `mix:e`, `mix:sr` and `mix:si` mark where the ephemeral, responder-static and initiator-static KEM inputs enter the key schedule. The classical models treat the PQ contribution as public. The PQ models make the corresponding assumption about classical DH. Its `Bound domains` comment isn't a proof input. The checker reads Go domain labels separately from the YAML source.
+
+| Boundary | What the comparison means |
+| --- | --- |
+| XX flight 2 | The models combine the classical and PQ contributions. Go uses EE here for P-521. The CPace suites use ISK here and mix EE in flight 3. |
+| IK flight 2 | Go mixes DH-SE before deriving F2PRE. The models use it in the final derivation. `ready:f2pre` compares key preparation on the responder, since Go seals the outer envelope after mixing the initiator's static PQ contribution and the models seal it before. |
+| Confirmation | The models send a separate `N_TR_CONF` ciphertext. Go uses handshake tags and confirms the peer on the responder's first authenticated receive. The comparison checks the state change, not an extra wire message. |
+| Header masking | The model uses fixed blocks and independent nonces. Go masks a nine-byte header using the final 16 ciphertext bytes and checks the decoded sequence number. Only authenticated packets can advance the replay window. |
+
+For the header model the checker exercises both directions in epochs 0 and 1. A failed AAD check must leave the valid packet usable. Once accepted, that packet must not be delivered again. The check also delivers a delayed packet from the previous epoch. It doesn't replay the model's leak oracle or the handshake models' separate forward-secrecy and KCI experiments.
+
+F1O and F2POST are checked only in the Go schedule. The comparison leaves other branches and byte-level equivalence outside its scope.

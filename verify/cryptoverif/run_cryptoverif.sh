@@ -13,53 +13,14 @@ for arg in "$@"; do
   esac
 done
 
-if [ ! -f "$MANIFEST" ]; then
-  echo "cryptoverif FAIL: missing $MANIFEST (run make pqcgen)" >&2
-  exit 1
-fi
-
-COUNT=0
-QUERIES=0
-while IFS= read -r line; do
-  case "$line" in
-    ""|\#*) continue ;;
-  esac
-  read -r fname lib expected extra <<< "$line"
-  if [ -z "${fname:-}" ] || [ -z "${lib:-}" ] || [ -z "${expected:-}" ] || [ -n "${extra:-}" ]; then
-    echo "cryptoverif FAIL: malformed manifest line: $line" >&2
-    exit 1
-  fi
-  if [ "$lib" != "pq" ] && [ "$lib" != "default" ]; then
-    echo "cryptoverif FAIL: unsupported library $lib for $fname (want pq or default)" >&2
-    exit 1
-  fi
-  if [[ ! "$expected" =~ ^[1-9][0-9]*$ ]]; then
-    echo "cryptoverif FAIL: invalid expected query count $expected for $fname" >&2
-    exit 1
-  fi
-  if [ ! -s "$GEN_DIR/$fname" ]; then
-    echo "cryptoverif FAIL: missing or empty model $fname" >&2
-    exit 1
-  fi
-  if ! grep -qE '^[[:space:]]*query[[:space:]]+' "$GEN_DIR/$fname"; then
-    echo "cryptoverif FAIL: model $fname declares 0 queries" >&2
-    exit 1
-  fi
-  COUNT=$((COUNT + 1))
-  QUERIES=$((QUERIES + expected))
-done < "$MANIFEST"
-
-if [ "$COUNT" -ne 5 ] || [ "$QUERIES" -ne 30 ]; then
-  echo "cryptoverif FAIL: expected 5 generated models and 30 manifest queries, found $COUNT and $QUERIES" >&2
-  exit 1
-fi
+python3 -B "$ROOT/scripts/cv_inventory.py"
 
 if ! command -v cryptoverif >/dev/null 2>&1; then
   if [ "$REQUIRE_TOOLS" -eq 1 ]; then
     echo "cryptoverif FAIL: cryptoverif not found in PATH (--require-tools)" >&2
     exit 1
   fi
-  echo "cryptoverif: cryptoverif not in PATH; verified $COUNT non-empty generated models and manifest.txt"
+  echo "cryptoverif: tool unavailable; checked the inventory and queries only"
   exit 0
 fi
 
@@ -75,33 +36,33 @@ verify_one() {
   local fname lib expected
   read -r fname lib expected <<< "$line"
   local out
-  if command -v timeout >/dev/null 2>&1; then
-    out="$(timeout 180 cryptoverif -lib "$CV_LIB_DIR/$lib" "$GEN_DIR/$fname" 2>&1)" || {
-      echo "cryptoverif FAIL ($fname): non-zero exit or timeout" >&2
-      printf '%s\n' "$out" | tail -n 80 >&2
-      return 1
-    }
-  else
-    out="$(cryptoverif -lib "$CV_LIB_DIR/$lib" "$GEN_DIR/$fname" 2>&1)" || {
-      echo "cryptoverif FAIL ($fname): non-zero exit" >&2
-      printf '%s\n' "$out" | tail -n 80 >&2
-      return 1
-    }
-  fi
-  if printf '%s\n' "$out" | grep -qE "^RESULT Could not prove|^Error:|Syntax error"; then
+  out="$(python3 - "$CV_LIB_DIR/$lib" "$GEN_DIR/$fname" 2>&1 <<'PY'
+import subprocess, sys
+try:
+    result = subprocess.run(["cryptoverif", "-lib", *sys.argv[1:]], timeout=180)
+except subprocess.TimeoutExpired:
+    sys.exit("CryptoVerif exceeded 180 seconds")
+sys.exit(result.returncode)
+PY
+)" || {
+    echo "cryptoverif FAIL ($fname): non-zero exit or timeout" >&2
+    printf '%s\n' "$out" | tail -n 80 >&2
+    return 1
+  }
+  if grep -qE "^RESULT Could not prove|^Error:|Syntax error" <<< "$out"; then
     echo "cryptoverif FAIL ($fname): failed or unproved query" >&2
     printf '%s\n' "$out" | tail -n 80 >&2
     return 1
   fi
-  if ! printf '%s\n' "$out" | grep -qE "^All queries proved\.$"; then
+  if ! grep -qE "^All queries proved\.$" <<< "$out"; then
     echo "cryptoverif FAIL ($fname): missing 'All queries proved.'" >&2
     printf '%s\n' "$out" | tail -n 80 >&2
     return 1
   fi
   local proved
   proved="$(printf '%s\n' "$out" | grep -cE '^RESULT Proved ' || true)"
-  if [ "$proved" -lt "$expected" ]; then
-    echo "cryptoverif FAIL ($fname): got $proved proved queries, expected >= $expected" >&2
+  if [ "$proved" -ne "$expected" ]; then
+    echo "cryptoverif FAIL ($fname): got $proved proved queries, expected $expected" >&2
     printf '%s\n' "$out" | tail -n 80 >&2
     return 1
   fi
@@ -112,4 +73,4 @@ export GEN_DIR
 export CV_LIB_DIR
 
 grep -vE '^[[:space:]]*(#|$)' "$MANIFEST" | xargs -P 4 -I{} bash -c 'verify_one "$1"' _ {}
-echo "cryptoverif PASS: verified all $COUNT generated models"
+echo "cryptoverif PASS: verified all 5 generated models and 30 queries"
