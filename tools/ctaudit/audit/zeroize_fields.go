@@ -49,7 +49,8 @@ var (
 		"Key": true, "DeterministicKey": true, "PSK": true,
 		"Identity": true, "Handshake": true, "Session": true, "CookieGuard": true,
 		"StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
-		"stdPrivateBackend": true, "localKeyMaterial": true, "ldlTree": true, "basisFFT": true,
+		"stdPrivateBackend": true, "localKeyMaterial": true, "privateMaterial": true,
+		"ldlTree": true, "basisFFT": true,
 		"pendingRatchet": true, "transcriptState": true, "classicalEph": true, "Scalar": true,
 	}
 	secretSelectorPtrTypes = map[string]bool{

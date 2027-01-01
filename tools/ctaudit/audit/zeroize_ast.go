@@ -676,21 +676,22 @@ func auditStructSecretFields(pkgAST *parsedPkgAST, structName, sym string, scan 
 	return hasSecret, nil
 }
 
+var stdlibOpaqueInterfaces = map[string]bool{
+	"cipher.AEAD": true, "cipher.Block": true, "stdhpke.PrivateKey": true,
+}
+
 var stdlibOpaquePtrTypes = map[string]bool{
 	"ecdh.PrivateKey": true, "stdmlkem.DecapsulationKey768": true, "stdmlkem.DecapsulationKey1024": true,
 	"stdmldsa.PrivateKey": true, "stdhpke.Sender": true, "stdhpke.Recipient": true,
 }
 
 func isStdlibOpaqueKeyField(expr ast.Expr) bool {
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		pkgID, ok := sel.X.(*ast.Ident)
-		return ok && pkgID.Name == "cipher" && (sel.Sel.Name == "AEAD" || sel.Sel.Name == "Block")
+	known := stdlibOpaqueInterfaces
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+		known = stdlibOpaquePtrTypes
 	}
-	star, ok := expr.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-	sel, ok := star.X.(*ast.SelectorExpr)
+	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -698,7 +699,7 @@ func isStdlibOpaqueKeyField(expr ast.Expr) bool {
 	if !ok {
 		return false
 	}
-	return stdlibOpaquePtrTypes[pkgID.Name+"."+sel.Sel.Name]
+	return known[pkgID.Name+"."+sel.Sel.Name]
 }
 
 func fieldHasZeroizeExemption(field *ast.Field, fset *token.FileSet, lines []string) bool {
