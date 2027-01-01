@@ -3,7 +3,7 @@
 -- Package: gosuda.org/pqc/kem/frodo
 -- Source: kem/frodo/core_verified.go sha256=6f29e70671afb11687f212d141326ff3ca5e9dc9b466c79fa9e30ab5cde871be
 -- Source: kem/frodo/matrix.go sha256=327bcbf5b0e037ec2eff73a8e2cbb05f9922562cb1d10a6a8b5195382744c833
--- Source: kem/frodo/params.go sha256=970c6051c0cc8e1e25eecad03038b7cfd06e9bbfe1d0e31aa24b5a99f6bee294
+-- Source: kem/frodo/params.go sha256=e00ce21a06ecfa25706404b488398c024ed2bdf1443cdbc695da1d72d1b98350
 
 import Spec.GoModel.Runtime
 import Spec.GoModel.Kernels

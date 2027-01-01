@@ -2,7 +2,7 @@
 -- Unit: AESGCMSIV
 -- Package: gosuda.org/pqc/aead/aesgcmsiv
 -- Source: aead/aesgcmsiv/core_verified.go sha256=8dfed563503f431032d672f62c51c5d38fafbc4f724e576642c6b6dcf09329bb
--- Source: aead/aesgcmsiv/aesgcmsiv.go sha256=c733651b51dd0f9b6c2854c55813b10f368e056a82e73317ca56d094bb81519e
+-- Source: aead/aesgcmsiv/aesgcmsiv.go sha256=385d3fc205d11cd524d3159cea370fd588756a9333bfe208802779a1debc98e5
 
 import Spec.GoModel.Runtime
 import Spec.GoModel.Kernels

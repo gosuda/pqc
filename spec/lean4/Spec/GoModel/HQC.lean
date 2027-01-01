@@ -3,7 +3,7 @@
 -- Package: gosuda.org/pqc/kem/hqc
 -- Source: kem/hqc/core_verified.go sha256=ec4063c273a181c568b5093f7964333717ff6963ec2be759488c15c99b7e09a7
 -- Source: kem/hqc/code.go sha256=583b06116ecec9a4aac928601da56c5d50259514bf3b91daa568285b214c85c1
--- Source: kem/hqc/params.go sha256=f0983f70554115087be4ce762369110cccf448fb79a4f5cd7c07ffae4e70eddc
+-- Source: kem/hqc/params.go sha256=64d51bb5fe6c801c93892e087f4ad6cf917f6e0ed62ab667fd2992c73ae20f08
 
 import Spec.GoModel.Runtime
 import Spec.GoModel.Kernels

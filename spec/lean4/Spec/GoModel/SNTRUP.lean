@@ -3,7 +3,7 @@
 -- Package: gosuda.org/pqc/kem/sntrup
 -- Source: kem/sntrup/core_verified.go sha256=938df39a9133d81d8cd190196ed4270f951854bfb9ec6e9fee7d6c41da4b0b77
 -- Source: kem/sntrup/poly.go sha256=9ed76947528de0268f261bfeba6fbfb5df147bbaeea0d0e931b862a5fb857379
--- Source: kem/sntrup/params.go sha256=a42cf239749d7aacba00198cef76248343b8de5accee81ae8c662406f406aff5
+-- Source: kem/sntrup/params.go sha256=e0ae1e91df6afaff94bf6c7ac22b27f7dcad277101db833775f04a7681e5a0db
 
 import Spec.GoModel.Runtime
 import Spec.GoModel.Kernels

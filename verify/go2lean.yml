@@ -890,19 +890,21 @@ excluded_files:
   - path: kem/mlkem/stdlib.go
     reason: Go standard library crypto/mlkem FIPS delegation wrapper
   - path: sign/mldsa/mldsa.go
-    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/mldsa delegation wrapper
+    reason: sync.RWMutex key lifetime, key import, and crypto/mldsa delegation
   - path: sign/slhdsa/slhdsa.go
-    reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
+    reason: Atomic key snapshots and random seed generation
   - path: curve/x448/x448.go
     reason: Montgomery ladder (x448LadderStep/scalarMult using secretmem.Do and pointer-slice zeroization), sync.RWMutex key lifecycle, and crypto/rand wrapper; pure field arithmetic and ladder schedule extracted in X448 unit
   - path: curve/ed448/ed448.go
     reason: sync.RWMutex key lifecycle, io.Reader, and crypto/rand wrapper
   - path: internal/boxaead/stream.go
     reason: sync.Mutex and io.Reader/io.Writer streaming wrapper; pure frame core extracted in BoxAEAD unit
+  - path: internal/boxaead/reader.go
+    reason: Reader ownership and completion observations tested through public stream histories
   - path: hpke/hpke.go
     reason: sync.Mutex context wrapper and cipher.AEAD delegation; pure core extracted in HPKE unit
   - path: secretbox/secretbox.go
-    reason: sync.RWMutex key wrapper delegating to verified BoxAEAD and Wire cores
+    reason: Atomic key snapshots surrounding verified BoxAEAD and Wire cores
   - path: secretbox/stream.go
     reason: io.Reader/io.Writer streaming wrapper delegating to verified BoxAEAD and Wire cores
   - path: sealbox/sealbox.go

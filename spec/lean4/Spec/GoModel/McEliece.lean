@@ -4,7 +4,7 @@
 -- Source: kem/mceliece/core_verified.go sha256=e0eb6008296d0b0318ff1f10cce9472c332ef35461943a49bb5d92c3e877e9c7
 -- Source: kem/mceliece/gf.go sha256=0a9689b1caa12e06c84ae9a5cc11afb6b86fd81a9cc333e3264ef7b2f9b48e51
 -- Source: kem/mceliece/ops.go sha256=062ac08e838a936d02586b4db2289c3756cd6a6c516d9779abe5b3dcf3d7729d
--- Source: kem/mceliece/params.go sha256=98df2a9cb761797e7d22e8a3c43dabf222247414db3d56072f0de20ca8c3eb7c
+-- Source: kem/mceliece/params.go sha256=c6473bb89c502e766953d93a6a007a643bcbf1eee2c7fe23f64cfc6679575559
 
 import Spec.GoModel.Runtime
 import Spec.GoModel.Kernels

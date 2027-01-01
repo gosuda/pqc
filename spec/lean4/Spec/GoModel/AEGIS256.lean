@@ -4,7 +4,7 @@
 -- Source: aead/aegis256/core_verified.go sha256=7af3514496d93ea954295ab702d9bf578d1713440c64fc01ee6f61db6a1b0007
 -- Source: aead/aegis256/aes_bitslice.go sha256=b7f2504c89ed28529f7b4046c39d19121f834cb87dfb13fab6a206b4e5bda4ff
 -- Source: aead/aegis256/aes_generic.go sha256=35423aa330766e6a037c6d8189f9d252a8313c1b1d8f1caf16e43587b14574ee
--- Source: aead/aegis256/aegis256.go sha256=04f998ca391ea41515218718e86fd0cd66808f1e332fd08ee7889f341e855a66
+-- Source: aead/aegis256/aegis256.go sha256=8b0bb8d155e6f42930640586686b6f334b90e6c1c8f596d8a4c149aafbc6ab02
 
 import Spec.GoModel.Runtime
 import Spec.GoModel.Kernels
