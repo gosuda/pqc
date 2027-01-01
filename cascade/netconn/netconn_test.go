@@ -26,11 +26,17 @@ func mustIdentity(t *testing.T, s cascade.Suite) *cascade.Identity {
 	return id
 }
 
+type netResolver func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error)
+
+func (f netResolver) ResolvePSK(ctx context.Context, peer *cascade.StaticPublicKey, hint []byte) (*cascade.PSK, error) {
+	return f(ctx, peer, hint)
+}
+
 func mustPSK(t *testing.T, raw []byte) *cascade.PSK {
 	t.Helper()
-	psk, err := cascade.NewPSK(raw)
+	psk, err := cascade.ImportPSK(raw)
 	if err != nil {
-		t.Fatalf("NewPSK: %v", err)
+		t.Fatalf("ImportPSK: %v", err)
 	}
 	t.Cleanup(psk.Destroy)
 	return psk
@@ -43,7 +49,7 @@ func closePairConcurrently(a, b *netconn.Conn) {
 	wg.Wait()
 }
 
-func dialPipePair(t *testing.T, cliCfg, srvCfg *cascade.Config) (*netconn.Conn, *netconn.Conn) {
+func dialPipePair(t *testing.T, cliCfg cascade.ClientConfig, srvCfg cascade.ServerConfig) (*netconn.Conn, *netconn.Conn) {
 	t.Helper()
 	c1, c2 := net.Pipe()
 	cli, err := netconn.Client(c1, cliCfg)
@@ -122,11 +128,11 @@ func verifyGracefulCloseEOF(t *testing.T, sender, receiver *netconn.Conn) {
 	}
 }
 
-func verifyXXToIKResumption(t *testing.T, s cascade.Suite, alice, bob *cascade.Identity) {
+func verifyXXToIKResumption(t *testing.T, alice, bob *cascade.Identity) {
 	t.Helper()
 	cliXX, srvXX := dialPipePair(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, Context: []byte("netconn-xx")},
-		&cascade.Config{Suite: s, LocalIdentity: bob, Context: []byte("netconn-xx")},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer(), Context: []byte("netconn-xx")},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Context: []byte("netconn-xx")},
 	)
 	runHandshakes(t, context.Background(), cliXX, srvXX)
 
@@ -150,26 +156,19 @@ func verifyXXToIKResumption(t *testing.T, s cascade.Suite, alice, bob *cascade.I
 	resPSK := mustPSK(t, pskI[:])
 	var gotHint []byte
 	cliIK, srvIK := dialPipePair(t,
-		&cascade.Config{
-			Suite:         s,
-			LocalIdentity: alice,
-			RemoteStatic:  bob.PublicKey(),
-			PSK:           resPSK,
-			PSKHint:       idI[:],
-			Context:       []byte("netconn-ik"),
+		cascade.ClientConfig{
+			Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()),
+			Auth: cascade.ResumeWith(resPSK, idI[:]), Context: []byte("netconn-ik"),
 		},
-		&cascade.Config{
-			Suite:         s,
-			LocalIdentity: bob,
-			RequirePSK:    true,
-			Context:       []byte("netconn-ik"),
-			PSKResolver: func(remote *cascade.StaticPublicKey, hint []byte) ([]byte, error) {
+		cascade.ServerConfig{
+			Identity: bob, Peer: cascade.PinnedPeer(alice.PublicKey()), Context: []byte("netconn-ik"),
+			Auth: cascade.RequireResolvedPSK(netResolver(func(_ context.Context, remote *cascade.StaticPublicKey, hint []byte) (*cascade.PSK, error) {
 				if !remote.Equal(alice.PublicKey()) {
 					return nil, cascade.ErrPSKNotFound
 				}
 				gotHint = append([]byte(nil), hint...)
-				return append([]byte(nil), pskR[:]...), nil
-			},
+				return resPSK, nil
+			})),
 		},
 	)
 	verifyIKLazyFullDuplex(t, ikPairCheck{
@@ -238,7 +237,7 @@ func TestNetConnDefaultAndFIPSFullDuplexXXAndIK(t *testing.T) {
 		t.Run(s.Name(), func(t *testing.T) {
 			alice := mustIdentity(t, s)
 			bob := mustIdentity(t, s)
-			verifyXXToIKResumption(t, s, alice, bob)
+			verifyXXToIKResumption(t, alice, bob)
 		})
 	}
 }
@@ -252,7 +251,7 @@ func TestNetConnHandshakeContextCancellation(t *testing.T) {
 		_ = c1.Close()
 		_ = c2.Close()
 	})
-	cli, err := netconn.Client(c1, &cascade.Config{Suite: s, LocalIdentity: alice})
+	cli, err := netconn.Client(c1, cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	if err != nil {
 		t.Fatalf("Client: %v", err)
 	}
@@ -291,7 +290,7 @@ func TestNetConnHandshakeContextPreCanceled(t *testing.T) {
 		_ = c1.Close()
 		_ = c2.Close()
 	})
-	srv, err := netconn.Server(c2, &cascade.Config{Suite: s, LocalIdentity: bob})
+	srv, err := netconn.Server(c2, cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	if err != nil {
 		t.Fatalf("Server: %v", err)
 	}
@@ -320,7 +319,7 @@ func TestNetConnOversizedAndZeroFlightRejection(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c1, c2 := net.Pipe()
-			srv, err := netconn.Server(c2, &cascade.Config{Suite: s, LocalIdentity: bob})
+			srv, err := netconn.Server(c2, cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 			if err != nil {
 				_ = c1.Close()
 				_ = c2.Close()
@@ -347,10 +346,10 @@ func TestNetConnOversizedAndZeroFlightRejection(t *testing.T) {
 }
 
 func TestNetConnNilZeroIdempotentCloseAndNetConnMethods(t *testing.T) {
-	if _, err := netconn.Client(nil, &cascade.Config{}); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := netconn.Client(nil, cascade.ClientConfig{}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("Client(nil) = %v, want ErrInvalidInput", err)
 	}
-	if _, err := netconn.Server(nil, &cascade.Config{}); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := netconn.Server(nil, cascade.ServerConfig{}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("Server(nil) = %v, want ErrInvalidInput", err)
 	}
 	var nilConn *netconn.Conn
@@ -373,8 +372,8 @@ func verifyAddrDeadlinesAndConcurrentClose(t *testing.T) {
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 	cli, srv := dialPipePair(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()},
-		&cascade.Config{Suite: s, LocalIdentity: bob},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},
 	)
 	verifyPreHandshakeMethods(t, cli)
 	verifyConcurrentClose(t, cli, srv)
@@ -452,13 +451,13 @@ func TestNetConnHandshakeContextPreservesPreExistingDeadline(t *testing.T) {
 
 	c1, c2 := net.Pipe()
 	spy := &deadlineSpyConn{Conn: c1}
-	cli, err := netconn.Client(spy, &cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()})
+	cli, err := netconn.Client(spy, cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())})
 	if err != nil {
 		_ = c1.Close()
 		_ = c2.Close()
 		t.Fatalf("Client: %v", err)
 	}
-	srv, err := netconn.Server(c2, &cascade.Config{Suite: s, LocalIdentity: bob})
+	srv, err := netconn.Server(c2, cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	if err != nil {
 		_ = cli.Close()
 		_ = c2.Close()

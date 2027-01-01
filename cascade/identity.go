@@ -20,20 +20,20 @@ func GenerateIdentity() (*Identity, error) {
 
 // GenerateIdentity generates a fresh static identity keypair for suite s.
 func (s Suite) GenerateIdentity() (*Identity, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+	if support := s.Support(pqc.OpGenerateKey); !support.Allowed {
+		return nil, support.Reason
 	}
 	var seed [masterSeedSize]byte
 	defer subtleext.Clear32(&seed)
 	_, _ = rand.Read(seed[:])
-	return s.ParseIdentitySeed(seed[:])
+	return s.ImportIdentitySeed(seed[:])
 }
 
-// ParseIdentitySeed deterministically expands a 32-byte master seed into a static Identity
+// ImportIdentitySeed deterministically expands a 32-byte master seed into a static Identity
 // for suite s using SHAKE256 stage-framed derivation.
-func (s Suite) ParseIdentitySeed(seed []byte) (*Identity, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+func (s Suite) ImportIdentitySeed(seed []byte) (*Identity, error) {
+	if support := s.Support(pqc.OpImportSeed); !support.Allowed {
+		return nil, support.Reason
 	}
 	if len(seed) != masterSeedSize {
 		return nil, pqc.ErrInvalidKey
@@ -151,8 +151,8 @@ func (s Suite) buildStaticPublicKey(pk0 []byte, stageSKs []pqc.KEMDecapsulator) 
 	return s.parseStaticPublicKeyRaw(raw)
 }
 
-// UnmarshalIdentity parses a 34-byte v3 KeyHeader-encoded static identity seed for suite s.
-func (s Suite) UnmarshalIdentity(encoded []byte) (*Identity, error) {
+// ParseIdentity parses a 34-byte v3 KeyHeader-encoded static identity seed for suite s.
+func (s Suite) ParseIdentity(encoded []byte) (*Identity, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -160,11 +160,11 @@ func (s Suite) UnmarshalIdentity(encoded []byte) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.ParseIdentitySeed(rawSeed)
+	return s.ImportIdentitySeed(rawSeed)
 }
 
-// UnmarshalStaticPublicKey parses a v3 KeyHeader-encoded static public key for suite s.
-func (s Suite) UnmarshalStaticPublicKey(encoded []byte) (*StaticPublicKey, error) {
+// ParseStaticPublicKey parses a v3 KeyHeader-encoded static public key for suite s.
+func (s Suite) ParseStaticPublicKey(encoded []byte) (*StaticPublicKey, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -241,13 +241,16 @@ func (id *Identity) PublicKey() *StaticPublicKey {
 	return id.pub
 }
 
-// MarshalBinary encodes id as KeyHeader(2B, KeyKindCascadeStaticSK) || masterSeed(32B).
-func (id *Identity) MarshalBinary() ([]byte, error) {
-	seed, err := id.Seed()
-	if err != nil {
-		return nil, err
+// ExportBinary encodes id as KeyHeader(2B, KeyKindCascadeStaticSK) || masterSeed(32B).
+func (id *Identity) ExportBinary() ([]byte, error) {
+	if id == nil || !id.suite.valid() {
+		return nil, pqc.ErrInvalidKey
 	}
-	defer subtleext.ClearBytes(seed)
+	id.mu.RLock()
+	defer id.mu.RUnlock()
+	if id.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
 	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
 		Version: pqc.WireVersion,
 		KeyKind: pqc.KeyKindCascadeStaticSK,
@@ -255,12 +258,12 @@ func (id *Identity) MarshalBinary() ([]byte, error) {
 	})
 	out := make([]byte, wire.KeyHeaderSize+masterSeedSize)
 	copy(out[:wire.KeyHeaderSize], hdr[:])
-	copy(out[wire.KeyHeaderSize:], seed)
+	copy(out[wire.KeyHeaderSize:], id.masterSeed[:])
 	return out, nil
 }
 
-// Seed returns a fresh 32-byte copy of id's master seed.
-func (id *Identity) Seed() ([]byte, error) {
+// ExportSeed returns a fresh 32-byte copy of id's master seed.
+func (id *Identity) ExportSeed() ([]byte, error) {
 	if id == nil || !id.suite.valid() {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -380,6 +383,11 @@ type StaticPublicKey struct {
 
 // MarshalBinary encodes pk as KeyHeader(2B, KeyKindCascadeStaticPK) || S_raw.
 func (pk *StaticPublicKey) MarshalBinary() ([]byte, error) {
+	return pk.AppendBinary(nil)
+}
+
+// AppendBinary appends the Wire v3 public key to dst.
+func (pk *StaticPublicKey) AppendBinary(dst []byte) ([]byte, error) {
 	if pk == nil || !pk.suite.valid() || len(pk.raw) == 0 {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -388,10 +396,9 @@ func (pk *StaticPublicKey) MarshalBinary() ([]byte, error) {
 		KeyKind: pqc.KeyKindCascadeStaticPK,
 		SuiteID: pk.suite.spec.ID,
 	})
-	out := make([]byte, wire.KeyHeaderSize+len(pk.raw))
-	copy(out[:wire.KeyHeaderSize], hdr[:])
-	copy(out[wire.KeyHeaderSize:], pk.raw)
-	return out, nil
+	dst = growAppendBuf(dst, wire.KeyHeaderSize+len(pk.raw))
+	dst = append(dst, hdr[:]...)
+	return append(dst, pk.raw...), nil
 }
 
 // Equal reports whether x is a *StaticPublicKey with identical SuiteID and raw key bytes.

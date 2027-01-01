@@ -1,8 +1,9 @@
 package cascade
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdh"
-	"crypto/fips140"
 	"sync"
 
 	"gosuda.org/pqc"
@@ -14,11 +15,10 @@ import (
 // Handshake executes a stateful CascadePQS v3 PatternXX (4-flight) or PatternIK (2-flight) handshake.
 type Handshake struct {
 	suite         Suite
-	initiator     bool
-	localIdentity *Identity        // zeroize:borrowed
-	pinnedRemote  *StaticPublicKey // zeroize:public
-	pskResolver   PSKResolver
-	hasStaticPSK  bool
+	localIdentity *Identity // zeroize:borrowed
+	peer          PeerPolicy
+	resolver      PSKResolver
+	resolverInto  PSKResolverInto
 
 	mu sync.Mutex
 	// +checklocks:mu
@@ -40,7 +40,7 @@ type Handshake struct {
 	// +checklocks:mu
 	destroyed bool
 	// +checklocks:mu
-	resolving bool
+	pendingCallback bool
 	// +checklocks:mu
 	st transcriptState
 	// +checklocks:mu
@@ -79,229 +79,135 @@ type Handshake struct {
 	transcriptHash [64]byte // zeroize:public
 }
 
-type validatedConfig struct {
-	suite        Suite
-	replayWindow uint64
-	context      []byte
-	pskHint      []byte
-	pskRaw       []byte
-	hasStaticPSK bool
+type handshakeSetup struct {
+	identity *Identity
+	peer     PeerPolicy
+	context  []byte
+	datagram DatagramConfig
+	client   bool
 }
 
-func validateConfig(cfg *Config, isClient bool) (validatedConfig, error) {
-	if cfg == nil {
-		return validatedConfig{}, pqc.ErrInvalidInput
+func newHandshake(setup handshakeSetup, auth authConfig) (*Handshake, error) {
+	if err := setup.identity.checkAlive(); err != nil {
+		return nil, err
 	}
-	suite, err := resolveConfigSuite(cfg.Suite)
+	suite := setup.identity.suite
+	if err := setup.peer.validate(suite); err != nil {
+		return nil, err
+	}
+	if err := auth.validate(suite, setup.peer); err != nil {
+		return nil, err
+	}
+	if err := suite.handshakePolicy(); err != nil {
+		return nil, err
+	}
+	win, err := validateHandshakeLimits(setup, auth.hint)
 	if err != nil {
-		return validatedConfig{}, err
+		return nil, err
 	}
-	if err := validateConfigIdentities(cfg, suite); err != nil {
-		return validatedConfig{}, err
+	return buildHandshake(setup, auth, suite, win)
+}
+
+func validateHandshakeLimits(setup handshakeSetup, hint []byte) (uint64, error) {
+	if len(setup.context) > maxContextLen {
+		return 0, pqc.ErrContextTooLong
 	}
-	if err := validateConfigPSKFlags(cfg, isClient); err != nil {
-		return validatedConfig{}, err
+	if len(hint) > maxPSKHintLen {
+		return 0, pqc.ErrInvalidInput
 	}
-	pskRaw, hasStaticPSK, err := extractConfigPSK(cfg, suite)
+	win := setup.datagram.ReplayWindow
+	if win < 0 || win > MaxReplayWindow {
+		return 0, pqc.ErrInvalidInput
+	}
+	if win == 0 {
+		return DefaultReplayWindow, nil
+	}
+	return uint64(win), nil
+}
+
+func buildHandshake(setup handshakeSetup, auth authConfig, suite Suite, win uint64) (*Handshake, error) {
+	start, err := setup.clientStart(suite)
 	if err != nil {
-		return validatedConfig{}, err
+		return nil, err
 	}
-	if err := validateConfigLimits(cfg, suite); err != nil {
-		subtleext.ClearBytes(pskRaw)
-		return validatedConfig{}, err
+	defer start.transcript.destroy()
+	kp, ks, mode, err := auth.derive()
+	defer subtleext.ClearBytes(kp[:])
+	defer subtleext.ClearBytes(ks[:])
+	if err != nil {
+		return nil, err
 	}
-	win := uint64(DefaultReplayWindow)
-	if cfg.ReplayWindow > 0 {
-		win = uint64(cfg.ReplayWindow)
-	}
-	return validatedConfig{
-		suite:        suite,
-		replayWindow: win,
-		context:      append([]byte(nil), cfg.Context...),
-		pskHint:      append([]byte(nil), cfg.PSKHint...),
-		pskRaw:       pskRaw,
-		hasStaticPSK: hasStaticPSK,
+	return &Handshake{
+		suite:         suite,
+		initialized:   true,
+		localIdentity: setup.identity,
+		peer:          setup.peer,
+		resolver:      auth.resolver,
+		resolverInto:  auth.resolverInto,
+		requirePSK:    auth.kind == authRequireResolver,
+		context:       bytes.Clone(setup.context),
+		pskHint:       bytes.Clone(auth.hint),
+		headerMask:    setup.datagram.HeaderMask,
+		replayWindow:  win,
+		patternKnown:  setup.client,
+		core:          start.core,
+		st:            start.transcript,
+		remoteStatic:  start.remote,
+		startHeader:   start.header,
+		usedPSK:       mode == "PSK",
+		modeStr:       mode,
+		kPake:         kp,
+		kSym:          ks,
 	}, nil
 }
 
-func resolveConfigSuite(s Suite) (Suite, error) {
-	if s.isZero() {
-		return Default(), nil
+// NewClient creates a client handshake. A pinned peer selects IK; other policies select XX.
+func NewClient(cfg ClientConfig) (*Handshake, error) {
+	var auth authConfig
+	if cfg.Auth != nil {
+		auth = cfg.Auth.clientAuth()
 	}
-	if !s.valid() {
-		return Suite{}, pqc.ErrUnsupportedSuite
-	}
-	return s.clone(), nil
+	setup := handshakeSetup{identity: cfg.Identity, peer: cfg.Peer, context: cfg.Context, datagram: cfg.Datagram, client: true}
+	return newHandshake(setup, auth)
 }
 
-func validateConfigIdentities(cfg *Config, suite Suite) error {
-	if err := cfg.LocalIdentity.checkAlive(); err != nil {
-		return err
-	}
-	if cfg.LocalIdentity.suite.ID() != suite.ID() {
-		return pqc.ErrSuiteMismatch
-	}
-	if cfg.RemoteStatic != nil {
-		if !cfg.RemoteStatic.suite.valid() || len(cfg.RemoteStatic.raw) == 0 {
-			return pqc.ErrInvalidKey
-		}
-		if cfg.RemoteStatic.suite.ID() != suite.ID() {
-			return pqc.ErrSuiteMismatch
-		}
-	}
-	return nil
+type clientHandshakeStart struct {
+	core       pqsHandshakeState
+	transcript transcriptState
+	remote     *StaticPublicKey // zeroize:public
+	header     [wire.StartHeaderSize]byte
 }
 
-func validateConfigLimits(cfg *Config, suite Suite) error {
-	if suite.isAESGCM() && fips140.Enforced() {
-		return pqc.ErrUnsupportedSuite
+func (setup handshakeSetup) clientStart(suite Suite) (clientHandshakeStart, error) {
+	if !setup.client {
+		return clientHandshakeStart{}, nil
 	}
-	if len(cfg.Context) > maxContextLen {
-		return pqc.ErrContextTooLong
-	}
-	if len(cfg.PSKHint) > maxPSKHintLen {
-		return pqc.ErrInvalidInput
-	}
-	if cfg.ReplayWindow < 0 || cfg.ReplayWindow > MaxReplayWindow {
-		return pqc.ErrInvalidInput
-	}
-	return nil
-}
-
-func validateConfigPSKFlags(cfg *Config, isClient bool) error {
-	if cfg.PSK != nil && cfg.PSKResolver != nil {
-		return pqc.ErrInvalidInput
-	}
-	if isClient && cfg.PSKResolver != nil {
-		return pqc.ErrInvalidInput
-	}
-	if cfg.RequirePSK && cfg.PSK == nil && cfg.PSKResolver == nil {
-		return pqc.ErrInvalidInput
-	}
-	return nil
-}
-
-func extractConfigPSK(cfg *Config, suite Suite) ([]byte, bool, error) {
-	if cfg.PSK == nil {
-		return nil, false, nil
-	}
-	raw, err := cfg.PSK.snapshot()
-	if err != nil {
-		return nil, false, err
-	}
-	if !suite.isCPace() && len(raw) < minFIPSPSKSize {
-		subtleext.ClearBytes(raw)
-		return nil, false, pqc.ErrInvalidKey
-	}
-	return raw, true, nil
-}
-
-func initHandshakePSKMaterial(cfg *Config, vc validatedConfig) (kp, ks [64]byte, usedPSK bool, modeStr string, err error) {
-	if vc.hasStaticPSK {
-		kp, ks, err = derivePSKMaterial(vc.pskRaw)
-		subtleext.ClearBytes(vc.pskRaw)
-		if err != nil {
-			subtleext.ClearBytes(kp[:])
-			subtleext.ClearBytes(ks[:])
-			return kp, ks, false, "", err
-		}
-		return kp, ks, true, "PSK", nil
-	}
-	if cfg.PSKResolver == nil {
-		var zero32 [32]byte
-		kp, ks, err = derivePSKMaterial(zero32[:])
-		if err != nil {
-			subtleext.ClearBytes(kp[:])
-			subtleext.ClearBytes(ks[:])
-			return kp, ks, false, "", err
-		}
-		return kp, ks, false, "NOPSK", nil
-	}
-	return kp, ks, false, "", nil
-}
-
-// NewClient creates a CascadePQS v3 client Handshake.
-// Passing cfg.RemoteStatic == nil selects PatternXX; passing non-nil RemoteStatic selects PatternIK.
-func NewClient(cfg *Config) (*Handshake, error) {
-	vc, err := validateConfig(cfg, true)
-	if err != nil {
-		return nil, err
-	}
-	kp, ks, usedPSK, modeStr, err := initHandshakePSKMaterial(cfg, vc)
-	if err != nil {
-		return nil, err
-	}
-	pat := patternCoreXX
-	mode := pqc.ModeXX
+	pat, mode := patternCoreXX, pqc.ModeXX
 	var ikStaticRaw []byte
-	if cfg.RemoteStatic != nil {
-		pat = patternCoreIK
-		mode = pqc.ModeIK
-		ikStaticRaw = cfg.RemoteStatic.raw
+	if pin := setup.peer.pinned; pin != nil {
+		pat, mode = patternCoreIK, pqc.ModeIK
+		ikStaticRaw = pin.raw
 	}
 	sh := wire.EncodeStartHeader(wire.StartHeader{
 		Version: pqc.WireVersion,
 		Mode:    mode,
-		SuiteID: vc.suite.ID(),
+		SuiteID: suite.ID(),
 	})
-	st, err := initTranscript(sh, vc.context, ikStaticRaw)
+	st, err := initTranscript(sh, setup.context, ikStaticRaw)
 	if err != nil {
-		subtleext.ClearBytes(kp[:])
-		subtleext.ClearBytes(ks[:])
-		return nil, err
+		return clientHandshakeStart{}, err
 	}
-	return &Handshake{
-		suite:         vc.suite,
-		initialized:   true,
-		initiator:     true,
-		localIdentity: cfg.LocalIdentity,
-		requirePSK:    cfg.RequirePSK,
-		hasStaticPSK:  vc.hasStaticPSK,
-		context:       vc.context,
-		pskHint:       vc.pskHint,
-		headerMask:    cfg.HeaderMask,
-		replayWindow:  vc.replayWindow,
-		patternKnown:  true,
-		core:          initHandshakeCore(pat, true).Next,
-		st:            st,
-		remoteStatic:  cfg.RemoteStatic,
-		usedPSK:       usedPSK,
-		modeStr:       modeStr,
-		kPake:         kp,
-		kSym:          ks,
-		startHeader:   sh,
-	}, nil
+	return clientHandshakeStart{initHandshakeCore(pat, true).Next, st, setup.peer.pinned, sh}, nil
 }
 
-// NewServer creates a CascadePQS v3 server Handshake that auto-dispatches PatternXX vs PatternIK
-// from the Flight 1 StartHeader mode nibble.
-func NewServer(cfg *Config) (*Handshake, error) {
-	vc, err := validateConfig(cfg, false)
-	if err != nil {
-		return nil, err
+// NewServer creates a server handshake that selects XX or IK from Flight 1.
+func NewServer(cfg ServerConfig) (*Handshake, error) {
+	var auth authConfig
+	if cfg.Auth != nil {
+		auth = cfg.Auth.serverAuth()
 	}
-	kp, ks, usedPSK, modeStr, err := initHandshakePSKMaterial(cfg, vc)
-	if err != nil {
-		return nil, err
-	}
-	return &Handshake{
-		suite:         vc.suite,
-		initialized:   true,
-		initiator:     false,
-		localIdentity: cfg.LocalIdentity,
-		pinnedRemote:  cfg.RemoteStatic,
-		pskResolver:   cfg.PSKResolver,
-		requirePSK:    cfg.RequirePSK,
-		hasStaticPSK:  vc.hasStaticPSK,
-		context:       vc.context,
-		pskHint:       vc.pskHint,
-		headerMask:    cfg.HeaderMask,
-		replayWindow:  vc.replayWindow,
-		usedPSK:       usedPSK,
-		modeStr:       modeStr,
-		kPake:         kp,
-		kSym:          ks,
-	}, nil
+	setup := handshakeSetup{identity: cfg.Identity, peer: cfg.Peer, context: cfg.Context, datagram: cfg.Datagram}
+	return newHandshake(setup, auth)
 }
 
 // WriteFlight produces the next outgoing handshake flight, appending it to dst.
@@ -325,32 +231,111 @@ func (h *Handshake) WriteFlight(dst, appPayload []byte) ([]byte, error) {
 
 // ReadFlight authenticates and processes the next incoming handshake flight.
 func (h *Handshake) ReadFlight(flight []byte) ([]byte, error) {
+	return h.ReadFlightContext(context.Background(), flight)
+}
+
+// ReadFlightContext processes a flight and passes ctx to a PSK resolver.
+// A canceled context or rejected peer never returns application data.
+func (h *Handshake) ReadFlightContext(ctx context.Context, flight []byte) ([]byte, error) {
 	if h == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	parsed, needResolve, appPayload, err := h.readFlightStep(flight)
-	if err != nil || !needResolve {
-		return appPayload, err
+	if ctx == nil {
+		return nil, pqc.ErrInvalidInput
 	}
-	return nil, h.finishResolvedIKF1(&parsed)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	result, err := h.readFlightStep(flight)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case result.pendingIK:
+		return nil, h.finishServerIKF1(ctx, &result.ik)
+	case result.verify != nil:
+		err = h.finishPeerVerification(ctx, result.verify)
+	default:
+		err = ctx.Err()
+		if err != nil {
+			h.Destroy()
+		}
+	}
+	if err != nil {
+		subtleext.ClearBytes(result.payload)
+		return nil, err
+	}
+	return result.payload, nil
 }
 
-func (h *Handshake) readFlightStep(flight []byte) (parsed ikF1Parsed, needResolve bool, appPayload []byte, err error) {
+type flightRead struct {
+	ik        ikF1Parsed
+	pendingIK bool
+	verify    *StaticPublicKey // zeroize:public
+	payload   []byte
+}
+
+func (h *Handshake) readFlightStep(flight []byte) (flightRead, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.checkActiveLocked(); err != nil {
-		return ikF1Parsed{}, false, nil, err
+		return flightRead{}, err
 	}
 	if !h.patternKnown {
-		parsed, needResolve, err = h.readServerF1Locked(flight)
-		return parsed, needResolve, nil, err
+		return h.readServerF1Locked(flight)
 	}
-	if h.core.Pattern == patternCoreXX {
-		appPayload, err = h.readXXLocked(flight)
-		return ikF1Parsed{}, false, appPayload, err
+	if h.core.Pattern == patternCoreIK {
+		payload, err := h.readIKLocked(flight)
+		return flightRead{payload: payload}, err
 	}
-	appPayload, err = h.readIKLocked(flight)
-	return ikF1Parsed{}, false, appPayload, err
+	oldPeer := h.remoteStatic
+	payload, err := h.readXXLocked(flight)
+	if err != nil {
+		return flightRead{}, err
+	}
+	result := flightRead{payload: payload}
+	if h.peer.verify != nil && oldPeer == nil && h.remoteStatic != nil {
+		h.pendingCallback = true
+		result.verify = h.remoteStatic
+	}
+	return result, nil
+}
+
+func (h *Handshake) finishPeerVerification(ctx context.Context, peer *StaticPublicKey) error {
+	committed := false
+	defer func() {
+		if !committed {
+			h.Destroy()
+		}
+	}()
+	if err := h.verifyPeer(ctx, peer); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	h.pendingCallback = false
+	committed = true
+	return nil
+}
+
+func (h *Handshake) verifyPeer(ctx context.Context, peer *StaticPublicKey) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if h.peer.verify == nil {
+		return nil
+	}
+	err := h.peer.verify(peer)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return pqc.ErrOpenFailed
+	}
+	return nil
 }
 
 // Done reports whether the handshake has completed all flights and is ready for Finish.
@@ -360,7 +345,7 @@ func (h *Handshake) Done() bool {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.initialized && !h.destroyed && !h.resolving && h.patternKnown &&
+	return h.initialized && !h.destroyed && !h.pendingCallback && h.patternKnown &&
 		!h.core.Failed && h.core.Finished && !h.core.SplitDone
 }
 
@@ -408,7 +393,6 @@ func (h *Handshake) Finish() (*Session, *SessionInfo, error) {
 		Suite:          h.suite.clone(),
 		Pattern:        Pattern(h.core.Pattern),
 		PeerStatic:     h.remoteStatic,
-		PeerConfirmed:  h.core.Initiator,
 		UsedPSK:        h.usedPSK,
 		TranscriptHash: h.transcriptHash,
 	}
@@ -437,7 +421,7 @@ func (h *Handshake) checkActiveLocked() error {
 	if h.destroyed || h.core.Failed {
 		return pqc.ErrKeyDestroyed
 	}
-	if h.resolving {
+	if h.pendingCallback {
 		return pqc.ErrInvalidInput
 	}
 	return nil
@@ -470,6 +454,7 @@ func (h *Handshake) destroyLocked() {
 	subtleext.ClearBytes(h.kPake[:])
 	subtleext.ClearBytes(h.kSym[:])
 	h.wipeEphemeralLocked()
+	h.pendingCallback = false
 	h.destroyed = true
 }
 
@@ -483,13 +468,13 @@ func (h *Handshake) failFatalLocked(step pqsHandshakeStep) error {
 }
 
 // +checklocks:h.mu
-func (h *Handshake) readServerF1Locked(flight []byte) (ikF1Parsed, bool, error) {
+func (h *Handshake) readServerF1Locked(flight []byte) (flightRead, error) {
 	sh, _, err := wire.DecodeStartHeaderForModes(flight, h.suite.ID(), pqc.ModeXX, pqc.ModeIK)
 	if err != nil {
-		return ikF1Parsed{}, false, pqc.ErrOpenFailed
+		return flightRead{}, pqc.ErrOpenFailed
 	}
 	if sh.Mode == pqc.ModeXX {
-		return ikF1Parsed{}, false, h.readServerXXF1Locked(flight)
+		return flightRead{}, h.readServerXXF1Locked(flight)
 	}
 	return h.readServerIKF1Locked(flight)
 }

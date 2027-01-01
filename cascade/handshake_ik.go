@@ -1,8 +1,8 @@
 package cascade
 
 import (
+	"context"
 	"crypto/ecdh"
-	"crypto/fips140"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -225,66 +225,89 @@ func (p *ikF1Parsed) destroy() {
 }
 
 // +checklocks:h.mu
-func (h *Handshake) readServerIKF1Locked(flight []byte) (ikF1Parsed, bool, error) {
+func (h *Handshake) readServerIKF1Locked(flight []byte) (flightRead, error) {
 	parsed, err := h.decryptIKF1AtomicLocked(flight)
 	if err != nil {
-		return ikF1Parsed{}, false, err
+		return flightRead{}, err
 	}
-	if h.pskResolver == nil {
+	if h.peer.verify == nil && !h.hasResolver() {
 		h.commitServerIKF1Locked(&parsed)
-		return ikF1Parsed{}, false, nil
+		return flightRead{}, nil
 	}
-	h.resolving = true
-	return parsed, true, nil
+	h.pendingCallback = true
+	return flightRead{ik: parsed, pendingIK: true}, nil
 }
 
-// finishResolvedIKF1 invokes PSKResolver outside h.mu with the resolving guard active.
-func (h *Handshake) finishResolvedIKF1(parsed *ikF1Parsed) error {
-	hintCopy := append([]byte(nil), parsed.pskHint...)
+func (h *Handshake) hasResolver() bool {
+	return h.resolver != nil || h.resolverInto != nil
+}
+
+func (h *Handshake) finishServerIKF1(ctx context.Context, parsed *ikF1Parsed) (err error) {
 	committed := false
 	defer func() {
-		subtleext.ClearBytes(hintCopy)
 		if !committed {
 			parsed.destroy()
-			h.abortResolvedIKF1()
+			h.Destroy()
 		}
 	}()
-
-	rawPSK, resErr := h.pskResolver(parsed.peerStatic, hintCopy)
-	var pskCopy []byte
-	if len(rawPSK) > 0 {
-		pskCopy = make([]byte, len(rawPSK))
-		copy(pskCopy, rawPSK)
+	if err := h.verifyPeer(ctx, parsed.peerStatic); err != nil {
+		return err
 	}
-	subtleext.ClearBytes(rawPSK)
-	defer subtleext.ClearBytes(pskCopy)
-
-	var err error
-	committed, err = h.commitResolvedIKF1(parsed, pskCopy, resErr)
+	raw, resErr := h.resolveIKPSK(ctx, parsed)
+	defer subtleext.ClearBytes(raw)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if errors.Is(resErr, context.Canceled) || errors.Is(resErr, context.DeadlineExceeded) {
+		return resErr
+	}
+	committed, err = h.commitResolvedIKF1(parsed, raw, resErr)
 	return err
 }
 
-func (h *Handshake) abortResolvedIKF1() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.resolving = false
-	if !h.patternKnown {
-		h.core = initHandshakeCore(patternCoreIK, false).Next
+func (h *Handshake) resolveIKPSK(ctx context.Context, parsed *ikF1Parsed) ([]byte, error) {
+	if h.resolverInto != nil {
+		raw := make([]byte, minFIPSPSKSize)
+		keep := false
+		defer func() {
+			if !keep {
+				subtleext.ClearBytes(raw)
+			}
+		}()
+		err := h.resolverInto.ResolvePSKInto(ctx, parsed.peerStatic, parsed.pskHint, raw)
+		keep = err == nil
+		if err != nil {
+			return nil, err
+		}
+		return raw, nil
 	}
-	_ = h.failFatalLocked(failHandshakeCore(h.core))
+	if h.resolver == nil {
+		return nil, nil
+	}
+	key, err := h.resolver.ResolvePSK(ctx, parsed.peerStatic, parsed.pskHint)
+	if err != nil || key == nil {
+		return nil, err
+	}
+	raw, err := key.snapshot()
+	if errors.Is(err, pqc.ErrInvalidKey) {
+		return nil, ErrPSKNotFound
+	}
+	return raw, err
 }
 
 func (h *Handshake) commitResolvedIKF1(parsed *ikF1Parsed, pskCopy []byte, resErr error) (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.resolving = false
-	if h.destroyed || h.core.Failed {
+	if h.destroyed {
 		return false, pqc.ErrKeyDestroyed
 	}
-	if err := h.applyResolvedPSKLocked(pskCopy, resErr); err != nil {
-		return false, err
+	if h.hasResolver() {
+		if err := h.applyResolvedPSKLocked(pskCopy, resErr); err != nil {
+			return false, err
+		}
 	}
 	h.commitServerIKF1Locked(parsed)
+	h.pendingCallback = false
 	return true, nil
 }
 
@@ -312,7 +335,7 @@ func (h *Handshake) decryptIKF1AtomicLocked(flight []byte) (ikF1Parsed, error) {
 		stTmp.destroy()
 		return ikF1Parsed{}, err
 	}
-	if h.pinnedRemote != nil && !peerStatic.Equal(h.pinnedRemote) {
+	if pin := h.peer.pinned; pin != nil && !peerStatic.Equal(pin) {
 		stTmp.destroy()
 		subtleext.ClearBytes(hint)
 		return ikF1Parsed{}, pqc.ErrOpenFailed
@@ -458,48 +481,33 @@ func parseIKF1InnerPT(s Suite, innerPT []byte) (*StaticPublicKey, []byte, error)
 }
 
 // +checklocks:h.mu
-func (h *Handshake) applyResolvedPSKLocked(pskCopy []byte, resErr error) error {
-	pskBytes, usedPSK, modeStr, err := classifyResolvedPSK(h.suite, h.requirePSK, pskCopy, resErr)
-	if err != nil {
-		return err
+func (h *Handshake) applyResolvedPSKLocked(pskBytes []byte, resErr error) error {
+	var fallback [minFIPSPSKSize]byte
+	usedPSK := len(pskBytes) != 0
+	mode := "PSK"
+	switch {
+	case errors.Is(resErr, ErrPSKNotFound), resErr == nil && !usedPSK && h.requirePSK:
+		_, _ = rand.Read(fallback[:])
+		defer subtleext.Clear32(&fallback)
+		pskBytes = fallback[:]
+		usedPSK = true
+	case resErr != nil:
+		return resErr
+	case !usedPSK:
+		pskBytes = fallback[:]
+		mode = "NOPSK"
 	}
-	defer subtleext.ClearBytes(pskBytes)
 	kp, ks, err := derivePSKMaterial(pskBytes)
+	defer subtleext.ClearBytes(kp[:])
+	defer subtleext.ClearBytes(ks[:])
 	if err != nil {
-		subtleext.ClearBytes(kp[:])
-		subtleext.ClearBytes(ks[:])
 		return err
 	}
 	h.kPake = kp
 	h.kSym = ks
 	h.usedPSK = usedPSK
-	h.modeStr = modeStr
+	h.modeStr = mode
 	return nil
-}
-
-func acceptsResolvedPSK(s Suite, size int) bool {
-	return size >= minFIPSPSKSize || (s.isCPace() && !fips140.Enforced())
-}
-
-func classifyResolvedPSK(s Suite, requirePSK bool, pskCopy []byte, resErr error) (psk []byte, usedPSK bool, modeStr string, err error) {
-	if resErr == nil && len(pskCopy) > 0 {
-		if acceptsResolvedPSK(s, len(pskCopy)) {
-			out := make([]byte, len(pskCopy))
-			copy(out, pskCopy)
-			return out, true, "PSK", nil
-		}
-		// Treat an unusable PSK as missing so the first flight doesn't expose the lookup result.
-		resErr = ErrPSKNotFound
-	}
-	if errors.Is(resErr, ErrPSKNotFound) || (resErr == nil && requirePSK) {
-		dummy := make([]byte, minFIPSPSKSize)
-		_, _ = rand.Read(dummy)
-		return dummy, true, "PSK", nil
-	}
-	if resErr != nil {
-		return nil, false, "", resErr
-	}
-	return make([]byte, 32), false, "NOPSK", nil
 }
 
 // +checklocks:h.mu

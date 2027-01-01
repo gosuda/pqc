@@ -8,7 +8,7 @@ import (
 )
 
 func FuzzCookieUnwrap(f *testing.F) {
-	guard, err := cookie.NewCookieGuard(cookie.WithReplayCapacity(64))
+	guard, err := cookie.NewCookieGuardWithConfig(cookie.Config{ReplayCapacity: 64})
 	if err != nil {
 		f.Fatalf("NewCookieGuard: %v", err)
 	}

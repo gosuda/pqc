@@ -105,7 +105,7 @@ func (h *Handshake) genClientF1Stage0Locked() ([]byte, error) {
 
 // +checklocks:h.mu
 func (h *Handshake) readServerXXF1Locked(flight []byte) error {
-	if h.pskResolver != nil && h.requirePSK {
+	if h.requirePSK {
 		return pqc.ErrOpenFailed
 	}
 	pk0Len := h.suite.pk0Size()
@@ -149,7 +149,7 @@ func (h *Handshake) readServerXXF1Locked(flight []byte) error {
 
 // +checklocks:h.mu
 func (h *Handshake) resolveServerXXPSKLocked() error {
-	if h.pskResolver == nil {
+	if !h.hasResolver() {
 		return nil
 	}
 	var zero32 [32]byte

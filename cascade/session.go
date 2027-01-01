@@ -44,7 +44,6 @@ type SessionInfo struct {
 	Suite          Suite
 	Pattern        Pattern
 	PeerStatic     *StaticPublicKey
-	PeerConfirmed  bool // snapshot at Finish (true on I, false on R; check Session.PeerConfirmed() live)
 	UsedPSK        bool
 	TranscriptHash [64]byte
 }

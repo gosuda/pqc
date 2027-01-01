@@ -43,23 +43,11 @@ const (
 	domainMAC2   = "cascade.v3.mac2"
 )
 
-type guardConfig struct {
-	replayCap int
-}
-
-// Option configures a CookieGuard constructed by NewCookieGuard.
-type Option func(*guardConfig) error
-
-// WithReplayCapacity sets the maximum number of authenticated Flight 1 digests
-// tracked per key-rotation bucket for replay suppression.
-func WithReplayCapacity(n int) Option {
-	return func(cfg *guardConfig) error {
-		if n <= 0 {
-			return pqc.ErrInvalidInput
-		}
-		cfg.replayCap = n
-		return nil
-	}
+// Config configures the per-bucket replay filter of a CookieGuard.
+type Config struct {
+	// ReplayCapacity limits authenticated Flight 1 digests per bucket.
+	// Zero selects DefaultReplayCapacity.
+	ReplayCapacity int
 }
 
 type replaySet struct {
@@ -142,20 +130,23 @@ type CookieGuard struct {
 
 // NewCookieGuard constructs a CookieGuard initialized with a fresh random HMAC key
 // at rotation bucket 1 and an empty bounded per-bucket replay filter.
-func NewCookieGuard(opts ...Option) (*CookieGuard, error) {
-	cfg := guardConfig{replayCap: DefaultReplayCapacity}
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		if err := opt(&cfg); err != nil {
-			return nil, err
-		}
+func NewCookieGuard() (*CookieGuard, error) {
+	return NewCookieGuardWithConfig(Config{})
+}
+
+// NewCookieGuardWithConfig constructs a guard with the given replay capacity.
+func NewCookieGuardWithConfig(cfg Config) (*CookieGuard, error) {
+	capacity := cfg.ReplayCapacity
+	if capacity < 0 {
+		return nil, pqc.ErrInvalidInput
+	}
+	if capacity == 0 {
+		capacity = DefaultReplayCapacity
 	}
 	g := &CookieGuard{
 		curBucket: 1,
-		replayCap: cfg.replayCap,
-		curReplay: newReplaySet(cfg.replayCap),
+		replayCap: capacity,
+		curReplay: newReplaySet(capacity),
 	}
 	_, _ = rand.Read(g.curKey[:])
 	return g, nil

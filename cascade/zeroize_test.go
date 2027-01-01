@@ -69,8 +69,8 @@ func TestDestroyZeroesHandshakeAndSession(t *testing.T) {
 	defer alice.Destroy()
 	defer bob.Destroy()
 
-	cli, _ := NewClient(&Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: true})
-	srv, _ := NewServer(&Config{Suite: s, LocalIdentity: bob, HeaderMask: true})
+	cli, _ := NewClient(ClientConfig{Identity: alice, Peer: PinnedPeer(bob.PublicKey()), Datagram: DatagramConfig{HeaderMask: true}})
+	srv, _ := NewServer(ServerConfig{Identity: bob, Peer: AnyPeer(), Datagram: DatagramConfig{HeaderMask: true}})
 	f1, _ := cli.WriteFlight(nil, nil)
 	_, _ = srv.ReadFlight(f1)
 	f2, _ := srv.WriteFlight(nil, nil)
@@ -86,13 +86,13 @@ func TestDestroyZeroesHandshakeAndSession(t *testing.T) {
 
 	var buf bytes.Buffer
 	sw, _ := rSess.NewWriter(&buf, nil)
-	sw.Destroy()
+	sw.Abort()
 	rSess.sendMu.Lock()
 	assertAllZero(t, "rSess.send.chain", rSess.send.chain[:])
 	rSess.sendMu.Unlock()
 
 	sr, _ := rSess.NewReader(&buf, nil)
-	sr.Destroy()
+	sr.Abort()
 	rSess.recvMu.Lock()
 	assertAllZero(t, "rSess.recv.curSlot.chain", rSess.recv.curSlot.chain[:])
 	rSess.recvMu.Unlock()
