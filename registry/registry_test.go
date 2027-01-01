@@ -12,8 +12,12 @@ import (
 	"gosuda.org/pqc/secretbox"
 )
 
-func ExampleNewDefault() {
-	reg := registry.NewDefault()
+func ExampleNewBuilder() {
+	b := registry.NewBuilder()
+	if err := b.AddBaseline(); err != nil {
+		panic(err)
+	}
+	reg := b.Build()
 	s, ok := reg.LookupSealBox(pqc.SuiteSealBoxX448MLKEM1024AEGIS256)
 	fmt.Println(ok, s.Name())
 	// Output:
@@ -21,16 +25,20 @@ func ExampleNewDefault() {
 }
 
 func TestRegistryLookupDuplicateAndIsolation(t *testing.T) {
-	reg := registry.NewDefault()
+	b := registry.NewBuilder()
+	if err := b.AddBaseline(); err != nil {
+		t.Fatal(err)
+	}
+	reg := b.Build()
 	verifyDefaultLookups(t, reg)
 
-	if err := reg.Add(registry.FromSealBox(sealbox.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
+	if err := b.Add(registry.FromSealBox(sealbox.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("duplicate SealBox Add err = %v, want ErrInvalidInput", err)
 	}
-	if err := reg.Add(registry.FromCascade(cascade.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
+	if err := b.Add(registry.FromCascade(cascade.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("duplicate Cascade Add err = %v, want ErrInvalidInput", err)
 	}
-	if len(registry.New().List()) != 0 {
+	if len(registry.NewBuilder().Build().List()) != 0 {
 		t.Fatalf("empty registry should have 0 entries")
 	}
 	if _, ok := reg.Lookup(pqc.SuiteSealBoxX448MLKEM1024HQC5); ok {
@@ -42,9 +50,10 @@ func TestRegistryLookupDuplicateAndIsolation(t *testing.T) {
 }
 
 func TestZeroValueAndNilSafety(t *testing.T) {
-	var nilReg *registry.Registry
-	if err := nilReg.Add(registry.FromSealBox(sealbox.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("nil Registry.Add = %v, want ErrInvalidInput", err)
+	var builder *registry.Builder
+	nilReg := builder.Build()
+	if err := builder.Add(registry.FromSealBox(sealbox.Default())); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("nil Builder.Add = %v, want ErrInvalidInput", err)
 	}
 	if _, ok := nilReg.Lookup(pqc.SuiteSealBoxX448MLKEM1024AEGIS256); ok {
 		t.Fatalf("nil Registry.Lookup should return false")
@@ -53,15 +62,16 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 		t.Fatalf("nil Registry.LookupCascade should return false")
 	}
 
-	var zeroReg registry.Registry
-	if err := zeroReg.Add(registry.FromSealBox(sealbox.Default()), registry.FromCascade(cascade.Default())); err != nil {
-		t.Fatalf("zero-value Registry.Add failed: %v", err)
+	var zero registry.Builder
+	if err := zero.Add(registry.FromSealBox(sealbox.Default()), registry.FromCascade(cascade.Default())); err != nil {
+		t.Fatalf("zero-value Builder.Add failed: %v", err)
 	}
+	zeroReg := zero.Build()
 	if _, ok := zeroReg.LookupSealBox(pqc.SuiteSealBoxX448MLKEM1024AEGIS256); !ok {
-		t.Fatalf("sealbox entry missing after zero-value Registry.Add")
+		t.Fatalf("sealbox entry missing after zero-value Builder.Add")
 	}
 	if _, ok := zeroReg.LookupCascade(pqc.SuiteCascadeDecaf448MLKEM1024AEGIS256); !ok {
-		t.Fatalf("cascade entry missing after zero-value Registry.Add")
+		t.Fatalf("cascade entry missing after zero-value Builder.Add")
 	}
 
 	verifyTamperedEntryRejections(t)
@@ -69,11 +79,13 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 
 func verifyTamperedEntryRejections(t *testing.T) {
 	t.Helper()
-	reg := registry.New()
+	b := registry.NewBuilder()
 	tampered := registry.FromSealBox(sealbox.Default())
 	tampered.SuiteID = pqc.SuiteSealBoxP521MLKEM1024XAES256GCM
 	badFamily := registry.FromSealBox(sealbox.Default())
 	badFamily.Family = pqc.FamilyAuthBox
+	badName := registry.FromSealBox(sealbox.Default())
+	badName.Name = sealbox.NIST().Name()
 	multiSuite := registry.FromSealBox(sealbox.Default())
 	multiSuite.SecretBox = secretbox.Default()
 
@@ -90,6 +102,7 @@ func verifyTamperedEntryRejections(t *testing.T) {
 		want  error
 	}{
 		{"downgrade", tampered, pqc.ErrSuiteMismatch},
+		{"inconsistent-name", badName, pqc.ErrSuiteMismatch},
 		{"family-mismatch", badFamily, pqc.ErrSuiteMismatch},
 		{"phantom", registry.Entry{SuiteID: 0x9999, Name: "phantom"}, pqc.ErrUnsupportedSuite},
 		{"unbound", registry.Entry{SuiteID: pqc.SuiteSealBoxX448MLKEM1024AEGIS256, Name: "unbound", Family: pqc.FamilySealBox}, pqc.ErrSuiteMismatch},
@@ -101,7 +114,7 @@ func verifyTamperedEntryRejections(t *testing.T) {
 		{"cascade-multi-suite", multiCascade, pqc.ErrSuiteMismatch},
 	}
 	for _, tc := range cases {
-		if err := reg.Add(tc.entry); !errors.Is(err, tc.want) {
+		if err := b.Add(tc.entry); !errors.Is(err, tc.want) {
 			t.Fatalf("%s Add err = %v, want %v", tc.name, err, tc.want)
 		}
 	}
@@ -154,5 +167,52 @@ func verifyDefaultSealAndAuthLookups(t *testing.T, reg *registry.Registry) {
 		if _, ok := reg.LookupAuthBox(id); !ok {
 			t.Fatalf("missing AuthBox suite %#04x", uint16(id))
 		}
+	}
+}
+
+func TestLookupWithoutAllocation(t *testing.T) {
+	b := registry.NewBuilder()
+	if err := b.AddBaseline(); err != nil {
+		t.Fatal(err)
+	}
+	reg := b.Build()
+	id := cascade.Default().ID()
+	if n := testing.AllocsPerRun(100, func() {
+		if s, ok := reg.LookupCascade(id); !ok || s.ID() != id {
+			t.Fatal("registry changed during lookup")
+		}
+	}); n != 0 {
+		t.Fatalf("LookupCascade allocated %g times", n)
+	}
+}
+
+func TestSnapshotIsolation(t *testing.T) {
+	b := registry.NewBuilder()
+	first := registry.FromCascade(cascade.Default())
+	second := registry.FromSealBox(sealbox.Default())
+	if err := b.Add(first); err != nil {
+		t.Fatal(err)
+	}
+	before := b.Build()
+	if err := b.Add(second, first); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatal(err)
+	}
+	if _, ok := b.Build().Lookup(second.SuiteID); ok {
+		t.Fatal("partial batch registered")
+	}
+	if err := b.Add(second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := before.Lookup(second.SuiteID); ok {
+		t.Fatal("snapshot followed builder")
+	}
+	after := b.Build()
+	entries := after.List()
+	if len(entries) != 2 || entries[0].SuiteID >= entries[1].SuiteID {
+		t.Fatal("snapshot order")
+	}
+	clear(entries)
+	if got, ok := after.Lookup(first.SuiteID); !ok || got.Name != first.Name {
+		t.Fatal("List shares storage with registry")
 	}
 }
