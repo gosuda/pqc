@@ -95,10 +95,10 @@ func NewPrivateKEM(desc KEMDesc) (KEM, error) {
 		},
 		importPublic: func(b []byte) (encapsulationKey, error) {
 			pk, err := desc.NewPublicKey(b)
-			if err != nil || policy.IsNil(pk) {
-				return nil, invalidKeyUnless(err)
+			if err != nil {
+				return nil, err
 			}
-			return standardEncapsulator{pk}, nil
+			return validatedEncapsulator(pk, desc.PublicKeySize)
 		},
 		support: func(pqc.Operation) pqc.OperationSupport { return policy.Allow(pqc.BackendExternal) },
 	}, nil

@@ -50,9 +50,23 @@ type encapsulationKey interface {
 	Encapsulate() ([]byte, []byte, error)
 }
 
-type standardEncapsulator struct{ crypto.Encapsulator }
+type standardEncapsulator struct {
+	crypto.Encapsulator
+	raw []byte
+}
 
-func (e standardEncapsulator) ExportRaw() ([]byte, error) { return e.Bytes(), nil }
+func validatedEncapsulator(pk crypto.Encapsulator, size int) (encapsulationKey, error) {
+	if policy.IsNil(pk) {
+		return nil, pqc.ErrInvalidKey
+	}
+	raw := pk.Bytes()
+	if len(raw) != size {
+		return nil, pqc.ErrInvalidKey
+	}
+	return standardEncapsulator{pk, bytes.Clone(raw)}, nil
+}
+
+func (e standardEncapsulator) ExportRaw() ([]byte, error) { return bytes.Clone(e.raw), nil }
 func (e standardEncapsulator) Encapsulate() ([]byte, []byte, error) {
 	ss, ct := e.Encapsulator.Encapsulate()
 	return ss, ct, nil
@@ -80,12 +94,11 @@ func customPrivate(desc KEMDesc, sk crypto.Decapsulator, err error) (*privateMat
 		return nil, pqc.ErrInvalidKey
 	}
 	m := &privateMaterial{custom: sk, customBytes: desc.PrivateKeyBytes, customDestroy: desc.DestroyPrivateKey}
-	pk := sk.Encapsulator()
-	if policy.IsNil(pk) {
+	m.public, err = validatedEncapsulator(sk.Encapsulator(), desc.PublicKeySize)
+	if err != nil {
 		m.destroy()
-		return nil, pqc.ErrInvalidKey
+		return nil, err
 	}
-	m.public = standardEncapsulator{pk}
 	return m, nil
 }
 
@@ -276,7 +289,16 @@ func (sk *privateKey) Bytes() ([]byte, error) {
 	} else {
 		defer sk.mu.RUnlock()
 	}
-	return mat.exportBytes()
+	out, err := mat.exportBytes()
+	if err != nil {
+		subtleext.ClearBytes(out)
+		return nil, err
+	}
+	if len(out) != sk.kem.PrivateKeySize() {
+		subtleext.ClearBytes(out)
+		return nil, pqc.ErrInvalidKey
+	}
+	return out, nil
 }
 
 func (m *privateMaterial) exportBytes() ([]byte, error) {

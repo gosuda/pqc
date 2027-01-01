@@ -132,10 +132,11 @@ type parityBundle struct {
 }
 
 func dropInKEMs() []KEM {
-	return []KEM{
-		MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), MLKEM768X25519(),
-		DHKEM(ecdh.P256()), DHKEM(ecdh.P384()), DHKEM(ecdh.P521()), DHKEM(ecdh.X25519()),
+	kems := []KEM{MLKEM768(), MLKEM1024(), MLKEM768P256(), MLKEM1024P384(), DHKEM(ecdh.P256()), DHKEM(ecdh.P384()), DHKEM(ecdh.P521())}
+	if !fips140.Enforced() {
+		kems = append(kems, MLKEM768X25519(), DHKEM(ecdh.X25519()))
 	}
+	return kems
 }
 
 func makeParityBundles(t *testing.T) []parityBundle {

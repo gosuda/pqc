@@ -23,6 +23,7 @@ TESTS = {
         'sign/stateful/lms', 'sign/stateful/xmss')},
 }
 
+TESTS['hpke'] += ('TestImportOnlyDropIn', 'TestDropInCrossCommunication')
 
 # Keep these independent of test discovery: removal of a required policy
 # case must fail even if the surrounding Go test still passes.

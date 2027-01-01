@@ -3,21 +3,18 @@ package hpke
 import (
 	"bytes"
 	"crypto/ecdh"
-	"crypto/fips140"
 	stdhpke "crypto/hpke"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"gosuda.org/pqc"
 )
 
 func TestImportOnlyDropIn(t *testing.T) {
-	if fips140.Enforced() {
-		t.Skip("consumer fixture includes X25519 and X-Wing")
-	}
 	fixture, err := os.ReadFile("testdata/dropin_test.go")
 	if err != nil {
 		t.Fatal(err)
@@ -29,7 +26,8 @@ func TestImportOnlyDropIn(t *testing.T) {
 			if err := os.WriteFile(file, source, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.CommandContext(t.Context(), "go", "test", file)
+			cmd := exec.CommandContext(t.Context(), "go", "test", "-count=1", file)
+			cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "PQC_CONSUMER_GO="+runtime.Version())
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("import-only consumer: %v\n%s", err, out)
 			}
@@ -38,9 +36,6 @@ func TestImportOnlyDropIn(t *testing.T) {
 }
 
 func TestDropInCrossCommunication(t *testing.T) {
-	if fips140.Enforced() {
-		t.Skip("cross-communication fixture includes X25519 and X-Wing")
-	}
 	for _, b := range makeParityBundles(t) {
 		t.Run(b.sk.KEM().Name(), func(t *testing.T) {
 			verifyOneShot(t, b)

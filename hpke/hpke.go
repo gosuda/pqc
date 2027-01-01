@@ -582,7 +582,8 @@ func (s *Sender) Export(exporterContext string, length int) ([]byte, error) {
 	return s.ctx.export(exporterContext, length)
 }
 
-// Destroy wipes all secret key schedule state from s.
+// Destroy wipes the local sender schedule. For delegated contexts it drops
+// the standard-library reference but cannot wipe that implementation’s state.
 func (s *Sender) Destroy() {
 	if s != nil && s.ctx != nil {
 		s.ctx.destroy()
@@ -708,7 +709,8 @@ func (r *Recipient) Export(exporterContext string, length int) ([]byte, error) {
 	return r.ctx.export(exporterContext, length)
 }
 
-// Destroy wipes all secret key schedule state from r.
+// Destroy wipes the local recipient schedule. For delegated contexts it drops
+// the standard-library reference but cannot wipe that implementation’s state.
 func (r *Recipient) Destroy() {
 	if r != nil && r.ctx != nil {
 		r.ctx.destroy()
