@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"io"
 
+	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/entropy"
 )
 
@@ -21,18 +22,27 @@ func New(public func() crypto.PublicKey, sign, message operation) crypto.Message
 	return borrowed{public: public, sign: sign, message: message}
 }
 
-func (b borrowed) Public() crypto.PublicKey { return b.public() }
+func (b borrowed) Public() crypto.PublicKey {
+	if b.public == nil {
+		return nil
+	}
+	return b.public()
+}
 
 func (b borrowed) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if err := entropy.CheckReader(r); err != nil {
-		return nil, err
-	}
-	return b.sign(rand.Reader, digest, opts)
+	return b.sign.apply(r, digest, opts)
 }
 
 func (b borrowed) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return b.message.apply(r, msg, opts)
+}
+
+func (op operation) apply(r io.Reader, input []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if op == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	if err := entropy.CheckReader(r); err != nil {
 		return nil, err
 	}
-	return b.message(rand.Reader, msg, opts)
+	return op(rand.Reader, input, opts)
 }

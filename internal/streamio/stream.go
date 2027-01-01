@@ -42,7 +42,7 @@ func Decrypt(dst io.Writer, r io.ReadCloser, err error) error {
 	if err != nil {
 		return err
 	}
-	if dst == nil {
+	if r == nil || dst == nil {
 		return abort(r, pqc.ErrInvalidInput)
 	}
 	if _, err := io.Copy(dst, r); err != nil {

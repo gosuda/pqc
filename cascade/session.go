@@ -255,7 +255,10 @@ func (s *Session) ensureDatagramMode() error {
 	if err := s.checkDatagramState(); err != nil {
 		return err
 	}
-	return s.acquireDatagramMode()
+	if err := s.acquireDatagramMode(); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *Session) acquireDatagramMode() error {

@@ -64,6 +64,7 @@ type funcSummary struct {
 	returnTriOfParam     map[int]int // ret[i] == tri(param[p])
 	returnTriBoundParam  map[int]int // 0 <= ret[i] < tri(param[p])
 	okTrueParamGuards    []paramGuard
+	nonNilOnFalse        []int
 	errNilParamGuards    []paramGuard
 	callerParamNonNil    []bool
 	callerParamElemNN    []bool
@@ -164,6 +165,11 @@ func summarizeReturns(fn *ssa.Function, env *funcEnv) *funcSummary {
 	}
 	nRes := results.Len()
 	allRets, errNilRets, okTrueRets := partitionReturnSamples(fn, env, results)
+	if nRes == 1 && fn.Recover == nil {
+		if _, ok := findErrAndBoolReturnIdx(results); ok == 0 {
+			sum.nonNilOnFalse = falseNonNilParams(fn, allRets)
+		}
+	}
 	fillReturnBucket(nRes, allRets, &sum.retAll)
 	extractTriSummaries(fn, nRes, allRets, sum)
 	if len(errNilRets) > 0 {
@@ -178,6 +184,38 @@ func summarizeReturns(fn *ssa.Function, env *funcEnv) *funcSummary {
 		extractTriSummaries(fn, nRes, okTrueRets, sum)
 	}
 	return sum
+}
+
+// An opaque boolean expression may return false. Exclude only literal true
+// returns, and intersect the facts from every other reachable exit.
+func falseNonNilParams(fn *ssa.Function, samples []*returnSample) []int {
+	var result []int
+	for i, p := range fn.Params {
+		if _, ok := p.Type().Underlying().(*types.Interface); !ok {
+			continue
+		}
+		if nonNilAtFalseReturns(samples, p) {
+			result = append(result, i)
+		}
+	}
+	return result
+}
+
+func nonNilAtFalseReturns(samples []*returnSample, p *ssa.Parameter) bool {
+	seen := false
+	for _, sample := range samples {
+		if len(sample.results) != 1 {
+			return false
+		}
+		if isTrueConst(sample.results[0]) {
+			continue
+		}
+		if !sample.st.isNonNil(p) {
+			return false
+		}
+		seen = true
+	}
+	return seen
 }
 
 func partitionReturnSamples(fn *ssa.Function, env *funcEnv, results *types.Tuple) (allRets, errNilRets, okTrueRets []*returnSample) {

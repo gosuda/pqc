@@ -34,11 +34,12 @@ var oidFinalByte = [13]byte{
 // OID returns the 11-byte DER-encoded NIST CSOR OID for ph.
 func OID(ph pqc.PreHash) ([OIDSize]byte, error) {
 	var out [OIDSize]byte
-	if ph == pqc.PreHashNone || int(ph) >= len(oidFinalByte) {
+	i := int(ph)
+	if i <= 0 || i >= len(oidFinalByte) {
 		return out, pqc.ErrUnsupportedHash
 	}
 	copy(out[:10], oidPrefix[:])
-	out[10] = oidFinalByte[ph]
+	out[10] = oidFinalByte[i]
 	return out, nil
 }
 

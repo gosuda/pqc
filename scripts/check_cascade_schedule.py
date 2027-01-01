@@ -31,7 +31,7 @@ HOOKS = {
             '"kem seal", 1, h.suite.stages[1].Name()',
     },
     'cascade/identity.go': {
-        'return id.stageSKs[stageIdx].Decapsulate(ct)': '"kem open-static", stageIdx, id.suite.stages[stageIdx].Name()',
+        'return local.Decapsulate(ct)': '"kem open-static", stageIdx, id.suite.stages[stageIdx].Name()',
     },
 }
 

@@ -28,15 +28,9 @@ func (p Parameters) signatureSupport(op pqc.Operation) pqc.OperationSupport {
 
 // Support reports availability of exports and signing with default entropy.
 func (sk *PrivateKey) Support(op pqc.Operation) pqc.OperationSupport {
-	if sk == nil {
-		return policy.Deny(pqc.ErrInvalidKey)
-	}
-	pk := sk.pub
-	if pk == nil {
-		return policy.Deny(pqc.ErrInvalidKey)
-	}
-	if sk.destroyed.Load() {
-		return policy.Deny(pqc.ErrKeyDestroyed)
+	pk, err := sk.livePublic()
+	if err != nil {
+		return policy.Deny(err)
 	}
 	switch op {
 	case pqc.OpExportSeed, pqc.OpExportExpanded:

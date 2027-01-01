@@ -48,10 +48,18 @@ func (pk *PublicKey) Parameters() Parameters {
 // ExportRaw returns a copy of the FIPS 205 public key (PK.seed || PK.root).
 // The raw encoding does not include the parameter set or signature mode.
 func (pk *PublicKey) ExportRaw() ([]byte, error) {
-	if s := pk.Support(pqc.OpExportRaw); !s.Allowed {
-		return nil, s.Reason
+	raw := pk.rawBytes()
+	if raw == nil {
+		return nil, pqc.ErrInvalidKey
 	}
-	return append([]byte(nil), pk.raw[:pk.rawLen]...), nil
+	return slices.Clone(raw), nil
+}
+
+func (pk *PublicKey) rawBytes() []byte {
+	if pk == nil || pk.rawLen == 0 {
+		return nil
+	}
+	return pk.raw[:pk.rawLen]
 }
 
 // Equal reports whether x has the same public key bytes, parameters, and mode as pk.
@@ -166,14 +174,18 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return nil
 }
 
-func (sk *PrivateKey) active() error {
-	if sk == nil || sk.pub == nil {
-		return pqc.ErrInvalidKey
+func (sk *PrivateKey) livePublic() (*PublicKey, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	pk := sk.pub
+	if pk == nil {
+		return nil, pqc.ErrInvalidKey
 	}
 	if sk.destroyed.Load() {
-		return pqc.ErrKeyDestroyed
+		return nil, pqc.ErrKeyDestroyed
 	}
-	return nil
+	return pk, nil
 }
 
 // snapshotSecret copies SK.seed || SK.prf. The caller must clear dst on error.
@@ -211,14 +223,10 @@ func (sk *PrivateKey) ExportExpanded() ([]byte, error) {
 }
 
 func (sk *PrivateKey) export(dst []byte, expanded bool) ([]byte, error) {
-	op := pqc.OpExportSeed
-	if expanded {
-		op = pqc.OpExportExpanded
-	}
-	if err := sk.Support(op).Reason; err != nil {
+	pk, err := sk.livePublic()
+	if err != nil {
 		return nil, err
 	}
-	pk := sk.PublicKey()
 	secret := dst[:pk.rawLen]
 	if err := sk.snapshotSecret(secret); err != nil {
 		subtleext.ClearBytes(secret)
@@ -254,7 +262,8 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return false
 	}
 	if sk == other {
-		return sk.active() == nil
+		_, err := sk.livePublic()
+		return err == nil
 	}
 	var a, b [2 * maxN]byte
 	defer subtleext.ClearBytes(a[:])

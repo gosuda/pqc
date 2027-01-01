@@ -38,10 +38,10 @@ func Fill(p rng.Provider, dst []byte) error {
 
 // CheckReader accepts only the two default forms of a standard signer argument.
 func CheckReader(r io.Reader) error {
-	if r == nil {
+	t := reflect.TypeOf(r)
+	if t == nil {
 		return nil
 	}
-	t := reflect.TypeOf(r)
 	if t != reflect.TypeOf(rand.Reader) || !t.Comparable() {
 		return pqc.ErrRandomSourceNotAllowed
 	}

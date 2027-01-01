@@ -316,12 +316,7 @@ func (id *Identity) Destroy() {
 		id.decafSK = nil
 	}
 	id.p521SK = nil
-	for i := range id.stageSKs {
-		if id.stageSKs[i] != nil {
-			id.stageSKs[i].Destroy()
-			id.stageSKs[i] = nil
-		}
-	}
+	destroyKEMSlice(id.stageSKs)
 	id.stageSKs = nil
 	id.ok = false
 	id.destroyed = true
@@ -388,9 +383,9 @@ func (id *Identity) decapsStaticStage(stageIdx int, ct []byte) ([]byte, error) {
 		id.mu.RUnlock()
 		return nil, pqc.ErrInvalidKey
 	}
-	if id.stageSKs[stageIdx] != nil {
+	if local := id.stageSKs[stageIdx]; local != nil {
 		defer id.mu.RUnlock()
-		return id.stageSKs[stageIdx].Decapsulate(ct)
+		return local.Decapsulate(ct)
 	}
 	// An injected stage can call Destroy. Materialize only this operation's
 	// key from a snapshot so no identity lock spans the provider callback.

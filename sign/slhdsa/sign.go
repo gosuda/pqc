@@ -73,10 +73,11 @@ func (sk *PrivateKey) signMessageAdapter(_ io.Reader, input []byte, opts crypto.
 }
 
 func (sk *PrivateKey) adapterSign(input []byte, opts crypto.SignerOpts, message bool) ([]byte, error) {
-	if err := sk.active(); err != nil {
+	pk, err := sk.livePublic()
+	if err != nil {
 		return nil, err
 	}
-	domain, err := adapterDomain(sk.Parameters().ph, opts)
+	domain, err := adapterDomain(pk.params.ph, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -127,16 +128,22 @@ func adapterOptionsDomain(defaultPH pqc.PreHash, opts *pqc.SignOptions) (signatu
 }
 
 func (sk *PrivateKey) sign(input []byte, opts Options, ph pqc.PreHash, op pqc.Operation) ([]byte, error) {
-	if sk == nil {
-		return nil, pqc.ErrInvalidKey
+	pk, err := sk.livePublic()
+	if err != nil {
+		return nil, err
 	}
-	pk := sk.pub
-	if pk == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	if sk.destroyed.Load() {
-		return nil, pqc.ErrKeyDestroyed
-	}
+	return sk.signWithPublic(pk, signRequest{input, opts, ph, op})
+}
+
+type signRequest struct {
+	input []byte
+	opts  Options
+	ph    pqc.PreHash
+	op    pqc.Operation
+}
+
+func (sk *PrivateKey) signWithPublic(pk *PublicKey, req signRequest) ([]byte, error) {
+	input, opts, ph, op := req.input, req.opts, req.ph, req.op
 	if err := pk.params.signatureSupport(op).Reason; err != nil {
 		return nil, err
 	}

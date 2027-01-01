@@ -11,14 +11,21 @@ import (
 // optional implementations into baseline binaries. A wrapper that reports the
 // same algorithm name or embeds the same methods is still caller-controlled.
 func BuiltinStage(stage pqc.KEM) bool {
-	if IsNil(stage) {
+	t := reflect.TypeOf(stage)
+	if t == nil {
 		return false
 	}
-	t := reflect.TypeOf(stage)
 	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
+		if IsNil(stage) {
+			return false
+		}
+		return builtinType(t.Elem())
 	}
-	if t.Name() != "Parameters" {
+	return builtinType(t)
+}
+
+func builtinType(t reflect.Type) bool {
+	if t == nil || t.Name() != "Parameters" {
 		return false
 	}
 	switch t.PkgPath() {
