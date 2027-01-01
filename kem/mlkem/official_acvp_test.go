@@ -1,6 +1,6 @@
 //go:build pqckat
 
-package mlkem_test
+package mlkem
 
 import (
 	"bytes"
@@ -10,7 +10,6 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/acvptest"
-	"gosuda.org/pqc/kem/mlkem"
 )
 
 type kemACVPGroup struct {
@@ -74,18 +73,18 @@ func runKEMACVPSuite(t *testing.T, name string, groups, cases int) {
 	t.Logf("%d cases", next-1)
 }
 
-func kemACVPParams(t *testing.T, name string) mlkem.Parameters {
+func kemACVPParams(t *testing.T, name string) Parameters {
 	t.Helper()
 	switch name {
 	case "ML-KEM-512":
-		return mlkem.MLKEM512()
+		return MLKEM512()
 	case "ML-KEM-768":
-		return mlkem.MLKEM768()
+		return MLKEM768()
 	case "ML-KEM-1024":
-		return mlkem.MLKEM1024()
+		return MLKEM1024()
 	default:
 		t.Fatalf("unknown parameter set %q", name)
-		return mlkem.Parameters{}
+		return Parameters{}
 	}
 }
 
@@ -147,7 +146,7 @@ func runKEMACVPGroup(t *testing.T, name string, group kemACVPGroup) {
 	}
 }
 
-func runKEMACVPCase(t *testing.T, p mlkem.Parameters, group kemACVPGroup, tc kemACVPCase) bool {
+func runKEMACVPCase(t *testing.T, p Parameters, group kemACVPGroup, tc kemACVPCase) bool {
 	t.Helper()
 	switch group.Function {
 	case "":
@@ -177,7 +176,7 @@ func kemACVPSeed(t *testing.T, tc kemACVPCase) [64]byte {
 	return seed
 }
 
-func checkKEMACVPKeyGen(t *testing.T, p mlkem.Parameters, tc kemACVPCase) {
+func checkKEMACVPKeyGen(t *testing.T, p Parameters, tc kemACVPCase) {
 	t.Helper()
 	seed := kemACVPSeed(t, tc)
 	sk, err := p.ImportSeed(seed[:])
@@ -188,7 +187,7 @@ func checkKEMACVPKeyGen(t *testing.T, p mlkem.Parameters, tc kemACVPCase) {
 	checkKEMACVPKeyBytes(t, sk, tc)
 }
 
-func checkKEMACVPKeyBytes(t *testing.T, sk *mlkem.PrivateKey, tc kemACVPCase) {
+func checkKEMACVPKeyBytes(t *testing.T, sk *PrivateKey, tc kemACVPCase) {
 	t.Helper()
 	if ek, err := sk.PublicKey().ExportRaw(); err != nil || !bytes.Equal(ek, tc.EK) {
 		t.Fatalf("encapsulation key mismatch: %v", err)
@@ -199,7 +198,7 @@ func checkKEMACVPKeyBytes(t *testing.T, sk *mlkem.PrivateKey, tc kemACVPCase) {
 	}
 }
 
-func checkKEMACVPEncap(t *testing.T, p mlkem.Parameters, tc kemACVPCase) {
+func checkKEMACVPEncap(t *testing.T, p Parameters, tc kemACVPCase) {
 	t.Helper()
 	pk, err := p.ImportPublicKey(tc.EK)
 	if err != nil {
@@ -211,7 +210,7 @@ func checkKEMACVPEncap(t *testing.T, p mlkem.Parameters, tc kemACVPCase) {
 	}
 }
 
-func kemACVPDecapKey(t *testing.T, p mlkem.Parameters, format string, tc kemACVPCase) *mlkem.PrivateKey {
+func kemACVPDecapKey(t *testing.T, p Parameters, format string, tc kemACVPCase) *PrivateKey {
 	t.Helper()
 	if format == "seed" {
 		seed := kemACVPSeed(t, tc)
@@ -225,18 +224,25 @@ func kemACVPDecapKey(t *testing.T, p mlkem.Parameters, format string, tc kemACVP
 	}
 	sk, err := p.ImportExpandedKey(tc.DK)
 	if err != nil {
-		t.Fatal(err)
+		if format != "expanded" || !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatal(err)
+		}
+		checkAlteredACVPKey(t, p, tc)
+		return nil
 	}
 	t.Cleanup(sk.Destroy)
 	return sk
 }
 
-func checkKEMACVPDecap(t *testing.T, p mlkem.Parameters, format string, tc kemACVPCase) {
+func checkKEMACVPDecap(t *testing.T, p Parameters, format string, tc kemACVPCase) {
 	t.Helper()
 	if tc.TestPassed != nil && *tc.TestPassed != (tc.Reason == "valid decapsulation") {
 		t.Fatalf("testPassed disagrees with decapsulation reason %q", tc.Reason)
 	}
 	sk := kemACVPDecapKey(t, p, format, tc)
+	if sk == nil {
+		return
+	}
 	// Invalid ciphertexts also carry a shared key: the implicit-rejection output.
 	k, err := sk.Decapsulate(tc.C)
 	if err != nil || !bytes.Equal(k, tc.K) {
@@ -257,4 +263,36 @@ func checkKEMACVPKeyResult(t *testing.T, tc kemACVPCase, err error) bool {
 		t.Fatalf("key check returned %v, want ErrInvalidKey (%s)", err, tc.Reason)
 	}
 	return *tc.TestPassed
+}
+
+// Some tr1 negative cases deliberately alter the expanded key as well as the
+// ciphertext. Check the exact implicit-rejection bytes without publishing a
+// key that failed the operational consistency check.
+func checkAlteredACVPKey(t *testing.T, p Parameters, tc kemACVPCase) {
+	t.Helper()
+	if tc.Reason == "valid decapsulation" || len(tc.C) != p.CiphertextSize() {
+		t.Fatalf("unexpected expanded key rejection: %s", tc.Reason)
+	}
+	if err := p.ValidateExpandedKeyForKAT(tc.DK); err != nil {
+		t.Fatal(err)
+	}
+	seed := kemACVPSeed(t, tc)
+	original, err := p.ImportSeed(seed[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Destroy()
+	encoded, err := original.ExportExpanded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(encoded)
+	if bytes.Equal(encoded, tc.DK) {
+		t.Fatal("operational import rejected an unmodified seed-derived key")
+	}
+	var got [SharedKeySize]byte
+	decapsulateLocal(paramTable[p.id], tc.DK, tc.C, &got)
+	if !bytes.Equal(got[:], tc.K) {
+		t.Fatalf("raw decapsulation mismatch: %s", tc.Reason)
+	}
 }
