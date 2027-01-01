@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "route_scope": "linux-native-default-fips-off",
   "packages": {"common":["aead/aegis256","aead/aesgcmsiv","aead/xaes256gcm","authbox","curve/ed448","curve/x448","internal/boxaead","internal/cascade","internal/cpu","internal/ctxaead","internal/ed448","internal/entropy","internal/keccak","internal/kernels","internal/policy","internal/prehash","internal/secretmem","internal/signadapter","internal/slicealias","internal/streamio","internal/subtleext","internal/wire","kem/mlkem","rng","scripts/testdata/internal/consumerinfo","sealbox","secretbox","sign/hybrid/mldsaed448","sign/mldsa"],"cascade":["cascade","curve/decaf448","kem/hqc","kem/sntrup","registry","sign/slhdsa","suites"]},
   "modules": {"golang.org/x/crypto":"v0.62.0","golang.org/x/sys":"v0.51.0"},
   "suites": [

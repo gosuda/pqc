@@ -101,6 +101,27 @@ def check_peers(data: dict, pair: str, native: dict) -> None:
         raise ValueError(f'{pair}: actual peer configuration differs from build metadata')
 
 
+def execution_witnesses(cases: list[dict], family: str, groups: dict) -> dict:
+    observed = {}
+    for row in cases:
+        if row['passed'] is not True:
+            raise ValueError('failed operation cannot serve as a witness')
+        seen = observed.setdefault(row['id'], set())
+        if family == 'cascade':
+            prefix = f"{row['pattern']}/{row['transport']}/{row['scenario']}/"
+            seen.update(prefix + event['event'] for event in row['observed'])
+        else:
+            seen.add(row['scenario'])
+    result = {}
+    for sid, seen in observed.items():
+        kind = 'cascade' if family == 'cascade' else {'1': 'secretbox', '3': 'sealbox', '4': 'authbox'}[sid[2]]
+        for group, names in groups[kind].items():
+            if not names or not set(names) <= seen:
+                raise ValueError(f'{sid}: incomplete native execution evidence for {group}')
+        result[sid] = groups[kind]
+    return result
+
+
 def aggregate(root, sha):
     profiles, histories, api = [], [], {}
     catalog = load(Path(__file__).resolve().parents[1] / 'verify/consumer-histories.json')
@@ -110,14 +131,16 @@ def aggregate(root, sha):
         public = digest(directory / 'api.json')
         if api.setdefault(version, public) != public:
             raise ValueError('public declarations disagree between architectures')
-        evidence = {}
+        evidence, witnesses = {}, {}
         for pair in PAIRS:
             for family in ('box', 'cascade'):
                 path = directory / f'{family}-{pair}.json'
                 data = load(path)
                 check_peers(data, pair, native)
                 cases = checked_events(data, family)
-                evidence[path.name] = digest(path)
+                if pair == 'native-native':
+                    evidence[path.name] = digest(path)
+                    witnesses.update(execution_witnesses(cases, family, catalog['witnesses']))
                 if family == 'cascade':
                     check_catalog(cases, ('pattern', 'transport', 'scenario'), catalog[family])
                     histories.append({'native': native, 'pair': pair, 'cases': cases})
@@ -132,8 +155,9 @@ def aggregate(root, sha):
                 raise ValueError('backend evidence and executed binaries differ')
         for row in checked_paths(paths):
             family = 'cascade' if row['id'] in CASCADE else 'box'
-            profiles.append({'native': native, 'profile': row,
-                             'evidence': {k: v for k, v in evidence.items() if k.startswith(family + '-')}})
+            report = family + '-native-native.json'
+            profiles.append({'native': native, 'profile': row, 'witnesses': witnesses[row['id']],
+                             'route_scope': 'linux-native-default-fips-off', 'evidence': {report: evidence[report]}})
     return ({'sha': sha, 'profiles': profiles, 'api': api},
             {'sha': sha, 'basic_native_sessions': len(CONFIGS) * len(BASIC), 'histories': histories})
 

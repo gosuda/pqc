@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from check_revision import fingerprint
-from collect_matrix import BASIC, BOX, CASCADE, byte_exchange, check_catalog, checked_events, checked_paths
+from collect_matrix import BASIC, BOX, CASCADE, byte_exchange, check_catalog, checked_events, checked_paths, execution_witnesses
 
 
 def case(suite, scenario='basic'):
@@ -55,6 +55,18 @@ class MatrixTests(unittest.TestCase):
                 path.write_text(original.replace(before, after, 1))
                 with self.subTest(field=before), self.assertRaises(ValueError):
                     byte_exchange(root)
+
+    def test_native_witnesses_do_not_transfer_across_suites(self):
+        rows = [dict(case(sid), pattern='IK', transport='datagram', observed=[{'event': 'confirm'}])
+                for sid in ('0x21', '0x22')]
+        groups = {'cascade': {'confirm_resume': ['IK/datagram/basic/confirm']}}
+        self.assertEqual(set(execution_witnesses(rows, 'cascade', groups)), {'0x21', '0x22'})
+        rows[1]['observed'] = [{'event': 'start'}]
+        with self.assertRaisesRegex(ValueError, '0x22: incomplete'):
+            execution_witnesses(rows, 'cascade', groups)
+        rows[1]['passed'] = False
+        with self.assertRaisesRegex(ValueError, 'failed operation'):
+            execution_witnesses(rows, 'cascade', groups)
 
     def test_backend_evidence(self):
         op = dict(backend='Local', operation='Open', assumptions=['AEAD'], functional='core',

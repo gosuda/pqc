@@ -115,33 +115,207 @@
   "cascade": {
     "0x21": {
       "cases": 88,
-      "events": 3836,
-      "sha256": "1076d311a9a1709473b09a33c158505a613188327eca49c0905683110b61b0d7"
+      "events": 3844,
+      "sha256": "eb7a0ea8e7d059956827cb25557bd6eaa88e0c4e0f70df4acc8eb28d78f48056"
     },
     "0x22": {
       "cases": 86,
-      "events": 3682,
-      "sha256": "a4bf0b1dc3b2d3af3c9b36d256acc72e2281609b5fb3d4274508f564c1a42d31"
+      "events": 3690,
+      "sha256": "3e4f893c2541387563e925528acda140681acaaa73e3d192c2d85140074bf399"
     },
     "0x23": {
       "cases": 88,
-      "events": 3836,
-      "sha256": "6c5fa949f056deec3c06cb991aaa40898019047cf9b421af9765966fd5221189"
+      "events": 3844,
+      "sha256": "dad098b9f4d2f94a032e8a974ed894a1508fe7682c84cfe94564b3f667fdc84e"
     },
     "0x24": {
       "cases": 90,
-      "events": 3966,
-      "sha256": "1840f23ee45f16536c4c854e6c966041f8f056c0f47c18ac8426954727addc45"
+      "events": 3974,
+      "sha256": "f69aff2ef9404aff4a53f66e15030703368d713cadbd6e0cce36745fcf9c5d19"
     },
     "0x25": {
       "cases": 90,
-      "events": 3966,
-      "sha256": "72ed0b0339383af11a13b7a971baf43722c839703862c8bac9389bd3ab5102ac"
+      "events": 3974,
+      "sha256": "ce98d9ffdc4700e239cc13748f5ac98bc0a3584bbdc8d0b74cf02effe16ae24e"
     },
     "0x26": {
       "cases": 88,
-      "events": 3836,
-      "sha256": "1d275db656b841aa56674714ad380e2ab357f2bd254f35c0b81ed2599d017540"
+      "events": 3844,
+      "sha256": "bf15d4392ade7ec09edd2f69a1cbefd886d6cdd191f349d53e688ad4d2cb9014"
+    }
+  },
+  "witnesses": {
+    "authbox": {
+      "key_encode": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "key_generate": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "key_parse": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "open": [
+        "sender_to_receiver/standard/single/size1/open",
+        "sender_to_receiver/standard/single/append/prefix/open",
+        "receiver_to_sender/standard/single/size1/open",
+        "receiver_to_sender/standard/single/append/prefix/open"
+      ],
+      "seal": [
+        "sender_to_receiver/standard/single/size1/send",
+        "sender_to_receiver/standard/single/append/prefix/seal",
+        "receiver_to_sender/standard/single/size1/send",
+        "receiver_to_sender/standard/single/append/prefix/seal"
+      ],
+      "stream_read": [
+        "sender_to_receiver/standard/stream/history/complete/0",
+        "sender_to_receiver/standard/stream/history/verify_end",
+        "sender_to_receiver/delegate/stream/history/complete/0",
+        "sender_to_receiver/delegate/stream/history/verify_end",
+        "receiver_to_sender/standard/stream/history/complete/0",
+        "receiver_to_sender/standard/stream/history/verify_end",
+        "receiver_to_sender/delegate/stream/history/complete/0",
+        "receiver_to_sender/delegate/stream/history/verify_end"
+      ],
+      "stream_write": [
+        "sender_to_receiver/standard/stream/history/send",
+        "sender_to_receiver/delegate/stream/history/send",
+        "receiver_to_sender/standard/stream/history/send",
+        "receiver_to_sender/delegate/stream/history/send"
+      ]
+    },
+    "cascade": {
+      "confirm_resume": [
+        "XX/datagram/basic/remember",
+        "IK/datagram/xx-resumption/finish",
+        "IK/datagram/xx-resumption/confirm"
+      ],
+      "handshake": [
+        "XX/datagram/basic/finish",
+        "IK/datagram/basic/finish",
+        "XX/datagram/basic/transcript-agreement",
+        "IK/datagram/basic/transcript-agreement"
+      ],
+      "key_encode": [
+        "XX/datagram/basic/identity-roundtrip",
+        "IK/datagram/basic/start-header"
+      ],
+      "key_generate": [
+        "XX/datagram/basic/identity-roundtrip"
+      ],
+      "key_parse": [
+        "XX/datagram/basic/identity-roundtrip",
+        "IK/datagram/basic/start"
+      ],
+      "open": [
+        "IK/datagram/datagram-bounds-and-mode/open"
+      ],
+      "ratchet": [
+        "IK/datagram/bilateral-epoch-wrap/pending-epoch-accepted",
+        "IK/datagram/bilateral-epoch-wrap/bad-ratchet-response"
+      ],
+      "seal": [
+        "IK/datagram/datagram-bounds-and-mode/seal"
+      ],
+      "stream_read": [
+        "IK/stream/verify-end-discards-buffered-data/verify-end",
+        "XX/stream/basic/read-stream",
+        "XX/stream/basic/close-reader"
+      ],
+      "stream_write": [
+        "IK/stream/explicit-rekey-and-idempotence/rekey-stream",
+        "XX/stream/basic/write-stream",
+        "XX/stream/basic/close-stream"
+      ]
+    },
+    "sealbox": {
+      "key_encode": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "key_generate": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "key_parse": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "open": [
+        "sender_to_receiver/standard/single/size1/open",
+        "sender_to_receiver/standard/single/append/prefix/open",
+        "sender_to_receiver/psk/single/size1/open",
+        "sender_to_receiver/psk/single/append/prefix/open",
+        "receiver_to_sender/standard/single/size1/open",
+        "receiver_to_sender/standard/single/append/prefix/open",
+        "receiver_to_sender/psk/single/size1/open",
+        "receiver_to_sender/psk/single/append/prefix/open"
+      ],
+      "seal": [
+        "sender_to_receiver/standard/single/size1/send",
+        "sender_to_receiver/standard/single/append/prefix/seal",
+        "sender_to_receiver/psk/single/size1/send",
+        "sender_to_receiver/psk/single/append/prefix/seal",
+        "receiver_to_sender/standard/single/size1/send",
+        "receiver_to_sender/standard/single/append/prefix/seal",
+        "receiver_to_sender/psk/single/size1/send",
+        "receiver_to_sender/psk/single/append/prefix/seal"
+      ],
+      "stream_read": [
+        "sender_to_receiver/standard/stream/history/complete/0",
+        "sender_to_receiver/standard/stream/history/verify_end",
+        "sender_to_receiver/psk/stream/history/complete/0",
+        "sender_to_receiver/psk/stream/history/verify_end",
+        "receiver_to_sender/standard/stream/history/complete/0",
+        "receiver_to_sender/standard/stream/history/verify_end",
+        "receiver_to_sender/psk/stream/history/complete/0",
+        "receiver_to_sender/psk/stream/history/verify_end"
+      ],
+      "stream_write": [
+        "sender_to_receiver/standard/stream/history/send",
+        "sender_to_receiver/psk/stream/history/send",
+        "receiver_to_sender/standard/stream/history/send",
+        "receiver_to_sender/psk/stream/history/send"
+      ]
+    },
+    "secretbox": {
+      "key_encode": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "key_generate": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "key_parse": [
+        "sender_to_receiver/keys",
+        "receiver_to_sender/keys"
+      ],
+      "open": [
+        "sender_to_receiver/standard/single/size1/open",
+        "sender_to_receiver/standard/single/append/prefix/open",
+        "receiver_to_sender/standard/single/size1/open",
+        "receiver_to_sender/standard/single/append/prefix/open"
+      ],
+      "seal": [
+        "sender_to_receiver/standard/single/size1/send",
+        "sender_to_receiver/standard/single/append/prefix/seal",
+        "receiver_to_sender/standard/single/size1/send",
+        "receiver_to_sender/standard/single/append/prefix/seal"
+      ],
+      "stream_read": [
+        "sender_to_receiver/standard/stream/history/complete/0",
+        "sender_to_receiver/standard/stream/history/verify_end",
+        "receiver_to_sender/standard/stream/history/complete/0",
+        "receiver_to_sender/standard/stream/history/verify_end"
+      ],
+      "stream_write": [
+        "sender_to_receiver/standard/stream/history/send",
+        "receiver_to_sender/standard/stream/history/send"
+      ]
     }
   }
 }

@@ -13,6 +13,7 @@ import (
 // verifier, not by a checksum supplied by the candidate being inspected.
 type policy struct {
 	Schema     int                       `json:"schema"`
+	RouteScope string                    `json:"route_scope"`
 	Suites     []suitePolicy             `json:"suites"`
 	Families   map[string][]operationDef `json:"families"`
 	Components map[string]component      `json:"components"`
@@ -94,6 +95,9 @@ func readPolicy(path string) (*policy, error) {
 }
 
 func (m *policy) validate() error {
+	if m.RouteScope != "linux-native-default-fips-off" {
+		return errors.New("linked route evidence only covers native default builds with FIPS off")
+	}
 	if m.Schema != schema || len(m.Suites) != len(requiredSuites) || len(m.Families) != len(requiredGroups) || len(m.Dispatch) == 0 {
 		return errors.New("incomplete production policy")
 	}

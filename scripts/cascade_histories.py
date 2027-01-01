@@ -847,6 +847,10 @@ def run(initiator, responder):
                 for pattern, transport, scenario, exercise in scenarios(suite):
                     h = History(peers, public, suite, pattern, transport, scenario)
                     try:
+                        if scenario == 'basic':
+                            for peer, identity in zip(peers, identities, strict=True):
+                                h.check('identity-roundtrip', {'match': True},
+                                        {'match': identity['identity_roundtrip']}, peer=peer.role)
                         exercise(h)
                     except Mismatch:
                         print(f'{hex(suite)} {pattern} {transport} {scenario}: '

@@ -151,6 +151,8 @@ def main():
     else:
         source = require_pin(os.environ)
         trusted = Path(__file__).resolve().parent
+        if trusted.is_relative_to(args.candidate.resolve()) or args.candidate.resolve().is_relative_to(trusted):
+            raise ValueError('review checkout and candidate must be separate')
         before = reference_bindings(load(trusted / 'baseline.json'))
         additions = trusted / 'lean_additions.json'
         if digest(additions) != ADDITIONS_SHA:
