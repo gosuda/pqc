@@ -304,27 +304,22 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 
 // ExportSeed returns a fresh copy of the 57-byte private seed.
 func (sk *PrivateKey) ExportSeed() ([]byte, error) {
-	out := make([]byte, SeedSize)
-	if err := sk.copySeed(out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return sk.exportSeed(new([SeedSize]byte))
 }
 
-// copySeed fills a private snapshot. No caller may publish dst on error.
-func (sk *PrivateKey) copySeed(dst []byte) error {
+func (sk *PrivateKey) exportSeed(dst *[SeedSize]byte) ([]byte, error) {
 	if err := sk.state(); err != nil {
-		return err
+		return nil, err
 	}
 	for i := range SeedSize / 8 {
 		binary.LittleEndian.PutUint64(dst[8*i:], sk.words[i].Load())
 	}
 	dst[SeedSize-1] = byte(sk.words[SeedSize/8].Load() & 0xff)
 	if sk.destroyed.Load() {
-		subtleext.ClearBytes(dst)
-		return pqc.ErrKeyDestroyed
+		subtleext.ClearBytes(dst[:])
+		return nil, pqc.ErrKeyDestroyed
 	}
-	return nil
+	return dst[:], nil
 }
 
 // Support reports the availability of signing or seed export on sk.
@@ -441,7 +436,7 @@ func (sk *PrivateKey) signTo(dst []byte, input signInput) error {
 		return pqc.ErrShortBuffer
 	}
 	var skLocal [internaled448.PrivateKeySize]byte
-	if err := sk.copySeed(skLocal[:SeedSize]); err != nil {
+	if _, err := sk.exportSeed((*[SeedSize]byte)(skLocal[:SeedSize])); err != nil {
 		return err
 	}
 	copy(skLocal[SeedSize:], sk.pub.raw[:])
@@ -475,9 +470,9 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return sk.state() == nil
 	}
 	var a, b [SeedSize]byte
-	okA := sk.copySeed(a[:]) == nil
-	okB := other.copySeed(b[:]) == nil
-	eq := okA && okB && subtle.ConstantTimeCompare(a[:], b[:]) == 1
+	_, errA := sk.exportSeed(&a)
+	_, errB := other.exportSeed(&b)
+	eq := errA == nil && errB == nil && subtle.ConstantTimeCompare(a[:], b[:]) == 1
 	subtleext.ClearBytes(a[:])
 	subtleext.ClearBytes(b[:])
 	return eq

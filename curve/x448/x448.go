@@ -251,28 +251,26 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 
 // ExportSeed returns a fresh copy of the 56-byte unclamped private seed.
 func (sk *PrivateKey) ExportSeed() ([]byte, error) {
-	out := make([]byte, SeedSize)
-	if err := sk.copySeed(out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return sk.exportSeed(new([SeedSize]byte))
 }
 
-// copySeed fills a private snapshot. No caller may publish dst on error.
-func (sk *PrivateKey) copySeed(dst []byte) error {
+func (sk *PrivateKey) exportSeed(dst *[SeedSize]byte) ([]byte, error) {
 	if err := sk.state(); err != nil {
-		return err
+		return nil, err
 	}
-	return sk.snapshotSeed(dst)
+	if err := sk.snapshotSeed(dst); err != nil {
+		return nil, err
+	}
+	return dst[:], nil
 }
 
 // snapshotSeed requires a successful state check before any word is loaded.
-func (sk *PrivateKey) snapshotSeed(dst []byte) error {
+func (sk *PrivateKey) snapshotSeed(dst *[SeedSize]byte) error {
 	for i := range SeedSize / 8 {
 		binary.LittleEndian.PutUint64(dst[8*i:], sk.words[i].Load())
 	}
 	if sk.destroyed.Load() {
-		subtleext.ClearBytes(dst)
+		subtleext.ClearBytes(dst[:])
 		return pqc.ErrKeyDestroyed
 	}
 	return nil
@@ -324,7 +322,7 @@ func (sk *PrivateKey) ECDHTo(dst []byte, remote *PublicKey) error {
 		return pqc.ErrShortBuffer
 	}
 	var seedLocal [SeedSize]byte
-	if err := sk.snapshotSeed(seedLocal[:]); err != nil {
+	if err := sk.snapshotSeed(&seedLocal); err != nil {
 		return err
 	}
 	peer := &remote.raw
@@ -353,9 +351,9 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return sk.state() == nil
 	}
 	var a, b [SeedSize]byte
-	okA := sk.copySeed(a[:]) == nil
-	okB := other.copySeed(b[:]) == nil
-	eq := okA && okB && subtleext.Equal56(&a, &b) == 1
+	_, errA := sk.exportSeed(&a)
+	_, errB := other.exportSeed(&b)
+	eq := errA == nil && errB == nil && subtleext.Equal56(&a, &b) == 1
 	subtleext.Clear56(&a)
 	subtleext.Clear56(&b)
 	return eq

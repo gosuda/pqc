@@ -250,12 +250,27 @@ func (r keygenRequest) fill(ctx context.Context, provider rng.Provider, external
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	material := plain[:idSize+r.params.m]
+	material := r.params.keyMaterial(plain)
 	if external {
 		return entropy.Fill(provider, material)
 	}
 	_, _ = rand.Read(material)
 	return nil
+}
+
+// Validated parameter sets use either 24 or 32 bytes per hash output.
+func (p Parameters) keyMaterial(plain *[idSize + 32]byte) []byte {
+	if p.m == 24 {
+		return plain[:idSize+24]
+	}
+	return plain[:]
+}
+
+func (p Parameters) challengeBytes(challenge *[32]byte) []byte {
+	if p.m == 24 {
+		return challenge[:24]
+	}
+	return challenge[:]
 }
 
 type sealedKey struct {
@@ -282,7 +297,7 @@ func (r keygenRequest) seal(plain *[idSize + 32]byte) (sealedKey, error) {
 	var blob []byte
 	var sealErr error
 	secretmem.Do(func() {
-		blob, sealErr = statecore.SealKeyBlob(r.wrapKey, hdr, plain[:idSize+params.m])
+		blob, sealErr = statecore.SealKeyBlob(r.wrapKey, hdr, params.keyMaterial(plain))
 	})
 	if sealErr != nil {
 		subtleext.ClearBytes(rootTree)
@@ -488,7 +503,7 @@ func (sk *PrivateKey) SignContextWithOptions(ctx context.Context, msg []byte, op
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := entropy.Fill(opts.RNG, challenge[:sk.params.m]); err != nil {
+		if err := entropy.Fill(opts.RNG, sk.params.challengeBytes(&challenge)); err != nil {
 			return nil, err
 		}
 	}
@@ -510,7 +525,7 @@ func (sk *PrivateKey) reserveAndSign(ctx context.Context, challenge *[32]byte, m
 	if res.Count != 1 || res.Start >= sk.params.MaxSignatures() {
 		return nil, pqc.ErrStateExhausted
 	}
-	c := challenge[:sk.params.m]
+	c := sk.params.challengeBytes(challenge)
 	if needsRandom {
 		_, _ = rand.Read(c)
 	}
