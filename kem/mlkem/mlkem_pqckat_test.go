@@ -53,11 +53,11 @@ func verifyMLKEM512ACVPEncap(t *testing.T, tv *acvpMLKEM512Fixture) {
 	ekBytes, _ := hex.DecodeString(tv.Encap.EK)
 	mBytes, _ := hex.DecodeString(tv.Encap.M)
 	wantK, _ := hex.DecodeString(tv.Encap.K)
-	pk, err := mlkem.NewPublicKey(mlkem.MLKEM512(), ekBytes)
+	pk, err := mlkem.MLKEM512().ImportPublicKey(ekBytes)
 	if err != nil {
-		t.Fatalf("NewPublicKey: %v", err)
+		t.Fatalf("ImportPublicKey: %v", err)
 	}
-	ss, ct, err := kemtest.EncapsulateDeterministic(pk, mBytes)
+	ss, ct, err := pk.EncapsulateWithSeedForKAT(mBytes)
 	if err != nil {
 		t.Fatalf("EncapsulateDeterministic: %v", err)
 	}
@@ -70,14 +70,23 @@ func verifyMLKEM512ACVPEncap(t *testing.T, tv *acvpMLKEM512Fixture) {
 	}
 }
 
+func mlkemKATEncapsulator(t *testing.T, pk *mlkem.PublicKey) crypto.Encapsulator {
+	t.Helper()
+	enc, err := pk.AsEncapsulator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return enc
+}
+
 func verifyMLKEM512ACVPDecapReject(t *testing.T, tv *acvpMLKEM512Fixture) {
 	t.Helper()
 	dkBytes, _ := hex.DecodeString(tv.DecapReject.DK)
 	cBytes, _ := hex.DecodeString(tv.DecapReject.C)
 	wantRejK, _ := hex.DecodeString(tv.DecapReject.K)
-	sk, err := mlkem.NewPrivateKeyFromExpanded(mlkem.MLKEM512(), dkBytes)
+	sk, err := mlkem.MLKEM512().ImportExpandedKey(dkBytes)
 	if err != nil {
-		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
+		t.Fatalf("ImportExpandedKey: %v", err)
 	}
 	defer sk.Destroy()
 	rejSS, err := sk.Decapsulate(cBytes)
@@ -102,14 +111,14 @@ func runAccumulated10k(t *testing.T, p mlkem.Parameters) string {
 
 	for range 10000 {
 		_, _ = rng.Read(seed[:])
-		sk, err := mlkem.NewPrivateKey(p, seed[:])
+		sk, err := p.ImportSeed(seed[:])
 		if err != nil {
-			t.Fatalf("NewPrivateKey: %v", err)
+			t.Fatalf("ImportSeed: %v", err)
 		}
-		_, _ = acc.Write(sk.PublicKey().Bytes())
+		_, _ = acc.Write(exportMLKEMPublic(t, sk.PublicKey()))
 
 		_, _ = rng.Read(encSeed[:])
-		ss, ct, err := kemtest.EncapsulateDeterministic(sk.PublicKey(), encSeed[:])
+		ss, ct, err := kemtest.EncapsulateDeterministic(sk.AsDecapsulator().Encapsulator(), encSeed[:])
 		if err != nil {
 			t.Fatalf("EncapsulateDeterministic: %v", err)
 		}
@@ -155,12 +164,12 @@ func verifyStdlib768Round(t *testing.T, seed, encSeed []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ourSK, err := mlkem.NewPrivateKey(mlkem.MLKEM768(), seed)
+	ourSK, err := mlkem.MLKEM768().ImportSeed(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	if !bytes.Equal(stdDK.EncapsulationKey().Bytes(), ourSK.PublicKey().Bytes()) {
+	if !bytes.Equal(stdDK.EncapsulationKey().Bytes(), exportMLKEMPublic(t, ourSK.PublicKey())) {
 		t.Fatal("ML-KEM-768 PK mismatch vs stdlib")
 	}
 	stdSS, stdCT, err := mlkemtest.Encapsulate768(stdDK.EncapsulationKey(), encSeed)
@@ -176,12 +185,12 @@ func verifyStdlib1024Round(t *testing.T, seed, encSeed []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ourSK, err := mlkem.NewPrivateKey(mlkem.MLKEM1024(), seed)
+	ourSK, err := mlkem.MLKEM1024().ImportSeed(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ourSK.Destroy()
-	if !bytes.Equal(stdDK.EncapsulationKey().Bytes(), ourSK.PublicKey().Bytes()) {
+	if !bytes.Equal(stdDK.EncapsulationKey().Bytes(), exportMLKEMPublic(t, ourSK.PublicKey())) {
 		t.Fatal("ML-KEM-1024 PK mismatch vs stdlib")
 	}
 	stdSS, stdCT, err := mlkemtest.Encapsulate1024(stdDK.EncapsulationKey(), encSeed)
@@ -199,14 +208,14 @@ type stdlibEncapSample struct {
 
 func verifyStdlibEncapDecap(t *testing.T, p mlkem.Parameters, ourSK *mlkem.PrivateKey, s stdlibEncapSample) {
 	t.Helper()
-	ourSS, ourCT, err := kemtest.EncapsulateDeterministic(ourSK.PublicKey(), s.encSeed)
+	ourSS, ourCT, err := kemtest.EncapsulateDeterministic(mlkemKATEncapsulator(t, ourSK.PublicKey()), s.encSeed)
 	if err != nil || !bytes.Equal(s.stdSS, ourSS) || !bytes.Equal(s.stdCT, ourCT) {
 		t.Fatalf("%s EncapsulateDeterministic mismatch vs stdlib: %v", p, err)
 	}
-	exp, err := ourSK.ExpandedBytes()
+	exp, err := ourSK.ExportExpanded()
 	if fips140.Enabled() {
-		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", p, err)
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("%s FIPS ExportExpanded err = %v, want ErrKeyNotExportable", p, err)
 		}
 		verifyStdlibDecap(t, ourSK, s, "FIPS")
 		return
@@ -214,7 +223,7 @@ func verifyStdlibEncapDecap(t *testing.T, p mlkem.Parameters, ourSK *mlkem.Priva
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleanSK, err := mlkem.NewPrivateKeyFromExpanded(p, exp)
+	cleanSK, err := p.ImportExpandedKey(exp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,10 +238,46 @@ func verifyStdlibDecap(t *testing.T, sk *mlkem.PrivateKey, s stdlibEncapSample, 
 	}
 }
 
+// The transcript helper requires crypto.Decapsulator even though it calls only
+// the tagged deterministic encapsulation operation. In FIPS on, use this
+// test-only bridge for ML-KEM-512, whose production adapter must fail closed.
+type mlkemLocalKATDecapsulator struct {
+	*mlkem.PrivateKey
+	t *testing.T
+}
+
+func (a mlkemLocalKATDecapsulator) Encapsulator() crypto.Encapsulator {
+	return mlkemLocalKATEncapsulator{a.PublicKey(), a.t}
+}
+
+type mlkemLocalKATEncapsulator struct {
+	*mlkem.PublicKey
+	t *testing.T
+}
+
+func (a mlkemLocalKATEncapsulator) Bytes() []byte {
+	return exportMLKEMPublic(a.t, a.PublicKey)
+}
+
+func (a mlkemLocalKATEncapsulator) Encapsulate() (sharedKey, ciphertext []byte) {
+	return encapsulateMLKEM(a.t, a.PublicKey)
+}
+
+func mlkemKATKeygen(t *testing.T, p mlkem.Parameters) func([]byte) (crypto.Decapsulator, error) {
+	return func(seed []byte) (crypto.Decapsulator, error) {
+		sk, err := p.ImportSeed(seed)
+		if err != nil {
+			return nil, err
+		}
+		if p == mlkem.MLKEM512() && fips140.Enabled() {
+			return mlkemLocalKATDecapsulator{sk, t}, nil
+		}
+		return sk.AsDecapsulator(), nil
+	}
+}
+
 func TestMLKEMMetaDigest(t *testing.T) {
-	got512, err := kemtest.ComputeKEMTestVectorsSHA256("ML-KEM-512", func(seed []byte) (crypto.Decapsulator, error) {
-		return mlkem.NewPrivateKey(mlkem.MLKEM512(), seed)
-	}, mlkem.SeedSize, mlkem.EncapsulationSeedSize)
+	got512, err := kemtest.ComputeKEMTestVectorsSHA256("ML-KEM-512", mlkemKATKeygen(t, mlkem.MLKEM512()), mlkem.SeedSize, mlkem.EncapsulationSeedSize)
 	if err != nil {
 		t.Fatalf("ComputeKEMTestVectorsSHA256(512): %v", err)
 	}
@@ -240,9 +285,7 @@ func TestMLKEMMetaDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []mlkem.Parameters{mlkem.MLKEM512(), mlkem.MLKEM768(), mlkem.MLKEM1024()} {
-		got, err := kemtest.ComputeKEMTestVectorsSHA256(p.String(), func(seed []byte) (crypto.Decapsulator, error) {
-			return mlkem.NewPrivateKey(p, seed)
-		}, mlkem.SeedSize, mlkem.EncapsulationSeedSize)
+		got, err := kemtest.ComputeKEMTestVectorsSHA256(p.String(), mlkemKATKeygen(t, p), mlkem.SeedSize, mlkem.EncapsulationSeedSize)
 		if err != nil {
 			t.Fatalf("ComputeKEMTestVectorsSHA256(%s): %v", p, err)
 		}

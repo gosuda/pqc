@@ -1,9 +1,6 @@
 package mlkem
 
-import (
-	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/subtleext"
-)
+import "gosuda.org/pqc"
 
 var (
 	_ pqc.KEM             = Parameters{}
@@ -18,7 +15,8 @@ func (a *kemDecapAdapter) PublicKey() []byte {
 	if a == nil || a.sk == nil {
 		return nil
 	}
-	return a.sk.PublicKey().Bytes()
+	raw, _ := a.sk.PublicKey().ExportRaw()
+	return raw
 }
 
 func (a *kemDecapAdapter) Decapsulate(ciphertext []byte) ([]byte, error) {
@@ -38,7 +36,14 @@ func (a *kemDecapAdapter) Destroy() {
 
 // ValidatePublicKey verifies that pk is a valid canonical FIPS 203 encapsulation key for p.
 func (p Parameters) ValidatePublicKey(pk []byte) error {
-	_, err := NewPublicKey(p, pk)
+	spec, err := p.spec()
+	if err != nil {
+		return err
+	}
+	if len(pk) != spec.pkSize {
+		return pqc.ErrInvalidKey
+	}
+	_, _, err = initPublicKeyStdlib(p, spec, pk)
 	return err
 }
 
@@ -53,7 +58,7 @@ func (p Parameters) GenerateKey() (pqc.KEMDecapsulator, error) {
 
 // ExpandPrivateKey derives an ML-KEM decapsulation key from a 64-byte FIPS 203 seed.
 func (p Parameters) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
-	sk, err := NewPrivateKey(p, seed)
+	sk, err := p.ImportSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -62,19 +67,12 @@ func (p Parameters) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
 
 // Encapsulate generates a fresh shared secret and ciphertext for the encoded encapsulation key pk.
 func (p Parameters) Encapsulate(pk []byte) (sharedKey, ciphertext []byte, err error) {
-	pub, err := NewPublicKey(p, pk)
+	if support := p.Support(pqc.OpEncapsulate); !support.Allowed {
+		return nil, nil, support.Reason
+	}
+	pub, err := p.ImportPublicKey(pk)
 	if err != nil {
 		return nil, nil, err
 	}
-	spec, err := p.spec()
-	if err != nil {
-		return nil, nil, err
-	}
-	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, spec.ctSize)
-	if err := pub.EncapsulateTo(ss, ct); err != nil {
-		subtleext.ClearBytes(ss)
-		return nil, nil, err
-	}
-	return ss, ct, nil
+	return pub.Encapsulate()
 }

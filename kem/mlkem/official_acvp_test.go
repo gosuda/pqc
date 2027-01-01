@@ -158,14 +158,10 @@ func runKEMACVPCase(t *testing.T, p mlkem.Parameters, group kemACVPGroup, tc kem
 		checkKEMACVPDecap(t, p, group.KeyFormat, tc)
 		return tc.Reason == "valid decapsulation"
 	case "encapsulationKeyCheck":
-		_, err := mlkem.NewPublicKey(p, tc.EK)
+		_, err := p.ImportPublicKey(tc.EK)
 		return checkKEMACVPKeyResult(t, tc, err)
 	case "decapsulationKeyCheck":
-		sk, err := mlkem.NewPrivateKeyFromExpanded(p, tc.DK)
-		if sk != nil {
-			defer sk.Destroy()
-		}
-		return checkKEMACVPKeyResult(t, tc, err)
+		return checkKEMACVPKeyResult(t, tc, p.ValidateExpandedKeyForKAT(tc.DK))
 	}
 	return true
 }
@@ -184,7 +180,7 @@ func kemACVPSeed(t *testing.T, tc kemACVPCase) [64]byte {
 func checkKEMACVPKeyGen(t *testing.T, p mlkem.Parameters, tc kemACVPCase) {
 	t.Helper()
 	seed := kemACVPSeed(t, tc)
-	sk, err := mlkem.NewPrivateKey(p, seed[:])
+	sk, err := p.ImportSeed(seed[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,10 +190,10 @@ func checkKEMACVPKeyGen(t *testing.T, p mlkem.Parameters, tc kemACVPCase) {
 
 func checkKEMACVPKeyBytes(t *testing.T, sk *mlkem.PrivateKey, tc kemACVPCase) {
 	t.Helper()
-	if !bytes.Equal(sk.PublicKey().Bytes(), tc.EK) {
-		t.Fatal("encapsulation key mismatch")
+	if ek, err := sk.PublicKey().ExportRaw(); err != nil || !bytes.Equal(ek, tc.EK) {
+		t.Fatalf("encapsulation key mismatch: %v", err)
 	}
-	dk, err := sk.ExpandedBytes()
+	dk, err := sk.ExportExpanded()
 	if err != nil || !bytes.Equal(dk, tc.DK) {
 		t.Fatalf("expanded decapsulation key mismatch: %v", err)
 	}
@@ -205,7 +201,7 @@ func checkKEMACVPKeyBytes(t *testing.T, sk *mlkem.PrivateKey, tc kemACVPCase) {
 
 func checkKEMACVPEncap(t *testing.T, p mlkem.Parameters, tc kemACVPCase) {
 	t.Helper()
-	pk, err := mlkem.NewPublicKey(p, tc.EK)
+	pk, err := p.ImportPublicKey(tc.EK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +215,7 @@ func kemACVPDecapKey(t *testing.T, p mlkem.Parameters, format string, tc kemACVP
 	t.Helper()
 	if format == "seed" {
 		seed := kemACVPSeed(t, tc)
-		sk, err := mlkem.NewPrivateKey(p, seed[:])
+		sk, err := p.ImportSeed(seed[:])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +223,7 @@ func kemACVPDecapKey(t *testing.T, p mlkem.Parameters, format string, tc kemACVP
 		checkKEMACVPKeyBytes(t, sk, tc)
 		return sk
 	}
-	sk, err := mlkem.NewPrivateKeyFromExpanded(p, tc.DK)
+	sk, err := p.ImportExpandedKey(tc.DK)
 	if err != nil {
 		t.Fatal(err)
 	}

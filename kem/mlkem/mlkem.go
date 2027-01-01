@@ -1,20 +1,22 @@
 package mlkem
 
 import (
+	"bytes"
 	"crypto"
-	"crypto/fips140"
 	stdmlkem "crypto/mlkem"
 	"crypto/rand"
 	"crypto/subtle"
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 )
 
-// PublicKey is an immutable FIPS 203 ML-KEM encapsulation key implementing crypto.Encapsulator.
+// PublicKey is an immutable FIPS 203 ML-KEM encapsulation key.
 type PublicKey struct {
 	params Parameters
 	raw    [MLKEM1024PublicKeySize]byte
@@ -23,21 +25,21 @@ type PublicKey struct {
 	std1k  *stdmlkem.EncapsulationKey1024
 }
 
-// NewPublicKey parses and validates a FIPS 203 ML-KEM encapsulation key (including Section 7.2 modulus checks).
-func NewPublicKey(params Parameters, b []byte) (*PublicKey, error) {
-	spec, err := params.spec()
+// ImportPublicKey parses a canonical FIPS 203 ML-KEM encapsulation key.
+func (p Parameters) ImportPublicKey(raw []byte) (*PublicKey, error) {
+	spec, err := p.spec()
 	if err != nil {
 		return nil, err
 	}
-	if len(b) != spec.pkSize || spec.pkSize <= 0 || spec.pkSize > MLKEM1024PublicKeySize {
+	if len(raw) != spec.pkSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	std768, std1k, err := initPublicKeyStdlib(params, spec, b)
+	std768, std1k, err := initPublicKeyStdlib(p, spec, raw)
 	if err != nil {
 		return nil, err
 	}
-	pk := &PublicKey{params: params, rawLen: spec.pkSize, std768: std768, std1k: std1k}
-	copy(pk.raw[:], b)
+	pk := &PublicKey{params: p, rawLen: spec.pkSize, std768: std768, std1k: std1k}
+	copy(pk.raw[:], raw)
 	return pk, nil
 }
 
@@ -50,27 +52,21 @@ func (pk *PublicKey) Parameters() Parameters {
 }
 
 func (pk *PublicKey) rawBytes() []byte {
-	if pk == nil {
+	if pk == nil || pk.rawLen == 0 {
 		return nil
 	}
-	n := pk.rawLen
-	if n <= 0 || n > len(pk.raw) {
-		return nil
-	}
-	return pk.raw[:n]
+	return pk.raw[:pk.rawLen]
 }
 
-// Bytes returns a fresh copy of the encoded encapsulation key.
+// ExportRaw returns a fresh copy of the encoded encapsulation key.
 //
 //go:noinline
-func (pk *PublicKey) Bytes() []byte {
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	raw := pk.rawBytes()
 	if raw == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
-	out := make([]byte, len(raw))
-	copy(out, raw)
-	return out
+	return bytes.Clone(raw), nil
 }
 
 // Equal reports whether pk and x represent the same ML-KEM public key.
@@ -80,49 +76,62 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 		return false
 	}
 	a, b := pk.rawBytes(), other.rawBytes()
-	if a == nil || b == nil {
-		return false
-	}
-	return subtle.ConstantTimeCompare(a, b) == 1
+	return a != nil && b != nil && subtle.ConstantTimeCompare(a, b) == 1
 }
 
-// Encapsulate generates a shared secret and ciphertext, implementing crypto.Encapsulator.
-// Uses the formally verified cleanroom core by default; delegates ML-KEM-768 and ML-KEM-1024
-// to Go stdlib crypto/mlkem when GODEBUG=fips140=on.
-//
-// nopanic:allow-stdlib-encapsulator
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
-	if pk == nil || pk.rawLen == 0 {
-		panic("pqc: uninitialized public key")
+// Encapsulate generates a fresh shared secret and ciphertext using crypto/rand
+// or the selected standard backend's random source.
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
+	if support := pk.Support(pqc.OpEncapsulate); !support.Allowed {
+		return nil, nil, support.Reason
 	}
-	spec, err := pk.params.spec()
-	if err != nil {
-		panic("pqc: uninitialized public key")
+	sharedKey, ciphertext = pk.encapsulate()
+	return sharedKey, ciphertext, nil
+}
+
+func (pk *PublicKey) encapsulate() (sharedKey, ciphertext []byte) {
+	if pk.std768 != nil {
+		return pk.std768.Encapsulate()
 	}
-	if fips140.Enabled() {
-		if pk.std768 != nil {
-			return pk.std768.Encapsulate()
+	if pk.std1k != nil {
+		return pk.std1k.Encapsulate()
+	}
+	spec := paramTable[pk.params.id]
+	ss := new([SharedKeySize]byte)
+	ct := make([]byte, spec.ctSize)
+	pk.encapsulateRandomLocal(spec, ss, ct)
+	return ss[:], ct
+}
+
+// EncapsulateWithRNG generates a shared secret and ciphertext using provider.
+// The standard backend does not support explicit encapsulation randomness.
+func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphertext []byte, err error) {
+	support := pk.Support(pqc.OpEncapsulate)
+	if !support.Allowed {
+		return nil, nil, support.Reason
+	}
+	if support.Backend == pqc.BackendStandard {
+		if err := entropy.Validate(provider); err != nil {
+			return nil, nil, err
 		}
-		if pk.std1k != nil {
-			return pk.std1k.Encapsulate()
-		}
+		return nil, nil, pqc.ErrUnsupportedSuite
 	}
-	sharedKey = make([]byte, SharedKeySize)
-	ciphertext = make([]byte, spec.ctSize)
-	if err := pk.EncapsulateTo(sharedKey, ciphertext); err != nil {
-		panic(err)
+	var m [EncapsulationSeedSize]byte
+	if err := entropy.Fill(provider, m[:]); err != nil {
+		return nil, nil, err
 	}
-	return sharedKey, ciphertext
+	spec := paramTable[pk.params.id]
+	ss := new([SharedKeySize]byte)
+	ct := make([]byte, spec.ctSize)
+	pk.encapsulateLocal(spec, &m, ss, ct)
+	return ss[:], ct, nil
 }
 
 func (pk *PublicKey) validateEncapToArgs(sharedKey, ciphertext []byte) (paramSpec, error) {
-	if pk == nil || pk.rawLen == 0 {
-		return paramSpec{}, pqc.ErrInvalidKey
+	if support := pk.Support(pqc.OpEncapsulate); !support.Allowed {
+		return paramSpec{}, support.Reason
 	}
-	spec, err := pk.params.spec()
-	if err != nil {
-		return paramSpec{}, err
-	}
+	spec := paramTable[pk.params.id]
 	if len(sharedKey) != SharedKeySize || len(ciphertext) != spec.ctSize {
 		return paramSpec{}, pqc.ErrShortBuffer
 	}
@@ -132,175 +141,151 @@ func (pk *PublicKey) validateEncapToArgs(sharedKey, ciphertext []byte) (paramSpe
 	return spec, nil
 }
 
-// EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
-// Callers must pass non-overlapping sharedKey and ciphertext slices.
-// Under GODEBUG=fips140=on, ML-KEM-768 and ML-KEM-1024 delegate to Go stdlib crypto/mlkem.
+// EncapsulateTo writes the shared secret and ciphertext into exact-length,
+// non-overlapping output buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	spec, err := pk.validateEncapToArgs(sharedKey, ciphertext)
 	if err != nil {
 		return err
 	}
-	if fips140.Enabled() && (pk.std768 != nil || pk.std1k != nil) {
-		ss, ct := pk.Encapsulate()
+	if pk.usesStdlib() {
+		ss, ct := pk.encapsulate()
 		copy(sharedKey, ss)
 		copy(ciphertext, ct)
 		subtleext.ClearBytes(ss)
 		return nil
 	}
-	raw := pk.rawBytes()
-	ctSize := spec.ctSize
-	if raw == nil || ctSize <= 0 || ctSize > MLKEM1024CiphertextSize {
-		return pqc.ErrInvalidKey
-	}
-	var m [32]byte
-	_, _ = rand.Read(m[:])
-	var ssBuf [SharedKeySize]byte
-	var ctBuf [MLKEM1024CiphertextSize]byte
-	ctSlice := ctBuf[:ctSize]
-	secretmem.Do(func() {
-		spec.encapsInternal(raw, &m, &ssBuf, ctSlice)
-		subtleext.Clear32(&m)
-	})
-	copy(sharedKey, ssBuf[:])
-	copy(ciphertext, ctSlice)
-	subtleext.Clear32(&ssBuf)
+	pk.encapsulateRandomLocal(spec, (*[SharedKeySize]byte)(sharedKey), ciphertext)
 	return nil
 }
 
-// PrivateKey is a FIPS 203 ML-KEM decapsulation key implementing crypto.Decapsulator.
-// It is safe for concurrent use, including concurrent Destroy and Equal calls.
+func (pk *PublicKey) encapsulateRandomLocal(spec paramSpec, ss *[SharedKeySize]byte, ct []byte) {
+	var m [EncapsulationSeedSize]byte
+	_, _ = rand.Read(m[:])
+	pk.encapsulateLocal(spec, &m, ss, ct)
+}
+
+func (pk *PublicKey) encapsulateLocal(spec paramSpec, m, ss *[32]byte, ct []byte) {
+	secretmem.Do(func() {
+		spec.encapsInternal(pk.rawBytes(), m, ss, ct)
+		subtleext.Clear32(m)
+	})
+}
+
+// PrivateKey is a FIPS 203 ML-KEM decapsulation key. It is safe for concurrent
+// use, including concurrent Destroy and Equal calls.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
 	destroyed bool
 	params    Parameters
-	// +checklocks:mu
-	hasSeed bool
+	hasSeed   bool
 	// +checklocks:mu
 	seed [SeedSize]byte
 	// +checklocks:mu
-	dk [MLKEM1024ExpandedKeySize]byte
-	// +checklocks:mu
-	dkLen int
-	pub   *PublicKey
+	dk  []byte
+	pub *PublicKey
 	// +checklocks:mu
 	std768 *stdmlkem.DecapsulationKey768
 	// +checklocks:mu
 	std1k *stdmlkem.DecapsulationKey1024
 }
 
-// GenerateKey generates a fresh random FIPS 203 ML-KEM private key for params.
-// Under GODEBUG=fips140=on, ML-KEM-768 and ML-KEM-1024 delegate directly to Go stdlib crypto/mlkem.
+// GenerateKey generates a fresh ML-KEM private key using the selected backend.
 func GenerateKey(params Parameters) (*PrivateKey, error) {
-	if _, err := params.spec(); err != nil {
-		return nil, err
+	support := params.Support(pqc.OpGenerateKey)
+	if !support.Allowed {
+		return nil, support.Reason
 	}
-	if fips140.Enabled() {
-		switch params.id {
-		case param768:
+	if support.Backend == pqc.BackendStandard {
+		if params.id == param768 {
 			return generateKeyStdlib768()
-		case param1024:
-			return generateKeyStdlib1024()
-		case paramInvalid, param512:
 		}
+		return generateKeyStdlib1024()
 	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
-	sk, err := NewPrivateKey(params, seed[:])
+	sk := newPrivateKeyLocal(params, paramTable[params.id], &seed)
+	subtleext.ClearBytes(seed[:])
+	return sk, nil
+}
+
+// GenerateKeyWithRNG generates a fresh ML-KEM private key using provider.
+func GenerateKeyWithRNG(params Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if support := params.Support(pqc.OpGenerateKey); !support.Allowed {
+		return nil, support.Reason
+	}
+	var seed [SeedSize]byte
+	if err := entropy.Fill(provider, seed[:]); err != nil {
+		return nil, err
+	}
+	sk, err := params.ImportSeed(seed[:])
 	subtleext.ClearBytes(seed[:])
 	return sk, err
 }
 
-func validKeySizes(spec paramSpec) bool {
-	return spec.pkSize > 0 && spec.pkSize <= MLKEM1024PublicKeySize && spec.dkSize > 0 && spec.dkSize <= MLKEM1024ExpandedKeySize
-}
-
-// NewPrivateKey derives an ML-KEM private key from a 64-byte FIPS 203 seed (d || z).
-// Under GODEBUG=fips140=on, ML-KEM-768 and ML-KEM-1024 delegate directly to Go stdlib crypto/mlkem.
-func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
-	spec, err := params.spec()
-	if err != nil {
-		return nil, err
+// ImportSeed derives an ML-KEM private key from a 64-byte FIPS 203 seed (d || z).
+func (p Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
+	support := p.Support(pqc.OpImportSeed)
+	if !support.Allowed {
+		return nil, support.Reason
 	}
-	if len(seed) != SeedSize || !validKeySizes(spec) {
+	if len(seed) != SeedSize {
 		return nil, pqc.ErrInvalidKey
 	}
-	if sk, ok, stdErr := newPrivateKeyStdlib(params, seed); ok {
-		return sk, stdErr
+	if support.Backend == pqc.BackendStandard {
+		if p.id == param768 {
+			return newPrivateKeyStdlib768(seed)
+		}
+		return newPrivateKeyStdlib1024(seed)
 	}
-	return newPrivateKeyCleanroom(params, spec, seed)
+	return newPrivateKeyLocal(p, paramTable[p.id], (*[SeedSize]byte)(seed)), nil
 }
 
-func newPrivateKeyCleanroom(params Parameters, spec paramSpec, seed []byte) (*PrivateKey, error) {
-	pkSize, dkSize := spec.pkSize, spec.dkSize
-	if pkSize <= 0 || pkSize > MLKEM1024PublicKeySize || dkSize <= 0 || dkSize > MLKEM1024ExpandedKeySize {
-		return nil, pqc.ErrInvalidKey
-	}
-	var seedBuf [SeedSize]byte
-	var dkBuf [MLKEM1024ExpandedKeySize]byte
-	var ekBuf [MLKEM1024PublicKeySize]byte
-	copy(seedBuf[:], seed)
-	ekSlice := ekBuf[:pkSize]
-	dkSlice := dkBuf[:dkSize]
+func newPrivateKeyLocal(params Parameters, spec paramSpec, seed *[SeedSize]byte) *PrivateKey {
+	pub := &PublicKey{params: params, rawLen: spec.pkSize}
+	sk := &PrivateKey{params: params, hasSeed: true, seed: *seed, dk: make([]byte, spec.dkSize), pub: pub}
+	ek, dk := pub.rawBytes(), sk.dk
 	secretmem.Do(func() {
-		keyGenInternal(spec, &seedBuf, ekSlice, dkSlice)
+		keyGenInternal(spec, seed, ek, dk)
 	})
-
-	pub, err := NewPublicKey(params, ekSlice)
-	if err != nil {
-		subtleext.ClearBytes(seedBuf[:])
-		subtleext.ClearBytes(dkBuf[:])
-		return nil, err
-	}
-	sk := &PrivateKey{
-		params:  params,
-		hasSeed: true,
-		seed:    seedBuf,
-		dk:      dkBuf,
-		dkLen:   dkSize,
-		pub:     pub,
-	}
-	subtleext.ClearBytes(seedBuf[:])
-	subtleext.ClearBytes(dkBuf[:])
-	return sk, nil
+	return sk
 }
 
-// NewPrivateKeyFromExpanded loads an expanded FIPS 203 decapsulation key after verifying
-// Section 7.2 encapsulation key modulus bounds and Section 7.3 H(ek) consistency.
-func NewPrivateKeyFromExpanded(params Parameters, dk []byte) (*PrivateKey, error) {
-	spec, err := params.spec()
-	if err != nil {
-		return nil, err
+// ImportExpandedKey imports an expanded FIPS 203 decapsulation key. It checks
+// canonical coefficients, H(ek), and agreement of the encapsulation and
+// decapsulation keys on a local pairwise test. It does not recover a seed.
+func (p Parameters) ImportExpandedKey(dk []byte) (*PrivateKey, error) {
+	if support := p.Support(pqc.OpImportExpandedKey); !support.Allowed {
+		return nil, support.Reason
 	}
+	spec := paramTable[p.id]
 	var valid bool
 	secretmem.Do(func() {
-		valid = validateExpandedDK(spec, dk)
+		valid = validateExpandedDK(spec, dk) && checkExpandedPair(spec, dk)
 	})
-	if !valid || spec.dkSize <= 0 || spec.dkSize > MLKEM1024ExpandedKeySize {
+	if !valid {
 		return nil, pqc.ErrInvalidKey
 	}
-	ek := sliceRange(dk, spec.dkPKELen, spec.dkPKELen+spec.pkSize)
-	pub, err := NewPublicKey(params, ek)
-	if err != nil {
-		return nil, err
-	}
-	var dkBuf [MLKEM1024ExpandedKeySize]byte
-	copy(dkBuf[:], dk)
-	sk := &PrivateKey{params: params, hasSeed: false, dk: dkBuf, dkLen: spec.dkSize, pub: pub}
-	subtleext.ClearBytes(dkBuf[:])
-	return sk, nil
+	pub := &PublicKey{params: p, rawLen: spec.pkSize}
+	copy(pub.raw[:], dk[spec.dkPKELen:spec.dkPKELen+spec.pkSize])
+	return &PrivateKey{params: p, dk: bytes.Clone(dk), pub: pub}, nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) isInitializedLocked() bool {
-	return sk.dkLen > 0 || sk.std768 != nil || sk.std1k != nil
-}
-
-// +checklocksread:sk.mu
-func (sk *PrivateKey) isExpandedOnlyFIPSLocked() bool {
-	return fips140.Enabled() &&
-		(sk.params.id == param768 || sk.params.id == param1024) &&
-		!sk.hasSeed && sk.std768 == nil && sk.std1k == nil
+// checkExpandedPair runs only on a structurally valid key with local operations
+// permitted. The fixed message is used only for this check, never for output.
+func checkExpandedPair(spec paramSpec, dk []byte) bool {
+	ek := dk[spec.dkPKELen : spec.dkPKELen+spec.pkSize]
+	var message [EncapsulationSeedSize]byte
+	var ciphertext [MLKEM1024CiphertextSize]byte
+	var want, got [SharedKeySize]byte
+	ct := ciphertext[:spec.ctSize]
+	spec.encapsInternal(ek, &message, &want, ct)
+	decapsInternal(spec, dk, ct, &got)
+	valid := subtleext.Equal32(&want, &got) == 1
+	subtleext.Clear32(&want)
+	subtleext.Clear32(&got)
+	return valid
 }
 
 // Parameters returns the ML-KEM parameter set of sk.
@@ -319,184 +304,111 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Encapsulator implements crypto.Decapsulator.
-func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
-	pk := sk.PublicKey()
-	if pk == nil {
-		return nil
+// Public returns the immutable ML-KEM encapsulation key as a crypto.PublicKey.
+func (sk *PrivateKey) Public() crypto.PublicKey {
+	if pk := sk.PublicKey(); pk != nil {
+		return pk
 	}
-	return pk
+	return nil
 }
 
-// Seed returns a fresh copy of the 64-byte FIPS 203 seed (d || z), or pqc.ErrNoSeed if loaded from an expanded key.
-func (sk *PrivateKey) Seed() ([]byte, error) {
+// ExportSeed returns a fresh copy of the FIPS 203 seed, or pqc.ErrNoSeed.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
 	out := make([]byte, SeedSize)
-	if err := sk.SeedTo(out); err != nil {
+	if err := sk.exportSeedTo(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// SeedTo writes the 64-byte FIPS 203 seed (d || z) into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
+func (sk *PrivateKey) exportSeedTo(dst []byte) error {
 	if sk == nil {
 		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
-	}
-	if !sk.isInitializedLocked() {
-		return pqc.ErrInvalidKey
-	}
-	if !sk.hasSeed {
-		return pqc.ErrNoSeed
-	}
-	if len(dst) != SeedSize {
-		return pqc.ErrShortBuffer
+	if support := sk.supportLocked(pqc.OpExportSeed); !support.Allowed {
+		return support.Reason
 	}
 	copy(dst, sk.seed[:])
 	return nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) dkBytesLocked() []byte {
-	n := sk.dkLen
-	if n <= 0 || n > len(sk.dk) {
-		return nil
-	}
-	return sk.dk[:n]
-}
-
-// ExpandedBytes returns a fresh copy of the expanded FIPS 203 decapsulation key.
-// Under GODEBUG=fips140=on, stdlib-delegated ML-KEM-768 and ML-KEM-1024 keys return
-// pqc.ErrUnsupportedSuite because Go stdlib crypto/mlkem exports seeds only.
-func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+// ExportExpanded returns a fresh copy of the expanded FIPS 203 decapsulation
+// key. A key held by the standard backend returns pqc.ErrKeyNotExportable.
+func (sk *PrivateKey) ExportExpanded() ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
+	if support := sk.supportLocked(pqc.OpExportExpanded); !support.Allowed {
+		return nil, support.Reason
 	}
-	if !sk.isInitializedLocked() {
-		return nil, pqc.ErrInvalidKey
-	}
-	if fips140.Enabled() && sk.dkLen == 0 {
-		return nil, pqc.ErrUnsupportedSuite
-	}
-	raw := sk.dkBytesLocked()
-	if raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	out := make([]byte, len(raw))
-	copy(out, raw)
-	return out, nil
+	return bytes.Clone(sk.dk), nil
 }
 
-// Decapsulate derives the shared secret from ciphertext, implementing crypto.Decapsulator.
+// Decapsulate derives the shared secret from ciphertext. Invalid ciphertexts
+// of the correct length produce the FIPS 203 implicit-rejection secret.
 func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	spec, err := sk.params.spec()
-	if err != nil {
-		return nil, err
-	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if err := sk.checkDecapsLocked(spec, ciphertext); err != nil {
-		return nil, err
+	support := sk.supportLocked(pqc.OpDecapsulate)
+	if !support.Allowed {
+		return nil, support.Reason
 	}
-	if fips140.Enabled() && (sk.std768 != nil || sk.std1k != nil) {
+	spec := paramTable[sk.params.id]
+	if len(ciphertext) != spec.ctSize {
+		return nil, pqc.ErrInvalidCiphertext
+	}
+	if support.Backend == pqc.BackendStandard {
 		return sk.decapsStdlibLocked(ciphertext)
 	}
-	var ss [SharedKeySize]byte
-	dkSlice := sk.dkBytesLocked()
-	if dkSlice == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	secretmem.Do(func() {
-		decapsInternal(spec, dkSlice, ciphertext, &ss)
-	})
-	out := make([]byte, SharedKeySize)
-	copy(out, ss[:])
-	subtleext.Clear32(&ss)
-	return out, nil
+	ss := new([SharedKeySize]byte)
+	decapsulateLocal(spec, sk.dk, ciphertext, ss)
+	return ss[:], nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) checkDecapsLocked(spec paramSpec, ciphertext []byte) error {
-	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
-	}
-	if !sk.isInitializedLocked() {
-		return pqc.ErrInvalidKey
-	}
-	if sk.isExpandedOnlyFIPSLocked() {
-		return pqc.ErrUnsupportedSuite
-	}
-	if len(ciphertext) != spec.ctSize {
-		return pqc.ErrInvalidCiphertext
-	}
-	return nil
-}
-
-// +checklocksread:sk.mu
-func (sk *PrivateKey) checkDecapsToLocked(spec paramSpec, sharedKey, ciphertext []byte) error {
-	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
-	}
-	if !sk.isInitializedLocked() {
-		return pqc.ErrInvalidKey
-	}
-	if sk.isExpandedOnlyFIPSLocked() {
-		return pqc.ErrUnsupportedSuite
-	}
-	if len(sharedKey) != SharedKeySize {
-		return pqc.ErrShortBuffer
-	}
-	if len(ciphertext) != spec.ctSize {
-		return pqc.ErrInvalidCiphertext
-	}
-	return nil
-}
-
-// DecapsulateTo writes the decapsulated shared secret into a caller-supplied 32-byte buffer.
-// Aliasing between sharedKey and ciphertext is safely handled via a stack temporary.
-// Under GODEBUG=fips140=on, seed-backed ML-KEM-768 and ML-KEM-1024 delegate to Go stdlib crypto/mlkem.
+// DecapsulateTo writes the shared secret to an exact-length output buffer.
+// The output may overlap ciphertext, including at a nonzero offset.
 func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if sk == nil {
 		return pqc.ErrInvalidKey
 	}
-	spec, err := sk.params.spec()
-	if err != nil {
-		return err
-	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if err := sk.checkDecapsToLocked(spec, sharedKey, ciphertext); err != nil {
-		return err
+	support := sk.supportLocked(pqc.OpDecapsulate)
+	if !support.Allowed {
+		return support.Reason
 	}
-	if fips140.Enabled() && (sk.std768 != nil || sk.std1k != nil) {
+	if len(sharedKey) != SharedKeySize {
+		return pqc.ErrShortBuffer
+	}
+	spec := paramTable[sk.params.id]
+	if len(ciphertext) != spec.ctSize {
+		return pqc.ErrInvalidCiphertext
+	}
+	if support.Backend == pqc.BackendStandard {
 		return sk.decapsStdlibToLocked(sharedKey, ciphertext)
 	}
 	var ss [SharedKeySize]byte
-	dkSlice := sk.dkBytesLocked()
-	if dkSlice == nil {
-		return pqc.ErrInvalidKey
-	}
-	secretmem.Do(func() {
-		decapsInternal(spec, dkSlice, ciphertext, &ss)
-	})
+	decapsulateLocal(spec, sk.dk, ciphertext, &ss)
 	copy(sharedKey, ss[:])
 	subtleext.Clear32(&ss)
 	return nil
 }
 
-// Destroy wipes private key material and marks sk unusable. Repeated calls are idempotent.
+func decapsulateLocal(spec paramSpec, dk, ciphertext []byte, ss *[SharedKeySize]byte) {
+	secretmem.Do(func() {
+		decapsInternal(spec, dk, ciphertext, ss)
+	})
+}
+
+// Destroy wipes owned key material and waits for current readers to finish.
+// It cannot wipe any standard-library objects or bytes previously exported.
 //
 //go:noinline
 func (sk *PrivateKey) Destroy() {
@@ -505,27 +417,18 @@ func (sk *PrivateKey) Destroy() {
 	}
 	sk.mu.Lock()
 	defer sk.mu.Unlock()
-	if sk.destroyed || !sk.isInitializedLocked() {
+	if sk.destroyed || sk.pub == nil {
 		return
 	}
 	subtleext.ClearBytes(sk.seed[:])
-	subtleext.ClearBytes(sk.dk[:])
-	sk.dkLen = 0
-	sk.hasSeed = false
+	subtleext.ClearBytes(sk.dk)
+	sk.dk = nil
 	sk.std768 = nil
 	sk.std1k = nil
 	sk.destroyed = true
 }
 
-type equalSnapshot struct {
-	alive   bool
-	hasSeed bool
-	seed    [SeedSize]byte
-	dk      [MLKEM1024ExpandedKeySize]byte
-	dkLen   int32
-}
-
-// Equal compares two ML-KEM private keys in constant time without lock-order deadlocks.
+// Equal compares the available ML-KEM private key material in constant time.
 func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	other, ok := x.(*PrivateKey)
 	if !ok || sk == nil || other == nil || sk.params != other.params {
@@ -534,77 +437,39 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	if sk == other {
 		return sk.isAlive()
 	}
-	spec, err := sk.params.spec()
-	if err != nil {
-		return false
+	if sk.hasSeed && other.hasSeed {
+		return sk.equalSeeds(other)
 	}
-	var snapA, snapB equalSnapshot
-	sk.snapshotForEqual(&snapA)
-	other.snapshotForEqual(&snapB)
-	eq := compareEqualSnapshots(spec, &snapA, &snapB)
-	subtleext.ClearBytes(snapA.seed[:])
-	subtleext.ClearBytes(snapA.dk[:])
-	subtleext.ClearBytes(snapB.seed[:])
-	subtleext.ClearBytes(snapB.dk[:])
-	return eq
-}
-
-func ensureExpandedSnapshot(spec paramSpec, snap *equalSnapshot) bool {
-	if snap.dkLen > 0 {
-		return true
-	}
-	return expandSnapshotForEqual(spec, snap)
-}
-
-func compareEqualSnapshots(spec paramSpec, a, b *equalSnapshot) bool {
-	if !a.alive || !b.alive {
-		return false
-	}
-	if a.hasSeed && b.hasSeed {
-		return subtle.ConstantTimeCompare(a.seed[:], b.seed[:]) == 1
-	}
-	if !ensureExpandedSnapshot(spec, a) || !ensureExpandedSnapshot(spec, b) {
-		return false
-	}
-	nA, nB := int(a.dkLen), int(b.dkLen)
-	return nA == nB && subtle.ConstantTimeCompare(sliceRange(a.dk[:], 0, nA), sliceRange(b.dk[:], 0, nB)) == 1
-}
-
-func expandSnapshotForEqual(spec paramSpec, snap *equalSnapshot) bool {
-	pkSize, dkSize := spec.pkSize, spec.dkSize
-	if !snap.hasSeed || pkSize <= 0 || pkSize > MLKEM1024PublicKeySize || dkSize <= 0 || dkSize > MLKEM1024ExpandedKeySize {
-		return false
-	}
-	var ekBuf [MLKEM1024PublicKeySize]byte
-	ekSlice := ekBuf[:pkSize]
-	dkSlice := snap.dk[:dkSize]
-	secretmem.Do(func() {
-		keyGenInternal(spec, &snap.seed, ekSlice, dkSlice)
-	})
-	subtleext.ClearBytes(ekBuf[:])
-	snap.dkLen = int32(dkSize)
-	return true
+	return sk.equalExpanded(other)
 }
 
 func (sk *PrivateKey) isAlive() bool {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	return !sk.destroyed && sk.isInitializedLocked()
+	return !sk.destroyed && sk.pub != nil
 }
 
-func (sk *PrivateKey) snapshotForEqual(dst *equalSnapshot) {
+func (sk *PrivateKey) equalSeeds(other *PrivateKey) bool {
+	var seed [SeedSize]byte
+	if err := sk.exportSeedTo(seed[:]); err != nil {
+		return false
+	}
+	defer subtleext.ClearBytes(seed[:])
+	other.mu.RLock()
+	defer other.mu.RUnlock()
+	return !other.destroyed && subtle.ConstantTimeCompare(seed[:], other.seed[:]) == 1
+}
+
+func (sk *PrivateKey) equalExpanded(other *PrivateKey) bool {
+	var expanded [MLKEM1024ExpandedKeySize]byte
 	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed || !sk.isInitializedLocked() {
-		return
+	n := copy(expanded[:], sk.dk)
+	sk.mu.RUnlock()
+	if n == 0 {
+		return false
 	}
-	dst.alive = true
-	dst.hasSeed = sk.hasSeed
-	if sk.hasSeed {
-		dst.seed = sk.seed
-	}
-	if raw := sk.dkBytesLocked(); raw != nil {
-		n := copy(dst.dk[:], raw)
-		dst.dkLen = int32(n) //nolint:gosec // n <= MLKEM1024ExpandedKeySize (3168)
-	}
+	defer subtleext.ClearBytes(expanded[:n])
+	other.mu.RLock()
+	defer other.mu.RUnlock()
+	return subtle.ConstantTimeCompare(expanded[:n], other.dk) == 1
 }

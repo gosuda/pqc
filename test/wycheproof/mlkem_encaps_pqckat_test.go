@@ -29,7 +29,7 @@ func TestMLKEMEncaps(t *testing.T) {
 		{mlkem.MLKEM1024(), vectorFile{"mlkem_1024_encaps_test.json", 269}},
 	} {
 		runVectors(t, suite.file, mlkemCases[mlkemEncapsCase], func(t *testing.T, _ *mlkemGroup[mlkemEncapsCase], tc *mlkemEncapsCase) {
-			pk, err := mlkem.NewPublicKey(suite.params, tc.EK)
+			pk, err := suite.params.ImportPublicKey(tc.EK)
 			if tc.Result == "invalid" {
 				if !errors.Is(err, pqc.ErrInvalidKey) {
 					t.Fatalf("NewPublicKey: got %v, want %v", err, pqc.ErrInvalidKey)

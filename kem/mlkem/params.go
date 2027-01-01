@@ -87,14 +87,6 @@ func (p Parameters) PublicKeySize() int {
 	return s.pkSize
 }
 
-// PrivateKeySize returns the 64-byte FIPS 203 seed length (d || z).
-func (p Parameters) PrivateKeySize() int {
-	if _, err := p.spec(); err != nil {
-		return 0
-	}
-	return SeedSize
-}
-
 // ExpandedPrivateKeySize returns the expanded FIPS 203 decapsulation key length in bytes.
 func (p Parameters) ExpandedPrivateKeySize() int {
 	s, _ := p.spec()
