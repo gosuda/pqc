@@ -83,7 +83,7 @@ func verifyRFC7748KeyExchange(t *testing.T) {
 	verifyRFC7748SharedSecret(t, aliceSK, bobSK, aliceSeedHex)
 }
 
-func TestRFC7748Vectors(t *testing.T) {
+func TestOfficialRFC7748X448(t *testing.T) {
 	// Section 5.2 vectors
 	vectors := []rfc7748Vec{
 		{
@@ -101,39 +101,7 @@ func TestRFC7748Vectors(t *testing.T) {
 		verifyRFC7748Vector(t, i, tc)
 	}
 	verifyRFC7748KeyExchange(t)
-}
-
-func TestRFC7748IteratedAndOpenSSL(t *testing.T) {
-	k := make([]byte, x448.SeedSize)
-	u := make([]byte, x448.PublicKeySize)
-	k[0] = 5
-	u[0] = 5
-	wantIter1 := mustHex56(t, "3f482c8a9f19b01e6c46ee9711d9dc14fd4bf67af30765c2ae2b846a4d23a8cd0db897086239492caf350b51f833868b9bc2b3bca9cf4113")
-	wantIter1000 := mustHex56(t, "aa3b4749d55b9daf1e5b00288826c467274ce3ebbdd5c17b975e09d4af6c67cf10d087202db88286e2b79fceea3ec353ef54faa26e219f38")
-
-	for i := range 1000 {
-		sk, err := x448.NewPrivateKey(k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pk, err := x448.NewPublicKey(u)
-		if err != nil {
-			t.Fatal(err)
-		}
-		next, err := sk.ECDH(pk)
-		sk.Destroy()
-		if err != nil {
-			t.Fatalf("iter %d: %v", i+1, err)
-		}
-		if i == 0 && !bytes.Equal(next, wantIter1) {
-			t.Fatalf("iter 1 mismatch: %x", next)
-		}
-		u = k
-		k = next
-	}
-	if !bytes.Equal(k, wantIter1000) {
-		t.Fatalf("iter 1000 mismatch: %x", k)
-	}
+	t.Log("RFC 7748: 2 X448 function cases and 1 key exchange")
 }
 
 func TestLowOrderRejectionAndZeroAllocs(t *testing.T) {

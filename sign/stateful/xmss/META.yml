@@ -9,3 +9,27 @@ kat-source: NIST-SP-800-208+RFC-8391
 testvectors-sha256: 9769a160f3fb872921d5481f1c8fcd418dc637abf6778e8a6f8375fdceb10bec
 pqclean-compat: n/a
 final-spec-delta: implements SP 800-208 / RFC 8391 XMSS and XMSS^MT bound strictly to StateStore and GPQS sealed blobs with fork PID detection
+external-vectors:
+  # The digest above still identifies the original cleanroom KAT.
+  # Neither RFC 8391 nor SP 800-208 publishes fixed XMSS signature cases.
+  xmss-reference-generated:
+    source: https://github.com/XMSS/xmss-reference/blob/171ccbd26f098542a67eb5d2b128281c80bd71a6/test/vectors.c
+    records: 5
+    xmss-oids: [1, 7, 16]
+    xmssmt-oids: [2, 42]
+    excluded: >-
+      The upstream driver also has 4 XMSS and 5 XMSSMT cases for unsupported
+      parameter sets. Its 7 WOTS+ cases do not encode XMSS signatures.
+    reproduction: >-
+      Run vectors_xmss for the listed OIDs, passing mt=0 for XMSS and mt=1 for
+      XMSSMT. Keep its seed bytes 00 through 5f, message 25 hex and leaf index
+      2^(full_height-1). In that function replace print_hash on pk and sm with
+      print_hex, leaving the reference cryptography unchanged. Build with
+      xmss_core.c as in the test/vectors Makefile target. Encode each fixture as
+      big-endian 4-byte OID || pk || first sig_bytes of sm || message.
+    fixtures-sha256:
+      xmss-01.bin: 5a400838e77f9f9d842bffd30cf765cf59f69d7464522359da812d273951ae9a
+      xmss-07.bin: 77224d9019b5d940ce6a0cb48bb494a99ef497f681fe75a365f8aadcb445318f
+      xmss-10.bin: 2ea008cd78ea651e47c892fc0bcb6f02d1067a018db511b6df3458eaf2221e4a
+      xmssmt-02.bin: 857a57699a70059f6c89fe1819001d60849bf792fd22ec88de4eb690f945e76d
+      xmssmt-2a.bin: 436178dca417d50fbfd1ca583d33d6a36f0e2e63b55b014a8ba46a1672e30154
