@@ -49,7 +49,7 @@ func (f *failedEntropy) check(t *testing.T, err error) {
 func checkEntropyFailure(t *testing.T, p Profile) {
 	t.Helper()
 	fault := &failedEntropy{cause: errors.New("entropy device failed"), fail: true}
-	source := entropySource{read: fault.read}
+	source := testEntropy{read: fault.read}
 	g, err := newGenerator(p, source)
 	if fips140.Enforced() {
 		if !errors.Is(err, pqc.ErrPolicyViolation) || g != nil || fault.partial != nil {
@@ -122,7 +122,7 @@ func TestConcurrentGenerateSequence(t *testing.T) {
 	for _, tc := range profiles() {
 		t.Run(tc.name, func(t *testing.T) {
 			const calls = 24
-			source := entropySource{read: fixedEntropy}
+			source := testEntropy{read: fixedEntropy}
 			sequential := katNew(t, tc.profile, source)
 			want := make(map[[19]byte]int)
 			for range calls {
@@ -165,7 +165,7 @@ func TestDestroyWithInFlightReseed(t *testing.T) {
 			entered := make(chan struct{})
 			resume := make(chan struct{})
 			calls := 0
-			g := katNew(t, tc.profile, entropySource{read: func(dst []byte) error {
+			g := katNew(t, tc.profile, testEntropy{read: func(dst []byte) error {
 				calls++
 				if calls == 2 {
 					close(entered)
@@ -174,7 +174,7 @@ func TestDestroyWithInFlightReseed(t *testing.T) {
 				return fixedEntropy(dst)
 			}})
 			g.state.counter = reseedInterval + 1
-			control := katNew(t, tc.profile, entropySource{read: fixedEntropy})
+			control := katNew(t, tc.profile, testEntropy{read: fixedEntropy})
 			if err := control.Reseed(); err != nil {
 				t.Fatal(err)
 			}
@@ -242,3 +242,8 @@ func katOutput(t *testing.T, g *Generator) [19]byte {
 	}
 	return dst
 }
+
+// testEntropy is compiled only in the tagged test binary.
+type testEntropy struct{ read func([]byte) error }
+
+func (e testEntropy) fill(dst []byte) error { return e.read(dst) }

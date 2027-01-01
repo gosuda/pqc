@@ -149,7 +149,7 @@ func scriptedEntropy(t *testing.T, inputs ...[]byte) entropySource {
 			t.Errorf("used %d of %d entropy inputs", used, len(inputs))
 		}
 	})
-	return entropySource{read: func(dst []byte) error {
+	return testEntropy{read: func(dst []byte) error {
 		if used == len(inputs) {
 			return fmt.Errorf("unexpected entropy request for %d bytes", len(dst))
 		}

@@ -53,13 +53,13 @@ var _ rng.Provider = (*Generator)(nil)
 
 // New initializes a generator with the selected profile.
 func New(profile Profile) (*Generator, error) {
-	return newGenerator(profile, entropySource{})
+	return newGenerator(profile, nil)
 }
 
 // NewCTR initializes an AES CTR_DRBG with the derivation function. keyBits
 // must be 128, 192 or 256. To select NoDF, pass a NoDF profile to New instead.
 func NewCTR(keyBits int) (*Generator, error) {
-	return newCTR(keyBits, entropySource{})
+	return newCTR(keyBits, nil)
 }
 
 func newCTR(keyBits int, source entropySource) (*Generator, error) {
@@ -87,7 +87,7 @@ func newGenerator(profile Profile, source entropySource) (*Generator, error) {
 	var seed [maxEntropySize]byte
 	material := seed[:seedSize]
 	defer pqc.ClearBytes(material)
-	if err := source.fill(material); err != nil {
+	if err := fillEntropy(source, material); err != nil {
 		return nil, errors.Join(pqc.ErrEntropyUnavailable, err)
 	}
 
@@ -204,7 +204,7 @@ func (s *generatorState) reseed() error {
 	_, entropyLen := s.profile.seedInputSize()
 	entropy := seed[:entropyLen]
 	defer pqc.ClearBytes(entropy)
-	if err := s.source.fill(entropy); err != nil {
+	if err := fillEntropy(s.source, entropy); err != nil {
 		return errors.Join(pqc.ErrEntropyUnavailable, err)
 	}
 	switch p := s.profile; {
@@ -233,12 +233,19 @@ func (g *Generator) Destroy() {
 	if s.counter != 0 {
 		pqc.ClearBytes(s.v[:])
 		pqc.ClearBytes(s.c[:])
-		s.source = entropySource{}
+		s.source = nil
 		s.counter = 0
 	}
 }
 
-func systemEntropy(dst []byte) error {
+// Only package tests implement entropySource. Production constructors always
+// use crypto/rand and offer no option for caller-supplied entropy.
+type entropySource interface{ fill([]byte) error }
+
+func fillEntropy(source entropySource, dst []byte) error {
+	if source != nil {
+		return source.fill(dst)
+	}
 	_, err := io.ReadFull(rand.Reader, dst)
 	return err
 }
