@@ -126,12 +126,47 @@ private def collectAssumptions (env : Environment) (root : Name) (cache : Assump
       axioms := axioms.push ax
   return (axioms, cache)
 
+private def isCompilerTheorem (env : Environment) (mod : Name) (thm : TheoremVal) : Bool :=
+  if Lean.declRangeExt.contains env thm.name then false
+  else match thm.name with
+    | .num parent i => i > 0 && parent == mod ++ `_auxLemma
+    | .str parent suffix =>
+      -- Imported equation registrations are not retained in eqnsExt. Use the
+      -- same reservation conditions as Lean, not a suffix or macro-scope test.
+      let equation := (Meta.isEqnReservedNameSuffix suffix || suffix == Meta.unfoldThmSuffix ||
+        suffix == Meta.eqUnfoldThmSuffix) && env.isSafeDefinition parent && !Meta.isMatcherCore env parent &&
+        match thm.type.getForallBody.eq? with
+        | some (_, lhs, _) => lhs.isAppOf parent
+        | none => false
+      equation || match env.find? parent with
+        | some (.ctorInfo ctor) => !ctor.isUnsafe && (suffix == "sizeOf_spec" ||
+            (ctor.numFields > 0 && (suffix == "inj" || suffix == "injEq"))) &&
+            (thm.type.getUsedConstantsAsSet).contains parent
+        | _ => false
+    | .anonymous => false
+
+private def checkRoots (env : Environment) (requests : Array (String × Array String)) : IO Unit := do
+  let expected := requests.foldl (init := ({} : Std.HashMap Name (Std.HashSet Name))) fun acc (mod, names) =>
+    acc.insert (sourceName mod) (Std.HashSet.ofList (names.toList.map sourceName))
+  for (mod, data) in env.header.moduleNames.zip env.header.moduleData do
+    unless (`Spec.Refinement).isPrefixOf mod && mod != `Spec.Refinement do
+      continue
+    let some names := expected[mod]?
+      | throw (IO.userError s!"loaded refinement module missing from source inventory: {mod}")
+    for ci in data.constants do
+      if let .thmInfo thm := ci then
+        let n := thm.name
+        unless names.contains n || (.num (`_private ++ mod) 0 : Name).isPrefixOf n ||
+            isCompilerTheorem env mod thm do
+          throw (IO.userError s!"{mod}: kernel public theorem missing from source inventory: {n}")
+
 -- stdin lists the refinement modules and their source-declared public theorems.
 -- Emit each reachable declaration once; Python hashes the closed graphs, including cycles.
 private def run (out : IO.FS.Stream) : IO Unit := do
   let input ← (← IO.getStdin).getLine
   let requests : Array (String × Array String) ← checked (Json.parse input >>= fromJson?)
   let env ← importModules (requests.map fun (mod, _) => { module := sourceName mod }) {}
+  checkRoots env requests
   emit out "toolchain" #[toJson Lean.versionString, toJson Lean.githash]
   let mut todo := #[]
   let mut cache : AssumptionCache := {}

@@ -23,6 +23,13 @@ def observed [Adapter] : Nat := Adapter.value
 inductive Token where
   | mark : Bool → Token
 
+noncomputable def eliminateToken (t : Token) : Nat := Token.rec (motive := fun _ => Nat) (fun _ => 0) t
+
+structure Config where
+  field : Bool
+
+def projected (c : Config) : Bool := c.field
+
 theorem helper : True := True.intro
 
 def truthIdentity (_ : True) : Nat := 0
@@ -33,9 +40,21 @@ REFINEMENT = '''import Spec.Model
 
 namespace Spec.Refinement
 
+inductive Generated where
+  | build : Nat → Generated
+
+def equationProbe : Bool → Nat
+  | false => 0
+  | true => 1
+
+#check equationProbe.eq_1
+#check Generated.build.injEq
+
 theorem definitionOnly (x : Nat) : x = x ∧ wrapped = wrapped := ⟨rfl, rfl⟩
 theorem instanceOnly : observed = observed := rfl
 theorem inductiveOnly (x : Token) : x = x := rfl
+theorem recursorOnly (x : Token) : eliminateToken x = eliminateToken x := rfl
+theorem projectionOnly (x : Config) : projected x = projected x := rfl
 theorem viaTheorem : truthIdentity helper = truthIdentity helper := rfl
 theorem proofOnly : True := helper
 theorem polymorphic.{u} (α : Type u) (x : α) : x = x := rfl
@@ -74,7 +93,8 @@ class LeanClosureTests(unittest.TestCase):
         self.assertNotIn(str(self.root), baseline.read_text(encoding='utf-8'))
         self.assertEqual(set(original['theorems']), {
             'Spec.Refinement.' + name for name in
-            ('definitionOnly', 'instanceOnly', 'inductiveOnly', 'viaTheorem', 'proofOnly', 'polymorphic')
+            ('definitionOnly', 'instanceOnly', 'inductiveOnly', 'recursorOnly', 'projectionOnly',
+             'viaTheorem', 'proofOnly', 'polymorphic')
         })
 
         # Change proofs (including a theorem referenced in a protected type),
@@ -87,12 +107,13 @@ class LeanClosureTests(unittest.TestCase):
         self.assertEqual(candidate.read_bytes(), baseline.read_bytes())
 
         # Change only definitions in a different module; all refinement statements stay fixed.
-        model.write_text(MODEL.replace(':= 7', ':= 9').replace('⟨5⟩', '⟨6⟩').replace('Bool → Token', 'Nat → Token'),
-                         encoding='utf-8')
+        model.write_text(MODEL.replace(':= 7', ':= 9').replace('⟨5⟩', '⟨6⟩').replace('Bool → Token', 'Nat → Token')
+                         .replace('  field : Bool', '  field : Bool\n  extra : Nat'), encoding='utf-8')
         message = self.cli('--root', self.root, '--reference', baseline, '--out', candidate, success=False)
         changed = differences(original, load(candidate))
         self.assertEqual({line.split(':')[0] for line in changed}, {
             'Spec.Refinement.definitionOnly', 'Spec.Refinement.instanceOnly', 'Spec.Refinement.inductiveOnly',
+            'Spec.Refinement.recursorOnly', 'Spec.Refinement.projectionOnly',
         })
         self.assertIn('changed closure', message)
 
@@ -112,6 +133,24 @@ class LeanClosureTests(unittest.TestCase):
                          encoding='utf-8')
         self.assertIn('disallowed axiom Spec.fabricated', self.cli('--root', self.root, '--out', candidate,
                                                                   success=False))
+
+        # The proof reduces to True.intro; the disallowed axiom is in the statement.
+        model.write_text(MODEL + '\naxiom forbiddenIndex : Nat\ndef indexed (_ : Nat) : Prop := True\n',
+                         encoding='utf-8')
+        refinement.write_text(REFINEMENT + '\ntheorem axiomInType : indexed forbiddenIndex := True.intro\n',
+                              encoding='utf-8')
+        message = self.cli('--root', self.root, '--out', candidate, success=False)
+        self.assertIn('axiomInType', message)
+        self.assertIn('disallowed axiom forbiddenIndex', message)
+
+        # An identifier passed through macro expansion is exported, not a generated equation.
+        model.write_text(MODEL, encoding='utf-8')
+        refinement.write_text(REFINEMENT + '''
+macro "publish_probe" n:ident : command => `(theorem $n : True := True.intro)
+publish_probe Outside.eq_1
+''', encoding='utf-8')
+        message = self.cli('--root', self.root, '--out', candidate, success=False)
+        self.assertIn('kernel public theorem missing from source inventory: Outside.eq_1', message)
 
     def test_saved_inventories_compare_without_lean(self):
         baseline = self.root / 'baseline.json'
