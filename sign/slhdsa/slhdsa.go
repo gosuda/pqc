@@ -4,38 +4,40 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/subtle"
-	"io"
+	"encoding/binary"
+	"slices"
 	"sync"
+	"sync/atomic"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/prehash"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 )
 
-// PublicKey is an immutable FIPS 205 SLH-DSA verification key (PK.seed || PK.root).
+// PublicKey is an immutable FIPS 205 SLH-DSA verification key.
 type PublicKey struct {
 	params Parameters
 	raw    [maxPKSize]byte
 	rawLen int
 }
 
-// NewPublicKey parses a FIPS 205 SLH-DSA public key (2*n bytes).
-func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
-	spec, err := params.spec()
+// ImportPublicKey imports a FIPS 205 public key (PK.seed || PK.root) with p's mode.
+func (p Parameters) ImportPublicKey(raw []byte) (*PublicKey, error) {
+	spec, err := p.spec()
 	if err != nil {
 		return nil, err
 	}
-	n := spec.n
-	if n <= 0 || n > maxN || len(encoding) != 2*n {
+	if len(raw) != 2*spec.n {
 		return nil, pqc.ErrInvalidKey
 	}
-	pk := &PublicKey{params: params, rawLen: 2 * n}
-	copy(pk.raw[:], encoding)
+	pk := &PublicKey{params: p, rawLen: len(raw)}
+	copy(pk.raw[:], raw)
 	return pk, nil
 }
 
-// Parameters returns the SLH-DSA parameter set of pk.
+// Parameters returns the parameter set and signature mode of pk.
 func (pk *PublicKey) Parameters() Parameters {
 	if pk == nil {
 		return Parameters{}
@@ -43,125 +45,115 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-func (pk *PublicKey) rawBytes() []byte {
-	if pk == nil {
-		return nil
+// ExportRaw returns a copy of the FIPS 205 public key (PK.seed || PK.root).
+// The raw encoding does not include the parameter set or signature mode.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
+	if pk == nil || pk.rawLen == 0 {
+		return nil, pqc.ErrInvalidKey
 	}
-	n := pk.rawLen
-	if n <= 0 || n > len(pk.raw) {
-		return nil
-	}
-	return pk.raw[:n]
+	return append([]byte(nil), pk.raw[:pk.rawLen]...), nil
 }
 
-// Bytes returns a fresh copy of the 2*n-byte FIPS 205 public key.
-func (pk *PublicKey) Bytes() []byte {
-	raw := pk.rawBytes()
-	if raw == nil {
-		return nil
-	}
-	out := make([]byte, len(raw))
-	copy(out, raw)
-	return out
-}
-
-// Equal reports whether pk and x represent the same SLH-DSA public key.
+// Equal reports whether x has the same public key bytes, parameters, and mode as pk.
 func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	other, ok := x.(*PublicKey)
-	if !ok || pk == nil || other == nil || pk.params != other.params {
-		return false
-	}
-	a, b := pk.rawBytes(), other.rawBytes()
-	if a == nil || b == nil {
-		return false
-	}
-	return subtle.ConstantTimeCompare(a, b) == 1
+	return ok && pk != nil && other != nil && pk.rawLen != 0 && pk.params == other.params &&
+		subtle.ConstantTimeCompare(pk.raw[:pk.rawLen], other.raw[:other.rawLen]) == 1
 }
 
-// PrivateKey is a FIPS 205 SLH-DSA signing key implementing crypto.Signer and crypto.MessageSigner.
+// PrivateKey is a FIPS 205 SLH-DSA signing key. It must not be copied.
 type PrivateKey struct {
-	mu sync.RWMutex
-	// +checklocks:mu
-	destroyed bool
-	params    Parameters
-	// +checklocks:mu
-	raw [maxSKSize]byte
-	// +checklocks:mu
-	rawLen int
-	pub    *PublicKey
+	pub *PublicKey
+
+	// Only SK.seed and SK.prf are secret. PK.seed and PK.root are in pub.
+	secret    [2 * maxN / 8]atomic.Uint64
+	destroyed atomic.Bool
+	destroyMu sync.Mutex
 }
 
-// GenerateKey generates a fresh random FIPS 205 SLH-DSA private key.
-func GenerateKey(params Parameters) (*PrivateKey, error) {
-	spec, err := params.spec()
+// GenerateKey generates a fresh key with crypto/rand and binds it to p's mode.
+func GenerateKey(p Parameters) (*PrivateKey, error) {
+	return generateKey(p, nil)
+}
+
+// GenerateKeyWithRNG generates a fresh key using the required provider.
+// The provider is not retained by the key.
+func GenerateKeyWithRNG(p Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if provider == nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	return generateKey(p, provider)
+}
+
+func generateKey(p Parameters, provider rng.Provider) (*PrivateKey, error) {
+	spec, err := p.spec()
 	if err != nil {
 		return nil, err
-	}
-	n := spec.n
-	if n <= 0 || n > maxN {
-		return nil, pqc.ErrInvalidKey
 	}
 	var seed [3 * maxN]byte
-	seedSlice := seed[:3*n]
-	_, _ = rand.Read(seedSlice)
-	sk, err := NewPrivateKey(params, seedSlice)
-	subtleext.ClearBytes(seed[:])
-	return sk, err
+	defer subtleext.ClearBytes(seed[:])
+	input := seed[:3*spec.n]
+	if provider == nil {
+		if err := localCryptoSupport().Reason; err != nil {
+			return nil, err
+		}
+		_, _ = rand.Read(input)
+	} else if err := entropy.Fill(provider, input); err != nil {
+		return nil, err
+	}
+	return p.deriveKey(spec, input), nil
 }
 
-// NewPrivateKey derives an SLH-DSA keypair deterministically from 3*n bytes (SK.seed || SK.prf || PK.seed).
-func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
-	spec, err := params.spec()
-	if err != nil {
+// ImportSeed derives a keypair from the 3*n-byte seed SK.seed || SK.prf || PK.seed.
+func (p Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
+	if err := p.Support(pqc.OpImportSeed).Reason; err != nil {
 		return nil, err
 	}
-	n := spec.n
-	if n <= 0 || n > maxN || len(seed) != 3*n {
+	spec, _ := p.spec()
+	if len(seed) != 3*spec.n {
 		return nil, pqc.ErrInvalidKey
 	}
-	var skBuf [maxSKSize]byte
-	pub := &PublicKey{params: params, rawLen: 2 * n}
-	skSlice := skBuf[:4*n]
-	pkSlice := pub.raw[:2*n]
-	secretmem.Do(func() {
-		keyGenInternal(spec, seed, skSlice, pkSlice)
-	})
-	sk := &PrivateKey{params: params, raw: skBuf, rawLen: 4 * n, pub: pub}
-	subtleext.ClearBytes(skBuf[:])
-	return sk, nil
+	return p.deriveKey(spec, seed), nil
 }
 
-// NewPrivateKeyFromExpanded loads a 4*n-byte FIPS 205 SLH-DSA private key (SK.seed || SK.prf || PK.seed || PK.root)
-// and verifies PK.root consistency against SK.seed and PK.seed.
-func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey, error) {
-	spec, err := params.spec()
-	if err != nil {
+// ImportExpandedKey imports SK.seed || SK.prf || PK.seed || PK.root and verifies
+// PK.root against SK.seed and PK.seed before returning a key.
+func (p Parameters) ImportExpandedKey(raw []byte) (*PrivateKey, error) {
+	if err := p.Support(pqc.OpImportExpandedKey).Reason; err != nil {
 		return nil, err
 	}
+	spec, _ := p.spec()
 	n := spec.n
-	if n <= 0 || n > maxN || len(encoding) != 4*n {
+	if len(raw) != 4*n {
 		return nil, pqc.ErrInvalidKey
 	}
-	sk, err := NewPrivateKey(params, sliceRange(encoding, 0, 3*n))
-	if err != nil {
-		return nil, err
-	}
-	if subtle.ConstantTimeCompare(sliceRange(sk.pub.raw[:], n, 2*n), sliceRange(encoding, 3*n, 4*n)) != 1 {
+	sk := p.deriveKey(spec, sliceRange(raw, 0, 3*n))
+	if subtle.ConstantTimeCompare(sliceRange(sk.pub.raw[:], n, 2*n), sliceRange(raw, 3*n, len(raw))) != 1 {
 		sk.Destroy()
 		return nil, pqc.ErrInvalidKey
 	}
 	return sk, nil
 }
 
-// Parameters returns the SLH-DSA parameter set of sk.
-func (sk *PrivateKey) Parameters() Parameters {
-	if sk == nil {
-		return Parameters{}
+func (p Parameters) deriveKey(spec paramSpec, seed []byte) *PrivateKey {
+	n := spec.n
+	var raw [maxSKSize]byte
+	defer subtleext.ClearBytes(raw[:])
+	pk := &PublicKey{params: p, rawLen: 2 * n}
+	secretmem.Do(func() {
+		keyGenInternal(spec, seed, raw[:4*n], pk.raw[:2*n])
+	})
+	sk := &PrivateKey{pub: pk}
+	for i := range 2 * n / 8 {
+		sk.secret[i].Store(binary.LittleEndian.Uint64(raw[8*i:]))
 	}
-	return sk.params
+	return sk
 }
 
-// PublicKey returns the immutable verification key corresponding to sk.
+// Parameters returns the parameter set and signature mode of sk.
+func (sk *PrivateKey) Parameters() Parameters { return sk.PublicKey().Parameters() }
+
+// PublicKey returns the immutable verification key, even after Destroy.
 func (sk *PrivateKey) PublicKey() *PublicKey {
 	if sk == nil {
 		return nil
@@ -169,361 +161,106 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Public implements crypto.Signer.
+// Public returns the verification key as a crypto.PublicKey.
 func (sk *PrivateKey) Public() crypto.PublicKey {
-	pk := sk.PublicKey()
-	if pk == nil {
-		return nil
+	if pk := sk.PublicKey(); pk != nil {
+		return pk
 	}
-	return pk
+	return nil
 }
 
-// +checklocksread:sk.mu
-func (sk *PrivateKey) rawBytesLocked() []byte {
-	n := sk.rawLen
-	if n <= 0 || n > len(sk.raw) {
-		return nil
-	}
-	return sk.raw[:n]
-}
-
-// Seed returns a fresh copy of the 3*n-byte FIPS 205 seed (SK.seed || SK.prf || PK.seed).
-func (sk *PrivateKey) Seed() ([]byte, error) {
-	if sk == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	spec, err := sk.params.spec()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]byte, 3*spec.n)
-	if err := sk.SeedTo(out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// SeedTo writes the 3*n-byte FIPS 205 seed (SK.seed || SK.prf || PK.seed) into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
-	if sk == nil {
+func (sk *PrivateKey) active() error {
+	if sk == nil || sk.pub == nil {
 		return pqc.ErrInvalidKey
 	}
-	spec, err := sk.params.spec()
-	if err != nil {
-		return err
-	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
+	if sk.destroyed.Load() {
 		return pqc.ErrKeyDestroyed
 	}
-	raw := sk.rawBytesLocked()
-	seedLen := 3 * spec.n
-	if raw == nil || seedLen <= 0 || seedLen > len(raw) {
-		return pqc.ErrInvalidKey
-	}
-	if len(dst) != seedLen {
-		return pqc.ErrShortBuffer
-	}
-	copy(dst, raw[:seedLen])
 	return nil
 }
 
-// ExpandedBytes returns a fresh copy of the 4*n-byte FIPS 205 private key (SK.seed || SK.prf || PK.seed || PK.root).
-func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+// snapshotSecret copies SK.seed || SK.prf. The caller must clear dst on error.
+func (sk *PrivateKey) snapshotSecret(dst []byte) error {
 	if sk == nil {
-		return nil, pqc.ErrInvalidKey
+		return pqc.ErrInvalidKey
 	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
+	if sk.destroyed.Load() {
+		return pqc.ErrKeyDestroyed
 	}
-	raw := sk.rawBytesLocked()
-	if raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	out := make([]byte, len(raw))
-	copy(out, raw)
-	return out, nil
-}
-
-type resolvedOpts struct {
-	ctx string
-	ph  pqc.PreHash
-}
-
-func resolveSignOptions(o *pqc.SignOptions) (resolvedOpts, error) {
-	if o == nil {
-		return resolvedOpts{}, nil
-	}
-	if o.ExternalMu {
-		return resolvedOpts{}, pqc.ErrInvalidInput
-	}
-	ph, err := o.Validate()
-	if err != nil {
-		return resolvedOpts{}, err
-	}
-	if o.Hash != 0 && ph == pqc.PreHashNone {
-		return resolvedOpts{}, pqc.ErrInvalidInput
-	}
-	return resolvedOpts{ctx: o.Context, ph: ph}, nil
-}
-
-func resolveOpts(opts crypto.SignerOpts) (resolvedOpts, error) {
-	switch o := opts.(type) {
-	case nil:
-		return resolvedOpts{}, nil
-	case *pqc.SignOptions:
-		return resolveSignOptions(o)
-	case crypto.Hash:
-		ph, err := pqc.PreHashFromCryptoHash(o)
-		if err != nil {
-			return resolvedOpts{}, err
+	for i := range sk.secret {
+		if len(dst) < 8 {
+			break
 		}
-		return resolvedOpts{ph: ph}, nil
-	default:
-		return resolvedOpts{}, pqc.ErrInvalidInput
+		binary.LittleEndian.PutUint64(dst, sk.secret[i].Load())
+		dst = dst[8:]
 	}
-}
-
-func buildDomainPrefix(dst *[2 + pqc.MaxContextLength + prehash.OIDSize]byte, ro resolvedOpts) ([]byte, error) {
-	if len(ro.ctx) > pqc.MaxContextLength {
-		return nil, pqc.ErrInvalidInput
-	}
-	if ro.ph == pqc.PreHashNone {
-		dst[0] = 0x00
-		dst[1] = byte(len(ro.ctx)) //nolint:gosec // validated <= 255
-		copy(dst[2:], ro.ctx)
-		return dst[:2+len(ro.ctx)], nil
-	}
-	oid, err := prehash.OID(ro.ph)
-	if err != nil {
-		return nil, err
-	}
-	dst[0] = 0x01
-	dst[1] = byte(len(ro.ctx)) //nolint:gosec // validated <= 255
-	copy(dst[2:], ro.ctx)
-	copy(dst[2+len(ro.ctx):], oid[:])
-	return dst[:2+len(ro.ctx)+prehash.OIDSize], nil
-}
-
-type slhSignReq struct {
-	r             io.Reader
-	input         []byte
-	ro            resolvedOpts
-	hashMsg       bool
-	deterministic bool
-}
-
-// Sign implements crypto.Signer (hedged by default; digestOrMsg is a pre-computed digest in PreHash mode).
-func (sk *PrivateKey) Sign(r io.Reader, digestOrMsg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	ro, err := resolveOpts(opts)
-	if err != nil {
-		return nil, err
-	}
-	return sk.signCore(slhSignReq{r: r, input: digestOrMsg, ro: ro})
-}
-
-// SignMessage implements crypto.MessageSigner (hedged by default; hashes msg internally in PreHash mode).
-func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	ro, err := resolveOpts(opts)
-	if err != nil {
-		return nil, err
-	}
-	return sk.signCore(slhSignReq{r: r, input: msg, ro: ro, hashMsg: true})
-}
-
-// SignDeterministic produces a deterministic FIPS 205 signature (opt_rand = PK.seed).
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	ro, err := resolveOpts(opts)
-	if err != nil {
-		return nil, err
-	}
-	return sk.signCore(slhSignReq{input: msg, ro: ro, hashMsg: true, deterministic: true})
-}
-
-// +checklocksread:sk.mu
-func (sk *PrivateKey) fillOptRandLocked(optSlice []byte, spec paramSpec, req slhSignReq) error {
-	if req.deterministic {
-		copy(optSlice, sliceRange(sk.raw[:], 2*spec.n, 3*spec.n))
-		return nil
-	}
-	r := req.r
-	if r == nil {
-		r = rand.Reader
-	}
-	if _, err := io.ReadFull(r, optSlice); err != nil {
-		return pqc.ErrInvalidInput
+	if sk.destroyed.Load() {
+		return pqc.ErrKeyDestroyed
 	}
 	return nil
 }
 
-func (sk *PrivateKey) signCore(req slhSignReq) ([]byte, error) {
-	if sk == nil {
+// ExportSeed returns a copy of SK.seed || SK.prf || PK.seed, without mode metadata.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
+	var out [3 * maxN]byte
+	return sk.export(out[:], false)
+}
+
+// ExportExpanded returns a copy of SK.seed || SK.prf || PK.seed || PK.root,
+// without mode metadata.
+func (sk *PrivateKey) ExportExpanded() ([]byte, error) {
+	var out [maxSKSize]byte
+	return sk.export(out[:], true)
+}
+
+func (sk *PrivateKey) export(dst []byte, expanded bool) ([]byte, error) {
+	pk := sk.PublicKey()
+	if pk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	spec, err := sk.params.spec()
-	if err != nil {
+	secret := dst[:pk.rawLen]
+	if err := sk.snapshotSecret(secret); err != nil {
+		subtleext.ClearBytes(secret)
 		return nil, err
 	}
-	var prefixBuf [2 + pqc.MaxContextLength + prehash.OIDSize]byte
-	prefix, err := buildDomainPrefix(&prefixBuf, req.ro)
-	if err != nil {
-		return nil, err
+	pubLen := pk.rawLen / 2
+	if expanded {
+		pubLen = pk.rawLen
 	}
-	var digestBuf [64]byte
-	defer subtleext.ClearBytes(digestBuf[:])
-	var payload []byte
-	if req.ro.ph != pqc.PreHashNone && req.hashMsg {
-		secretmem.Do(func() {
-			payload, err = resolvePayload(&digestBuf, req.ro.ph, req.input, req.hashMsg)
-		})
-	} else {
-		payload, err = resolvePayload(&digestBuf, req.ro.ph, req.input, req.hashMsg)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return sk.signPrepared(spec, req, prefix, payload)
+	copy(dst[pk.rawLen:], pk.raw[:pubLen])
+	return slices.Clip(sliceRange(dst, 0, pk.rawLen+pubLen)), nil
 }
 
-func (sk *PrivateKey) signPrepared(spec paramSpec, req slhSignReq, prefix, payload []byte) ([]byte, error) {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	skRaw := sk.rawBytesLocked()
-	n := spec.n
-	if skRaw == nil || n <= 0 || n > maxN {
-		return nil, pqc.ErrInvalidKey
-	}
-	var optRand [maxN]byte
-	defer subtleext.ClearBytes(optRand[:])
-	optSlice := optRand[:n]
-	if err := sk.fillOptRandLocked(optSlice, spec, req); err != nil {
-		return nil, err
-	}
-	sig := make([]byte, spec.sigSize)
-	secretmem.Do(func() {
-		signInternal(spec, slhSignArgs{sk: skRaw, optRand: optSlice, mPrefix: prefix, msg: payload}, sig)
-		subtleext.ClearBytes(optRand[:])
-	})
-	return sig, nil
-}
-
-func resolvePayload(digestBuf *[64]byte, ph pqc.PreHash, input []byte, hashMsg bool) ([]byte, error) {
-	if ph == pqc.PreHashNone {
-		return input, nil
-	}
-	if hashMsg {
-		return prehash.Sum(digestBuf, ph, input)
-	}
-	if len(input) != ph.DigestSize() {
-		return nil, pqc.ErrInvalidInput
-	}
-	return input, nil
-}
-
-// Verify checks a FIPS 205 SLH-DSA signature (pure or HashSLH-DSA).
-func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-	return verifyCore(slhVerifyReq{pk: pk, input: msg, sig: sig, opts: opts, hashMsg: true})
-}
-
-// VerifyDigest checks a HashSLH-DSA signature over a caller-computed digest.
-func VerifyDigest(pk *PublicKey, digest, sig []byte, opts *pqc.SignOptions) error {
-	if opts == nil || (opts.Hash == 0 && opts.PreHash == pqc.PreHashNone) {
-		return pqc.ErrInvalidInput
-	}
-	return verifyCore(slhVerifyReq{pk: pk, input: digest, sig: sig, opts: opts})
-}
-
-type slhVerifyReq struct {
-	pk      *PublicKey
-	input   []byte
-	sig     []byte
-	opts    *pqc.SignOptions
-	hashMsg bool
-}
-
-func verifyCore(req slhVerifyReq) error {
-	if req.pk == nil || req.pk.rawLen == 0 {
-		return pqc.ErrInvalidKey
-	}
-	spec, err := req.pk.params.spec()
-	if err != nil {
-		return err
-	}
-	ro, err := resolveOpts(req.opts)
-	if err != nil {
-		return err
-	}
-	var prefixBuf [2 + pqc.MaxContextLength + prehash.OIDSize]byte
-	prefix, err := buildDomainPrefix(&prefixBuf, ro)
-	if err != nil {
-		return err
-	}
-	var digestBuf [64]byte
-	payload, err := resolvePayload(&digestBuf, ro.ph, req.input, req.hashMsg)
-	if err != nil {
-		return err
-	}
-	rawPK := req.pk.rawBytes()
-	if rawPK == nil || !verifyInternal(spec, rawPK, req.sig, [2][]byte{prefix, payload}) {
-		return pqc.ErrInvalidSignature
-	}
-	return nil
-}
-
-// Destroy wipes private key material and marks sk unusable. Repeated calls are idempotent.
+// Destroy prevents new private-key operations and wipes the original secret.
+// It does not wait for operations that already obtained a private snapshot.
 func (sk *PrivateKey) Destroy() {
-	if sk == nil {
+	if sk == nil || sk.pub == nil {
 		return
 	}
-	sk.mu.Lock()
-	defer sk.mu.Unlock()
-	if sk.destroyed || sk.rawLen == 0 {
+	sk.destroyMu.Lock()
+	defer sk.destroyMu.Unlock()
+	if sk.destroyed.Load() {
 		return
 	}
-	subtleext.ClearBytes(sk.raw[:])
-	sk.destroyed = true
+	sk.destroyed.Store(true)
+	for i := range sk.secret {
+		sk.secret[i].Store(0)
+	}
 }
 
-// Equal compares two SLH-DSA private keys in constant time without lock-order deadlocks.
+// Equal reports whether x has the same live secret, public key, and mode as sk.
 func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 	other, ok := x.(*PrivateKey)
-	if !ok || sk == nil || other == nil || sk.params != other.params {
+	if !ok || sk == nil || other == nil || !sk.pub.Equal(other.pub) {
 		return false
 	}
 	if sk == other {
-		return sk.isAlive()
+		return sk.active() == nil
 	}
-	var a, b [maxSKSize]byte
-	nA, okA := sk.copySnapshot(&a)
-	nB, okB := other.copySnapshot(&b)
-	eq := okA && okB && nA == nB && subtle.ConstantTimeCompare(sliceRange(a[:], 0, nA), sliceRange(b[:], 0, nB)) == 1
-	subtleext.ClearBytes(a[:])
-	subtleext.ClearBytes(b[:])
-	return eq
-}
-
-func (sk *PrivateKey) isAlive() bool {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	return !sk.destroyed && sk.rawLen > 0
-}
-
-func (sk *PrivateKey) copySnapshot(dst *[maxSKSize]byte) (int, bool) {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return 0, false
-	}
-	raw := sk.rawBytesLocked()
-	if raw == nil {
-		return 0, false
-	}
-	copy(dst[:], raw)
-	return len(raw), true
+	var a, b [2 * maxN]byte
+	defer subtleext.ClearBytes(a[:])
+	defer subtleext.ClearBytes(b[:])
+	n := sk.pub.rawLen
+	return sk.snapshotSecret(a[:n]) == nil && other.snapshotSecret(b[:n]) == nil &&
+		subtle.ConstantTimeCompare(a[:n], b[:n]) == 1
 }

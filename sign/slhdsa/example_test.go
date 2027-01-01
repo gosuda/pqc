@@ -1,7 +1,6 @@
 package slhdsa_test
 
 import (
-	"crypto/rand"
 	"fmt"
 
 	"gosuda.org/pqc/sign/slhdsa"
@@ -14,11 +13,11 @@ func ExampleGenerateKey() {
 	}
 	defer sk.Destroy()
 
-	sig, err := sk.SignMessage(rand.Reader, []byte("hash-based signature"), nil)
+	sig, err := sk.Sign([]byte("hash-based signature"))
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(slhdsa.Verify(sk.PublicKey(), []byte("hash-based signature"), sig, nil) == nil)
+	fmt.Println(sk.PublicKey().Verify([]byte("hash-based signature"), sig) == nil)
 	// Output:
 	// true
 }

@@ -20,9 +20,31 @@ const (
 	paramSHAKE_256f
 )
 
-// Parameters identifies one of the 12 FIPS 205 SLH-DSA parameter sets.
+// Parameters identifies a FIPS 205 parameter set and optional signature mode.
 type Parameters struct {
-	id paramID
+	id    paramID
+	ph    pqc.PreHash
+	bound bool
+}
+
+// WithPreHash returns a copy of p bound to one signature mode. PreHashNone
+// binds Pure SLH-DSA. The other supported values bind HashSLH-DSA to that
+// hash. Not every FIPS 205 pre-hash has an X.509 OID for every parameter set.
+func (p Parameters) WithPreHash(ph pqc.PreHash) (Parameters, error) {
+	if _, err := p.spec(); err != nil {
+		return Parameters{}, err
+	}
+	if ph != pqc.PreHashNone && ph.DigestSize() == 0 {
+		return Parameters{}, pqc.ErrUnsupportedHash
+	}
+	p.ph, p.bound = ph, true
+	return p, nil
+}
+
+// SignatureMode returns p's binding. An unbound parameter set defaults to
+// Pure SLH-DSA for message operations but also accepts explicit pre-hashes.
+func (p Parameters) SignatureMode() (ph pqc.PreHash, bound bool) {
+	return p.ph, p.bound
 }
 
 // SLHDSASHA2_128s returns the FIPS 205 SLH-DSA-SHA2-128s parameter set.

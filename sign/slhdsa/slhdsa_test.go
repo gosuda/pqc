@@ -104,17 +104,18 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 		t.Run("KeyGen/"+kg.ParameterSet, func(t *testing.T) {
 			t.Parallel()
 			p := slhParamByName(t, kg.ParameterSet)
-			sk, err := slhdsa.NewPrivateKey(p, mustHex(t, kg.Seed))
+			sk, err := p.ImportSeed(mustHex(t, kg.Seed))
 			if err != nil {
-				t.Fatalf("NewPrivateKey tcId=%d: %v", kg.TCID, err)
+				t.Fatalf("ImportSeed tcId=%d: %v", kg.TCID, err)
 			}
 			defer sk.Destroy()
-			exp, err := sk.ExpandedBytes()
+			exp, err := sk.ExportExpanded()
 			if err != nil || !bytes.Equal(exp, mustHex(t, kg.SK)) {
 				t.Fatalf("SK mismatch for %s tcId=%d: %v", kg.ParameterSet, kg.TCID, err)
 			}
-			if !bytes.Equal(sk.PublicKey().Bytes(), mustHex(t, kg.PK)) {
-				t.Fatalf("PK mismatch for %s tcId=%d", kg.ParameterSet, kg.TCID)
+			pub, err := sk.PublicKey().ExportRaw()
+			if err != nil || !bytes.Equal(pub, mustHex(t, kg.PK)) {
+				t.Fatalf("PK mismatch for %s tcId=%d: %v", kg.ParameterSet, kg.TCID, err)
 			}
 		})
 	}
@@ -122,17 +123,21 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 		t.Run("SigGen/"+sg.ParameterSet+"/"+sg.PreHash, func(t *testing.T) {
 			t.Parallel()
 			p := slhParamByName(t, sg.ParameterSet)
-			sk, err := slhdsa.NewPrivateKeyFromExpanded(p, mustHex(t, sg.SK))
+			if sg.PreHash == "preHash" {
+				var err error
+				p, err = p.WithPreHash(acvpSLHPreHash(t, sg.HashAlg))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			sk, err := p.ImportExpandedKey(mustHex(t, sg.SK))
 			if err != nil {
-				t.Fatalf("NewPrivateKeyFromExpanded tcId=%d: %v", sg.TCID, err)
+				t.Fatalf("ImportExpandedKey tcId=%d: %v", sg.TCID, err)
 			}
 			defer sk.Destroy()
-			opts := &pqc.SignOptions{Context: string(mustHex(t, sg.Context))}
-			if sg.PreHash == "preHash" {
-				opts.PreHash = acvpSLHPreHash(t, sg.HashAlg)
-			}
+			opts := slhdsa.Options{Context: string(mustHex(t, sg.Context))}
 			msg := mustHex(t, sg.Message)
-			sig, err := sk.SignDeterministic(msg, opts)
+			sig, err := sk.SignDeterministicWithOptions(msg, opts)
 			if err != nil {
 				t.Fatalf("SignDeterministic tcId=%d: %v", sg.TCID, err)
 			}
@@ -140,7 +145,7 @@ func TestSLHDSANISTACVPFIPS205Vectors(t *testing.T) {
 			if got := hex.EncodeToString(sum[:]); got != sg.SignatureSHA256 {
 				t.Fatalf("ACVP SigGen %s tcId=%d sig sha256 = %s, want %s", sg.ParameterSet, sg.TCID, got, sg.SignatureSHA256)
 			}
-			if err := slhdsa.Verify(sk.PublicKey(), msg, sig, opts); err != nil {
+			if err := sk.PublicKey().VerifyContext(msg, sig, opts.Context); err != nil {
 				t.Fatalf("ACVP SigGen %s tcId=%d Verify failed: %v", sg.ParameterSet, sg.TCID, err)
 			}
 		})
@@ -164,54 +169,70 @@ func TestSLHDSAAll12ParameterSetsSignVerify(t *testing.T) {
 				t.Fatalf("GenerateKey: %v", err)
 			}
 			defer sk.Destroy()
-			var _ crypto.Signer = sk
-			var _ crypto.MessageSigner = sk
-
-			exp, err := sk.ExpandedBytes()
-			if err != nil {
-				t.Fatalf("ExpandedBytes: %v", err)
-			}
-			if len(sk.PublicKey().Bytes()) != p.PublicKeySize() || len(exp) != p.PrivateKeySize() {
-				t.Fatalf("unexpected key sizes")
-			}
-			sig, err := sk.SignDeterministic(msg, &pqc.SignOptions{Context: "slh-ctx"})
+			checkExportedKeySizes(t, sk)
+			const ctx = "slh-ctx"
+			sig, err := sk.SignDeterministicWithOptions(msg, slhdsa.Options{Context: ctx})
 			if err != nil {
 				t.Fatalf("SignDeterministic: %v", err)
 			}
 			if len(sig) != p.SignatureSize() {
 				t.Fatalf("sig len = %d, want %d", len(sig), p.SignatureSize())
 			}
-			if err := slhdsa.Verify(sk.PublicKey(), msg, sig, &pqc.SignOptions{Context: "slh-ctx"}); err != nil {
+			if err := sk.PublicKey().VerifyContext(msg, sig, ctx); err != nil {
 				t.Fatalf("Verify failed: %v", err)
 			}
 			badSig := append([]byte(nil), sig...)
 			badSig[len(badSig)-1] ^= 0x01
-			if err := slhdsa.Verify(sk.PublicKey(), msg, badSig, &pqc.SignOptions{Context: "slh-ctx"}); !errors.Is(err, pqc.ErrInvalidSignature) {
+			if err := sk.PublicKey().VerifyContext(msg, badSig, ctx); !errors.Is(err, pqc.ErrInvalidSignature) {
 				t.Fatalf("tampered sig err = %v, want ErrInvalidSignature", err)
 			}
 		})
 	}
 }
 
+func checkExportedKeySizes(t *testing.T, sk *slhdsa.PrivateKey) {
+	t.Helper()
+	p := sk.Parameters()
+	exp, err := sk.ExportExpanded()
+	if err != nil {
+		t.Fatalf("ExportExpanded: %v", err)
+	}
+	defer clear(exp)
+	pub, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatalf("ExportRaw: %v", err)
+	}
+	if len(pub) != p.PublicKeySize() || len(exp) != p.PrivateKeySize() {
+		t.Fatal("unexpected key sizes")
+	}
+}
+
 func TestSLHDSAHashModeAndZeroAllocVerify(t *testing.T) {
 	msg := []byte("hash-slh-dsa-test")
-	digest := sha256.Sum256(msg)
-	opts := &pqc.SignOptions{Context: "ph", Hash: crypto.SHA256}
-
-	sk, err := slhdsa.GenerateKey(slhdsa.SLHDSASHAKE_128f())
+	sum := sha256.Sum256(msg)
+	digest, err := pqc.NewDigest(pqc.PreHashSHA256, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ctx = "ph"
+	p, err := slhdsa.SLHDSASHAKE_128f().WithPreHash(pqc.PreHashSHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, err := slhdsa.GenerateKey(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	sig, err := sk.Sign(rand.Reader, digest[:], opts)
+	sig, err := sk.SignDigestWithOptions(digest, slhdsa.Options{Context: ctx})
 	if err != nil {
-		t.Fatalf("Sign(digest): %v", err)
+		t.Fatalf("SignDigestWithOptions: %v", err)
 	}
-	if err := slhdsa.VerifyDigest(sk.PublicKey(), digest[:], sig, opts); err != nil {
-		t.Fatalf("VerifyDigest: %v", err)
+	if err := sk.PublicKey().VerifyDigestContext(digest, sig, ctx); err != nil {
+		t.Fatalf("VerifyDigestContext: %v", err)
 	}
-	if err := slhdsa.Verify(sk.PublicKey(), msg, sig, opts); err != nil {
-		t.Fatalf("Verify: %v", err)
+	if err := sk.PublicKey().VerifyContext(msg, sig, ctx); err != nil {
+		t.Fatalf("VerifyContext: %v", err)
 	}
 
 	for _, p := range []slhdsa.Parameters{slhdsa.SLHDSASHAKE_128f(), slhdsa.SLHDSASHA2_128f(), slhdsa.SLHDSASHA2_256f()} {
@@ -221,12 +242,12 @@ func TestSLHDSAHashModeAndZeroAllocVerify(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer k.Destroy()
-			sigPure, err := k.SignDeterministic(msg, nil)
+			sigPure, err := k.SignDeterministic(msg)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if allocs := testing.AllocsPerRun(5, func() {
-				if err := slhdsa.Verify(k.PublicKey(), msg, sigPure, nil); err != nil {
+				if err := k.PublicKey().Verify(msg, sigPure); err != nil {
 					t.Fatal(err)
 				}
 			}); allocs != 0 {
@@ -242,11 +263,12 @@ func TestSLHDSAZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed1, err := sk1.Seed()
+	seed1, err := sk1.ExportSeed()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := slhdsa.NewPrivateKey(slhdsa.SLHDSASHAKE_128f(), seed1)
+	defer clear(seed1)
+	sk2, err := sk1.Parameters().ImportSeed(seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +281,7 @@ func TestSLHDSAZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	wg.Go(func() { sk1.Destroy(); sk1.Destroy() })
 	wg.Wait()
 	sk2.Destroy()
-	if _, err := sk1.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk1.SignDeterministic([]byte("msg")); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed SignDeterministic = %v, want ErrKeyDestroyed", err)
 	}
 }
@@ -271,17 +293,17 @@ func verifySLHDSAZeroKey(t *testing.T) {
 	if nilSK.Public() != nil || zeroSK.Public() != nil {
 		t.Fatal("nil or zero PrivateKey.Public() returned non-nil interface")
 	}
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero Seed err = %v", err)
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExportSeed err = %v", err)
 	}
-	if _, err := zeroSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero ExpandedBytes err = %v", err)
+	if _, err := zeroSK.ExportExpanded(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExportExpanded err = %v", err)
 	}
 	if zeroSK.Equal(&zeroSK) {
 		t.Fatal("zero PrivateKey returned unexpected equality")
 	}
 	zeroSK.Destroy()
-	if _, err := zeroSK.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.SignDeterministic([]byte("msg")); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.SignDeterministic err = %v, want ErrInvalidKey", err)
 	}
 }
@@ -298,14 +320,15 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	}
 	defer sk.Destroy()
 	var typedNilOpts *pqc.SignOptions
-	sig, err := sk.Sign(rand.Reader, []byte("typed-nil"), typedNilOpts)
+	adapter := sk.AsSigner()
+	sig, err := adapter.Sign(rand.Reader, []byte("typed-nil"), typedNilOpts)
 	if err != nil {
 		t.Fatalf("Sign with typed-nil *pqc.SignOptions failed: %v", err)
 	}
-	if err := slhdsa.Verify(sk.PublicKey(), []byte("typed-nil"), sig, typedNilOpts); err != nil {
+	if err := sk.PublicKey().Verify([]byte("typed-nil"), sig); err != nil {
 		t.Fatalf("Verify with typed-nil *pqc.SignOptions failed: %v", err)
 	}
-	if _, err := sk.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := adapter.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("unknown SignerOpts err = %v, want ErrInvalidInput", err)
 	}
 }
@@ -314,19 +337,21 @@ func TestSLHDSAMetaDigest(t *testing.T) {
 	t.Parallel()
 	runDigest := func(p slhdsa.Parameters) ([32]byte, error) {
 		return kemtest.ComputeSigTestVectorsSHA256(p.String(), p.SeedSize(), 32, func(seed, msg []byte) ([]byte, []byte, error) {
-			sk, err := slhdsa.NewPrivateKey(p, seed)
+			sk, err := p.ImportSeed(seed)
 			if err != nil {
 				return nil, nil, err
 			}
 			defer sk.Destroy()
-			sig, err := sk.SignDeterministic(msg, nil)
+			sig, err := sk.SignDeterministic(msg)
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := slhdsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+			pk := sk.PublicKey()
+			if err := pk.Verify(msg, sig); err != nil {
 				return nil, nil, err
 			}
-			return sk.PublicKey().Bytes(), sig, nil
+			raw, err := pk.ExportRaw()
+			return raw, sig, err
 		})
 	}
 	pMain := slhdsa.SLHDSASHAKE_128f()

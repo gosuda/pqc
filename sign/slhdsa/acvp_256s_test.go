@@ -61,14 +61,14 @@ func checkPublishedOutcome(t *testing.T, tc acvp256sCase) {
 func checkPublished256s(t *testing.T, tc acvp256sCase) {
 	t.Helper()
 	p := slhParamByName(t, tc.ParameterSet)
-	pk, err := slhdsa.NewPublicKey(p, mustHex(t, tc.PK))
+	pk, err := p.ImportPublicKey(mustHex(t, tc.PK))
 	if err != nil {
 		t.Fatal(err)
 	}
 	msg, sig := mustHex(t, tc.Message), mustHex(t, tc.Signature)
-	opts := &pqc.SignOptions{Context: string(mustHex(t, tc.Context))}
+	ctx := string(mustHex(t, tc.Context))
 	if tc.TCID == 195 || tc.TCID == 252 {
-		tc.checkSignature(t, p, opts)
+		tc.checkSignature(t, p, ctx)
 	} else if tc.TestPassed == nil {
 		t.Fatalf("SigVer tcId %d lacks an expected result", tc.TCID)
 	}
@@ -76,19 +76,19 @@ func checkPublished256s(t *testing.T, tc acvp256sCase) {
 	if tc.TestPassed != nil && !*tc.TestPassed {
 		want = pqc.ErrInvalidSignature
 	}
-	if err := slhdsa.Verify(pk, msg, sig, opts); !errors.Is(err, want) {
+	if err := pk.VerifyContext(msg, sig, ctx); !errors.Is(err, want) {
 		t.Fatalf("Verify tcId %d: got %v, want %v", tc.TCID, err, want)
 	}
 }
 
-func (tc acvp256sCase) checkSignature(t *testing.T, p slhdsa.Parameters, opts *pqc.SignOptions) {
+func (tc acvp256sCase) checkSignature(t *testing.T, p slhdsa.Parameters, ctx string) {
 	t.Helper()
-	sk, err := slhdsa.NewPrivateKeyFromExpanded(p, mustHex(t, tc.SK))
+	sk, err := p.ImportExpandedKey(mustHex(t, tc.SK))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	got, err := sk.SignDeterministic(mustHex(t, tc.Message), opts)
+	got, err := sk.SignDeterministicWithOptions(mustHex(t, tc.Message), slhdsa.Options{Context: ctx})
 	if err != nil || !bytes.Equal(got, mustHex(t, tc.Signature)) {
 		t.Fatalf("SigGen tcId %d mismatch: %v", tc.TCID, err)
 	}

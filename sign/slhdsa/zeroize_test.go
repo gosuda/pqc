@@ -8,14 +8,12 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	sk.Destroy()
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	for i, b := range sk.raw {
-		if b != 0 {
-			t.Fatalf("sk.raw[%d] = %#x after Destroy", i, b)
+	for i := range sk.secret {
+		if word := sk.secret[i].Load(); word != 0 {
+			t.Fatalf("sk.secret[%d] = %#x after Destroy", i, word)
 		}
 	}
-	if !sk.destroyed {
+	if !sk.destroyed.Load() {
 		t.Fatal("sk.destroyed = false after Destroy")
 	}
 }
