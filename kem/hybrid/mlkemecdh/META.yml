@@ -14,3 +14,8 @@ parameter-sets-sha256:
   MLKEM1024-P384: 2ba41e27c2b4ad9e1c5797245bc128d9fafee7d18b371ec469b694d81799e979
 pqclean-compat: n/a
 final-spec-delta: matches draft-ietf-hpke-pq and Go stdlib crypto/hpke MLKEM768P256/MLKEM1024P384
+official-vectors:
+  source: https://github.com/hpkewg/hpke-pq/blob/6433c8fce0b8b749dfc86c1095081a88698ccfab/test-vectors.json
+  records: draft-ietf-hpke-pq-05 Appendix A.4, A.6, A.11
+  fixture: ../../../hpke/testdata/hpke-pq-05.json
+  tests: TestOfficialHPKEPQDraftVectors and TestOfficialHPKEPQDeterministicEncapsulation in hpke

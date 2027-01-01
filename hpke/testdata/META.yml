@@ -1,0 +1,19 @@
+official-vectors:
+  hpke-pq-05.json:
+    draft: https://www.ietf.org/archive/id/draft-ietf-hpke-pq-05.txt
+    draft-sha256: c3afa3981c7e2aacac4912a8b58eca14a92a10c66c4fd4e9ff078195a1ac9c5d
+    source: https://github.com/hpkewg/hpke-pq/blob/6433c8fce0b8b749dfc86c1095081a88698ccfab/test-vectors.json
+    source-sha256: 35c59f4a0132e5631e50ac039d8ca3a72e99f5e92dfd94d45338d6ae243f613c
+    records: Verbatim JSON, records 1 through 13, matching Appendix A.1 through A.13.
+    scope: Nine PQ suites with KEM and HPKE checks; four classical suites with HPKE checks using the published shared secret.
+  hpke-pq-legacy.json:
+    source: https://github.com/hpkewg/hpke-pq/blob/143cd50fb5f1397398ce3fc50f210a6ac8dc67eb/test-vectors.json
+    source-sha256: 963d5c3130d42d150ab0c70379c37b025effe0fa16efc9a15a9b5600a4981c95
+    records: Verbatim JSON, all 13 records; records 1 through 6 and 11 through 13 replace the nine previously inline cases.
+    scope: Same suite coverage as the draft-05 fixture, with distinct inputs and outputs.
+  rfc9180-schedule.json.gz:
+    rfc: https://www.rfc-editor.org/rfc/rfc9180.html#appendix-A
+    source: https://github.com/cfrg/draft-irtf-cfrg-hpke/blob/5f503c564da00b0687b3de75f1dfbdfc4079ad31/test-vectors.json
+    source-sha256: 61fc662f01996cd06d713dacf5e133167bd309a1f329442d53f1e21a47b3ede6
+    records: All 64 mode 0 and 1 records in source order, retaining suite IDs, info, PSK inputs, shared secrets, key, base nonce, exporter secret, and complete encryption and export arrays.
+    scope: Base and PSK key schedule and contexts only. RFC 9180 DHKEMs and Auth and AuthPSK modes are not implemented here.

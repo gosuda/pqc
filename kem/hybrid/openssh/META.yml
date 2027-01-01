@@ -11,3 +11,9 @@ kat-source: draft-ietf-sshm-ntruprime-ssh
 testvectors-sha256: f05534416b439ee745cf2c5db4660ca47bd067eb3bc5aaa1f1e7385478f2e59f
 pqclean-compat: n/a
 final-spec-delta: SHA-512(ss_sntrup761 || ss_x25519) per OpenSSH wire spec; does not provide MAL-BIND-K-CT
+official-vectors:
+  source: https://www.ietf.org/archive/id/draft-ietf-sshm-ntruprime-ssh-06.txt
+  source-sha256: 2adfd079b1f0814fd7f50c38ef7e494b9a32139256c45571ad61833739c5d4e3
+  records: Appendix A Figure 1
+  fixture: testdata/ssh-06-appendix-a.json
+  scope: Public wire components and combiner only; no private keys are published.
