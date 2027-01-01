@@ -93,6 +93,57 @@ func verifyDatagramAndConfirmation(t *testing.T, sp sessionPair, wantHeaderMask 
 	verifyNextPSKMatch(t, sp, wantHeaderMask)
 }
 
+func TestNextPSKDuringDestroy(t *testing.T) {
+	s := cascade.Default()
+	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
+	sp := runIKHandshake(t,
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.PinnedPeer(alice.PublicKey())},
+	)
+	verifyInitialConfirmationState(t, sp)
+	pkt := mustSeal(t, sp.iSess, []byte("confirm"), nil)
+	mustOpenEvent(t, sp.rSess, pkt, nil)
+	want, id, err := sp.iSess.NextPSK()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(want[:])
+	check := func() {
+		key, gotID, err := sp.rSess.NextPSK()
+		defer clear(key[:])
+		switch {
+		case err == nil:
+			if key != want || gotID != id {
+				t.Error("resumption copy overlaps key destruction")
+			}
+		case errors.Is(err, pqc.ErrKeyDestroyed):
+			if key != [32]byte{} || gotID != [8]byte{} {
+				t.Error("destroyed session returned resumption material")
+			}
+		default:
+			t.Errorf("unexpected NextPSK error: %v", err)
+		}
+	}
+	check()
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	reader := func() {
+		<-start
+		for range 8 {
+			check()
+		}
+	}
+	group.Go(reader)
+	group.Go(reader)
+	group.Go(func() { <-start; sp.rSess.Destroy() })
+	close(start)
+	group.Wait()
+	check()
+	if _, _, err := sp.rSess.NextPSK(); !errors.Is(err, pqc.ErrKeyDestroyed) || sp.rSess.PeerConfirmed() {
+		t.Fatal("session remained confirmed after destruction")
+	}
+}
+
 func verifyPostRatchetExchange(t *testing.T, initSess, respSess *cascade.Session, aad []byte) {
 	t.Helper()
 	newI := mustSeal(t, initSess, []byte("post-ratchet-i"), aad)
