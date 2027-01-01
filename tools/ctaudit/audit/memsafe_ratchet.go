@@ -7,18 +7,19 @@ import (
 	"slices"
 )
 
-// The Go 1.27.5 linux/amd64 baseline at 6bf1cc2e, grouped by the audited package.
+// Go 1.27 linux/amd64 caps. The release check also compares exact locations,
+// constructors and source hashes against verify/memory-contracts.json.
 // Missing package/kind pairs have a cap of zero.
 var memSafePackageRatchet = map[string]map[string]int{
 	"aead/aegis256":                    {"nil-array-index": 2, "nil-array-slice": 2, "nil-field": 2},
 	"aead/aesgcmsiv":                   {"nil-array-slice": 2, "nil-field": 2},
 	"aead/xaes256gcm":                  {"nil-iface-call": 3},
-	"authbox":                          {"nil-field": 8, "nil-func-call": 13, "oob-slice": 16},
-	"cascade":                          {"make-slice": 8, "nil-field": 37, "nil-func-call": 1, "nil-iface-call": 33, "oob-index": 22, "oob-slice": 69},
-	"cascade/cookie":                   {"nil-field": 1, "oob-index": 4},
+	"authbox":                          {"nil-field": 5, "nil-func-call": 10, "oob-slice": 16},
+	"cascade":                          {"make-slice": 8, "nil-field": 33, "nil-iface-call": 31, "oob-index": 22, "oob-slice": 69},
+	"cascade/cookie":                   {"oob-index": 4},
 	"cascade/netconn":                  {"nil-func-call": 1, "oob-slice": 1},
 	"curve/decaf448":                   {"oob-slice": 1},
-	"hpke":                             {"make-slice": 3, "oob-slice": 4},
+	"hpke":                             {"make-slice": 3, "nil-func-call": 3, "nil-iface-call": 2, "oob-slice": 4},
 	"internal/boxaead":                 {"make-slice": 1, "nil-field": 3, "oob-slice": 19},
 	"internal/cascade":                 {"make-slice": 5, "nil-field": 1, "nil-iface-call": 16, "oob-index": 17, "oob-slice": 8},
 	"internal/ctxaead":                 {"nil-iface-call": 2},
@@ -29,13 +30,15 @@ var memSafePackageRatchet = map[string]map[string]int{
 	"internal/wire":                    {"oob-slice": 2},
 	"kem/frodo":                        {"nil-field": 18, "oob-index": 13, "oob-slice": 1},
 	"kem/hqc":                          {"nil-field": 13, "nil-func-call": 1, "oob-index": 6, "oob-slice": 11},
-	"kem/hybrid/mlkemecdh":             {"nil-field": 5},
-	"kem/hybrid/xwing":                 {"nil-field": 3},
+	"kem/hybrid/mlkemecdh":             {"nil-iface-call": 1},
+	"kem/hybrid/openssh":               {"nil-iface-call": 1},
+	"kem/hybrid/xwing":                 {"nil-iface-call": 1},
 	"kem/mceliece":                     {"make-slice": 1, "nil-array-index": 4, "nil-field": 5, "nil-func-call": 2, "oob-index": 16, "oob-slice": 2},
 	"kem/mlkem":                        {"oob-index": 1},
-	"kem/sntrup":                       {"nil-field": 14, "oob-index": 6, "oob-slice": 2},
+	"kem/sntrup":                       {"nil-field": 14, "oob-index": 6, "oob-slice": 1},
+	"pqcfile":                          {"nil-iface-call": 2},
 	"sealbox":                          {"nil-field": 2, "oob-slice": 6},
-	"secretbox":                        {"nil-field": 2, "oob-slice": 7},
+	"secretbox":                        {"oob-slice": 7},
 	"sign/exp/faest":                   {"nil-field": 1, "oob-index": 9, "oob-slice": 12},
 	"sign/exp/fndsa":                   {"make-slice": 3, "nil-field": 16, "oob-index": 65, "oob-slice": 9},
 	"sign/exp/internal/fndsaint":       {"oob-index": 14},
@@ -47,9 +50,9 @@ var memSafePackageRatchet = map[string]map[string]int{
 	"sign/slhdsa":                      {"oob-index": 1, "oob-slice": 5},
 	"sign/stateful":                    {"nil-field": 20},
 	"sign/stateful/internal/statecore": {"oob-slice": 3},
-	"sign/stateful/lms":                {"nil-field": 1, "nil-func-call": 2},
-	"sign/stateful/xmss":               {"nil-func-call": 2, "oob-slice": 1},
-	"x509key":                          {"nil-func-call": 4, "oob-slice": 11},
+	"sign/stateful/lms":                {"nil-field": 1, "nil-func-call": 1},
+	"sign/stateful/xmss":               {"nil-func-call": 1, "oob-slice": 1},
+	"x509key":                          {"oob-slice": 11},
 }
 
 type memSafeGateOpts struct {

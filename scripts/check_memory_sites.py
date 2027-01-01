@@ -27,7 +27,7 @@ def inventory(report, root=ROOT):
     for site in report['sites']:
         package, function, location, kind, reason = site.split('\t')
         path, line = location.rsplit(':', 1)
-        if (not package or not function or path not in sources or not line.isdecimal()
+        if (not package or package != Path(path).parent.as_posix() or not function or path not in sources or not line.isdecimal()
                 or not int(line) or kind not in KINDS or not reason):
             raise ValueError(f'unclassified SSA finding at {location}')
         grouped[path].append(site)
