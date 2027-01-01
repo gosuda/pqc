@@ -101,6 +101,19 @@ func TestCascadeRequiresExplicitPeerPolicy(t *testing.T) {
 	}
 }
 
+func TestCascadeRejectsTypedNilResolver(t *testing.T) {
+	id := mustIdentity(t, cascade.Default())
+	var borrowed resolverFunc
+	var into resolverIntoFunc
+	for _, auth := range []cascade.ServerAuth{
+		cascade.OptionalResolvedPSK(borrowed), cascade.RequireResolvedPSK(borrowed),
+		cascade.OptionalResolvedPSKInto(into), cascade.RequireResolvedPSKInto(into),
+	} {
+		h, err := cascade.NewServer(cascade.ServerConfig{Identity: id, Peer: cascade.AnyPeer(), Auth: auth})
+		assertConstructorError(t, h, err, pqc.ErrInvalidInput)
+	}
+}
+
 func TestCascadeConfigBoundaries(t *testing.T) {
 	s := cascade.Default()
 	alice, bob := mustIdentity(t, s), mustIdentity(t, s)

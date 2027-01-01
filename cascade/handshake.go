@@ -8,6 +8,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/curve/decaf448"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -165,6 +166,9 @@ func buildHandshake(setup handshakeSetup, auth authConfig, suite Suite, win uint
 func NewClient(cfg ClientConfig) (*Handshake, error) {
 	var auth authConfig
 	if cfg.Auth != nil {
+		if policy.IsNil(cfg.Auth) {
+			return nil, pqc.ErrInvalidInput
+		}
 		auth = cfg.Auth.clientAuth()
 	}
 	setup := handshakeSetup{identity: cfg.Identity, peer: cfg.Peer, context: cfg.Context, datagram: cfg.Datagram, client: true}
@@ -204,6 +208,9 @@ func (setup handshakeSetup) clientStart(suite Suite) (clientHandshakeStart, erro
 func NewServer(cfg ServerConfig) (*Handshake, error) {
 	var auth authConfig
 	if cfg.Auth != nil {
+		if policy.IsNil(cfg.Auth) {
+			return nil, pqc.ErrInvalidInput
+		}
 		auth = cfg.Auth.serverAuth()
 	}
 	setup := handshakeSetup{identity: cfg.Identity, peer: cfg.Peer, context: cfg.Context, datagram: cfg.Datagram}

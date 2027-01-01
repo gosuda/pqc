@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/policy"
 )
 
 type aborter interface{ Abort() error }
@@ -52,7 +53,7 @@ func Decrypt(dst io.Writer, r io.ReadCloser, err error) error {
 
 // Commit publishes output once after complete authentication, or aborts on failure.
 func Commit(dst pqc.CommitWriter, open func() (io.ReadCloser, error)) error {
-	if dst == nil {
+	if policy.IsNil(dst) {
 		return pqc.ErrInvalidInput
 	}
 	r, err := open()

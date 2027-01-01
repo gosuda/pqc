@@ -9,26 +9,19 @@ import (
 	"reflect"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/rng"
 )
 
 // Validate checks a required provider without making a request.
 func Validate(p rng.Provider) error {
-	if p == nil {
-		return pqc.ErrInvalidInput
-	}
-	v := reflect.ValueOf(p)
-	if nilable(v.Kind()) && v.IsNil() {
+	if policy.IsNil(p) {
 		return pqc.ErrInvalidInput
 	}
 	if fips140.Enforced() {
 		return pqc.ErrPolicyViolation
 	}
 	return nil
-}
-
-func nilable(k reflect.Kind) bool {
-	return k == reflect.Chan || k == reflect.Func || k == reflect.Map || k == reflect.Pointer || k == reflect.Slice
 }
 
 // Fill obtains the whole input from a required provider, wiping any partial result.

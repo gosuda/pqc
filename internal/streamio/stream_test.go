@@ -7,6 +7,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/streamio"
 )
 
@@ -19,6 +20,17 @@ type destination struct {
 func (d *destination) Abort() error  { d.aborts++; d.Reset(); return d.abortErr }
 func (d *destination) Close() error  { return d.Commit() }
 func (d *destination) Commit() error { d.commits++; return d.commitErr }
+
+func TestNilCommitDoesNotOpen(t *testing.T) {
+	var dst *destination
+	err := streamio.Commit(dst, func() (io.ReadCloser, error) {
+		t.Fatal("opened stream before checking destination")
+		return nil, io.ErrUnexpectedEOF
+	})
+	if !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatal(err)
+	}
+}
 
 func TestCommit(t *testing.T) {
 	for _, fail := range []string{"open", "read", "commit", "none"} {

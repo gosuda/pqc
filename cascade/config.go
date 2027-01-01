@@ -6,6 +6,7 @@ import (
 	"crypto/fips140"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -217,7 +218,7 @@ func (a authConfig) validate(s Suite, peer PeerPolicy) error {
 	case authNone:
 		return nil
 	case authRequireResolver, authOptionalResolver:
-		if a.resolver == nil && a.resolverInto == nil {
+		if policy.IsNil(a.resolver) && policy.IsNil(a.resolverInto) {
 			return pqc.ErrInvalidInput
 		}
 	}
