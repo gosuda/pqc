@@ -218,7 +218,7 @@ func (sk *SigningKey) Destroy() {
 		return
 	}
 	if sk.raw != nil {
-		sk.raw.Destroy()
+		sk.raw.Destroy() // zeroize:callback-destroy
 	}
 	sk.raw = nil
 	sk.destroyed = true

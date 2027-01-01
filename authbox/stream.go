@@ -543,7 +543,7 @@ func (sw *StreamWriter) destroyStateLocked() {
 	subtleext.Clear32(&sw.hFinal)
 	subtleext.Clear32(&sw.pkHash)
 	if sw.ephSK != nil {
-		sw.ephSK.Destroy()
+		sw.ephSK.Destroy() // zeroize:callback-destroy
 		sw.ephSK = nil
 	}
 	if sw.state != nil {
