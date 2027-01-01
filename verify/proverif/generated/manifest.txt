@@ -6,10 +6,13 @@ authbox_2stage_crqc_stage0.pv 2
 authbox_2stage_normal.pv 2
 authbox_3stage_crqc_and_pq1.pv 2
 authbox_stream_chunks.pv 5
+authbox_stream_delegate_rekey.pv 4
+authbox_stream_direct_rekey.pv 4
 authbox_stream_rekey_fs.pv 2
 authbox_stream_rekey_pcs.pv 2
 cascade_v3_3stage.pv 4
 cascade_v3_downgrade.pv 6
+cascade_v3_ik_3stage.pv 4
 cascade_v3_ik_crqc_stage0.pv 8
 cascade_v3_ik_normal_fs.pv 4
 cascade_v3_ik_weakpsk.pv 1

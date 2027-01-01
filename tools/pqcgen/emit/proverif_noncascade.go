@@ -541,6 +541,8 @@ func extraProVerifScenarioBuilders(doms ProtocolDomainSet) map[string]func(strin
 		"authbox_stream_chunks":         emitAuthBoxStreamChunks(doms),
 		"authbox_stream_rekey_fs":       emitAuthBoxStreamRekeyFS(doms),
 		"authbox_stream_rekey_pcs":      emitAuthBoxStreamRekeyPCS(doms),
+		"authbox_stream_direct_rekey":   emitAuthBoxStreamRekey(doms, false),
+		"authbox_stream_delegate_rekey": emitAuthBoxStreamRekey(doms, true),
 		"hybrid_kem_classical_broken":   emitHybridKEM(doms, true),
 		"hybrid_kem_pq_broken":          emitHybridKEM(doms, false),
 		"hybrid_kem_downgrade_resist":   emitHybridKEMDowngrade(doms),
