@@ -39,8 +39,8 @@ func FuzzXMSSVerifyAndBlob(f *testing.F) {
 			return
 		}
 		for _, set := range xmssFuzzSets {
-			if key, err := xmss.NewPublicKey(set.params, pk); err == nil {
-				_ = xmss.Verify(key, data, sig)
+			if key, err := set.params.ImportPublicKey(pk); err == nil {
+				_ = key.Verify(data, sig)
 			}
 		}
 		if !fips140.Enforced() {

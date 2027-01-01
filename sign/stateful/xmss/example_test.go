@@ -33,7 +33,7 @@ func ExampleGenerateKey() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(xmss.Verify(sk.PublicKey(), []byte("release manifest"), sig) == nil)
+	fmt.Println(sk.PublicKey().Verify([]byte("release manifest"), sig) == nil)
 	// Output:
 	// true
 }

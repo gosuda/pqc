@@ -39,8 +39,8 @@ func FuzzLMSVerifyAndBlob(f *testing.F) {
 			return
 		}
 		for _, set := range lmsFuzzSets {
-			if key, err := lms.NewPublicKey(set.params, pk); err == nil {
-				_ = lms.Verify(key, data, sig)
+			if key, err := set.params.ImportPublicKey(pk); err == nil {
+				_ = key.Verify(data, sig)
 			}
 		}
 		if !fips140.Enforced() {

@@ -26,7 +26,7 @@ func BenchmarkLMSVerify(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if err := lms.Verify(pk, msg, sig); err != nil {
+		if err := pk.Verify(msg, sig); err != nil {
 			b.Fatal(err)
 		}
 	}

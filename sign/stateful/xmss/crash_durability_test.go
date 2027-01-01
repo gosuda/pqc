@@ -81,7 +81,7 @@ func (h *xmssCrashHarness) signExpect(sk *xmss.PrivateKey, msg string, wantIdx u
 	if err != nil {
 		h.t.Fatalf("SignContext(%s): %v", msg, err)
 	}
-	if err := xmss.Verify(sk.PublicKey(), []byte(msg), sig); err != nil {
+	if err := sk.PublicKey().Verify([]byte(msg), sig); err != nil {
 		h.t.Fatalf("Verify(%s): %v", msg, err)
 	}
 	idx := extractXMSSLeafIndex(h.t, sk.Parameters(), sig)

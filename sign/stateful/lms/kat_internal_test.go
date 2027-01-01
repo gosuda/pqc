@@ -57,7 +57,7 @@ func TestLMSForkDetectionAndMetaDigest(t *testing.T) {
 		if !okSig {
 			t.Fatalf("round %d signSingleTree failed", round)
 		}
-		if err := Verify(pk, msg[:], sig); err != nil {
+		if err := pk.Verify(msg[:], sig); err != nil {
 			t.Fatalf("round %d Verify failed: %v", round, err)
 		}
 		binary.BigEndian.PutUint64(lp64[:], uint64(len(pk.raw)))

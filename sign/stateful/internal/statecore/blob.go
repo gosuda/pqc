@@ -5,11 +5,22 @@ import (
 	"crypto/cipher"
 	"crypto/fips140"
 	"crypto/rand"
+	"errors"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/subtleext"
 )
+
+var errPrivatePolicy = errors.Join(pqc.ErrPolicyViolation, pqc.ErrUnsupportedSuite)
+
+// PrivateOperation checks the execution policy for stateful private keys.
+func PrivateOperation() error {
+	if fips140.Enforced() {
+		return errPrivatePolicy
+	}
+	return nil
+}
 
 func blobErrToError(code uint8) error {
 	switch code {
@@ -55,8 +66,8 @@ func SealKeyBlob(wrapKey []byte, hdr BlobHeader, plaintext []byte) ([]byte, erro
 	if len(wrapKey) != WrapKeySize {
 		return nil, pqc.ErrInvalidInput
 	}
-	if fips140.Enforced() {
-		return nil, pqc.ErrUnsupportedSuite
+	if err := PrivateOperation(); err != nil {
+		return nil, err
 	}
 	totalLen, aadEnd, ctOff, wantCTLen, code := computeBlobSealLayoutCore(len(wrapKey), len(plaintext), hdr.SchemeID)
 	if code != blobErrOK {
@@ -96,8 +107,8 @@ func OpenKeyBlob(blob, wrapKey []byte, expectedScheme uint16) (paramID uint32, k
 	if len(wrapKey) != WrapKeySize {
 		return 0, [32]byte{}, nil, pqc.ErrInvalidKey
 	}
-	if fips140.Enforced() {
-		return 0, [32]byte{}, nil, pqc.ErrUnsupportedSuite
+	if err := PrivateOperation(); err != nil {
+		return 0, [32]byte{}, nil, err
 	}
 	paramID, aadEnd, nonceOff, nonceEnd, ctOff, code := parseBlobHeaderCore(blob, len(wrapKey), expectedScheme, &keyID)
 	if code != blobErrOK {

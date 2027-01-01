@@ -30,16 +30,16 @@ func readLMSVector(t *testing.T, path string, sizes [3]int) lmsVector {
 
 func checkLMSPublicKey(t *testing.T, p Parameters, raw []byte) *PublicKey {
 	t.Helper()
-	pk, err := NewPublicKey(p, raw)
+	pk, err := p.ImportPublicKey(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(pk.Bytes(), raw) {
+	if encoded, err := pk.ExportRaw(); err != nil || !bytes.Equal(encoded, raw) {
 		t.Fatal("public key changed on round trip")
 	}
 	badKey := bytes.Clone(raw)
 	badKey[3] ^= 0xff // LMS type, or level count for HSS.
-	if _, err := NewPublicKey(p, badKey); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportPublicKey(badKey); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("wrong public-key header: got %v, want ErrInvalidKey", err)
 	}
 	return pk
@@ -48,12 +48,12 @@ func checkLMSPublicKey(t *testing.T, p Parameters, raw []byte) *PublicKey {
 func checkLMSVector(t *testing.T, p Parameters, v lmsVector) {
 	t.Helper()
 	pk := checkLMSPublicKey(t, p, v.key)
-	if err := Verify(pk, v.msg, v.sig); err != nil {
+	if err := pk.Verify(v.msg, v.sig); err != nil {
 		t.Fatal(err)
 	}
 	badSig := bytes.Clone(v.sig)
 	badSig[len(badSig)-1] ^= 1 // Final LMS authentication node.
-	if err := Verify(pk, v.msg, badSig); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := pk.Verify(v.msg, badSig); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("modified signature: got %v, want ErrInvalidSignature", err)
 	}
 }
@@ -66,7 +66,7 @@ func checkLMSKeyGeneration(t *testing.T, p Parameters, raw, seed []byte) treeMat
 		t.Fatal("LMS tree generation failed")
 	}
 	pk := buildPublicKey(p, id, tree)
-	if pk == nil || !bytes.Equal(pk.Bytes(), raw) {
+	if encoded, err := pk.ExportRaw(); err != nil || !bytes.Equal(encoded, raw) {
 		t.Fatal("generated public key does not match vector")
 	}
 	return treeMat{id: id, seed: seed, tree: tree}

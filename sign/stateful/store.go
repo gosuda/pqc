@@ -37,8 +37,13 @@ type Reservation struct {
 // StateStore enforces crash-safe, strictly monotonic OTS leaf-index persistence for
 // stateful hash-based signatures (LMS/HSS, XMSS/XMSS^MT).
 //
-// Implementations must persist nextIndex += count BEFORE returning a Reservation so
-// any crash after persistence permanently burns the reserved index rather than reusing it.
+// Implementations must persist nextIndex += count before returning a Reservation.
+// If the result is lost or the process crashes after persistence, those indices
+// stay spent. Store methods can be called concurrently, including through
+// separate handles to the same backing state.
+//
+// Use [gosuda.org/pqc/sign/stateful/statefultest.RunStoreConformance] to exercise
+// reservation recovery, fencing, and range splitting against an implementation.
 type StateStore interface {
 	// Init creates a brand-new key state [startIndex, maxIndex). Returns pqc.ErrStateExists if keyID already exists.
 	Init(ctx context.Context, keyID [32]byte, startIndex, maxIndex uint64) error

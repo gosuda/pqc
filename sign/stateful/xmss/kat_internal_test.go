@@ -56,7 +56,7 @@ func TestXMSSForkDetectionAndMetaDigest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("round %d signAtIndex failed: %v", round, err)
 		}
-		if err := Verify(pub, msg[:], sig); err != nil {
+		if err := pub.Verify(msg[:], sig); err != nil {
 			t.Fatalf("round %d Verify failed: %v", round, err)
 		}
 		binary.BigEndian.PutUint64(lp64[:], uint64(len(pub.raw)))
