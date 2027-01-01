@@ -1,0 +1,6 @@
+{
+  "revision": "v0.3.2",
+  "sha256": {
+    "Refinement/Conservative.lean:Spec.Refinement.Conservative.statecore_reservation_trace_refines": "fb7d6e3e5c9cef6847e1b8dab184c75359ad931848d9e9c101d272d933f238ea"
+  }
+}
