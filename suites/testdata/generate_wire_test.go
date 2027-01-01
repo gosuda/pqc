@@ -3,7 +3,8 @@ package suites_test
 // This file lives in testdata so the ordinary test binary cannot rewrite the
 // fixtures. To regenerate, export commit 00651a31f1de14f63f05686f19f7db3be37def34
 // (https://github.com/gosuda/pqc/archive/refs/tags/v0.3.0.tar.gz) to a separate
-// directory. Copy suites/wire*test.go and this file into its suites directory.
+// directory. Copy suites/wire*test.go and suites/testdata/generate_wire_test.go
+// from v0.3.3 into its suites directory. These fixtures use the original API.
 // Run go test ./suites -run '^TestGenerateWireV3$' -count=1 with Go 1.27.5
 // and GODEBUG=fips140=off. Copy only the two resulting wire-v3-*.json.gz files.
 

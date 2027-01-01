@@ -28,15 +28,16 @@ func TestCVHeaderTrace(t *testing.T) {
 			if !ok {
 				t.Fatal("missing Cascade suite")
 			}
-			a := wireKey(t, f.wireFixture, pqc.KeyKindCascadeStaticSK, s.UnmarshalIdentity)
-			b := wireOK(s.ParseIdentitySeed(bytes.Repeat([]byte{0xb2}, len(f.Keys[pqc.KeyKindCascadeStaticSK])-2))).must(t)
+			f.Spec = wireSpec(t, f.Spec, id)
+			a := wireKey(t, f.wireFixture, pqc.KeyKindCascadeStaticSK, s.ParseIdentity)
+			b := wireOK(s.ImportIdentitySeed(bytes.Repeat([]byte{0xb2}, len(f.Keys[pqc.KeyKindCascadeStaticSK])-2))).must(t)
 			t.Cleanup(b.Destroy)
 			cryptotest.SetGlobalRandom(t, uint64(id)<<32)
-			cfg := cascade.Config{Suite: s, LocalIdentity: a, Context: []byte("archive channel\x00"), HeaderMask: true, ReplayWindow: cvHeaderWindow}
-			cli := wireOK(cascade.NewClient(&cfg)).must(t)
+			dg := cascade.DatagramConfig{HeaderMask: true, ReplayWindow: cvHeaderWindow}
+			ctx := []byte("archive channel\x00")
+			cli := wireOK(cascade.NewClient(cascade.ClientConfig{Identity: a, Peer: cascade.AnyPeer(), Context: ctx, Datagram: dg})).must(t)
 			t.Cleanup(cli.Destroy)
-			cfg.LocalIdentity = b
-			srv := wireOK(cascade.NewServer(&cfg)).must(t)
+			srv := wireOK(cascade.NewServer(cascade.ServerConfig{Identity: b, Peer: cascade.AnyPeer(), Context: ctx, Datagram: dg})).must(t)
 			t.Cleanup(srv.Destroy)
 			run := wireHandshake{t: t, peers: cascadePeers{suite: s, alice: a, bob: b}}
 			println("PQC33H:begin", id, "both", "setup")

@@ -24,6 +24,8 @@ TESTS = {
 }
 
 
+# Keep these independent of test discovery: removal of a required policy
+# case must fail even if the surrounding Go test still passes.
 SUBTESTS = {
     'aead/xaes256gcm': ('New', 'NewCTX'),
     'authbox': ('NIST', 'HybridAES'),

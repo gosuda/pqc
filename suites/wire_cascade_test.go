@@ -74,10 +74,10 @@ func replayCascadeWithArchiveRNG(t *testing.T) {
 
 func wireCascadeSessions(t *testing.T, s cascade.Suite, f wireFixture, golden *wireCascadeFixture) wireCascadeFixture {
 	t.Helper()
-	a := wireKey(t, f, pqc.KeyKindCascadeStaticSK, s.UnmarshalIdentity)
-	wireKey(t, f, pqc.KeyKindCascadeStaticPK, s.UnmarshalStaticPublicKey)
+	a := wireKey(t, f, pqc.KeyKindCascadeStaticSK, s.ParseIdentity)
+	wireKey(t, f, pqc.KeyKindCascadeStaticPK, s.ParseStaticPublicKey)
 	wireEqual(t, "derived Cascade public key", wireOK(a.PublicKey().MarshalBinary()).must(t), f.Keys[pqc.KeyKindCascadeStaticPK])
-	b := wireOK(s.ParseIdentitySeed(bytes.Repeat([]byte{0xb2}, len(f.Keys[pqc.KeyKindCascadeStaticSK])-2))).must(t)
+	b := wireOK(s.ImportIdentitySeed(bytes.Repeat([]byte{0xb2}, len(f.Keys[pqc.KeyKindCascadeStaticSK])-2))).must(t)
 	t.Cleanup(b.Destroy)
 	peers := cascadePeers{suite: s, alice: a, bob: b}
 	var xx, ik *wireHistory
@@ -88,7 +88,7 @@ func wireCascadeSessions(t *testing.T, s cascade.Suite, f wireFixture, golden *w
 	first, responder := run.exchange(xx)
 	seed, hint, err := responder.NextPSK()
 	wireNoError(t, err)
-	run.psk = wireOK(cascade.NewPSK(seed[:])).must(t)
+	run.psk = wireOK(cascade.ImportPSK(seed[:])).must(t)
 	defer run.psk.Destroy()
 	run.hint = hint[:]
 	second, _ := run.exchange(ik)
@@ -132,14 +132,16 @@ func (w wireHandshake) exchange(want *wireHistory) (wireHistory, *cascade.Sessio
 func (w wireHandshake) newPeers() (*cascade.Handshake, *cascade.Handshake) {
 	w.t.Helper()
 	context := []byte("archive channel\x00")
-	cfg := cascade.Config{Suite: w.peers.suite, LocalIdentity: w.peers.alice, Context: context, HeaderMask: w.psk == nil}
+	dg := cascade.DatagramConfig{HeaderMask: w.psk == nil}
+	client := cascade.ClientConfig{Identity: w.peers.alice, Peer: cascade.AnyPeer(), Context: context, Datagram: dg}
+	server := cascade.ServerConfig{Identity: w.peers.bob, Peer: cascade.AnyPeer(), Context: context, Datagram: dg}
 	if w.psk != nil {
-		cfg.RemoteStatic, cfg.PSK, cfg.PSKHint = w.peers.bob.PublicKey(), w.psk, w.hint
+		client.Peer = cascade.PinnedPeer(w.peers.bob.PublicKey())
+		client.Auth = cascade.ResumeWith(w.psk, w.hint)
+		server.Auth = cascade.SharedPSK(w.psk)
 	}
-	cli := wireOK(cascade.NewClient(&cfg)).must(w.t)
-	cfg.LocalIdentity, cfg.RemoteStatic, cfg.PSKHint = w.peers.bob, nil, nil
-	cfg.RequirePSK = w.psk != nil
-	return cli, wireOK(cascade.NewServer(&cfg)).must(w.t)
+	cli := wireOK(cascade.NewClient(client)).must(w.t)
+	return cli, wireOK(cascade.NewServer(server)).must(w.t)
 }
 
 func (w wireHandshake) flights(cli, srv *cascade.Handshake, want *wireHistory) [][]byte {
@@ -185,7 +187,7 @@ func (w wireHandshake) finish(h *wireHistory, cli, srv *cascade.Handshake) (*cas
 	if w.psk != nil {
 		pattern = cascade.PatternIK
 	}
-	if iInfo.Pattern != pattern || rInfo.Pattern != pattern || !iInfo.PeerConfirmed || rInfo.PeerConfirmed {
+	if iInfo.Pattern != pattern || rInfo.Pattern != pattern || !i.PeerConfirmed() || r.PeerConfirmed() {
 		w.t.Fatal("wrong pattern or peer confirmation state at Finish")
 	}
 	wireEqual(w.t, "peer transcript agreement", iInfo.TranscriptHash[:], rInfo.TranscriptHash[:])
@@ -247,7 +249,7 @@ func wireCascadeStream(t *testing.T, send, recv *cascade.Session, w wireTraffic)
 
 func writeWireStream(t *testing.T, w wireStreamWriter, first []byte) {
 	t.Helper()
-	defer w.Destroy()
+	defer w.Abort()
 	wireOK(w.Write(first)).must(t)
 	wireNoError(t, w.Rekey())
 	wireOK(w.Write(wirePlain)).must(t)

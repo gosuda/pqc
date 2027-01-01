@@ -206,7 +206,11 @@ func TestSnapshotIsolation(t *testing.T) {
 	if _, ok := before.Lookup(second.SuiteID); ok {
 		t.Fatal("snapshot followed builder")
 	}
-	after := b.Build()
+	checkPublishedList(t, b.Build(), first)
+}
+
+func checkPublishedList(t *testing.T, after *registry.Registry, first registry.Entry) {
+	t.Helper()
 	entries := after.List()
 	if len(entries) != 2 || entries[0].SuiteID >= entries[1].SuiteID {
 		t.Fatal("snapshot order")

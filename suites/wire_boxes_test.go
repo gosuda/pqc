@@ -18,13 +18,13 @@ const wireChunk = 64 << 10
 
 type wireStreamReader interface {
 	io.Reader
-	Destroy()
+	Abort() error
 }
 
 type wireStreamWriter interface {
 	io.WriteCloser
 	Rekey() error
-	Destroy()
+	Abort() error
 }
 
 type (
@@ -45,7 +45,7 @@ func wireReader[T any, R interface {
 func checkWireBox(t *testing.T, r *registry.Registry, f wireFixture) {
 	t.Helper()
 	if f.Spec.ID == 0x1a {
-		k := wireKey(t, f, pqc.KeyKindSymKey, secretbox.UnmarshalDeterministicKey)
+		k := wireKey(t, f, pqc.KeyKindSymKey, secretbox.ParseDeterministicKey)
 		checkWireSingle(t, f, pqc.ModeSingle, k.Open)
 		wireEqual(t, "deterministic seal", wireOK(k.Seal(wirePlain, wireAAD)).must(t), f.Packets[pqc.ModeSingle])
 		return
@@ -68,21 +68,21 @@ func checkWireBox(t *testing.T, r *registry.Registry, f wireFixture) {
 
 func checkWireSecretBox(t *testing.T, s secretbox.Suite, f wireFixture) {
 	t.Helper()
-	k := wireKey(t, f, pqc.KeyKindSymKey, s.UnmarshalKey)
+	k := wireKey(t, f, pqc.KeyKindSymKey, s.ParseKey)
 	checkWireSingle(t, f, pqc.ModeSingle, k.Open)
 	checkWireStream(t, f, pqc.ModeStream, func(r io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(k.NewReader(r, aad, secretbox.WithChunkSize(wireChunk)))
+		return wireReader(k.NewReaderWithConfig(r, aad, secretbox.ReaderConfig{MaxChunkSize: wireChunk}))
 	})
 }
 
 func checkWireSealBox(t *testing.T, s sealbox.Suite, f wireFixture) {
 	t.Helper()
-	wireKey(t, f, pqc.KeyKindSealPK, s.UnmarshalPublicKey)
-	k := wireKey(t, f, pqc.KeyKindSealSK, s.UnmarshalPrivateKey)
+	wireKey(t, f, pqc.KeyKindSealPK, s.ParsePublicKey)
+	k := wireKey(t, f, pqc.KeyKindSealSK, s.ParsePrivateKey)
 	wireEqual(t, "derived recipient public key", wireOK(k.PublicKey().MarshalBinary()).must(t), f.Keys[pqc.KeyKindSealPK])
 	checkWireSingle(t, f, pqc.ModeSingle, k.Open)
 	checkWireStream(t, f, pqc.ModeStream, func(r io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(k.NewReader(r, aad, sealbox.WithChunkSize(wireChunk)))
+		return wireReader(k.NewReaderWithConfig(r, aad, sealbox.ReaderConfig{MaxChunkSize: wireChunk}))
 	})
 	if f.Spec.ID == 0x33 || f.Spec.ID == 0x35 {
 		checkWireSealPSK(t, f, k)
@@ -91,13 +91,13 @@ func checkWireSealBox(t *testing.T, s sealbox.Suite, f wireFixture) {
 
 func checkWireSealPSK(t *testing.T, f wireFixture, k *sealbox.PrivateKey) {
 	t.Helper()
-	psk := wireOK(sealbox.NewPSK(wirePSKBytes)).must(t)
+	psk := wireOK(sealbox.ImportPSK(wirePSKBytes)).must(t)
 	defer psk.Destroy()
 	checkWireSingle(t, f, pqc.ModeSinglePSK, func(packet, aad []byte) ([]byte, error) {
 		return k.OpenWithPSK(psk, packet, aad)
 	})
 	checkWireStream(t, f, pqc.ModeStreamPSK, func(r io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(k.NewReaderWithPSK(r, psk, aad, sealbox.WithChunkSize(wireChunk)))
+		return wireReader(k.NewReaderWithPSKWithConfig(r, psk, aad, sealbox.ReaderConfig{MaxChunkSize: wireChunk}))
 	})
 	wireRejectSingle(t, "anonymous open of a PSK packet", wireOK(k.Open(f.Packets[pqc.ModeSinglePSK], wireAAD)), pqc.ErrOpenFailed)
 	wireRejectStreamHeader(t, "anonymous open of a PSK stream",
@@ -106,22 +106,21 @@ func checkWireSealPSK(t *testing.T, f wireFixture, k *sealbox.PrivateKey) {
 
 func checkWireAuthBox(t *testing.T, s authbox.Suite, f wireFixture) {
 	t.Helper()
-	vk := wireKey(t, f, pqc.KeyKindAuthVK, s.UnmarshalVerifyKey)
-	sign := wireKey(t, f, pqc.KeyKindAuthSK, s.UnmarshalSigningKey)
-	wireKey(t, f, pqc.KeyKindAuthRecipPK, s.UnmarshalRecipientPublicKey)
-	r := wireKey(t, f, pqc.KeyKindAuthRecipSK, s.UnmarshalRecipientPrivateKey)
+	vk := wireKey(t, f, pqc.KeyKindAuthVK, s.ParseVerifyKey)
+	sign := wireKey(t, f, pqc.KeyKindAuthSK, s.ParseSigningKey)
+	wireKey(t, f, pqc.KeyKindAuthRecipPK, s.ParseRecipientPublicKey)
+	r := wireKey(t, f, pqc.KeyKindAuthRecipSK, s.ParseRecipientPrivateKey)
 	wireEqual(t, "derived verify key", wireOK(sign.VerifyKey().MarshalBinary()).must(t), f.Keys[pqc.KeyKindAuthVK])
 	wireEqual(t, "derived recipient public key", wireOK(r.PublicKey().MarshalBinary()).must(t), f.Keys[pqc.KeyKindAuthRecipPK])
 	checkWireSingle(t, f, pqc.ModeSingle, func(packet, aad []byte) ([]byte, error) {
 		return r.OpenFrom(vk, packet, aad)
 	})
-	checkWireStream(t, f, pqc.ModeStream, func(src io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(r.NewReaderFrom(src, vk, aad, authbox.WithChunkSize(wireChunk)))
-	})
+	open := func(src io.Reader, aad []byte) (wireStreamReader, error) {
+		return wireReader(r.NewReaderFromWithConfig(src, vk, aad, authbox.ReaderConfig{MaxChunkSize: wireChunk}))
+	}
+	checkWireStream(t, f, pqc.ModeStream, open)
 	if wireSLH(f.Spec.ID) {
-		checkWireStream(t, f, pqc.ModeStreamDelegate, func(src io.Reader, aad []byte) (wireStreamReader, error) {
-			return wireReader(r.NewReaderFrom(src, vk, aad, authbox.WithEphemeralDelegate(), authbox.WithChunkSize(wireChunk)))
-		})
+		checkWireStream(t, f, pqc.ModeStreamDelegate, open)
 	}
 }
 
@@ -170,7 +169,7 @@ func checkWireStream(t *testing.T, f wireFixture, mode pqc.Mode, open wireOpenSt
 func readWireStream(open wireOpenStream, packet, aad []byte) ([]byte, error) {
 	r, err := open(bytes.NewReader(packet), aad)
 	if r != nil {
-		defer r.Destroy()
+		defer r.Abort()
 	}
 	if err != nil {
 		return nil, err
@@ -181,7 +180,7 @@ func readWireStream(open wireOpenStream, packet, aad []byte) ([]byte, error) {
 func wireRejectStreamHeader(t *testing.T, what string, got wireResult[wireStreamReader], want error) {
 	t.Helper()
 	if got.value != nil {
-		got.value.Destroy()
+		_ = got.value.Abort()
 	}
 	if got.value != nil || !errors.Is(got.err, want) {
 		t.Fatalf("%s: got reader=%t and %v, want nil reader and %v", what, got.value != nil, got.err, want)
