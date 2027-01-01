@@ -15,6 +15,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/kemtest"
+	"gosuda.org/pqc/internal/prehash"
 	"gosuda.org/pqc/sign/mldsa"
 )
 
@@ -25,8 +26,8 @@ func TestMLDSAExternalMuHashMLDSAAndStrictHintUnpack(t *testing.T) {
 	}
 	defer sk.Destroy()
 
-	var _ crypto.Signer = sk
-	var _ crypto.MessageSigner = sk
+	var _ crypto.Signer = sk.AsSigner()
+	var _ crypto.MessageSigner = sk.AsSigner()
 
 	msg := []byte("hash-ml-dsa-all-12-prehash-modes")
 	allPH := []pqc.PreHash{
@@ -40,23 +41,28 @@ func TestMLDSAExternalMuHashMLDSAAndStrictHintUnpack(t *testing.T) {
 
 	digest := sha256.Sum256(msg)
 	opts256 := &pqc.SignOptions{Context: "digest-ctx", Hash: crypto.SHA256}
-	sigD, err := sk.Sign(rand.Reader, digest[:], opts256)
+	sigD, err := sk.AsSigner().Sign(rand.Reader, digest[:], opts256)
 	if err != nil {
 		t.Fatalf("Sign(digest): %v", err)
 	}
 	want := wantExtendedVerifyError(sk, nil)
-	if err := mldsa.VerifyDigest(sk.PublicKey(), digest[:], sigD, opts256); !errors.Is(err, want) {
+	typed := mustDigest(t, pqc.PreHashSHA256, digest[:])
+	if err := sk.PublicKey().VerifyDigestContext(typed, sigD, opts256.Context); !errors.Is(err, want) {
 		t.Fatalf("VerifyDigest: err = %v, want %v", err, want)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), msg, sigD, opts256); !errors.Is(err, want) {
-		t.Fatalf("Verify on Sign(digest): err = %v, want %v", err, want)
+	sigD, err = sk.SignDigestWithOptions(typed, mldsa.Options{Context: opts256.Context})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.PublicKey().VerifyDigestContext(digestForMessage(t, pqc.PreHashSHA256, msg), sigD, opts256.Context); !errors.Is(err, want) {
+		t.Fatalf("Verify on SignDigest: err = %v, want %v", err, want)
 	}
 	verifyExternalMuAndHints(t, sk)
 }
 
 func wantExtendedVerifyError(sk *mldsa.PrivateKey, otherwise error) error {
 	if fips140.Enforced() && sk.Parameters().Security().FIPS == pqc.FIPSOnly {
-		return pqc.ErrUnsupportedSuite
+		return pqc.ErrPolicyViolation
 	}
 	return otherwise
 }
@@ -64,15 +70,15 @@ func wantExtendedVerifyError(sk *mldsa.PrivateKey, otherwise error) error {
 func verifyOnePreHashMode(t *testing.T, sk *mldsa.PrivateKey, msg []byte, ph pqc.PreHash) {
 	t.Helper()
 	opts := &pqc.SignOptions{Context: "ph-ctx", PreHash: ph}
-	sig, err := sk.SignMessage(rand.Reader, msg, opts)
+	sig, err := sk.AsSigner().SignMessage(rand.Reader, msg, opts)
 	if err != nil {
 		t.Fatalf("SignMessage(PreHash=%d): %v", ph, err)
 	}
-	if want, err := wantExtendedVerifyError(sk, nil), mldsa.Verify(sk.PublicKey(), msg, sig, opts); !errors.Is(err, want) {
+	digest := digestForMessage(t, ph, msg)
+	if want, err := wantExtendedVerifyError(sk, nil), sk.PublicKey().VerifyDigestContext(digest, sig, opts.Context); !errors.Is(err, want) {
 		t.Fatalf("Verify(PreHash=%d): err = %v, want %v", ph, err, want)
 	}
-	wrongCtx := &pqc.SignOptions{Context: "wrong", PreHash: ph}
-	if want, err := wantExtendedVerifyError(sk, pqc.ErrInvalidSignature), mldsa.Verify(sk.PublicKey(), msg, sig, wrongCtx); !errors.Is(err, want) {
+	if want, err := wantExtendedVerifyError(sk, pqc.ErrInvalidSignature), sk.PublicKey().VerifyDigestContext(digest, sig, "wrong"); !errors.Is(err, want) {
 		t.Fatalf("wrong ctx PreHash=%d: err = %v, want %v", ph, err, want)
 	}
 }
@@ -83,18 +89,18 @@ func verifyExternalMuAndHints(t *testing.T, sk *mldsa.PrivateKey) {
 	for i := range mu {
 		mu[i] = byte(i + 1)
 	}
-	sigMu, err := sk.Sign(rand.Reader, mu[:], &pqc.SignOptions{ExternalMu: true})
+	sigMu, err := sk.SignExternalMu(mu[:])
 	if err != nil {
 		t.Fatalf("Sign(ExternalMu): %v", err)
 	}
-	muOpts := &pqc.SignOptions{ExternalMu: true}
-	if want, err := wantExtendedVerifyError(sk, nil), mldsa.Verify(sk.PublicKey(), mu[:], sigMu, muOpts); !errors.Is(err, want) {
+	if want, err := wantExtendedVerifyError(sk, nil), sk.PublicKey().VerifyExternalMu(mu[:], sigMu); !errors.Is(err, want) {
 		t.Fatalf("Verify(ExternalMu): err = %v, want %v", err, want)
 	}
-	if err := mldsa.VerifyDigest(sk.PublicKey(), mu[:], sigMu, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("VerifyDigest(ExternalMu) err = %v, want ErrInvalidInput", err)
+	digest := mustDigest(t, pqc.PreHashSHAKE256, mu[:])
+	if want, err := wantExtendedVerifyError(sk, pqc.ErrInvalidSignature), sk.PublicKey().VerifyDigest(digest, sigMu); !errors.Is(err, want) {
+		t.Fatalf("VerifyDigest(ExternalMu signature) err = %v, want %v", err, want)
 	}
-	if _, err := sk.Sign(rand.Reader, mu[:63], &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := sk.SignExternalMu(mu[:63]); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("short mu err = %v, want ErrInvalidInput", err)
 	}
 	verifyExternalMuHints(t, sk, mu[:], sigMu)
@@ -106,14 +112,14 @@ func verifyExternalMuHints(t *testing.T, sk *mldsa.PrivateKey, mu, sigMu []byte)
 	hintSection := badSig[len(badSig)-(55+6):]
 	used := int(hintSection[55+5])
 	want := wantExtendedVerifyError(sk, pqc.ErrInvalidSignature)
-	if used == 55 && errors.Is(want, pqc.ErrUnsupportedSuite) {
+	if used == 55 && errors.Is(want, pqc.ErrPolicyViolation) {
 		// Ensure strict mode exercises malformed padding even when the valid signature filled every hint byte.
 		clear(hintSection[55:])
 		used = 0
 	}
 	if used < 55 {
 		hintSection[used] = 0x01
-		if err := mldsa.Verify(sk.PublicKey(), mu, badSig, &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, want) {
+		if err := sk.PublicKey().VerifyExternalMu(mu, badSig); !errors.Is(err, want) {
 			t.Fatalf("non-zero hint padding: err = %v, want %v", err, want)
 		}
 	}
@@ -136,27 +142,27 @@ func verifyMLDSAExpandedCorruptT0AndVerify(t *testing.T, p mldsa.Parameters, msg
 	}
 	defer sk.Destroy()
 
-	expBytes, err := sk.ExpandedBytes()
+	expBytes, err := sk.ExportExpanded()
 	if fips140.Enabled() && p.Security().FIPS == pqc.FIPSOnly {
-		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", p, err)
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("%s FIPS ExportExpanded err = %v, want ErrKeyNotExportable", p, err)
 		}
 		verifyMLDSADetSignVerify(t, sk, msg)
 		return
 	}
 	if err != nil {
-		t.Fatalf("ExpandedBytes: %v", err)
+		t.Fatalf("ExportExpanded: %v", err)
 	}
 	verifyMLDSACleanroomExpandedAndZeroAlloc(t, sk, expBytes, msg)
 }
 
 func verifyMLDSADetSignVerify(t *testing.T, sk *mldsa.PrivateKey, msg []byte) {
 	t.Helper()
-	sig, err := sk.SignDeterministic(msg, nil)
+	sig, err := sk.SignDeterministic(msg)
 	if err != nil {
 		t.Fatalf("SignDeterministic: %v", err)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+	if err := sk.PublicKey().Verify(msg, sig); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 }
@@ -164,32 +170,41 @@ func verifyMLDSADetSignVerify(t *testing.T, sk *mldsa.PrivateKey, msg []byte) {
 func verifyMLDSACleanroomExpandedAndZeroAlloc(t *testing.T, sk *mldsa.PrivateKey, expBytes, msg []byte) {
 	t.Helper()
 	p := sk.Parameters()
-	skExp, err := mldsa.NewPrivateKeyFromExpanded(p, expBytes)
+	skExp, err := p.ImportExpandedKey(expBytes)
 	if err != nil {
-		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
+		t.Fatalf("ImportExpandedKey: %v", err)
 	}
 	defer skExp.Destroy()
 	if !sk.Equal(skExp) {
 		t.Fatal("seed key != expanded key")
 	}
+	verifyExpandedHasNoSeed(t, skExp)
 
 	// Corrupt the final byte of packed t0 (must be rejected even though t1/tr are unchanged).
 	badT0 := append([]byte(nil), expBytes...)
 	badT0[len(badT0)-1] ^= 0x01
-	if _, err := mldsa.NewPrivateKeyFromExpanded(p, badT0); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportExpandedKey(badT0); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("%s accepted corrupted t0 in expanded key: %v", p, err)
 	}
 
-	sig, err := skExp.SignDeterministic(msg, nil)
+	sig, err := skExp.SignDeterministic(msg)
 	if err != nil {
 		t.Fatalf("SignDeterministic: %v", err)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
-		if err := mldsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+		if err := sk.PublicKey().Verify(msg, sig); err != nil {
 			t.Fatal(err)
 		}
 	}); allocs != 0 {
 		t.Fatalf("%s Verify allocs = %v, want 0", p, allocs)
+	}
+}
+
+func verifyExpandedHasNoSeed(t *testing.T, sk *mldsa.PrivateKey) {
+	t.Helper()
+	support := sk.Support(pqc.OpExportSeed)
+	if seed, err := sk.ExportSeed(); seed != nil || !errors.Is(err, pqc.ErrNoSeed) || support.Allowed || !errors.Is(support.Reason, err) {
+		t.Fatalf("expanded-only seed: exported=%t, support=%+v, err=%v", seed != nil, support, err)
 	}
 }
 
@@ -199,11 +214,11 @@ func TestMLDSAZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed1, err := sk1.Seed()
+	seed1, err := sk1.ExportSeed()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), seed1)
+	sk2, err := mldsa.MLDSA44().ImportSeed(seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +231,7 @@ func TestMLDSAZeroKeyAndConcurrentDestroyEqual(t *testing.T) {
 	wg.Go(func() { sk1.Destroy(); sk1.Destroy() })
 	wg.Wait()
 	sk2.Destroy()
-	if _, err := sk1.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk1.SignDeterministic([]byte("msg")); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed SignDeterministic = %v, want ErrKeyDestroyed", err)
 	}
 }
@@ -228,17 +243,17 @@ func verifyMLDSAZeroKey(t *testing.T) {
 	if nilSK.Public() != nil || zeroSK.Public() != nil {
 		t.Fatal("nil or zero PrivateKey.Public() returned non-nil interface")
 	}
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero Seed err = %v", err)
 	}
-	if _, err := zeroSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero ExpandedBytes err = %v", err)
+	if _, err := zeroSK.ExportExpanded(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExportExpanded err = %v", err)
 	}
 	if zeroSK.Equal(&zeroSK) {
 		t.Fatal("zero PrivateKey returned unexpected equality")
 	}
 	zeroSK.Destroy()
-	if _, err := zeroSK.SignDeterministic([]byte("msg"), nil); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.SignDeterministic([]byte("msg")); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PrivateKey.SignDeterministic err = %v, want ErrInvalidKey", err)
 	}
 	verifyMLDSATypedNilOpts(t)
@@ -255,7 +270,7 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	if _, err := sk.Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := sk.AsSigner().Sign(rand.Reader, []byte("msg"), badSignerOpts{}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("unknown SignerOpts err = %v, want ErrInvalidInput", err)
 	}
 }
@@ -268,13 +283,41 @@ func verifyMLDSATypedNilOpts(t *testing.T) {
 	}
 	defer sk.Destroy()
 	var typedNilOpts *pqc.SignOptions
-	sig, err := sk.Sign(rand.Reader, []byte("typed-nil"), typedNilOpts)
+	sig, err := sk.AsSigner().Sign(rand.Reader, []byte("typed-nil"), typedNilOpts)
 	if err != nil {
 		t.Fatalf("Sign with typed-nil *pqc.SignOptions failed: %v", err)
 	}
-	if err := mldsa.Verify(sk.PublicKey(), []byte("typed-nil"), sig, typedNilOpts); err != nil {
+	if err := sk.PublicKey().Verify([]byte("typed-nil"), sig); err != nil {
 		t.Fatalf("Verify with typed-nil *pqc.SignOptions failed: %v", err)
 	}
+}
+
+func mustExportRaw(t testing.TB, pk *mldsa.PublicKey) []byte {
+	t.Helper()
+	raw, err := pk.ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func mustDigest(t testing.TB, ph pqc.PreHash, sum []byte) pqc.Digest {
+	t.Helper()
+	digest, err := pqc.NewDigest(ph, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func digestForMessage(t testing.TB, ph pqc.PreHash, msg []byte) pqc.Digest {
+	t.Helper()
+	var buf [64]byte
+	sum, err := prehash.Sum(&buf, ph, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mustDigest(t, ph, sum)
 }
 
 type acvpMLDSAKeyGenCase struct {
@@ -358,19 +401,19 @@ func verifyMLDSAACVPKeyGen(t *testing.T, kg acvpMLDSAKeyGenCase) {
 	t.Helper()
 	p := mldsaParamByName(t, kg.ParameterSet)
 	seed, _ := hex.DecodeString(kg.Seed)
-	sk, err := mldsa.NewPrivateKey(p, seed)
+	sk, err := p.ImportSeed(seed)
 	if err != nil {
 		t.Fatalf("ACVP KeyGen %s tcId=%d: %v", kg.ParameterSet, kg.TCID, err)
 	}
 	defer sk.Destroy()
-	pkSum := sha256.Sum256(sk.PublicKey().Bytes())
+	pkSum := sha256.Sum256(mustExportRaw(t, sk.PublicKey()))
 	if got := hex.EncodeToString(pkSum[:]); got != kg.PKSHA256 {
 		t.Fatalf("ACVP KeyGen %s pk sha256 = %s, want %s", kg.ParameterSet, got, kg.PKSHA256)
 	}
-	exp, err := sk.ExpandedBytes()
+	exp, err := sk.ExportExpanded()
 	if fips140.Enabled() && p.Security().FIPS == pqc.FIPSOnly {
-		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("ACVP KeyGen %s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", kg.ParameterSet, err)
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("ACVP KeyGen %s FIPS ExportExpanded err = %v, want ErrKeyNotExportable", kg.ParameterSet, err)
 		}
 		return
 	}
@@ -383,52 +426,78 @@ func verifyMLDSAACVPKeyGen(t *testing.T, kg acvpMLDSAKeyGenCase) {
 	}
 }
 
-func resolveACVPSigGenInput(t *testing.T, sg acvpMLDSASigGenCase) ([]byte, *pqc.SignOptions) {
+func resolveACVPSigGenInput(t *testing.T, sg acvpMLDSASigGenCase) acvpSigInput {
 	t.Helper()
 	ctxBytes, _ := hex.DecodeString(sg.Context)
-	opts := &pqc.SignOptions{Context: string(ctxBytes)}
-	switch {
-	case sg.ExternalMu:
-		input, _ := hex.DecodeString(sg.Mu)
-		return input, &pqc.SignOptions{ExternalMu: true}
-	case sg.PreHash == "preHash":
-		opts.PreHash = acvpPreHash(t, sg.HashAlg)
-		input, _ := hex.DecodeString(sg.Message)
-		return input, opts
-	default:
-		input, _ := hex.DecodeString(sg.Message)
-		return input, opts
+	if sg.ExternalMu {
+		mu, _ := hex.DecodeString(sg.Mu)
+		return acvpSigInput{input: mu, externalMu: true}
 	}
+	input, _ := hex.DecodeString(sg.Message)
+	res := acvpSigInput{input: input, ctx: string(ctxBytes)}
+	if sg.PreHash == "preHash" {
+		res.digest = digestForMessage(t, acvpPreHash(t, sg.HashAlg), input)
+	}
+	return res
 }
 
 func verifyMLDSAACVPSigGen(t *testing.T, sg acvpMLDSASigGenCase) {
 	t.Helper()
 	p := mldsaParamByName(t, sg.ParameterSet)
 	skRaw, _ := hex.DecodeString(sg.SK)
-	sk, err := mldsa.NewPrivateKeyFromExpanded(p, skRaw)
+	sk, err := p.ImportExpandedKey(skRaw)
 	if err != nil {
-		t.Fatalf("ACVP SigGen tcId=%d NewPrivateKeyFromExpanded: %v", sg.TCID, err)
+		t.Fatalf("ACVP SigGen tcId=%d ImportExpandedKey: %v", sg.TCID, err)
 	}
 	defer sk.Destroy()
 
-	gotExp, err := sk.ExpandedBytes()
+	gotExp, err := sk.ExportExpanded()
 	if err != nil || !bytes.Equal(gotExp, skRaw) {
-		t.Fatalf("ACVP SigGen tcId=%d ExpandedBytes mismatch: %v", sg.TCID, err)
+		t.Fatalf("ACVP SigGen tcId=%d ExportExpanded mismatch: %v", sg.TCID, err)
 	}
-	input, opts := resolveACVPSigGenInput(t, sg)
-	sig, err := sk.SignDeterministic(input, opts)
+	input := resolveACVPSigGenInput(t, sg)
+	sig, err := input.sign(sk)
 	if fips140.Enabled() && p.Security().FIPS == pqc.FIPSOnly {
 		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
 			t.Fatalf("ACVP SigGen tcId=%d FIPS expanded SignDeterministic err = %v, want ErrUnsupportedSuite", sg.TCID, err)
 		}
 		return
 	}
-	verifyMLDSAACVPSigMatch(t, sg, sk.PublicKey(), acvpSigCheck{input: input, opts: opts, sig: sig, err: err})
+	verifyMLDSAACVPSigMatch(t, sg, sk.PublicKey(), acvpSigCheck{input: input, sig: sig, err: err})
+}
+
+type acvpSigInput struct {
+	input      []byte
+	ctx        string
+	digest     pqc.Digest
+	externalMu bool
+}
+
+func (i acvpSigInput) sign(sk *mldsa.PrivateKey) ([]byte, error) {
+	opts := mldsa.Options{Context: i.ctx}
+	switch {
+	case i.externalMu:
+		return sk.SignExternalMuDeterministic(i.input)
+	case i.digest.Algorithm() != pqc.PreHashNone:
+		return sk.SignDigestDeterministicWithOptions(i.digest, opts)
+	default:
+		return sk.SignDeterministicWithOptions(i.input, opts)
+	}
+}
+
+func (i acvpSigInput) verify(pk *mldsa.PublicKey, sig []byte) error {
+	switch {
+	case i.externalMu:
+		return pk.VerifyExternalMu(i.input, sig)
+	case i.digest.Algorithm() != pqc.PreHashNone:
+		return pk.VerifyDigestContext(i.digest, sig, i.ctx)
+	default:
+		return pk.VerifyContext(i.input, sig, i.ctx)
+	}
 }
 
 type acvpSigCheck struct {
-	input []byte
-	opts  *pqc.SignOptions
+	input acvpSigInput
 	sig   []byte
 	err   error
 }
@@ -442,7 +511,7 @@ func verifyMLDSAACVPSigMatch(t *testing.T, sg acvpMLDSASigGenCase, pk *mldsa.Pub
 	if got := hex.EncodeToString(sigSum[:]); got != sg.SignatureSHA256 {
 		t.Fatalf("ACVP SigGen tcId=%d sig sha256 = %s, want %s", sg.TCID, got, sg.SignatureSHA256)
 	}
-	if err := mldsa.Verify(pk, chk.input, chk.sig, chk.opts); err != nil {
+	if err := chk.input.verify(pk, chk.sig); err != nil {
 		t.Fatalf("ACVP SigGen tcId=%d Verify failed: %v", sg.TCID, err)
 	}
 }
@@ -450,19 +519,20 @@ func verifyMLDSAACVPSigMatch(t *testing.T, sg acvpMLDSASigGenCase, pk *mldsa.Pub
 func TestMLDSAMetaDigest(t *testing.T) {
 	runDigest := func(p mldsa.Parameters) ([32]byte, error) {
 		return kemtest.ComputeSigTestVectorsSHA256(p.String(), mldsa.SeedSize, 32, func(seed, msg []byte) ([]byte, []byte, error) {
-			sk, err := mldsa.NewPrivateKey(p, seed)
+			sk, err := p.ImportSeed(seed)
 			if err != nil {
 				return nil, nil, err
 			}
 			defer sk.Destroy()
-			sig, err := sk.SignDeterministic(msg, nil)
+			sig, err := sk.SignDeterministic(msg)
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := mldsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+			if err := sk.PublicKey().Verify(msg, sig); err != nil {
 				return nil, nil, err
 			}
-			return sk.PublicKey().Bytes(), sig, nil
+			raw, err := sk.PublicKey().ExportRaw()
+			return raw, sig, err
 		})
 	}
 	got65, err := runDigest(mldsa.MLDSA65())

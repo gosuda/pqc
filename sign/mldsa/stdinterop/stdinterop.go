@@ -5,6 +5,7 @@ package stdinterop
 
 import (
 	stdmldsa "crypto/mldsa"
+	"reflect"
 	"runtime"
 
 	"gosuda.org/pqc"
@@ -52,7 +53,11 @@ func ToStdlibPublicKey(pk *mldsa.PublicKey) (*stdmldsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return stdmldsa.NewPublicKey(sp, pk.Bytes())
+	raw, err := pk.ExportRaw()
+	if err != nil {
+		return nil, err
+	}
+	return stdmldsa.NewPublicKey(sp, raw)
 }
 
 //go:noinline
@@ -62,14 +67,14 @@ func stdPubBytes(pk *stdmldsa.PublicKey) []byte {
 
 // FromStdlibPublicKey converts a Go 1.27 crypto/mldsa.PublicKey to a gosuda.org/pqc ML-DSA public key.
 func FromStdlibPublicKey(pk *stdmldsa.PublicKey) (*mldsa.PublicKey, error) {
-	if pk == nil {
+	if pk == nil || reflect.ValueOf(pk).Elem().IsZero() {
 		return nil, pqc.ErrInvalidKey
 	}
 	p, err := fromStdParams(pk.Parameters())
 	if err != nil {
 		return nil, err
 	}
-	return mldsa.NewPublicKey(p, stdPubBytes(pk))
+	return p.ImportPublicKey(stdPubBytes(pk))
 }
 
 // ToStdlibPrivateKey converts a seed-backed gosuda.org/pqc ML-DSA private key to a Go 1.27 crypto/mldsa.PrivateKey.
@@ -81,7 +86,7 @@ func ToStdlibPrivateKey(sk *mldsa.PrivateKey) (*stdmldsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +96,9 @@ func ToStdlibPrivateKey(sk *mldsa.PrivateKey) (*stdmldsa.PrivateKey, error) {
 
 // FromStdlibPrivateKey converts a Go 1.27 crypto/mldsa.PrivateKey to a gosuda.org/pqc ML-DSA private key.
 func FromStdlibPrivateKey(sk *stdmldsa.PrivateKey) (*mldsa.PrivateKey, error) {
-	if sk == nil || sk.PublicKey() == nil {
+	// The frozen v1.0 standard module supplies only a zero-size stub whose
+	// methods panic; it cannot produce a usable input key.
+	if sk == nil || reflect.ValueOf(sk).Elem().NumField() == 0 || sk.Equal(&stdmldsa.PrivateKey{}) {
 		return nil, pqc.ErrInvalidKey
 	}
 	p, err := fromStdParams(sk.PublicKey().Parameters())
@@ -100,5 +107,5 @@ func FromStdlibPrivateKey(sk *stdmldsa.PrivateKey) (*mldsa.PrivateKey, error) {
 	}
 	seed := sk.Bytes()
 	defer clearSeedSlice(seed)
-	return mldsa.NewPrivateKey(p, seed)
+	return p.ImportSeed(seed)
 }

@@ -1,7 +1,6 @@
 package mldsa_test
 
 import (
-	"crypto/rand"
 	"testing"
 
 	"gosuda.org/pqc/sign/mldsa"
@@ -15,9 +14,9 @@ func newDeterministicMLDSAKey(f *testing.F, params mldsa.Parameters) *mldsa.Priv
 	for i := range seed {
 		seed[i] = byte(i + 37)
 	}
-	sk, err := mldsa.NewPrivateKey(params, seed[:])
+	sk, err := params.ImportSeed(seed[:])
 	if err != nil {
-		f.Fatalf("NewPrivateKey: %v", err)
+		f.Fatalf("ImportSeed: %v", err)
 	}
 	return sk
 }
@@ -41,9 +40,13 @@ func seedMLDSACorpus(f *testing.F, params mldsa.Parameters, sk *mldsa.PrivateKey
 	// All-0x00 signature of exact length.
 	f.Add(filledBytes(params.SignatureSize(), 0x00))
 	// Valid public key.
-	f.Add(sk.PublicKey().Bytes())
+	raw, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(raw)
 	// Valid signature.
-	sig, err := sk.Sign(rand.Reader, msg, nil)
+	sig, err := sk.Sign(msg)
 	if err != nil {
 		f.Fatalf("Sign: %v", err)
 	}
@@ -62,12 +65,12 @@ func FuzzMLDSADecoders(f *testing.F) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = mldsa.NewPublicKey(params, data)
-		_, _ = mldsa.NewPublicKey(mldsa.MLDSA65(), data)
-		_, _ = mldsa.NewPublicKey(mldsa.MLDSA87(), data)
-		if k, err := mldsa.NewPrivateKeyFromExpanded(params, data); err == nil {
+		_, _ = params.ImportPublicKey(data)
+		_, _ = mldsa.MLDSA65().ImportPublicKey(data)
+		_, _ = mldsa.MLDSA87().ImportPublicKey(data)
+		if k, err := params.ImportExpandedKey(data); err == nil {
 			k.Destroy()
 		}
-		_ = mldsa.Verify(pk, msg, data, nil)
+		_ = pk.Verify(msg, data)
 	})
 }

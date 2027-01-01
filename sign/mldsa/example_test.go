@@ -1,10 +1,8 @@
 package mldsa_test
 
 import (
-	"crypto/rand"
 	"fmt"
 
-	"gosuda.org/pqc"
 	"gosuda.org/pqc/sign/mldsa"
 )
 
@@ -15,12 +13,13 @@ func ExampleGenerateKey() {
 	}
 	defer sk.Destroy()
 
-	opts := &pqc.SignOptions{Context: "example"}
-	sig, err := sk.SignMessage(rand.Reader, []byte("post-quantum signature"), opts)
+	msg := []byte("post-quantum signature")
+	opts := mldsa.Options{Context: "example"}
+	sig, err := sk.SignWithOptions(msg, opts)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(mldsa.Verify(sk.PublicKey(), []byte("post-quantum signature"), sig, opts) == nil)
+	fmt.Println(sk.PublicKey().VerifyContext(msg, sig, opts.Context) == nil)
 	// Output:
 	// true
 }

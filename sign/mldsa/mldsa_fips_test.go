@@ -20,25 +20,7 @@ func skUsesStdlib(sk *PrivateKey) bool {
 func skHasCleanroomBuffers(sk *PrivateKey) bool {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.skLen != 0 {
-		return true
-	}
-	for _, b := range sk.skRaw {
-		if b != 0 {
-			return true
-		}
-	}
-	for _, b := range sk.expanded.key {
-		if b != 0 {
-			return true
-		}
-	}
-	for _, b := range sk.expanded.rho {
-		if b != 0 {
-			return true
-		}
-	}
-	return false
+	return sk.local != nil
 }
 
 func verifyDefaultVerifiedCore(t *testing.T, params Parameters) {
@@ -51,18 +33,22 @@ func verifyDefaultVerifiedCore(t *testing.T, params Parameters) {
 	if skUsesStdlib(sk) || sk.PublicKey().std.usesStdlib() {
 		t.Fatalf("%s default key unexpectedly delegated to stdlib", params)
 	}
-	pkParsed, err := NewPublicKey(params, sk.PublicKey().Bytes())
+	raw, err := sk.PublicKey().ExportRaw()
 	if err != nil {
-		t.Fatalf("%s NewPublicKey: %v", params, err)
+		t.Fatal(err)
+	}
+	pkParsed, err := params.ImportPublicKey(raw)
+	if err != nil {
+		t.Fatalf("%s ImportPublicKey: %v", params, err)
 	}
 	if pkParsed.std.usesStdlib() {
 		t.Fatalf("%s parsed default public key unexpectedly delegated to stdlib", params)
 	}
-	sig, err := sk.SignDeterministic([]byte("verified-core-check"), nil)
+	sig, err := sk.SignDeterministic([]byte("verified-core-check"))
 	if err != nil {
 		t.Fatalf("%s SignDeterministic: %v", params, err)
 	}
-	if err := Verify(pkParsed, []byte("verified-core-check"), sig, nil); err != nil {
+	if err := pkParsed.Verify([]byte("verified-core-check"), sig); err != nil {
 		t.Fatalf("%s Verify: %v", params, err)
 	}
 }
@@ -84,10 +70,11 @@ func verifyFIPSStdlibAttributes(t *testing.T, params Parameters, sk *PrivateKey)
 	if skHasCleanroomBuffers(sk) {
 		t.Fatalf("%s FIPS 140 key unexpectedly populated cleanroom secret buffers", params)
 	}
-	if _, err := sk.ExpandedBytes(); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s FIPS 140 ExpandedBytes err = %v, want ErrUnsupportedSuite", params, err)
+	expSupport := sk.Support(pqc.OpExportExpanded)
+	if _, err := sk.ExportExpanded(); !errors.Is(err, pqc.ErrKeyNotExportable) || expSupport.Allowed || !errors.Is(expSupport.Reason, err) {
+		t.Fatalf("%s FIPS 140 ExportExpanded: support=%+v, err=%v", params, expSupport, err)
 	}
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil {
 		t.Fatalf("%s Seed: %v", params, err)
 	}
@@ -104,19 +91,19 @@ func verifyFIPSStdlibSignModes(t *testing.T, params Parameters, sk *PrivateKey) 
 
 func verifyFIPSStdlibPure(t *testing.T, params Parameters, sk *PrivateKey, msg []byte) {
 	t.Helper()
-	ctxOpts := &pqc.SignOptions{Context: "fips-ctx"}
-	sigDet, err := sk.SignDeterministic(msg, ctxOpts)
+	ctxOpts := Options{Context: "fips-ctx"}
+	sigDet, err := sk.SignDeterministicWithOptions(msg, ctxOpts)
 	if err != nil {
 		t.Fatalf("%s SignDeterministic: %v", params, err)
 	}
-	if err := Verify(sk.PublicKey(), msg, sigDet, ctxOpts); err != nil {
+	if err := sk.PublicKey().VerifyContext(msg, sigDet, ctxOpts.Context); err != nil {
 		t.Fatalf("%s Verify(pure det): %v", params, err)
 	}
-	sigRand, err := sk.Sign(rand.Reader, msg, ctxOpts)
+	sigRand, err := sk.SignWithOptions(msg, ctxOpts)
 	if err != nil {
 		t.Fatalf("%s Sign(rand.Reader): %v", params, err)
 	}
-	if err := Verify(sk.PublicKey(), msg, sigRand, ctxOpts); err != nil {
+	if err := sk.PublicKey().VerifyContext(msg, sigRand, ctxOpts.Context); err != nil {
 		t.Fatalf("%s Verify(pure rand): %v", params, err)
 	}
 }
@@ -127,24 +114,23 @@ func verifyFIPSStdlibMu(t *testing.T, params Parameters, sk *PrivateKey) {
 	for i := range mu {
 		mu[i] = byte(i + 1)
 	}
-	muOpts := &pqc.SignOptions{ExternalMu: true}
-	sigMu, err := sk.Sign(rand.Reader, mu[:], muOpts)
+	sigMu, err := sk.SignExternalMu(mu[:])
 	if err != nil {
 		t.Fatalf("%s Sign(ExternalMu): %v", params, err)
 	}
 	var want error
 	if fips140.Enforced() {
-		want = pqc.ErrUnsupportedSuite
+		want = pqc.ErrPolicyViolation
 	}
-	if err := Verify(sk.PublicKey(), mu[:], sigMu, muOpts); !errors.Is(err, want) {
+	if err := sk.PublicKey().VerifyExternalMu(mu[:], sigMu); !errors.Is(err, want) {
 		t.Fatalf("%s Verify(ExternalMu): err = %v, want %v", params, err, want)
 	}
 	if fips140.Enforced() {
-		if err := Verify(sk.PublicKey(), mu[:], nil, muOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s Verify(ExternalMu, short signature): err = %v, want ErrUnsupportedSuite", params, err)
+		if err := sk.PublicKey().VerifyExternalMu(mu[:], nil); !errors.Is(err, pqc.ErrPolicyViolation) {
+			t.Fatalf("%s Verify(ExternalMu, short signature): err = %v, want ErrPolicyViolation", params, err)
 		}
-		if err := Verify(sk.PublicKey(), mu[:MuSize-1], sigMu, muOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s Verify(short mu): err = %v, want ErrUnsupportedSuite", params, err)
+		if err := sk.PublicKey().VerifyExternalMu(mu[:MuSize-1], sigMu); !errors.Is(err, pqc.ErrPolicyViolation) {
+			t.Fatalf("%s Verify(short mu): err = %v, want ErrPolicyViolation", params, err)
 		}
 	}
 }
@@ -152,32 +138,41 @@ func verifyFIPSStdlibMu(t *testing.T, params Parameters, sk *PrivateKey) {
 func verifyFIPSStdlibPreHash(t *testing.T, params Parameters, sk *PrivateKey, msg []byte) {
 	t.Helper()
 	phOpts := &pqc.SignOptions{Context: "fips-ph", PreHash: pqc.PreHashSHA256}
-	sigPH, err := sk.SignMessage(rand.Reader, msg, phOpts)
+	sigPH, err := sk.AsSigner().SignMessage(rand.Reader, msg, phOpts)
 	if err != nil {
 		t.Fatalf("%s SignMessage(PreHash): %v", params, err)
 	}
 	var want error
 	if fips140.Enforced() {
-		want = pqc.ErrUnsupportedSuite
+		want = pqc.ErrPolicyViolation
 	}
-	if err := Verify(sk.PublicKey(), msg, sigPH, phOpts); !errors.Is(err, want) {
+	sum := sha256.Sum256(msg)
+	digest, err := pqc.NewDigest(pqc.PreHashSHA256, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sk.PublicKey().VerifyDigestContext(digest, sigPH, phOpts.Context); !errors.Is(err, want) {
 		t.Fatalf("%s Verify(PreHash): err = %v, want %v", params, err, want)
 	}
-	digest := sha256.Sum256(msg)
-	sigD, err := sk.Sign(rand.Reader, digest[:], phOpts)
+	sigD, err := sk.SignDigestWithOptions(digest, Options{Context: phOpts.Context})
 	if err != nil {
 		t.Fatalf("%s Sign(PreHash digest): %v", params, err)
 	}
-	if err := VerifyDigest(sk.PublicKey(), digest[:], sigD, phOpts); !errors.Is(err, want) {
+	if err := sk.PublicKey().VerifyDigestContext(digest, sigD, phOpts.Context); !errors.Is(err, want) {
 		t.Fatalf("%s VerifyDigest(PreHash): err = %v, want %v", params, err, want)
 	}
 	if fips140.Enforced() {
-		if err := Verify(sk.PublicKey(), msg, nil, phOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s Verify(PreHash, short signature): err = %v, want ErrUnsupportedSuite", params, err)
-		}
-		if err := VerifyDigest(sk.PublicKey(), digest[:1], sigD, phOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s VerifyDigest(short digest): err = %v, want ErrUnsupportedSuite", params, err)
-		}
+		verifyFIPSPreHashPolicyBeforeInput(t, sk.PublicKey(), digest, sigD)
+	}
+}
+
+func verifyFIPSPreHashPolicyBeforeInput(t *testing.T, pk *PublicKey, digest pqc.Digest, sig []byte) {
+	t.Helper()
+	if err := pk.VerifyDigest(digest, nil); !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("VerifyDigest(short signature): %v, want ErrPolicyViolation", err)
+	}
+	if err := pk.VerifyDigest(pqc.Digest{}, sig); !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("VerifyDigest(zero digest): %v, want ErrPolicyViolation", err)
 	}
 }
 
@@ -188,23 +183,23 @@ func verifyFIPSCustomReaderRejected(t *testing.T, params Parameters, sk *Private
 	var mu [MuSize]byte
 	customR := func() *bytes.Reader { return bytes.NewReader(make([]byte, 64)) }
 
-	if _, err := sk.Sign(customR(), msg, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s pure Sign(custom reader) err = %v, want ErrUnsupportedSuite", params, err)
+	if _, err := sk.AsSigner().Sign(customR(), msg, nil); !errors.Is(err, pqc.ErrRandomSourceNotAllowed) {
+		t.Fatalf("%s pure Sign(custom reader) err = %v, want ErrRandomSourceNotAllowed", params, err)
 	}
-	if _, err := sk.SignMessage(customR(), msg, &pqc.SignOptions{Context: "ctx"}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s pure SignMessage(custom reader) err = %v, want ErrUnsupportedSuite", params, err)
+	if _, err := sk.AsSigner().SignMessage(customR(), msg, &pqc.SignOptions{Context: "ctx"}); !errors.Is(err, pqc.ErrRandomSourceNotAllowed) {
+		t.Fatalf("%s pure SignMessage(custom reader) err = %v, want ErrRandomSourceNotAllowed", params, err)
 	}
-	if _, err := sk.Sign(customR(), mu[:], &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s ExternalMu Sign(custom reader) err = %v, want ErrUnsupportedSuite", params, err)
+	if _, err := sk.AsSigner().Sign(customR(), mu[:], &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrRandomSourceNotAllowed) {
+		t.Fatalf("%s ExternalMu Sign(custom reader) err = %v, want ErrRandomSourceNotAllowed", params, err)
 	}
-	if _, err := sk.SignMessage(customR(), mu[:], &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s ExternalMu SignMessage(custom reader) err = %v, want ErrUnsupportedSuite", params, err)
+	if _, err := sk.AsSigner().SignMessage(customR(), mu[:], &pqc.SignOptions{ExternalMu: true}); !errors.Is(err, pqc.ErrRandomSourceNotAllowed) {
+		t.Fatalf("%s ExternalMu SignMessage(custom reader) err = %v, want ErrRandomSourceNotAllowed", params, err)
 	}
-	if _, err := sk.Sign(customR(), digest[:1], &pqc.SignOptions{PreHash: pqc.PreHashSHA256}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s PreHash Sign(custom reader, short digest) err = %v, want ErrUnsupportedSuite", params, err)
+	if _, err := sk.AsSigner().Sign(customR(), digest[:1], &pqc.SignOptions{PreHash: pqc.PreHashSHA256}); !errors.Is(err, pqc.ErrRandomSourceNotAllowed) {
+		t.Fatalf("%s PreHash Sign(custom reader, short digest) err = %v, want ErrRandomSourceNotAllowed", params, err)
 	}
-	if _, err := sk.SignMessage(customR(), msg, &pqc.SignOptions{PreHash: pqc.PreHashSHA256}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s PreHash SignMessage(custom reader) err = %v, want ErrUnsupportedSuite", params, err)
+	if _, err := sk.AsSigner().SignMessage(customR(), msg, &pqc.SignOptions{PreHash: pqc.PreHashSHA256}); !errors.Is(err, pqc.ErrRandomSourceNotAllowed) {
+		t.Fatalf("%s PreHash SignMessage(custom reader) err = %v, want ErrRandomSourceNotAllowed", params, err)
 	}
 }
 
@@ -213,31 +208,30 @@ func verifyFIPSExpandedSignRejected(t *testing.T, params Parameters, skExp *Priv
 	msg := []byte("fips140-expanded-only")
 	digest := sha256.Sum256(msg)
 	var mu [MuSize]byte
-	muOpts := &pqc.SignOptions{ExternalMu: true}
 	phOpts := &pqc.SignOptions{PreHash: pqc.PreHashSHA256}
 
-	if _, err := skExp.Sign(rand.Reader, msg, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.Sign(msg); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded pure Sign err = %v, want ErrUnsupportedSuite", params, err)
 	}
-	if _, err := skExp.SignMessage(rand.Reader, msg, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.AsSigner().SignMessage(rand.Reader, msg, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded pure SignMessage err = %v, want ErrUnsupportedSuite", params, err)
 	}
-	if _, err := skExp.SignDeterministic(msg, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.SignDeterministic(msg); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded pure SignDeterministic err = %v, want ErrUnsupportedSuite", params, err)
 	}
-	if _, err := skExp.Sign(rand.Reader, mu[:], muOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.SignExternalMu(mu[:]); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded ExternalMu Sign err = %v, want ErrUnsupportedSuite", params, err)
 	}
-	if _, err := skExp.SignDeterministic(mu[:], muOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.SignExternalMuDeterministic(mu[:]); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded ExternalMu SignDeterministic err = %v, want ErrUnsupportedSuite", params, err)
 	}
-	if _, err := skExp.Sign(rand.Reader, digest[:1], phOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.AsSigner().Sign(rand.Reader, digest[:1], phOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded PreHash Sign(short digest) err = %v, want ErrUnsupportedSuite", params, err)
 	}
-	if _, err := skExp.SignMessage(rand.Reader, msg, phOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.AsSigner().SignMessage(rand.Reader, msg, phOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded PreHash SignMessage err = %v, want ErrUnsupportedSuite", params, err)
 	}
-	if _, err := skExp.SignDeterministic(msg, phOpts); !errors.Is(err, pqc.ErrUnsupportedSuite) {
+	if _, err := skExp.SignDigestDeterministic(pqc.Digest{}); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 		t.Fatalf("%s expanded PreHash SignDeterministic err = %v, want ErrUnsupportedSuite", params, err)
 	}
 }
@@ -254,9 +248,9 @@ func verifyFIPSCrossFormEqualAndExpandedReject(t *testing.T, params Parameters, 
 	skBuf := make([]byte, spec.skSize)
 	keyGenInternal(spec, &seedArr, pkBuf, skBuf)
 
-	skExp, err := NewPrivateKeyFromExpanded(params, skBuf)
+	skExp, err := params.ImportExpandedKey(skBuf)
 	if err != nil {
-		t.Fatalf("%s NewPrivateKeyFromExpanded: %v", params, err)
+		t.Fatalf("%s ImportExpandedKey: %v", params, err)
 	}
 	defer skExp.Destroy()
 	if skUsesStdlib(skExp) {
@@ -283,13 +277,13 @@ func verifyFIPSStdlibDestroy(t *testing.T, params Parameters, sk *PrivateKey) {
 	if sk.isAlive() {
 		t.Fatalf("%s key still alive after Destroy", params)
 	}
-	if _, err := sk.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk.ExportSeed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("%s destroyed Seed err = %v, want ErrKeyDestroyed", params, err)
 	}
-	if _, err := sk.ExpandedBytes(); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("%s destroyed ExpandedBytes err = %v, want ErrKeyDestroyed", params, err)
+	if _, err := sk.ExportExpanded(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("%s destroyed ExportExpanded err = %v, want ErrKeyDestroyed", params, err)
 	}
-	if _, err := sk.SignDeterministic([]byte("destroyed"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk.SignDeterministic([]byte("destroyed")); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("%s destroyed SignDeterministic err = %v, want ErrKeyDestroyed", params, err)
 	}
 }
@@ -301,13 +295,13 @@ func verifyFIPSStdlibKey(t *testing.T, params Parameters) {
 		t.Fatalf("%s GenerateKey: %v", params, err)
 	}
 	seed := verifyFIPSStdlibAttributes(t, params, sk)
-	sk2, err := NewPrivateKey(params, seed)
+	sk2, err := params.ImportSeed(seed)
 	if err != nil {
-		t.Fatalf("%s NewPrivateKey: %v", params, err)
+		t.Fatalf("%s ImportSeed: %v", params, err)
 	}
 	defer sk2.Destroy()
 	if !skUsesStdlib(sk2) || skHasCleanroomBuffers(sk2) || !sk.Equal(sk2) || !sk2.Equal(sk) {
-		t.Fatalf("%s FIPS NewPrivateKey delegation or Equal mismatch", params)
+		t.Fatalf("%s FIPS ImportSeed delegation or Equal mismatch", params)
 	}
 	verifyFIPSStdlibSignModes(t, params, sk)
 	verifyFIPSCustomReaderRejected(t, params, sk)

@@ -195,13 +195,13 @@ func assertMalleableHintRejected(t *testing.T, pk *PublicKey, msg, sig []byte) {
 	}
 	badPad := append([]byte(nil), sig...)
 	badPad[hintOff+spec.omega-1] ^= 0x01
-	if Verify(pk, msg, badPad, nil) == nil {
+	if pk.Verify(msg, badPad) == nil {
 		t.Fatal("Verify accepted signature with non-zero trailing hint padding")
 	}
 
 	badCount := append([]byte(nil), sig...)
 	badCount[len(badCount)-1] = byte(spec.omega + 1)
-	if Verify(pk, msg, badCount, nil) == nil {
+	if pk.Verify(msg, badCount) == nil {
 		t.Fatal("Verify accepted signature with hint count > omega")
 	}
 
@@ -211,25 +211,25 @@ func assertMalleableHintRejected(t *testing.T, pk *PublicKey, msg, sig []byte) {
 	}
 	badSwap := append([]byte(nil), sig...)
 	badSwap[swapOff], badSwap[swapOff+1] = badSwap[swapOff+1], badSwap[swapOff]
-	if Verify(pk, msg, badSwap, nil) == nil {
+	if pk.Verify(msg, badSwap) == nil {
 		t.Fatal("Verify accepted signature with non-monotonic swapped hint indices")
 	}
 }
 
 func checkVerifyRejectsMalleableHints(t *testing.T, p Parameters, seed *[SeedSize]byte, msg []byte) {
 	t.Helper()
-	sk, err := NewPrivateKey(p, seed[:])
+	sk, err := p.ImportSeed(seed[:])
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
 	pk := sk.PublicKey()
 
-	sig, err := sk.SignDeterministic(msg, nil)
+	sig, err := sk.SignDeterministic(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Verify(pk, msg, sig, nil); err != nil {
+	if err := pk.Verify(msg, sig); err != nil {
 		t.Fatalf("baseline Verify failed: %v", err)
 	}
 	assertMalleableHintRejected(t, pk, msg, sig)

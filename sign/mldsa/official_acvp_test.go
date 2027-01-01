@@ -11,6 +11,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/acvptest"
+	"gosuda.org/pqc/internal/prehash"
 )
 
 type dsaACVPGroup struct {
@@ -205,7 +206,7 @@ func runDSAACVPGroup(t *testing.T, op dsaACVPOperation, key dsaACVPGroupKey, cas
 
 func checkDSAACVPKeyGen(t *testing.T, p Parameters, tc dsaACVPCase) {
 	t.Helper()
-	sk, err := NewPrivateKey(p, tc.Seed)
+	sk, err := p.ImportSeed(tc.Seed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,10 +216,11 @@ func checkDSAACVPKeyGen(t *testing.T, p Parameters, tc dsaACVPCase) {
 
 func checkDSAACVPKeyBytes(t *testing.T, sk *PrivateKey, tc dsaACVPCase) {
 	t.Helper()
-	if !bytes.Equal(sk.PublicKey().Bytes(), tc.PK) {
-		t.Fatal("public key mismatch")
+	pk, err := sk.PublicKey().ExportRaw()
+	if err != nil || !bytes.Equal(pk, tc.PK) {
+		t.Fatalf("public key mismatch: %v", err)
 	}
-	expanded, err := sk.ExpandedBytes()
+	expanded, err := sk.ExportExpanded()
 	if err != nil || !bytes.Equal(expanded, tc.SK) {
 		t.Fatalf("expanded signing key mismatch: %v", err)
 	}
@@ -229,9 +231,9 @@ func dsaACVPSigningKey(t *testing.T, key dsaACVPGroupKey, tc dsaACVPCase) *Priva
 	var sk *PrivateKey
 	var err error
 	if key.seed {
-		sk, err = NewPrivateKey(key.params, tc.Seed)
+		sk, err = key.params.ImportSeed(tc.Seed)
 	} else {
-		sk, err = NewPrivateKeyFromExpanded(key.params, tc.SK)
+		sk, err = key.params.ImportExpandedKey(tc.SK)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -257,19 +259,19 @@ func checkDSAACVPSigGen(t *testing.T, key dsaACVPGroupKey, tc dsaACVPCase) {
 	}
 }
 
-func dsaACVPMessage(t *testing.T, mode dsaACVPMode, tc dsaACVPCase) ([]byte, *pqc.SignOptions) {
+func dsaACVPDigest(t *testing.T, tc dsaACVPCase) pqc.Digest {
 	t.Helper()
-	if mode == dsaACVPExternalMu {
-		return tc.Mu, &pqc.SignOptions{ExternalMu: true}
+	ph := acvptest.PreHash(t, tc.HashAlg)
+	var buf [64]byte
+	sum, err := prehash.Sum(&buf, ph, tc.Message)
+	if err != nil {
+		t.Fatal(err)
 	}
-	opts := &pqc.SignOptions{Context: string(tc.Context)}
-	if mode == dsaACVPPreHash {
-		opts.PreHash = acvptest.PreHash(t, tc.HashAlg)
-		if opts.PreHash == pqc.PreHashNone {
-			t.Fatal("missing hashAlg for preHash case")
-		}
+	digest, err := pqc.NewDigest(ph, sum)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return tc.Message, opts
+	return digest
 }
 
 // The internal FIPS 204 interface takes M' as supplied, without the external
@@ -283,27 +285,49 @@ func dsaACVPRawMu(tr *[MuSize]byte, message []byte) [MuSize]byte {
 	return mu
 }
 
-func signDSAACVP(t *testing.T, sk *PrivateKey, key dsaACVPGroupKey, tc dsaACVPCase) ([]byte, error) {
-	t.Helper()
-	if key.mode == dsaACVPRawMessage {
-		return signDSAACVPRaw(sk, key, tc)
+type acvpRandom []byte
+
+func (r acvpRandom) GenerateRandom(dst []byte) error {
+	if len(r) != len(dst) {
+		return fmt.Errorf("unexpected entropy request: got %d, want %d", len(dst), len(r))
 	}
-	input, opts := dsaACVPMessage(t, key.mode, tc)
-	if key.deterministic {
-		return sk.SignDeterministic(input, opts)
-	}
-	return sk.SignMessage(bytes.NewReader(tc.Rnd), input, opts)
+	copy(dst, r)
+	return nil
 }
 
-func signDSAACVPRaw(sk *PrivateKey, key dsaACVPGroupKey, tc dsaACVPCase) ([]byte, error) {
-	spec, err := key.params.spec()
-	if err != nil {
-		return nil, err
+func signDSAACVP(t *testing.T, sk *PrivateKey, key dsaACVPGroupKey, tc dsaACVPCase) ([]byte, error) {
+	t.Helper()
+	opts := Options{}
+	if !key.deterministic {
+		opts.RNG = acvpRandom(tc.Rnd)
 	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	mu := dsaACVPRawMu(&sk.expanded.tr, tc.Message)
-	return sk.signMuCleanroomLocked(spec, bytes.NewReader(tc.Rnd), &mu, key.deterministic)
+	switch key.mode {
+	case dsaACVPRawMessage:
+		mu := dsaACVPRawMu(&sk.pub.tr, tc.Message)
+		return signDSAACVPMu(sk, key, mu[:], opts)
+	case dsaACVPExternalMu:
+		return signDSAACVPMu(sk, key, tc.Mu, opts)
+	case dsaACVPPreHash:
+		digest := dsaACVPDigest(t, tc)
+		opts.Context = string(tc.Context)
+		if key.deterministic {
+			return sk.SignDigestDeterministicWithOptions(digest, opts)
+		}
+		return sk.SignDigestWithOptions(digest, opts)
+	default:
+		opts.Context = string(tc.Context)
+		if key.deterministic {
+			return sk.SignDeterministicWithOptions(tc.Message, opts)
+		}
+		return sk.SignWithOptions(tc.Message, opts)
+	}
+}
+
+func signDSAACVPMu(sk *PrivateKey, key dsaACVPGroupKey, mu []byte, opts Options) ([]byte, error) {
+	if key.deterministic {
+		return sk.SignExternalMuDeterministic(mu)
+	}
+	return sk.SignExternalMuWithOptions(mu, opts)
 }
 
 func checkDSAACVPSigVer(t *testing.T, key dsaACVPGroupKey, tc dsaACVPCase) bool {
@@ -311,7 +335,7 @@ func checkDSAACVPSigVer(t *testing.T, key dsaACVPGroupKey, tc dsaACVPCase) bool 
 	if tc.TestPassed == nil {
 		t.Fatal("missing testPassed")
 	}
-	pk, err := NewPublicKey(key.params, tc.PK)
+	pk, err := key.params.ImportPublicKey(tc.PK)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,14 +352,15 @@ func checkDSAACVPSigVer(t *testing.T, key dsaACVPGroupKey, tc dsaACVPCase) bool 
 
 func verifyDSAACVP(t *testing.T, pk *PublicKey, mode dsaACVPMode, tc dsaACVPCase) error {
 	t.Helper()
-	if mode == dsaACVPRawMessage {
-		spec, err := pk.params.spec()
-		if err != nil {
-			return err
-		}
+	switch mode {
+	case dsaACVPRawMessage:
 		mu := dsaACVPRawMu(&pk.tr, tc.Message)
-		return checkMuVerify(spec, pk, &mu, tc.Signature)
+		return pk.VerifyExternalMu(mu[:], tc.Signature)
+	case dsaACVPExternalMu:
+		return pk.VerifyExternalMu(tc.Mu, tc.Signature)
+	case dsaACVPPreHash:
+		return pk.VerifyDigestContext(dsaACVPDigest(t, tc), tc.Signature, string(tc.Context))
+	default:
+		return pk.VerifyContext(tc.Message, tc.Signature, string(tc.Context))
 	}
-	input, opts := dsaACVPMessage(t, mode, tc)
-	return Verify(pk, input, tc.Signature, opts)
 }
