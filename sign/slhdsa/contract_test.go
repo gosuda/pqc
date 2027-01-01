@@ -225,21 +225,69 @@ func TestFIPS140OnlyContract(t *testing.T) {
 		t.Fatal("policy rejection called external RNG")
 		return nil
 	})
-	assertDenied(t, p.Support(pqc.OpGenerateKey), pqc.ErrPolicyViolation)
-	if _, err := slhdsa.GenerateKeyWithRNG(p, never); !errors.Is(err, pqc.ErrPolicyViolation) {
+	if key, err := slhdsa.GenerateKeyWithRNG(p, never); key != nil || !errors.Is(err, pqc.ErrPolicyViolation) {
 		t.Fatalf("GenerateKeyWithRNG: %v", err)
 	}
-	if _, err := p.ImportExpandedKey(make([]byte, p.PrivateKeySize())); !errors.Is(err, pqc.ErrPolicyViolation) {
-		t.Fatalf("ImportExpandedKey should fail before recomputing PK.root: %v", err)
+	sk, err := slhdsa.GenerateKey(p)
+	assertSLHDecision(t, p.Support(pqc.OpGenerateKey), err)
+	defer sk.Destroy()
+	if sig, err := sk.SignWithOptions(nil, slhdsa.Options{RNG: never}); sig != nil || !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("strict signing with provider: %v", err)
 	}
-	pk, err := p.ImportPublicKey(make([]byte, p.PublicKeySize()))
+	checkSLHRepresentations(t, p, sk)
+	checkSLHOperations(t, sk)
+}
+
+func assertSLHDecision(t *testing.T, s pqc.OperationSupport, err error) {
+	t.Helper()
+	if !s.Allowed || s.Reason != nil || s.Backend != pqc.BackendLocal || err != nil {
+		t.Fatalf("local operation: support=%+v, actual=%v", s, err)
+	}
+}
+
+func checkSLHRepresentations(t *testing.T, p slhdsa.Parameters, sk *slhdsa.PrivateKey) {
+	t.Helper()
+	seed, err := sk.ExportSeed()
+	assertSLHDecision(t, sk.Support(pqc.OpExportSeed), err)
+	defer clear(seed)
+	fromSeed, err := p.ImportSeed(seed)
+	assertSLHDecision(t, p.Support(pqc.OpImportSeed), err)
+	defer fromSeed.Destroy()
+	exp, err := sk.ExportExpanded()
+	assertSLHDecision(t, sk.Support(pqc.OpExportExpanded), err)
+	defer clear(exp)
+	fromExpanded, err := p.ImportExpandedKey(exp)
+	assertSLHDecision(t, p.Support(pqc.OpImportExpandedKey), err)
+	defer fromExpanded.Destroy()
+	if !fromSeed.Equal(fromExpanded) || len(exp) != p.ExpandedPrivateKeySize() {
+		t.Fatal("private key representations disagree")
+	}
+	pub, err := sk.PublicKey().ExportRaw()
+	assertSLHDecision(t, sk.PublicKey().Support(pqc.OpExportRaw), err)
+	roundTrip, err := p.ImportPublicKey(pub)
+	assertSLHDecision(t, p.Support(pqc.OpImportPublicKey), err)
+	if !roundTrip.Equal(sk.PublicKey()) {
+		t.Fatal("public key differs after import")
+	}
+}
+
+func checkSLHOperations(t *testing.T, sk *slhdsa.PrivateKey) {
+	t.Helper()
+	pk := sk.PublicKey()
+	sig, err := sk.Sign(nil)
+	assertSLHDecision(t, sk.Support(pqc.OpSign), err)
+	assertSLHDecision(t, pk.Support(pqc.OpVerify), pk.Verify(nil, sig))
+	sig, err = sk.SignDeterministic(nil)
+	assertSLHDecision(t, sk.Support(pqc.OpSignDeterministic), err)
+	assertSLHDecision(t, pk.Support(pqc.OpVerify), pk.Verify(nil, sig))
+	sum := sha256.Sum256(nil)
+	d, err := pqc.NewDigest(pqc.PreHashSHA256, sum[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertDenied(t, pk.Support(pqc.OpVerify), pqc.ErrPolicyViolation)
-	if err := pk.Verify(nil, nil); !errors.Is(err, pqc.ErrPolicyViolation) {
-		t.Fatalf("Verify: %v", err)
-	}
+	sig, err = sk.SignDigest(d)
+	assertSLHDecision(t, sk.Support(pqc.OpSignDigest), err)
+	assertSLHDecision(t, pk.Support(pqc.OpVerifyDigest), pk.VerifyDigest(d, sig))
 }
 
 func assertDenied(t *testing.T, s pqc.OperationSupport, want error) {

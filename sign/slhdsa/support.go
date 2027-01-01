@@ -1,29 +1,20 @@
 package slhdsa
 
 import (
-	"crypto/fips140"
-
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/policy"
 )
 
-func localCryptoSupport() pqc.OperationSupport {
-	if fips140.Enforced() {
-		return policy.Deny(pqc.ErrPolicyViolation)
-	}
-	return policy.Allow(pqc.BackendLocal)
-}
-
 // Support reports availability of key generation and imports for p.
+// Local SLH-DSA is not an approved service. Strict mode disallows an
+// explicit entropy provider even when the default operation is available.
 func (p Parameters) Support(op pqc.Operation) pqc.OperationSupport {
 	if _, err := p.spec(); err != nil {
 		return policy.Deny(err)
 	}
 	switch op {
-	case pqc.OpImportPublicKey:
+	case pqc.OpImportPublicKey, pqc.OpGenerateKey, pqc.OpImportSeed, pqc.OpImportExpandedKey:
 		return policy.Allow(pqc.BackendLocal)
-	case pqc.OpGenerateKey, pqc.OpImportSeed, pqc.OpImportExpandedKey:
-		return localCryptoSupport()
 	default:
 		return policy.Deny(pqc.ErrUnsupportedSuite)
 	}
@@ -33,7 +24,7 @@ func (p Parameters) signatureSupport(op pqc.Operation) pqc.OperationSupport {
 	if (op == pqc.OpSignDigest || op == pqc.OpVerifyDigest) && p.bound && p.ph == pqc.PreHashNone {
 		return policy.Deny(pqc.ErrInvalidInput)
 	}
-	return localCryptoSupport()
+	return policy.Allow(pqc.BackendLocal)
 }
 
 // Support reports availability of exports and signing with default entropy.

@@ -27,10 +27,10 @@ type PublicKey struct {
 
 // ImportPublicKey parses a canonical FIPS 203 ML-KEM encapsulation key.
 func (p Parameters) ImportPublicKey(raw []byte) (*PublicKey, error) {
-	spec, err := p.spec()
-	if err != nil {
-		return nil, err
+	if s := p.Support(pqc.OpImportPublicKey); !s.Allowed {
+		return nil, s.Reason
 	}
+	spec := paramTable[p.id]
 	if len(raw) != spec.pkSize {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -62,11 +62,10 @@ func (pk *PublicKey) rawBytes() []byte {
 //
 //go:noinline
 func (pk *PublicKey) ExportRaw() ([]byte, error) {
-	raw := pk.rawBytes()
-	if raw == nil {
-		return nil, pqc.ErrInvalidKey
+	if s := pk.Support(pqc.OpExportRaw); !s.Allowed {
+		return nil, s.Reason
 	}
-	return bytes.Clone(raw), nil
+	return bytes.Clone(pk.rawBytes()), nil
 }
 
 // Equal reports whether pk and x represent the same ML-KEM public key.

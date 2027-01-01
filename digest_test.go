@@ -8,6 +8,9 @@ import (
 )
 
 func TestDigestOwnership(t *testing.T) {
+	if (pqc.Digest{}).Bytes() != nil {
+		t.Fatal("zero digest has bytes")
+	}
 	for alg := pqc.PreHashSHA224; alg <= pqc.PreHashSHAKE256; alg++ {
 		checkDigestCopy(t, alg)
 	}

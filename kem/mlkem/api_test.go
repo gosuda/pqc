@@ -238,3 +238,25 @@ func checkMLKEMProviderKeyGen(t *testing.T, p mlkem.Parameters) {
 		t.Fatal("the key retained its generation provider")
 	}
 }
+
+func TestOversizedOutputIsUntouched(t *testing.T) {
+	sk, err := mlkem.GenerateKey(mlkem.MLKEM768())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	pk := sk.PublicKey()
+	ss, ct, err := pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(ss)
+	large := bytes.Repeat([]byte{0x63}, len(ss)+1)
+	copyOfCT := bytes.Clone(ct)
+	if err := pk.EncapsulateTo(large, ct); !errors.Is(err, pqc.ErrShortBuffer) || !bytes.Equal(ct, copyOfCT) {
+		t.Fatalf("oversized encapsulation destination: %v", err)
+	}
+	if err := sk.DecapsulateTo(large, ct); !errors.Is(err, pqc.ErrShortBuffer) || !bytes.Equal(large, bytes.Repeat([]byte{0x63}, len(large))) {
+		t.Fatalf("oversized decapsulation destination: %v", err)
+	}
+}

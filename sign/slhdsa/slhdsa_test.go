@@ -202,7 +202,7 @@ func checkExportedKeySizes(t *testing.T, sk *slhdsa.PrivateKey) {
 	if err != nil {
 		t.Fatalf("ExportRaw: %v", err)
 	}
-	if len(pub) != p.PublicKeySize() || len(exp) != p.PrivateKeySize() {
+	if len(pub) != p.PublicKeySize() || len(exp) != p.ExpandedPrivateKeySize() {
 		t.Fatal("unexpected key sizes")
 	}
 }

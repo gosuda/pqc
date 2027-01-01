@@ -25,4 +25,10 @@ func NewDigest(algorithm PreHash, sum []byte) (Digest, error) {
 func (d Digest) Algorithm() PreHash { return d.algorithm }
 
 // Bytes returns a private copy of the digest or nil for a zero Digest.
-func (d Digest) Bytes() []byte { return d.sum[:d.algorithm.DigestSize()] }
+func (d Digest) Bytes() []byte {
+	n := d.algorithm.DigestSize()
+	if n == 0 {
+		return nil
+	}
+	return d.sum[:n:n]
+}

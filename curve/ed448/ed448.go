@@ -324,6 +324,8 @@ func (sk *PrivateKey) copySeed(dst []byte) error {
 }
 
 // Support reports the availability of signing or seed export on sk.
+// OpSignDigest refers to AsSigner().Sign with the 64-byte Ed448ph digest.
+// The direct SignPreHash method takes the original message.
 func (sk *PrivateKey) Support(op pqc.Operation) pqc.OperationSupport {
 	switch op {
 	case pqc.OpSign, pqc.OpSignDeterministic, pqc.OpSignDigest, pqc.OpExportSeed:

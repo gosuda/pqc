@@ -136,13 +136,14 @@ func (pk *PublicKey) encapsulate() (sharedKey, ciphertext []byte, err error) {
 	return ss, ct, nil
 }
 
-// EncapsulateWithRNG uses only provider for both encapsulation components.
+// EncapsulateWithRNG draws the 32-byte X25519 ephemeral seed first, then the
+// ML-KEM encapsulation randomness. Neither draw falls back to crypto/rand.
 func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphertext []byte, err error) {
 	if err := entropy.Validate(provider); err != nil {
 		return nil, nil, err
 	}
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
+	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
+		return nil, nil, s.Reason
 	}
 	if pk.pq.Support(pqc.OpEncapsulate).Backend != pqc.BackendLocal {
 		return nil, nil, pqc.ErrUnsupportedSuite

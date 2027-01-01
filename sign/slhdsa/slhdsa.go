@@ -25,10 +25,10 @@ type PublicKey struct {
 
 // ImportPublicKey imports a FIPS 205 public key (PK.seed || PK.root) with p's mode.
 func (p Parameters) ImportPublicKey(raw []byte) (*PublicKey, error) {
-	spec, err := p.spec()
-	if err != nil {
+	if err := p.Support(pqc.OpImportPublicKey).Reason; err != nil {
 		return nil, err
 	}
+	spec := paramTable[p.id]
 	if len(raw) != 2*spec.n {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -48,8 +48,8 @@ func (pk *PublicKey) Parameters() Parameters {
 // ExportRaw returns a copy of the FIPS 205 public key (PK.seed || PK.root).
 // The raw encoding does not include the parameter set or signature mode.
 func (pk *PublicKey) ExportRaw() ([]byte, error) {
-	if pk == nil || pk.rawLen == 0 {
-		return nil, pqc.ErrInvalidKey
+	if s := pk.Support(pqc.OpExportRaw); !s.Allowed {
+		return nil, s.Reason
 	}
 	return append([]byte(nil), pk.raw[:pk.rawLen]...), nil
 }
@@ -86,17 +86,14 @@ func GenerateKeyWithRNG(p Parameters, provider rng.Provider) (*PrivateKey, error
 }
 
 func generateKey(p Parameters, provider rng.Provider) (*PrivateKey, error) {
-	spec, err := p.spec()
-	if err != nil {
+	if err := p.Support(pqc.OpGenerateKey).Reason; err != nil {
 		return nil, err
 	}
+	spec := paramTable[p.id]
 	var seed [3 * maxN]byte
 	defer subtleext.ClearBytes(seed[:])
 	input := seed[:3*spec.n]
 	if provider == nil {
-		if err := localCryptoSupport().Reason; err != nil {
-			return nil, err
-		}
 		_, _ = rand.Read(input)
 	} else if err := entropy.Fill(provider, input); err != nil {
 		return nil, err
@@ -214,10 +211,14 @@ func (sk *PrivateKey) ExportExpanded() ([]byte, error) {
 }
 
 func (sk *PrivateKey) export(dst []byte, expanded bool) ([]byte, error) {
-	pk := sk.PublicKey()
-	if pk == nil {
-		return nil, pqc.ErrInvalidKey
+	op := pqc.OpExportSeed
+	if expanded {
+		op = pqc.OpExportExpanded
 	}
+	if err := sk.Support(op).Reason; err != nil {
+		return nil, err
+	}
+	pk := sk.PublicKey()
 	secret := dst[:pk.rawLen]
 	if err := sk.snapshotSecret(secret); err != nil {
 		subtleext.ClearBytes(secret)

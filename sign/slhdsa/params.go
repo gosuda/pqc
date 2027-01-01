@@ -119,8 +119,8 @@ func (p Parameters) String() string {
 // PublicKeySize returns 2*n bytes.
 func (p Parameters) PublicKeySize() int { s, _ := p.spec(); return 2 * s.n }
 
-// PrivateKeySize returns 4*n bytes (SK.seed || SK.prf || PK.seed || PK.root).
-func (p Parameters) PrivateKeySize() int { s, _ := p.spec(); return 4 * s.n }
+// ExpandedPrivateKeySize returns 4*n bytes (SK.seed || SK.prf || PK.seed || PK.root).
+func (p Parameters) ExpandedPrivateKeySize() int { s, _ := p.spec(); return 4 * s.n }
 
 // SeedSize returns 3*n bytes (SK.seed || SK.prf || PK.seed) for deterministic key generation.
 func (p Parameters) SeedSize() int { s, _ := p.spec(); return 3 * s.n }
