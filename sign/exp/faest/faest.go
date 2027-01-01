@@ -452,11 +452,12 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	}
 	p := sk.params
 	key, xIn := sk.key, sk.x
-	mu := hashMu(p, sk.pub.raw, ctxStr, msg)
+	pubRaw := sk.pub.raw
 	vc := p.voleCfg()
 	var proof []byte
 	var signOK bool
 	secretmem.Do(func() {
+		mu := hashMu(p, pubRaw, ctxStr, msg)
 		rho := deriveFAESTRho(p.id, key, mu, extra[:])
 		defer subtleext.ClearBytes(rho)
 		witness, y, okW := computeAESWitness(p, key, xIn)

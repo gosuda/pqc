@@ -17,5 +17,9 @@ sizes:
 kat-provenance: self-generated-cleanroom
 kat-source: cleanroom-deterministic-v0
 testvectors-sha256: 2fe07e697784bfb13063c2c65c4788b23260d0ef172176734d8c11a1753c5920
+external-key-fixtures:
+  source: FAEST_round3.zip, faest_128f and faest_128s, identical sk || pk pairs, AES only
+  archive-sha256: cd3d2228db4244a825e8931daf90c1ca6f795184339358f1b32c4f14fd64bc48
+  records: RSP counts 0 through 99 per set, not signature KATs
 pqclean-compat: experimental-cleanroom
 final-spec-delta: experimental AES-OWF VOLEitH QuickSilver SHAKE256 v0 track; subject to NIST Round 3 standardization changes

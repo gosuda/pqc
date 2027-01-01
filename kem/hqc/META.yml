@@ -8,6 +8,10 @@ sizes:
   ss: 32
 kat-provenance: official-external
 kat-source: pqc-hqc/hqc-v5.1.1
+official-kat:
+  source: https://gitlab.com/pqc-hqc/hqc/-/archive/v5.1.1/hqc-v5.1.1.tar.gz
+  archive-sha256: 496e9e772abf4e2b0e93a7df4eebec0ee3b529a91612074b57e35e2afa1871bf
+  records: HQC-1/3/5, 100 KEM records and 800 Reed-Solomon records per set
 testvectors-sha256: ecaf0cdf26e803f2f68ddbbedd4c06f8728bb64b4c0e8a409154c6064976629b
 pqclean-compat: none-v51-breaks-2023-and-v50
 final-spec-delta: implements HQC Specification v5.1 (2026/11/09, reference v5.1.1: HQC-1/3/5 weights 67/76, 101/114, 132/150, GF(2^8) mod 0x11b with alpha=0x03, compressed 32B dk_KEM=seed_KEM, raw SHAKE256 PKE XOF, parameter-bound seed_KEM||kBytes KEM XOF, v5.1 RM(1,7) and RS codec) pending FIPS 207

@@ -53,6 +53,8 @@ import "crypto/subtle"
 func Do(fn func()) {
 	subtle.WithDataIndependentTiming(fn)
 }
+
+func RuntimeSecretActive() bool { return false }
 `)
 	writeDITFixtureFile(t, dir, "internal/secretmem/secret_linux.go", `//go:build goexperiment.runtimesecret && linux && (amd64 || arm64)
 
@@ -68,13 +70,29 @@ func Do(fn func()) {
 		subtle.WithDataIndependentTiming(fn)
 	})
 }
+
+func RuntimeSecretActive() bool { return true }
 `)
 	for _, relPkg := range ditRequiredPkgs {
-		pkgName := filepath.Base(relPkg)
-		src := "package " + pkgName + "\n\nimport \"" + mod + "/internal/secretmem\"\n\nfunc Run() { secretmem.Do(func() {}) }\n"
-		writeDITFixtureFile(t, dir, relPkg+"/op.go", src)
+		writeDITFixtureFile(t, dir, relPkg+"/op.go", ditFixtureCallSource(filepath.Base(relPkg)))
 	}
 	return dir
+}
+
+func ditFixtureCallSource(pkg string) string {
+	return `package ` + pkg + `
+
+import (
+	"crypto/sha256"
+	"example.com/ditfixture/internal/secretmem"
+)
+
+func Run(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+`
 }
 
 func writeDITFixtureFile(t *testing.T, root, rel, content string) {
@@ -266,12 +284,163 @@ func Do(fn func()) {
 
 func TestDITNegativeMissingRequiredPackageCall(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name string
+		rel  string
+		src  string
+		want string
+	}{
+		{"test call only", "op_test.go", ditFixtureCallSource("authbox"), "linux/amd64"},
+		{"wrong platform", "op_linux.go", ditFixtureCallSource("authbox"), "darwin/arm64"},
+		{"excluded in purego", "op_no_purego.go", "//go:build !purego\n\n" + ditFixtureCallSource("authbox"), "linux/amd64 (purego)"},
+		{"excluded in Windows", "op_portable.go", "//go:build !windows\n\n" + ditFixtureCallSource("authbox"), "windows/amd64"},
+		{"excluded on arm64", "op_amd64.go", ditFixtureCallSource("authbox"), "linux/arm64"},
+		{"cgo only", "op_cgo.go", strings.Replace(ditFixtureCallSource("authbox"), "import (", "import \"C\"\n\nimport (", 1), "linux/amd64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := createValidDITFixture(t)
+			writeDITFixtureFile(t, dir, "authbox/op.go", "package authbox\n")
+			writeDITFixtureFile(t, dir, "authbox/"+tc.rel, tc.src)
+			requireDITRejection(t, dir, "authbox", "0 non-test calls", tc.want)
+		})
+	}
+}
+
+func TestDITSecretmemLock(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, file, old, replacement, diagnostic string
+	}{
+		{
+			"legacy line alongside constraint", "secret_fallback.go",
+			"\n\npackage", "\n// +build !goexperiment.runtimesecret\n\npackage", "//go:build constraint",
+		},
+		{
+			"directive attached to package", "secret_linux.go",
+			"\n\npackage", "\npackage", "separated from the package",
+		},
+		{
+			"second statement after fallback call", "secret_fallback.go",
+			"WithDataIndependentTiming(fn)", "WithDataIndependentTiming(fn)\n\tfn()", "sole statement",
+		},
+		{
+			"second statement inside runtime closure", "secret_linux.go",
+			"WithDataIndependentTiming(fn)", "WithDataIndependentTiming(fn)\n\t\tfn()", "one statement at each level",
+		},
+		{
+			"fallback reports runtime active", "secret_fallback.go",
+			"return false", "return true", "single return false",
+		},
+		{
+			"runtime result is not a single literal", "secret_linux.go",
+			"return true", "enabled := true; return enabled", "single return true",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := createValidDITFixture(t)
+			rel := "internal/secretmem/" + tc.file
+			src, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeDITFixtureFile(t, dir, rel, strings.Replace(string(src), tc.old, tc.replacement, 1))
+			requireDITRejection(t, dir, tc.file, tc.diagnostic)
+		})
+	}
+
+	t.Run("third implementation selected outside supported architectures", func(t *testing.T) {
+		t.Parallel()
+		dir := createValidDITFixture(t)
+		writeDITFixtureFile(t, dir, "internal/secretmem/alt_linux_386.go", "package secretmem\n")
+		requireDITRejection(t, dir, "MatchFile", "alt_linux_386.go", "linux/386", "only secret_fallback.go should match")
+	})
+}
+
+func TestDITNegativeRuntimeSecretBuildTag(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ rel, src string }{
+		{"authbox/hidden_plan9.go", "//go:build plan9 && !goexperiment.runtimesecret\n\npackage authbox\n"},
+		{"authbox/hidden_test.go", "// +build linux,!goexperiment.runtimesecret\n\npackage authbox\n"},
+		{"authbox/secret_linux.go", "//go:build goexperiment.runtimesecret\n\npackage authbox\n"},
+		{"tools/fixture/hidden_plan9.s", "\uFEFF/* license */\r\n// +build plan9,!goexperiment.runtimesecret\r\n\r\nTEXT ·foo(SB),$0-0\r\n"},
+		{"authbox/hidden_plan9.s", "//go:build plan9 && goexperiment.runtimesecret\n\nTEXT ·foo(SB),$0-0\n"},
+	} {
+		t.Run(tc.rel, func(t *testing.T) {
+			t.Parallel()
+			dir := createValidDITFixture(t)
+			writeDITFixtureFile(t, dir, tc.rel, tc.src)
+			requireDITRejection(t, dir, filepath.Base(tc.rel), "forbidden build tag goexperiment.runtimesecret")
+		})
+	}
+}
+
+func TestDITNegativeStubCallbacks(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, imports, body string }{
+		{"empty", "", "secretmem.Do(func() {})"},
+		{"bare return", "", "secretmem.Do(func() { return })"},
+		{"builtin-only", "", "secretmem.Do(func() { _ = len(key); clear(key) })"},
+		{"conversion-only", "", "secretmem.Do(func() { _ = string(key) })"},
+		{"unsafe alias only", `u "unsafe"`, "secretmem.Do(func() { _ = u.Sizeof(key) })"},
+		{"unused nested function", `"crypto/sha256"`, "secretmem.Do(func() { _ = func() { _ = sha256.Sum256(key) } })"},
+		{"goroutine only", `"crypto/sha256"`, "secretmem.Do(func() { go sha256.Sum256(key) })"},
+		{"named empty closure", "", "digest := func() {}; secretmem.Do(digest)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := createValidDITFixture(t)
+			src := "package authbox\n\nimport (\n\"example.com/ditfixture/internal/secretmem\"\n" + tc.imports +
+				"\n)\n\nfunc Stub(key []byte) { " + tc.body + " }\n"
+			writeDITFixtureFile(t, dir, "authbox/stub.go", src)
+			requireDITRejection(t, dir, "stub.go", "secretmem.Do has a stub")
+		})
+	}
+}
+
+func TestDITAcceptsLocalCallbackAndTagMentions(t *testing.T) {
+	t.Parallel()
+
 	dir := createValidDITFixture(t)
-	writeDITFixtureFile(t, dir, "kem/mlkem/op.go", "package mlkem\n\nfunc Run() {}\n")
-	err := CheckDIT(ctx, dir)
-	if err == nil || !strings.Contains(err.Error(), "kem/mlkem") || !strings.Contains(err.Error(), "0 non-test calls") {
-		t.Fatalf("missing secretmem.Do in kem/mlkem err = %v, want kem/mlkem 0 non-test calls error", err)
+	writeDITFixtureFile(t, dir, "authbox/op.go", strings.Replace(
+		ditFixtureCallSource("authbox"),
+		"secretmem.Do(func() { out = sha256.Sum256(key) })",
+		"digest := func() { out = sha256.Sum256(key) }\n\tsecretmem.Do(digest)",
+		1,
+	))
+	writeDITFixtureFile(t, dir, "authbox/unselected.go", `//go:build goexperiment.runtimesecret_extra
+
+package authbox
+
+const buildTagMention = "//go:build goexperiment.runtimesecret"
+`)
+	writeDITFixtureFile(t, dir, "authbox/unselected.s", `/*
+ //go:build goexperiment.runtimesecret
+*/
+//go:build plan9
+
+TEXT ·foo(SB),$0-0
+`)
+	if err := CheckDIT(context.Background(), dir); err != nil {
+		t.Fatalf("CheckDIT rejected named callback or non-directive text: %v", err)
+	}
+}
+
+func requireDITRejection(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	err := CheckDIT(context.Background(), dir)
+	if err == nil {
+		t.Fatalf("CheckDIT accepted fixture, want error containing %q", want)
+	}
+	for _, part := range want {
+		if !strings.Contains(err.Error(), part) {
+			t.Fatalf("CheckDIT error = %v, want substring %q", err, part)
+		}
 	}
 }
 
@@ -283,12 +452,15 @@ func TestDITNegativeForbiddenInStrictFuncAndGobraFiles(t *testing.T) {
 	dirStrict := createValidDITFixture(t)
 	writeDITFixtureFile(t, dirStrict, "kem/mlkem/strict_bad.go", `package mlkem
 
-import "example.com/ditfixture/internal/secretmem"
+import (
+	"crypto/sha256"
+	"example.com/ditfixture/internal/secretmem"
+)
 
 //ct:strict
 //go:noinline
-func BadStrictLeaf() {
-	secretmem.Do(func() {})
+func BadStrictLeaf(key []byte) {
+	secretmem.Do(func() { _ = sha256.Sum256(key) })
 }
 `)
 	if err := CheckDIT(ctx, dirStrict); err == nil || !strings.Contains(err.Error(), "//ct:strict") {
@@ -297,28 +469,14 @@ func BadStrictLeaf() {
 
 	// 2. secretmem.Do inside *_core_verified.go must fail.
 	dirVerified := createValidDITFixture(t)
-	writeDITFixtureFile(t, dirVerified, "internal/boxaead/frame_core_verified.go", `package boxaead
-
-import "example.com/ditfixture/internal/secretmem"
-
-func BadCore() {
-	secretmem.Do(func() {})
-}
-`)
+	writeDITFixtureFile(t, dirVerified, "internal/boxaead/frame_core_verified.go", ditFixtureCallSource("boxaead"))
 	if err := CheckDIT(ctx, dirVerified); err == nil || !strings.Contains(err.Error(), "Gobra core file") {
 		t.Fatalf("secretmem.Do in *_core_verified.go err = %v, want Gobra core file error", err)
 	}
 
 	// 3. secretmem.Do inside statemachine_core.go must fail.
 	dirSM := createValidDITFixture(t)
-	writeDITFixtureFile(t, dirSM, "cascade/statemachine_core.go", `package cascade
-
-import "example.com/ditfixture/internal/secretmem"
-
-func BadSM() {
-	secretmem.Do(func() {})
-}
-`)
+	writeDITFixtureFile(t, dirSM, "cascade/statemachine_core.go", ditFixtureCallSource("cascade"))
 	if err := CheckDIT(ctx, dirSM); err == nil || !strings.Contains(err.Error(), "Gobra core file") {
 		t.Fatalf("secretmem.Do in statemachine_core.go err = %v, want Gobra core file error", err)
 	}
@@ -335,7 +493,7 @@ func TestDITNegativeManifestGobraAndDotImports(t *testing.T) {
 	} {
 		dirManifest := createValidDITFixture(t)
 		pkg := filepath.Base(filepath.Dir(rel))
-		writeDITFixtureFile(t, dirManifest, rel, "package "+pkg+"\n\nimport \"example.com/ditfixture/internal/secretmem\"\n\nfunc BadManifestCore() {\n\tsecretmem.Do(func() {})\n}\n")
+		writeDITFixtureFile(t, dirManifest, rel, ditFixtureCallSource(pkg))
 		if err := CheckDIT(ctx, dirManifest); err == nil || !strings.Contains(err.Error(), "Gobra core file") {
 			t.Fatalf("secretmem.Do in manifest Gobra file %s err = %v, want Gobra core file error", rel, err)
 		}
@@ -345,10 +503,13 @@ func TestDITNegativeManifestGobraAndDotImports(t *testing.T) {
 	dirDotGobra := createValidDITFixture(t)
 	writeDITFixtureFile(t, dirDotGobra, "internal/slicealias/prospective.go", `package slicealias
 
-import . "example.com/ditfixture/internal/secretmem"
+import (
+	"crypto/sha256"
+	. "example.com/ditfixture/internal/secretmem"
+)
 
-func BadDotGobra() {
-	Do(func() {})
+func BadDotGobra(key []byte) {
+	Do(func() { _ = sha256.Sum256(key) })
 }
 `)
 	if err := CheckDIT(ctx, dirDotGobra); err == nil || !strings.Contains(err.Error(), "forbidden dot-import") {
@@ -359,12 +520,15 @@ func BadDotGobra() {
 	dirDotStrict := createValidDITFixture(t)
 	writeDITFixtureFile(t, dirDotStrict, "kem/mlkem/strict_dot.go", `package mlkem
 
-import . "example.com/ditfixture/internal/secretmem"
+import (
+	"crypto/sha256"
+	. "example.com/ditfixture/internal/secretmem"
+)
 
 //ct:strict
 //go:noinline
-func BadDotStrict() {
-	Do(func() {})
+func BadDotStrict(key []byte) {
+	Do(func() { _ = sha256.Sum256(key) })
 }
 `)
 	if err := CheckDIT(ctx, dirDotStrict); err == nil || !strings.Contains(err.Error(), "forbidden dot-import") {

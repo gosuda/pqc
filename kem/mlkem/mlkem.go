@@ -272,7 +272,11 @@ func NewPrivateKeyFromExpanded(params Parameters, dk []byte) (*PrivateKey, error
 	if err != nil {
 		return nil, err
 	}
-	if !validateExpandedDK(spec, dk) || spec.dkSize <= 0 || spec.dkSize > MLKEM1024ExpandedKeySize {
+	var valid bool
+	secretmem.Do(func() {
+		valid = validateExpandedDK(spec, dk)
+	})
+	if !valid || spec.dkSize <= 0 || spec.dkSize > MLKEM1024ExpandedKeySize {
 		return nil, pqc.ErrInvalidKey
 	}
 	ek := sliceRange(dk, spec.dkPKELen, spec.dkPKELen+spec.pkSize)

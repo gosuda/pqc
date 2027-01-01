@@ -226,10 +226,12 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 		_, _ = sx.Write(seed)
 		_, _ = sx.Read(expanded[:])
 	} else {
-		xof := keccak.NewSHAKE256()
-		xof.Write(seed)
-		xof.Read(expanded[:])
-		xof.Zeroize()
+		secretmem.Do(func() {
+			xof := keccak.NewSHAKE256()
+			xof.Write(seed)
+			xof.Read(expanded[:])
+			xof.Zeroize()
+		})
 	}
 	defer subtleext.ClearBytes(expanded[:])
 

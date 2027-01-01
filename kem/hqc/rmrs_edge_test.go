@@ -110,9 +110,10 @@ func TestHQCOfficialV511RSVectors(t *testing.T) {
 				}
 			}
 			verifySample()
-			if checked == 0 {
-				t.Fatalf("no RS vectors checked in %s", tc.file)
+			if checked != 800 {
+				t.Fatalf("%s: checked %d RS vectors, want 800", tc.file, checked)
 			}
+			t.Logf("%d RS cases", checked)
 		})
 	}
 }

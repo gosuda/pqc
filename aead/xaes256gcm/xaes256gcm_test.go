@@ -5,6 +5,7 @@ import (
 	"crypto/sha3"
 	"encoding/hex"
 	"errors"
+	"os"
 	"sync"
 	"testing"
 
@@ -20,9 +21,9 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
-// TestC2SPVectors verifies the official C2SP XAES-256-GCM test vectors covering
+// TestOfficialC2SPXAES verifies the C2SP XAES-256-GCM test vectors covering
 // both MSB(L) = 0 and MSB(L) = 1 CMAC subkey derivation paths.
-func TestC2SPVectors(t *testing.T) {
+func TestOfficialC2SPXAES(t *testing.T) {
 	vectors := []struct {
 		name  string
 		key   string
@@ -30,6 +31,8 @@ func TestC2SPVectors(t *testing.T) {
 		pt    string
 		aad   string
 		want  string
+		k1    string
+		kSub  string
 	}{
 		{
 			name:  "msb_zero_empty_aad",
@@ -38,6 +41,8 @@ func TestC2SPVectors(t *testing.T) {
 			pt:    "584145532d3235362d47434d",                         // "XAES-256-GCM"
 			aad:   "",
 			want:  "ce546ef63c9cc60765923609b33a9a1974e96e52daf2fcf7075e2271",
+			k1:    "e531954aca063d5b8d9c47a47d4cc6f0",
+			kSub:  "c8612c9ed53fe43e8e005b828a1631a0bbcb6ab2f46514ec4f439fcfd0fa969b",
 		},
 		{
 			name:  "msb_one_with_aad",
@@ -46,6 +51,8 @@ func TestC2SPVectors(t *testing.T) {
 			pt:    "584145532d3235362d47434d",                         // "XAES-256-GCM"
 			aad:   "633273702e6f72672f584145532d3235362d47434d",       // "c2sp.org/XAES-256-GCM"
 			want:  "986ec1832593df5443a179437fd083bf3fdb41abd740a21f71eb769d",
+			k1:    "23810ec50edb99f374409466ed1f4b7b",
+			kSub:  "e9c621d4cdd9b11b00a6427ad7e559aeedd66b3857646677748f8ca796cb3fd8",
 		},
 	}
 
@@ -63,11 +70,12 @@ func TestC2SPVectors(t *testing.T) {
 			}
 			defer a.Destroy()
 
+			checkOfficialC2SPSubkeys(t, a.(*xaesCipher), nonce, [2]string{tc.k1, tc.kSub})
 			got := a.Seal(nil, nonce, pt, aad)
 			if !bytes.Equal(got, want) {
 				t.Fatalf("Seal mismatch:\n got  %x\n want %x", got, want)
 			}
-			dec, err := a.Open(nil, nonce, got, aad)
+			dec, err := a.Open(nil, nonce, want, aad)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -76,49 +84,87 @@ func TestC2SPVectors(t *testing.T) {
 			}
 		})
 	}
+	t.Log("C2SP XAES-256-GCM: 2 fixed cases")
 }
 
-// TestC2SPAccumulated10000 verifies the official C2SP 10,000-iteration SHAKE128
-// accumulated randomized test vector (e6b9edf2df6cec60c8cbd864e2211b597fb69a529160cd040d56c0c210081939).
-func TestC2SPAccumulated10000(t *testing.T) {
-	const wantHex = "e6b9edf2df6cec60c8cbd864e2211b597fb69a529160cd040d56c0c210081939"
-	s := sha3.NewSHAKE128()
-	d := sha3.NewSHAKE128()
+func checkOfficialC2SPSubkeys(t *testing.T, x *xaesCipher, nonce []byte, want [2]string) {
+	t.Helper()
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	if !bytes.Equal(x.k1[:], mustHex(t, want[0])) {
+		t.Fatalf("CMAC subkey K1 = %x, want %s", x.k1, want[0])
+	}
+	n1 := [gcmNonceSize]byte(nonce)
+	var kSub [KeySize]byte
+	deriveSubKey(x.block, &x.k1, &kSub, &n1)
+	if !bytes.Equal(kSub[:], mustHex(t, want[1])) {
+		t.Fatalf("derived AES key = %x, want %s", kSub, want[1])
+	}
+}
 
+func TestOfficialC2SPXAESAccumulated(t *testing.T) {
+	t.Parallel()
+	generator, digest := sha3.NewSHAKE128(), sha3.NewSHAKE128()
+	accumulateC2SPXAES(t, generator, digest, 10_000)
+
+	// The 10,000-case digest is also the prefix of the million-case stream.
+	state, err := digest.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := sha3.NewSHAKE128()
+	if err := prefix.UnmarshalBinary(state); err != nil {
+		t.Fatal(err)
+	}
+	checkC2SPAccumulatedHash(t, prefix, "e6b9edf2df6cec60c8cbd864e2211b597fb69a529160cd040d56c0c210081939")
+	t.Log("C2SP XAES-256-GCM: 10,000 accumulated cases")
+
+	if os.Getenv("PQC_FULL_KAT") == "1" {
+		accumulateC2SPXAES(t, generator, digest, 1_000_000-10_000)
+		checkC2SPAccumulatedHash(t, digest, "2163ae1445985a30b60585ee67daa55674df06901b890593e824b8a7c885ab15")
+		t.Log("C2SP XAES-256-GCM: 1,000,000 accumulated cases")
+	}
+}
+
+func accumulateC2SPXAES(t *testing.T, generator, digest *sha3.SHAKE, count int) {
+	t.Helper()
 	var key [KeySize]byte
 	var nonce [NonceSize]byte
-	var lenByte [1]byte
-
-	for i := range 10_000 {
-		_, _ = s.Read(key[:])
-		_, _ = s.Read(nonce[:])
-		_, _ = s.Read(lenByte[:])
-		pt := make([]byte, lenByte[0])
-		_, _ = s.Read(pt)
-		_, _ = s.Read(lenByte[:])
-		aad := make([]byte, lenByte[0])
-		_, _ = s.Read(aad)
-
+	var ptBuf, aadBuf, decBuf [255]byte
+	var ctBuf [255 + TagSize]byte
+	for i := range count {
+		_, _ = generator.Read(key[:])
+		_, _ = generator.Read(nonce[:])
+		pt := readC2SPXAESField(generator, &ptBuf)
+		aad := readC2SPXAESField(generator, &aadBuf)
 		a, err := New(key[:])
 		if err != nil {
 			t.Fatalf("iter %d New: %v", i, err)
 		}
-		ct := a.Seal(nil, nonce[:], pt, aad)
-		dec, err := a.Open(nil, nonce[:], ct, aad)
+		ct := a.Seal(ctBuf[:0], nonce[:], pt, aad)
+		dec, err := a.Open(decBuf[:0], nonce[:], ct, aad)
 		a.Destroy()
-		if err != nil {
-			t.Fatalf("iter %d Open: %v", i, err)
+		if err != nil || !bytes.Equal(dec, pt) {
+			t.Fatalf("iter %d Open = (%x, %v), want %x", i, dec, err, pt)
 		}
-		if !bytes.Equal(dec, pt) {
-			t.Fatalf("iter %d plaintext mismatch", i)
-		}
-		_, _ = d.Write(ct)
+		_, _ = digest.Write(ct)
 	}
+}
 
+func readC2SPXAESField(generator *sha3.SHAKE, buf *[255]byte) []byte {
+	var length [1]byte
+	_, _ = generator.Read(length[:])
+	out := buf[:length[0]]
+	_, _ = generator.Read(out)
+	return out
+}
+
+func checkC2SPAccumulatedHash(t *testing.T, digest *sha3.SHAKE, want string) {
+	t.Helper()
 	var got [32]byte
-	_, _ = d.Read(got[:])
-	if gotHex := hex.EncodeToString(got[:]); gotHex != wantHex {
-		t.Fatalf("accumulated 10,000 hash mismatch:\n got  %s\n want %s", gotHex, wantHex)
+	_, _ = digest.Read(got[:])
+	if gotHex := hex.EncodeToString(got[:]); gotHex != want {
+		t.Fatalf("accumulated hash = %s, want %s", gotHex, want)
 	}
 }
 

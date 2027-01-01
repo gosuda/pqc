@@ -188,21 +188,22 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	if !validComposite448SeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
-	var expanded [comp448ExpandedSeedSize]byte
-	xof := keccak.NewSHAKE256()
-	xof.Write([]byte(skgenDomain))
-	var lp [2]byte
-	_ = encodeComposite448LabelLenCore(&lp)
-	xof.Write(lp[:])
-	xof.Write([]byte(compositeLabel))
-	xof.Write(seed)
-	xof.Read(expanded[:])
-	xof.Zeroize()
-	defer subtleext.ClearBytes(expanded[:])
-
 	var pqSeed [comp448PQSeedSize]byte
 	var edSeed [comp448EdSeedSize]byte
-	splitComposite448ExpandedSeedCore(&pqSeed, &edSeed, &expanded)
+	secretmem.Do(func() {
+		var expanded [comp448ExpandedSeedSize]byte
+		xof := keccak.NewSHAKE256()
+		xof.Write([]byte(skgenDomain))
+		var lp [2]byte
+		_ = encodeComposite448LabelLenCore(&lp)
+		xof.Write(lp[:])
+		xof.Write([]byte(compositeLabel))
+		xof.Write(seed)
+		xof.Read(expanded[:])
+		xof.Zeroize()
+		splitComposite448ExpandedSeedCore(&pqSeed, &edSeed, &expanded)
+		subtleext.ClearBytes(expanded[:])
+	})
 	defer subtleext.Clear32(&pqSeed)
 	defer subtleext.ClearBytes(edSeed[:])
 	return newFromComponentSeeds(pqSeed[:], edSeed[:], seed)
@@ -350,8 +351,12 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if sk.pq == nil || sk.pub == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	var mPrimeBuf [len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + preHashSize]byte
-	mPrime := buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
+	var mPrimeBuf [comp448MPrimeMaxLen]byte
+	defer subtleext.ClearBytes(mPrimeBuf[:])
+	var mPrime []byte
+	secretmem.Do(func() {
+		mPrime = buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
+	})
 
 	pqOpts := &pqc.SignOptions{Context: compositeLabel}
 	var pqSig []byte

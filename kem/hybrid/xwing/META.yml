@@ -11,3 +11,8 @@ kat-source: stdlib-crypto-hpke-xwing
 testvectors-sha256: aaa3b4676374b170cc770c1c8d5358eed39980a79fbdd40fc6ea1dc432908f97
 pqclean-compat: n/a
 final-spec-delta: matches draft-ietf-hpke-pq and Go stdlib crypto/hpke MLKEM768X25519
+official-vectors:
+  source: https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt
+  source-sha256: 1353f61f0d706199d86b6802eab83cabbb5195b2d99fb35bca20f5e4f83db786
+  records: Appendix C, all three
+  fixture: testdata/xwing-11-appendix-c.json

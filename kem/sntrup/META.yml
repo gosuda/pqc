@@ -6,8 +6,14 @@ sizes:
   sk: 1763
   ct: 1039
   ss: 32
-kat-provenance: official-external
-kat-source: https://ntruprime.cr.yp.to/nist/ntruprime-20201007.tar.gz
+kat-provenance: self-generated-cleanroom
+kat-source: libntruprime-compatible deterministic Go KEM vectors
 testvectors-sha256: e5699527bbdca27b27dc8fc9470ec5007f641de6df13429e19bd52dd079a5495
+official-kat:
+  source: https://ntruprime.cr.yp.to/nist/ntruprime-20201007.tar.gz
+  archive-sha256: 280e5dad090144446a49cc0e283163b8167a7961f5ccb183817501fcc3b695ce
+  records: sntrup761, sntrup1013, and sntrup1277, counts 0 through 99 in each KAT/kem/<parameter>/kat_kem.rsp
+  coverage: Public and expanded key import, decapsulation including FO re-encryption, and implicit rejection against separately derived reference fallback values
+  exclusions: 100 each for unsupported sntrup653, sntrup857, sntrup953, ntrulpr653, ntrulpr761, ntrulpr857, ntrulpr953, ntrulpr1013, and ntrulpr1277
 pqclean-compat: clean-algebraic-subset
 final-spec-delta: implements libntruprime sntrup761/1013/1277 with SHAKE256 deterministic seed expansion and strict canonical pk decode

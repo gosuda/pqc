@@ -50,6 +50,17 @@ func buildCompositeMessageRep(dst *[comp25519MPrimeMaxLen]byte, ctxStr string, m
 	return dst[:n]
 }
 
+func buildSigningMessageRep(dst *[comp25519MPrimeMaxLen]byte, ctxStr string, msg []byte) []byte {
+	if fips140.Enabled() {
+		return buildCompositeMessageRep(dst, ctxStr, msg)
+	}
+	var mPrime []byte
+	secretmem.Do(func() {
+		mPrime = buildCompositeMessageRep(dst, ctxStr, msg)
+	})
+	return mPrime
+}
+
 func resolveSignOptions(o *pqc.SignOptions) (string, error) {
 	if o == nil {
 		return "", nil
@@ -188,12 +199,14 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 		}
 		_, _ = sx.Read(expanded[:])
 	} else {
-		xof := keccak.NewSHAKE256()
-		for _, part := range parts {
-			xof.Write(part)
-		}
-		xof.Read(expanded[:])
-		xof.Zeroize()
+		secretmem.Do(func() {
+			xof := keccak.NewSHAKE256()
+			for _, part := range parts {
+				xof.Write(part)
+			}
+			xof.Read(expanded[:])
+			xof.Zeroize()
+		})
 	}
 	defer subtleext.ClearBytes(expanded[:])
 
@@ -346,8 +359,9 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	if sk.pq == nil || sk.pub == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	var mPrimeBuf [len(compositePrefix) + len(compositeLabel) + 1 + pqc.MaxContextLength + sha512.Size]byte
-	mPrime := buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
+	var mPrimeBuf [comp25519MPrimeMaxLen]byte
+	defer subtleext.ClearBytes(mPrimeBuf[:])
+	mPrime := buildSigningMessageRep(&mPrimeBuf, ctxStr, msg)
 
 	pqOpts := &pqc.SignOptions{Context: compositeLabel}
 	var pqSig []byte

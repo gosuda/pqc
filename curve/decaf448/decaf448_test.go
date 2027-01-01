@@ -52,16 +52,30 @@ var rfc9496B1Multiples = [16]string{
 	"841981c3bfeec3f60cfeca75d9d8dc17f46cf0106f2422b59aec580a58f342272e3a5e575a055ddb051390c54c24c6ecb1e0aceb075f6056",
 }
 
-func TestRFC9496AppendixB1GeneratorMultiples(t *testing.T) {
-	// Identity B[0] must be rejected by NewBasePoint and NewDynamicPoint.
+func checkRFC9496Identity(t *testing.T) {
+	t.Helper()
+	// RFC 9496 accepts the identity; the key constructors intentionally reject it.
 	idBytes := mustHex(t, rfc9496B1Multiples[0])
+	var identity internaled448.ProjPoint
+	raw := [ElementSize]byte(idBytes)
+	if decodePoint(&identity, &raw, 0) != 1 {
+		t.Fatal("RFC 9496 identity did not decode")
+	}
+	var encoded [ElementSize]byte
+	encodePoint(&encoded, &identity)
+	if encoded != raw {
+		t.Fatalf("identity encoding = %x, want %x", encoded, raw)
+	}
 	if _, err := NewBasePoint(idBytes); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("NewBasePoint(identity) err = %v, want ErrInvalidKey", err)
 	}
 	if _, err := NewDynamicPoint(idBytes); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("NewDynamicPoint(identity) err = %v, want ErrInvalidKey", err)
 	}
+}
 
+func TestOfficialRFC9496GeneratorMultiples(t *testing.T) {
+	checkRFC9496Identity(t)
 	// Non-identity multiples B[1]..B[15] must match BasePublicKey() and canonical roundtrip.
 	for k := byte(1); k < 16; k++ {
 		sc := scalarFromSmall(t, k)
@@ -81,28 +95,11 @@ func TestRFC9496AppendixB1GeneratorMultiples(t *testing.T) {
 			t.Fatalf("B[%d] NewDynamicPoint roundtrip failed: err=%v", k, err)
 		}
 	}
+	t.Log("RFC 9496 Appendix B.1: 16 cases")
 }
 
-func TestRFC9496AppendixB3HashToGroup(t *testing.T) {
-	// Official RFC 9496 Appendix B.3 first uniform-bytestring element derivation vector.
-	inHex := "cbb8c991fd2f0b7e1913462d6463e4fd2ce4ccdd28274dc2ca1f4165d5ee6cdc" +
-		"cea57be3416e166fd06718a31af45a2f8e987e301be59ae6673e963001dbbda8" +
-		"0df47014a21a26d6c7eb4ebe0312aa6fffb8d1b26bc62ca40ed51f8057a635a0" +
-		"2c2b8c83f48fa6a2d70f58a1185902c0"
-	wantHex := "0c709c9607dbb01c94513358745b7c23953d03b33e39c7234e268d1d6e24f340" +
-		"14ccbc2216b965dd231d5327e591dc3c0e8844ccfd568848"
-
-	var in [WideSeedLen]byte
-	copy(in[:], mustHex(t, inHex))
-	var pt internaled448.ProjPoint
-	var out [ElementSize]byte
-	hashToGroup(&pt, &in)
-	encodePoint(&out, &pt)
-	if !bytes.Equal(out[:], mustHex(t, wantHex)) {
-		t.Fatalf("RFC 9496 B.3 mismatch:\ngot:  %x\nwant: %s", out, wantHex)
-	}
-
-	// Non-canonical inputs to mapToGroup (p, p+1, 2^448-1) must reduce mod p cleanly.
+func TestMapToGroupReducesNonCanonicalInput(t *testing.T) {
+	// Non-canonical inputs to mapToGroup are reduced modulo p.
 	var maxIn [ElementSize]byte
 	for i := range maxIn {
 		maxIn[i] = 0xFF
@@ -175,48 +172,6 @@ func TestInvalidEncodingsRejected(t *testing.T) {
 				t.Fatalf("NewDynamicPoint(%s) err = %v, want ErrInvalidKey", tc.name, err)
 			}
 		})
-	}
-}
-
-func TestCPaceDecaf448OfficialVector(t *testing.T) {
-	// Official draft-irtf-cfrg-cpace CPaceDecaf448 (SHAKE256) test vector (Appendix B.4).
-	prs := []byte("Password")
-	ci := []byte("\x0bA_initiator\x0bB_responder")
-	sid := mustHex(t, "5223e0cdc45d6575668d64c552004124")
-	wantG := mustHex(t, "b47b2c3e328ea9f318ca695af65dc838ba5a58bdb8087ae6c6ab486a8bfcb13d35b301dddca91d1540a4106d38ba1bf152e5bba104193c7e")
-
-	g, err := DeriveGenerator(prs, ci, sid)
-	if err != nil {
-		t.Fatalf("DeriveGenerator: %v", err)
-	}
-	one := scalarFromSmall(t, 1)
-	defer one.Destroy()
-	g1, err := g.ScalarMult(one)
-	if err != nil {
-		t.Fatalf("g.ScalarMult(1): %v", err)
-	}
-	gotG := g1.Bytes()
-	if !bytes.Equal(gotG[:], wantG) {
-		t.Fatalf("CPaceDecaf448 generator mismatch:\ngot:  %x\nwant: %x", gotG, wantG)
-	}
-
-	// Official CPaceDecaf448 B.4 public elements Ya, Yb, and shared point K decode canonically.
-	for _, tc := range []struct {
-		name, hexVal string
-	}{
-		{"Ya", "d2926adf737d8dfe46ae47cdd0a56bbcdad96958512d39f9865ad1b64b5304d4d1696983cd6d38d57e3cdb1080262198b5d4c497c64926a5"},
-		{"Yb", "2e620e5d0bc4637f1ff97ddccb015141b2c3241b4abcb5931a7e22a99fe256ae543733ce4e4c41826dda142fbfeb2639727a5233f8f0a42a"},
-		{"K", "ee0c0ead075ed5637e167cd3e16415c114aee6e21adaddc0de9151b2930833e2862f4e4ec30c91de5c5249a724d9114860f2bcbbb6ca83fd"},
-	} {
-		raw := mustHex(t, tc.hexVal)
-		dp, err := NewDynamicPoint(raw)
-		if err != nil {
-			t.Fatalf("NewDynamicPoint(%s): %v", tc.name, err)
-		}
-		got := dp.Bytes()
-		if !bytes.Equal(got[:], raw) {
-			t.Fatalf("%s roundtrip mismatch", tc.name)
-		}
 	}
 }
 

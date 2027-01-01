@@ -140,7 +140,7 @@ func verifyRFC8032Vector(t *testing.T, tc rfc8032Vec) {
 	checkRFC8032Rejections(t, vecCheckInput{pk: pk, msg: msg, wantSig: wantSig, preHash: tc.preHash, ctxStr: string(ctx)})
 }
 
-func TestRFC8032Ed448AndEd448phVectors(t *testing.T) {
+func TestOfficialRFC8032Ed448(t *testing.T) {
 	// Official RFC 8032 Section 7.4 (Ed448) and Section 7.5 (Ed448ph) test vectors.
 	vectors := []rfc8032Vec{
 		{
@@ -191,6 +191,8 @@ func TestRFC8032Ed448AndEd448phVectors(t *testing.T) {
 			verifyRFC8032Vector(t, tc)
 		})
 	}
+	checkRFC8032LongerMessages(t)
+	t.Log("RFC 8032: 9 Ed448 and 2 Ed448ph cases")
 }
 
 func smallSubgroupPoints() [4][ed448.PublicKeySize]byte {

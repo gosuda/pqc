@@ -9,3 +9,71 @@ kat-source: NIST-SP-800-208+RFC-8554
 testvectors-sha256: 6c8d4a2b6c5910a34df2f7167feec164c42ff9e261019b19ffc02a79a14eb533
 pqclean-compat: n/a
 final-spec-delta: implements SP 800-208 LMS/HSS bound strictly to StateStore and GPQS sealed key blobs with fork PID detection
+external-vectors:
+  # The digest above still identifies the original cleanroom KAT.
+  # Signature fixture layout: public key || signature || message.
+  rfc8554:
+    source: https://www.rfc-editor.org/rfc/rfc8554.txt
+    section: Appendix F, Cases 1 and 2
+    duplicate-source: https://github.com/cisco/hash-sigs/blob/77688282cbfc0070f5355efeae8d2ea2f57b9168/test_testvector.c
+    records: 2
+    full-hss: 1
+    compatible-lms-components: 4
+    excluded: Case 2 uses mixed parameters across HSS levels; both LMS signatures are tested separately.
+    reproduction: Concatenate the labeled hex fields for public key, signature and message in order.
+    fixtures-sha256:
+      rfc8554-case1.bin: f34f36a857090d720f45b377be94c278a8aa658a901f18d9116108166da1ff37
+      rfc8554-case2.bin: 41eb494b476452c03c051feabc0a1852fd111ee832f98ee30d8b85f611b45bec
+  rfc9858:
+    source: https://www.rfc-editor.org/rfc/rfc9858.txt
+    section: Appendix A, A.1
+    records: 1
+    excluded: A.2 uses SHAKE M24 W8, A.3 uses SHAKE M32 W8, and A.4 uses SHA256 M24 H20 W4.
+    reproduction: Concatenate Figures 2, 4 and 3 as hex, stripping the HSS level count and Nspk from Figures 2 and 4.
+    fixtures-sha256:
+      rfc9858-case1.bin: 6488341f263d7c7d536e36d2e2ab39906614d690efa56e8b1d3bcc704a981a6a
+  nist-published-unit-tests:
+    source: https://github.com/usnistgov/ACVP-Server/tree/3adf0837732eab0f801b387692b2db2166687208/gen-val/src/crypto/test/NIST.CVP.ACVTS.Libraries.Crypto.LMS.Tests/Native
+    signature-records: 1
+    key-only-records: 3
+    reproduction: >-
+      For M24/H5/W8 take the signature in LmsTests.cs lines 39 and 63 (identical),
+      the key in Keys/LmsTestKeyPairProvider.cs line 531, and a 32-byte zero message.
+      For key-only cases take the literal public keys in Keys/LmsKeyPairFactoryTests.cs
+      lines 61, 68 and 90. Their seeds and key identifiers are zero.
+    duplicates: >-
+      LmsTests.cs lines 106-113 repeat the root signatures of RFC 8554 cases 1 and 2;
+      the two HssTests.cs vectors repeat the full RFC cases. M24/H5/W8 key generation
+      in LmsKeyPairFactoryTests.cs lines 57 and 117 repeats the key asserted by the signature fixture.
+    excluded: >-
+      LmsTests.cs has 14 unsupported small-tree signing assertions (7 pairs
+      of duplicates), 2 unsupported H25 signing assertions and 2 unsupported
+      standalone verification assertions. In LmsKeyPairFactoryTests.cs, 46 of
+      51 key expectations use unsupported LMS/LM-OTS pairings. The LM-OTS-only
+      and tree-node unit tests are not LMS/HSS signature records.
+    fixtures-sha256:
+      nist-lms-m24-h5-w8.bin: a058e8e2825c714da84e14a9d23a5d434c3f5d3aba74eea13d420a70e8c4f3d1
+      nist-key-sha256-m32-h5-w8.bin: 29a0f89a8f0746cfb02f7c1e17c0d906a038f3ef58f803573ccba0cd97b67514
+      nist-key-sha256-m32-h10-w4.bin: 3fe71d6ed572b4445d6b652394de80ac9c3c6d969f53dddbea30165ed7aa82fa
+      nist-key-shake-m32-h5-w4.bin: a7cb36221815c6183ce837930d0e989e7ec7ca59a07b2820c129126bd6c88d0e
+  nist-acvp-exclusions:
+    source: https://github.com/usnistgov/ACVP-Server/tree/3adf0837732eab0f801b387692b2db2166687208/gen-val/json-files
+    reason: All use LMOTS_SHA256_N24_W1 or LMOTS_SHA256_N24_W2, neither of which is supported.
+    # Groups in file order; tcId is consecutive from 1 to the total in each file.
+    internal-projection-group-sizes:
+      LMS-keyGen-1.0: [5, 4]
+      LMS-sigGen-1.0: [10, 10]
+      LMS-sigGen-SP800-208: [10, 32]
+      LMS-sigVer-1.0: [4, 4]
+      LMS-sigVer-SP800-208: [4, 4]
+  cisco-reference-generated:
+    source: https://github.com/cisco/hash-sigs/tree/1a86f19a55ee5cd018484f3194cb29f196af3886
+    records: 1
+    reproduction: >-
+      Build hss_lib.a and link against OpenSSL libcrypto. Call hss_generate_private_key
+      with one level, LMS type 15 and LM-OTS type 11. The test RNG callback fills each
+      requested buffer with its byte indices starting at zero. Use hss_load_private_key
+      and hss_generate_signature to sign the one-byte message 25 hex at leaf zero.
+      Strip the first four bytes of the HSS public key and signature to get raw LMS.
+    fixtures-sha256:
+      cisco-shake-h5-w4.bin: 6f7b1e633a4d8aa910acad92aff07a2b220fde2bbd244f0b948a3e39a802e56a

@@ -231,13 +231,13 @@ func NewPrivateKeyFromExpanded(params Parameters, encoded []byte) (*PrivateKey, 
 		return nil, pqc.ErrInvalidKey
 	}
 	var exp expandedSK
-	if !decodeSK(spec, encoded, &exp) {
-		clearExpandedSK(&exp)
-		return nil, pqc.ErrInvalidKey
-	}
 	var pkBuf [MLDSA87PublicKeySize]byte
 	pkSlice := pkBuf[:pkSize]
-	if !verifyExpandedConsistency(spec, &exp, pkSlice) {
+	var valid bool
+	secretmem.Do(func() {
+		valid = decodeSK(spec, encoded, &exp) && verifyExpandedConsistency(spec, &exp, pkSlice)
+	})
+	if !valid {
 		clearExpandedSK(&exp)
 		return nil, pqc.ErrInvalidKey
 	}
@@ -507,7 +507,11 @@ func (sk *PrivateKey) signPureLocked(spec paramSpec, req signCall) ([]byte, erro
 	if !ok {
 		return nil, pqc.ErrInvalidInput
 	}
-	mu := computePureMu(&sk.expanded.tr, ctxBytes, req.input)
+	tr := &sk.expanded.tr
+	var mu [MuSize]byte
+	secretmem.Do(func() {
+		mu = computePureMu(tr, ctxBytes, req.input)
+	})
 	sig, err := sk.signMuCleanroomLocked(spec, req.r, &mu, req.deterministic)
 	subtleext.ClearBytes(mu[:])
 	return sig, err
@@ -565,13 +569,24 @@ func (sk *PrivateKey) signPreHashLocked(spec paramSpec, req signCall) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	var digestBuf [64]byte
-	defer subtleext.ClearBytes(digestBuf[:])
-	digest, err := resolvePreHashDigest(&digestBuf, req)
+	var mu [MuSize]byte
+	digest := func() {
+		var digestBuf [64]byte
+		defer subtleext.ClearBytes(digestBuf[:])
+		var payload []byte
+		payload, err = resolvePreHashDigest(&digestBuf, req)
+		if err == nil {
+			mu = computeHashMuFIPSOrCleanroom(&sk.pub.tr, req.ro.ctx, &oid, payload)
+		}
+	}
+	if fips140.Enabled() {
+		digest()
+	} else {
+		secretmem.Do(digest)
+	}
 	if err != nil {
 		return nil, err
 	}
-	mu := computeHashMuFIPSOrCleanroom(&sk.pub.tr, req.ro.ctx, &oid, digest)
 	defer subtleext.ClearBytes(mu[:])
 	return sk.signMuWithStdlibOrCleanroomLocked(spec, req, &mu)
 }

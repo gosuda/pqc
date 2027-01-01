@@ -52,7 +52,7 @@ Pass `--require-external-tools` if you have the provers installed and want the s
 `ctaudit isolation` checks imports and linked symbols. Keep opt-in KEMs, stateful signatures, and experimental signers out of the baseline packages. The default AuthBox and registry probes also check for linked SLH-DSA functions.
 
 - Runtime dependencies stay limited to the standard library, `golang.org/x/sys`, and `golang.org/x/crypto/chacha20poly1305` (no other `golang.org/x/crypto/*` packages).
-- Packages outside `sign/exp/*` (including `tools/*` and `test/diffuzz`) cannot import `gosuda.org/pqc/sign/exp/*`. Production code cannot import test helpers (`internal/kemtest`, `sign/stateful/statefultest`, `sign/exp/internal/sigtest`).
+- Packages outside `sign/exp/*` (including `tools/*` and `test/diffuzz`) cannot import `gosuda.org/pqc/sign/exp/*`. Production code cannot import test helpers (`internal/acvptest`, `internal/kemtest`, `sign/stateful/statefultest`, `sign/exp/internal/sigtest`).
 - Baseline packages (`secretbox`, `sealbox`, `authbox`, `cascade`, `kem/hybrid/xwing`, `registry`) cannot transitively depend on conservative KEMs or stateful hash signers. The box packages and `xwing` also stay decoupled from `cascade`, and `xwing` cannot pull in `sign/mldsa` or `sign/slhdsa`.
 - Never register suites in `init()` or add mutable package-level state (`internal/cpu` feature detection is the only allowlisted `init()` exception). For each of those six baseline packages, `ctaudit isolation` compiles a standalone probe binary and runs `go tool nm` to verify no forbidden conservative, stateful, cascade, or experimental symbols get linked in.
 
@@ -76,6 +76,15 @@ Use the independent [wire tables](docs/wire-spec.md#suite-ids), not the implemen
 Run `./scripts/fuzz_parsers.sh` to replay the corpus. Add `--fuzztime=2s` to also run the same short fuzz pass as PR CI.
 
 ## Release checks
+
+The release uses two different Go 1.27 builds. `official-vectors` needs deterministic test hooks. `production-check` must reject them. To run both locally:
+
+```sh
+./scripts/test_official_vectors.sh
+./scripts/check_production.sh
+```
+
+The first command downloads the NIST projections unless `PQC_ACVP_DIR` points to a [local copy](docs/verification-vectors.md). Both jobs must pass on the release commit.
 
 Check the 13 [audit receipts](SECURITY.md#verification-layers-and-tcb) on the PR and again on `main`. The `execution` field distinguishes cache reuse from a fresh run. `./scripts/reproduce_audit.sh --require-external-tools` also checks that builds from two source directories yield identical SHA-256 digests.
 

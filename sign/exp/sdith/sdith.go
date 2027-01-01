@@ -729,11 +729,12 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	seedCopy := sk.seed
 	defer subtleext.ClearBytes(seedCopy[:])
 	witness, hMat, y := sk.witness, sk.pub.hMat, sk.pub.raw[seedHSize:]
-	mu := hashMu(p, sk.pub.raw, ctxStr, msg)
+	pubRaw := sk.pub.raw
 	vc := p.voleCfg()
 	var proof []byte
 	var signOK bool
 	secretmem.Do(func() {
+		mu := hashMu(p, pubRaw, ctxStr, msg)
 		rho := deriveSDitHRho(p.id, seedCopy[:], mu, extra[:])
 		defer subtleext.ClearBytes(rho)
 		in := voleith.ProveInput{Mu: mu, Rho: rho, Witness: witness}

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/kem/hybrid/mlkemecdh"
 	"gosuda.org/pqc/kem/hybrid/xwing"
@@ -232,13 +233,21 @@ func (k KEM) DeriveKeyPair(ikm []byte) (*PrivateKey, error) {
 	}
 	var suiteID [hpkeCoreKEMSuiteIDLen]byte
 	encodeHPKEKEMSuiteIDCore(&suiteID, k.desc.ID)
-	dk, err := SHAKE256().labeledDerive(kdfOp{
+	op := kdfOp{
 		ver:    stdVersionLabel,
 		sid:    suiteID[:],
 		ikm:    ikm,
 		label:  "DeriveKeyPair",
 		length: l16,
-	})
+	}
+	var dk []byte
+	if fips140.Enabled() {
+		dk, err = SHAKE256().labeledDerive(op)
+	} else {
+		secretmem.Do(func() {
+			dk, err = SHAKE256().labeledDerive(op)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}

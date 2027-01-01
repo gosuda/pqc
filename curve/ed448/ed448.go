@@ -357,19 +357,17 @@ func (sk *PrivateKey) signTo(dst, message, ctx []byte, preHash bool) error {
 	}
 	skLocal := sk.raw
 	var sigArr [SignatureSize]byte
-	if preHash {
-		var ph [64]byte
-		keccak.SumSHAKE256(ph[:], message)
-		secretmem.Do(func() {
-			internaled448.SignPreHash(&skLocal, &ph, ctx, &sigArr)
-		})
-		subtleext.ClearBytes(ph[:])
-	} else {
-		secretmem.Do(func() {
+	secretmem.Do(func() {
+		if preHash {
+			var ph [64]byte
+			keccak.SumSHAKE256(ph[:], message)
+			_ = internaled448.SignPreHash(&skLocal, &ph, ctx, &sigArr)
+			subtleext.ClearBytes(ph[:])
+		} else {
 			internaled448.Sign(&skLocal, message, ctx, &sigArr)
-		})
-	}
-	subtleext.ClearBytes(skLocal[:])
+		}
+		subtleext.ClearBytes(skLocal[:])
+	})
 	copy(dst, sigArr[:])
 	return nil
 }

@@ -6,8 +6,15 @@ sizes:
   sk: 6492
   ct: 96
   ss: 32
+# testvectors-sha256 covers the original 348864f cleanroom run, not the external archive.
 kat-provenance: self-generated-cleanroom
 kat-source: ISO/IEC-18033-2:2006/Amd2:2026
 testvectors-sha256: 51f3145c2b310d6b7ca5518eab8d332c0e89bb17bb91df3f87d0ec9dc59ba5de
+official-kat:
+  source: https://classic.mceliece.org/nist/mceliece-kat-20221023.tar.gz
+  archive-sha256: e63963668d05b78c37bf33994579a12e5792ca086d8d7f2a65df1abc3739dbc3
+  records: 10 KAT/kem/<parameter>/kat_kem.rsp files, counts 0 through 9 in each
+  fixtures: testdata JSON for all ten sets holds delta, SHA-256 of pk and sk, ciphertext and shared secret
+  coverage: SeededKeyGen from published delta, exact expanded key digests, expanded key import, and decapsulation of published ciphertexts
 pqclean-compat: clean-algebraic-subset
 final-spec-delta: ISO/IEC 18033-2 Classic McEliece (all 10 parameter sets) with caller-owned Workspace; BSI 2026 recommends serial cascaded hybrid use via conservative/suite

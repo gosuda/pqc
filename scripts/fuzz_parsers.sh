@@ -6,12 +6,12 @@ set -euo pipefail
 # FuzzInspectKey, ./secretbox, ./sealbox (anonymous and PSK), ./authbox,
 # ./internal/wire, ./curve/{ed448,decaf448}, ./kem/{mlkem,sntrup,hqc},
 # ./sign/mldsa, ./sign/stateful/{lms,xmss}, ./hpke, ./x509key, ./cascade,
-# ./cascade/cookie, ./cascade/netconn, and all other Fuzz* parser targets.
+# ./cascade/cookie, ./cascade/netconn, ./suites, and all other Fuzz* parser targets.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FUZZTIME="0"
 FILTER_PKG=""
-MIN_TARGETS=21
+MIN_TARGETS=22
 
 usage() {
 	echo "usage: $0 [--fuzztime=<duration>] [--pkg=<import-path-substring>]" >&2
@@ -115,7 +115,7 @@ if [ "$TOTAL_TARGETS" -lt "$MIN_TARGETS" ]; then
 fi
 
 for req_fn in FuzzInspectPacket FuzzInspectKey FuzzCascadeParsers FuzzCookieUnwrap FuzzNetConnHandshake \
-	FuzzLMSVerifyAndBlob FuzzXMSSVerifyAndBlob; do
+	FuzzLMSVerifyAndBlob FuzzXMSSVerifyAndBlob FuzzV3Profiles; do
 	found_req=0
 	for fn in "${DISCOVERED_FNS[@]}"; do
 		if [ "$fn" = "$req_fn" ]; then
