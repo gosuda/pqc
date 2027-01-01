@@ -759,6 +759,8 @@ jobs:
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
           git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/
           test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/)"
+          python3 -B -m unittest discover -s scripts -p test_check_protocol_traces.py
+          python3 -B scripts/check_protocol_traces.py --out protocol-traces.json
           if [ "${{ steps.cache-proverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-proverif-verified/report.txt" ]; then
             echo "ProVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             proof_execution=reused
@@ -774,6 +776,15 @@ jobs:
           cat > receipts/audit-receipt-proverif.json <<EOF
           {"layer":"proverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"proverif-2.05","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-proverif-proofs.outputs.cache-hit }}"}
           EOF
+
+      - name: Upload protocol correspondence evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-correspondence
+          path: |
+            protocol-traces.json
+            verify/proverif/generated/manifest.txt
+          if-no-files-found: error
 
       - name: Upload proverif proof receipt
         uses: actions/upload-artifact@v4
