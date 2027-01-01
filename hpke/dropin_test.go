@@ -38,10 +38,69 @@ func TestImportOnlyDropIn(t *testing.T) {
 func TestDropInCrossCommunication(t *testing.T) {
 	for _, b := range makeParityBundles(t) {
 		t.Run(b.sk.KEM().Name(), func(t *testing.T) {
+			checkEncodingParity(t, b)
 			verifyOneShot(t, b)
 			verifySenderSequence(t, b)
 			verifyRecipientSequence(t, b)
 		})
+	}
+}
+
+func checkEncodingParity(t *testing.T, b parityBundle) {
+	t.Helper()
+	k := b.sk.KEM()
+	secret, err := b.stdSK.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(secret)
+	private, err := b.sk.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(private)
+	if !bytes.Equal(private, secret) || len(private) != k.PrivateKeySize() {
+		t.Fatal("private encoding differs from the standard library")
+	}
+	pub := b.stdPK.Bytes()
+	input := bytes.Clone(pub)
+	pk, err := k.NewPublicKey(input)
+	clear(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := pk.Bytes()
+	if len(raw) != k.PublicKeySize() || !bytes.Equal(raw, pub) {
+		t.Fatal("public encoding differs after clearing the import buffer")
+	}
+	clear(raw)
+	if !bytes.Equal(pk.Bytes(), pub) {
+		t.Fatal("public key changed when its export was cleared")
+	}
+}
+
+func TestStandardAlgorithmIDs(t *testing.T) {
+	standard := []stdhpke.KEM{
+		stdhpke.MLKEM768(), stdhpke.MLKEM1024(), stdhpke.MLKEM768P256(), stdhpke.MLKEM1024P384(),
+		stdhpke.DHKEM(ecdh.P256()), stdhpke.DHKEM(ecdh.P384()), stdhpke.DHKEM(ecdh.P521()),
+		stdhpke.MLKEM768X25519(), stdhpke.DHKEM(ecdh.X25519()),
+	}
+	for i, k := range dropInKEMs() {
+		if k.ID() != standard[i].ID() {
+			t.Errorf("%s: ID %d, want %d", k.Name(), k.ID(), standard[i].ID())
+		}
+	}
+	kdfs := []stdhpke.KDF{stdhpke.HKDFSHA256(), stdhpke.HKDFSHA384(), stdhpke.HKDFSHA512(), stdhpke.SHAKE128(), stdhpke.SHAKE256()}
+	for i, k := range []KDF{HKDFSHA256(), HKDFSHA384(), HKDFSHA512(), SHAKE128(), SHAKE256()} {
+		if k.ID() != kdfs[i].ID() {
+			t.Errorf("KDF ID %d, want %d", k.ID(), kdfs[i].ID())
+		}
+	}
+	aeads := []stdhpke.AEAD{stdhpke.AES128GCM(), stdhpke.AES256GCM(), stdhpke.ChaCha20Poly1305(), stdhpke.ExportOnly()}
+	for i, a := range []AEAD{AES128GCM(), AES256GCM(), ChaCha20Poly1305(), ExportOnly()} {
+		if a.ID() != aeads[i].ID() {
+			t.Errorf("AEAD ID %d, want %d", a.ID(), aeads[i].ID())
+		}
 	}
 }
 
