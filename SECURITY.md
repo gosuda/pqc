@@ -41,7 +41,7 @@ CI requires 13 `LIVE_PROVED` receipts for the commit: two Lean shards, three Gob
 | L4 Binary CT (`Binsec/Rel`) | 120 targets across 3 shards: `core` (64), `conservative` (41), `exp` (15) | Bounded 2-hypersafety over linked Linux ELFs (`verify/binsec/`), typed source harness checks, `DeclassifyBool` hooking | `Binsec/Rel`, bounded exploration depth. Excludes `sign/exp/fndsa`; does not prove freedom from microarchitectural leakage |
 | L4 Static & binary audit (`tools/ctaudit`) | Production packages across `linux/{amd64,arm64}`, `darwin/arm64`, `windows/amd64` | 4-target `objdump` and `zeroize` DSE checks, Mach-O/PE post-link smoke audit, fail-closed `memsafe-gate` (no boundary/panic/div/cast/direct-nil findings + SSA ratchet), `declassify`, `dit`, `isolation`, `globals` (no `init()`), `nopanic`, `ci-cache` | Go toolchain disassembly, static SSA heuristics, audit rules in `tools/ctaudit/`. Go 1.26 builds exempt the 6 `amd64` AVX2 NTT assembly symbols (`mlkem*Asm`, `mldsa*Asm`) from `ctaudit objdump` because Go 1.26 `x86asm` lacks `VPBROADCASTW`, leaving direct ELF inspection to L3 CryptoLine until Go 1.27+ enables full `objdump` scanning |
 | L5 ProVerif | 40 generated `.pv` models (124 queries across `sealbox`, `authbox`, `hpke`, hybrids, CMT-4, CascadePQS v3) | ProVerif 2.05 symbolic secrecy, auth, FS, PCS, key commitment, weak-PSK, downgrade, and PSK Stage 0 gating | ProVerif, symbolic Dolev-Yao model; CMT-4 is assumed |
-| L6 CryptoVerif | 5 generated `.ocv` models (30 queries) for CascadePQS v3 | CryptoVerif 2.09 computational proofs (XX/IK classical-sound, PQ-sound, header masking IND-$) | CryptoVerif, computational assumptions; two-stage abstraction only |
+| L6 CryptoVerif | 5 generated `.ocv` models (30 queries) for CascadePQS v3 | CryptoVerif 2.09 computational proofs (XX/IK classical-sound, PQ-sound, header masking IND-CPA and INT-CTXT) | CryptoVerif, computational assumptions; two-stage abstraction only |
 
 `scripts/check_lean_nonvacuity.py` enforces four rules so refinement proofs don't degenerate into tautologies:
 
@@ -65,6 +65,10 @@ Known limits outside formal proof:
 - `hpke_auth.pv` and `hpke_auth_psk.pv` are reference RFC 9180 models (6 of the 124 ProVerif queries), while shipped `gosuda.org/pqc/hpke` implements `ModeBase`, `ModePSK`, and `ExportOnly`.
 
 ## Bounded validation gates
+
+For a Cascade change, run `python3 -B scripts/check_cryptoverif_traces.py --out cryptoverif-traces.json`. Look at `differences` before interpreting a match. For instance, the IK responder prepares the outer key and uses it at different points in the two schedules. The [comparison guide](docs/cascade-pqs-spec.md#computational-model-checks) explains which steps line up. A match covers the common steps, not byte-level equivalence. CI records a new trace even when it reuses an earlier proof.
+
+To rerun the 30 computational proof queries locally, install CryptoVerif 2.09 with its default and PQ libraries and run `make cryptoverif-ci`.
 
 Run `python3 -B scripts/check_protocol_traces.py` to check the order of selected calls, domain labels and frame counters. CI runs it even on a ProVerif cache hit. The checker compares six model roles and 28 executions against one schedule. A temporary Go overlay records only public operations and counters.
 

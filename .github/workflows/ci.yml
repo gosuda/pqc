@@ -838,7 +838,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoverif
-          key: cryptoverif-proofs-2.09-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/cryptoverif/**', 'cascade/protocol_gen.go') }}
+          key: cryptoverif-proofs-2.09-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/cryptoverif/**', 'scripts/cv_inventory.py', 'scripts/cv_syntax.py', 'cascade/protocol_gen.go') }}
 
       - name: Verify protocol codegen parity and run fail-closed CryptoVerif suite
         run: |
@@ -849,6 +849,9 @@ jobs:
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
           git diff --exit-code -- cascade/protocol_gen.go verify/cryptoverif/generated/
           test -z "$(git status --porcelain -- cascade/protocol_gen.go verify/cryptoverif/generated/)"
+          python3 -B -m unittest discover -s scripts -p 'test_cv_*.py'
+          python3 -B -m unittest discover -s scripts -p test_check_cryptoverif_traces.py
+          python3 -B scripts/check_cryptoverif_traces.py --out cryptoverif-traces.json
           if [ "${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}" = "true" ] && [ -s "$HOME/.cache/pqc-cryptoverif/report.txt" ]; then
             echo "CryptoVerif cache hit: protocol specs, codegen, and models unchanged; reusing verified proof report"
             proof_execution=reused
@@ -864,6 +867,15 @@ jobs:
           cat > receipts/audit-receipt-cryptoverif.json <<EOF
           {"layer":"cryptoverif","status":"LIVE_PROVED","commit_sha":"${{ github.sha }}","tool":"cryptoverif-2.09","execution":"${proof_execution:-fresh}","cache_hit":"${{ steps.cache-cryptoverif-proofs.outputs.cache-hit }}"}
           EOF
+
+      - name: Upload computational correspondence evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: cryptoverif-correspondence
+          path: |
+            cryptoverif-traces.json
+            verify/cryptoverif/generated/manifest.txt
+          if-no-files-found: error
 
       - name: Upload cryptoverif proof receipt
         uses: actions/upload-artifact@v4

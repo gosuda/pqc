@@ -210,6 +210,20 @@ func TestCICacheNegativeMutations(t *testing.T) {
 			wantContains: []string{"cache-binsec-exp-proofs", "sign/exp/internal/sigtest/"},
 		},
 		{
+			name: "remove_cryptoverif_query_inventory",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'scripts/cv_inventory.py'", ""})
+			},
+			wantContains: []string{"cache-cryptoverif-proofs", "scripts/cv_inventory.py"},
+		},
+		{
+			name: "remove_cryptoverif_comment_parser",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'scripts/cv_syntax.py'", ""})
+			},
+			wantContains: []string{"cache-cryptoverif-proofs", "scripts/cv_syntax.py"},
+		},
+		{
 			name: "remove_cryptoverif_generated_go",
 			mutate: func(t *testing.T, y string) string {
 				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'cascade/protocol_gen.go'", ""})
