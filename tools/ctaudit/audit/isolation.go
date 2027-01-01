@@ -135,17 +135,22 @@ func checkForbiddenDep(pkg, deps, forbidden string) error {
 
 func checkRootPackageDeps(pkg, deps, imports string) error {
 	const sigtest = "gosuda.org/pqc/sign/exp/internal/sigtest"
+	const statefultest = "gosuda.org/pqc/sign/stateful/statefultest"
 	for _, rule := range [...]struct{ forbidden, skip string }{
 		{"gosuda.org/pqc/internal/kemtest", "gosuda.org/pqc/internal/kemtest"},
 		{"gosuda.org/pqc/internal/acvptest", "gosuda.org/pqc/internal/acvptest"},
-		{"gosuda.org/pqc/sign/stateful/statefultest", "gosuda.org/pqc/sign/stateful/statefultest"},
+		{statefultest, statefultest},
 		{sigtest, sigtest},
-		{"testing", sigtest},
 	} {
 		if !matchesPkgPrefix(pkg, rule.skip) {
 			if err := checkForbiddenDep(pkg, deps, rule.forbidden); err != nil {
 				return err
 			}
+		}
+	}
+	if pkg != sigtest && pkg != statefultest {
+		if err := checkForbiddenDep(pkg, deps, "testing"); err != nil {
+			return err
 		}
 	}
 	if err := checkBaselinePackageDeps(pkg, deps); err != nil {

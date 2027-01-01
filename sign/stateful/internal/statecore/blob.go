@@ -12,12 +12,10 @@ import (
 	"gosuda.org/pqc/internal/subtleext"
 )
 
-var errPrivatePolicy = errors.Join(pqc.ErrPolicyViolation, pqc.ErrUnsupportedSuite)
-
 // PrivateOperation checks the execution policy for stateful private keys.
 func PrivateOperation() error {
 	if fips140.Enforced() {
-		return errPrivatePolicy
+		return errors.Join(pqc.ErrPolicyViolation, pqc.ErrUnsupportedSuite)
 	}
 	return nil
 }

@@ -11,24 +11,32 @@ import (
 type Profile uint8
 
 const (
-	// Hash profiles use the selected SHA-2 function.
+	// HashSHA256 selects Hash_DRBG with SHA-256.
 	HashSHA256 Profile = iota + 1
+	// HashSHA384 selects Hash_DRBG with SHA-384.
 	HashSHA384
+	// HashSHA512 selects Hash_DRBG with SHA-512.
 	HashSHA512
 
-	// HMAC profiles use the selected SHA-2 function.
+	// HMACSHA256 selects HMAC_DRBG with SHA-256.
 	HMACSHA256
+	// HMACSHA384 selects HMAC_DRBG with SHA-384.
 	HMACSHA384
+	// HMACSHA512 selects HMAC_DRBG with SHA-512.
 	HMACSHA512
 
-	// CTR profiles use AES and the block cipher derivation function.
+	// CTRAES128 selects CTR_DRBG with AES-128 and the block cipher derivation function.
 	CTRAES128
+	// CTRAES192 selects CTR_DRBG with AES-192 and the block cipher derivation function.
 	CTRAES192
+	// CTRAES256 selects CTR_DRBG with AES-256 and the block cipher derivation function.
 	CTRAES256
 
-	// NoDF CTR profiles use fresh entropy directly as seed material.
+	// CTRAES128NoDF selects CTR_DRBG with AES-128 and no derivation function.
 	CTRAES128NoDF
+	// CTRAES192NoDF selects CTR_DRBG with AES-192 and no derivation function.
 	CTRAES192NoDF
+	// CTRAES256NoDF selects CTR_DRBG with AES-256 and no derivation function.
 	CTRAES256NoDF
 )
 

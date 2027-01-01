@@ -133,6 +133,10 @@ func (p *scriptedProvider) GenerateRandom(dst []byte) error {
 func TestHybridProviderAndAdapter(t *testing.T) {
 	for _, s := range hybridSuites() {
 		t.Run(s.name, func(t *testing.T) {
+			if fips140.Enforced() {
+				checkStrictHybridAPI(t, s)
+				return
+			}
 			pair := generateFromProvider(t, s)
 			defer pair.priv.Destroy()
 			pk := reimportPublic(t, s, pair.pub)

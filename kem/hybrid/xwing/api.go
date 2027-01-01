@@ -2,14 +2,13 @@ package xwing
 
 import (
 	"crypto"
+	"crypto/ecdh"
 	"crypto/fips140"
-	"crypto/rand"
 
-	"golang.org/x/crypto/curve25519"
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/subtleext"
-	"gosuda.org/pqc/kem/mlkem"
+	"gosuda.org/pqc/kem/hybrid/internal/xkem"
 )
 
 var (
@@ -109,8 +108,7 @@ func (pk *PublicKey) encapsulationAdapter() (encapAdapter, error) {
 	if err != nil {
 		return encapAdapter{}, err
 	}
-	peer := pk.raw[mlkem.MLKEM768PublicKeySize:]
-	return encapAdapter{pk: pk, pq: pq, peer: peer}, nil
+	return encapAdapter{pk: pk, pq: pq, peer: pk.x}, nil
 }
 
 // AsDecapsulator returns a standard adapter borrowing sk, or nil if no
@@ -126,7 +124,7 @@ func (sk *PrivateKey) AsDecapsulator() crypto.Decapsulator {
 type encapAdapter struct {
 	pk   *PublicKey
 	pq   crypto.Encapsulator
-	peer []byte
+	peer *ecdh.PublicKey
 }
 
 func (a encapAdapter) Bytes() []byte {
@@ -135,21 +133,14 @@ func (a encapAdapter) Bytes() []byte {
 }
 
 func (a encapAdapter) Encapsulate() (sharedKey, ciphertext []byte) {
-	var seed [32]byte
-	_, _ = rand.Read(seed[:])
-	defer subtleext.Clear32(&seed)
-	var ctX [32]byte
-	// Conversion ruled out FIPS enforcement and import rejected low-order
-	// points, the only cases that make the standard X25519 operation fail.
-	curve25519.ScalarBaseMult(&ctX, &seed)
-	ssX, _ := curve25519.X25519(seed[:], a.peer)
+	ssX, ctX := xkem.Encapsulate(a.peer)
 	defer subtleext.ClearBytes(ssX)
 	ssPQ, ctPQ := a.pq.Encapsulate()
 	defer subtleext.ClearBytes(ssPQ)
 	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, CiphertextSize)
 	// Both encapsulators produce precisely the sizes the combiner and packer require.
-	combineAndPack(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, encapResult{ssX, ctX[:]}, a.peer)
+	combineAndPack(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, encapResult{ssX, ctX}, a.peer.Bytes())
 	return ss, ct
 }
 
