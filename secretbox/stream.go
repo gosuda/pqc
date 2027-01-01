@@ -7,6 +7,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/streamio"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -54,7 +55,7 @@ func (k *Key) NewWriter(w io.Writer, aad []byte) (*StreamWriter, error) {
 
 // NewWriterWithConfig writes the v3 stream header to w and returns a streaming writer.
 func (k *Key) NewWriterWithConfig(w io.Writer, aad []byte, cfg WriterConfig) (*StreamWriter, error) {
-	if w == nil {
+	if policy.IsNil(w) {
 		return nil, pqc.ErrInvalidInput
 	}
 	chunkSize, err := resolveChunkSize(cfg.ChunkSize, DefaultChunkSize)
@@ -139,7 +140,7 @@ func (k *Key) NewReader(r io.Reader, aad []byte) (*StreamReader, error) {
 
 // NewReaderWithConfig reads and validates a v3 stream header, rejecting a chunk size above cfg.MaxChunkSize.
 func (k *Key) NewReaderWithConfig(r io.Reader, aad []byte, cfg ReaderConfig) (*StreamReader, error) {
-	if r == nil {
+	if policy.IsNil(r) {
 		return nil, pqc.ErrInvalidInput
 	}
 	maxChunkSize, err := resolveChunkSize(cfg.MaxChunkSize, wire.MaxChunkSize)
@@ -191,7 +192,7 @@ func (sr *StreamReader) Read(p []byte) (int, error) {
 // It reports pqc.ErrStreamIncomplete if verification stopped early.
 func (sr *StreamReader) Close() error {
 	if sr == nil || sr.cr == nil {
-		return nil
+		return pqc.ErrInvalidInput
 	}
 	return sr.cr.Close()
 }
@@ -224,7 +225,7 @@ func (k *Key) EncryptTo(dst io.Writer, src io.Reader, aad []byte) error {
 
 // EncryptToWithConfig encrypts src and writes the final frame only when copying succeeds.
 func (k *Key) EncryptToWithConfig(dst io.Writer, src io.Reader, aad []byte, cfg WriterConfig) error {
-	if src == nil {
+	if policy.IsNil(src) {
 		return pqc.ErrInvalidInput
 	}
 	w, err := k.NewWriterWithConfig(dst, aad, cfg)
@@ -239,7 +240,7 @@ func (k *Key) DecryptTo(dst io.Writer, src io.Reader, aad []byte) error {
 
 // DecryptToWithConfig decrypts src and verifies the authenticated end and input boundary.
 func (k *Key) DecryptToWithConfig(dst io.Writer, src io.Reader, aad []byte, cfg ReaderConfig) error {
-	if dst == nil {
+	if policy.IsNil(dst) {
 		return pqc.ErrInvalidInput
 	}
 	r, err := k.NewReaderWithConfig(src, aad, cfg)

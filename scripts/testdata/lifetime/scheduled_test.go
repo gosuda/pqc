@@ -12,6 +12,8 @@ import (
 )
 
 type scheduledKey interface {
+	ExportRaw() ([]byte, error)
+	ExportBinary() ([]byte, error)
 	AppendSeal([]byte, []byte, []byte) ([]byte, error)
 	Open([]byte, []byte) ([]byte, error)
 	Destroy()
@@ -36,13 +38,15 @@ func TestScheduledSnapshots(t *testing.T) {
 				}
 				return k
 			}
-			runSnapshot(t, stage, makeKey(), makeKey())
-			runSnapshot(t, stage, makeDet(), makeDet())
+			for _, op := range []string{"seal", "raw", "binary"} {
+				runSnapshot(t, stage, op, makeKey(), makeKey())
+				runSnapshot(t, stage, op, makeDet(), makeDet())
+			}
 		})
 	}
 }
 
-func runSnapshot(t *testing.T, stage string, k, control scheduledKey) {
+func runSnapshot(t *testing.T, stage, op string, k, control scheduledKey) {
 	t.Helper()
 	defer control.Destroy()
 	defer k.Destroy()
@@ -65,7 +69,16 @@ func runSnapshot(t *testing.T, stage string, k, control scheduledKey) {
 	var packet []byte
 	var err error
 	var operation sync.WaitGroup
-	operation.Go(func() { packet, err = k.AppendSeal(dst[:1], msg, nil) })
+	operation.Go(func() {
+		switch op {
+		case "seal":
+			packet, err = k.AppendSeal(dst[:1], msg, nil)
+		case "raw":
+			packet, err = k.ExportRaw()
+		case "binary":
+			packet, err = k.ExportBinary()
+		}
+	})
 	<-reached
 	var destroyers sync.WaitGroup
 	destroyers.Go(k.Destroy)
@@ -80,6 +93,19 @@ func runSnapshot(t *testing.T, stage string, k, control scheduledKey) {
 	if stage == "partial" {
 		if !errors.Is(err, pqc.ErrKeyDestroyed) || packet != nil || !bytes.Equal(dst, before) {
 			t.Fatalf("partial snapshot published output: %v", err)
+		}
+		return
+	}
+	if op != "seal" {
+		defer clear(packet)
+		want, controlErr := control.ExportRaw()
+		if op == "binary" {
+			clear(want)
+			want, controlErr = control.ExportBinary()
+		}
+		defer clear(want)
+		if err != nil || controlErr != nil || !bytes.Equal(want, packet) {
+			t.Fatalf("%s after completed snapshot: %v, %v", op, err, controlErr)
 		}
 		return
 	}

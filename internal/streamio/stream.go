@@ -25,7 +25,7 @@ func Encrypt(w io.WriteCloser, err error, src io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if src == nil {
+	if policy.IsNil(src) {
 		return abort(w, pqc.ErrInvalidInput)
 	}
 	if _, err := io.Copy(w, src); err != nil {
@@ -42,7 +42,7 @@ func Decrypt(dst io.Writer, r io.ReadCloser, err error) error {
 	if err != nil {
 		return err
 	}
-	if r == nil || dst == nil {
+	if policy.IsNil(r) || policy.IsNil(dst) {
 		return abort(r, pqc.ErrInvalidInput)
 	}
 	if _, err := io.Copy(dst, r); err != nil {

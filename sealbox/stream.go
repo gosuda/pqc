@@ -320,7 +320,7 @@ func (sr *StreamReader) Read(p []byte) (int, error) {
 // It returns pqc.ErrStreamIncomplete if verification stopped early.
 func (sr *StreamReader) Close() error {
 	if sr == nil || sr.cr == nil {
-		return nil
+		return pqc.ErrInvalidInput
 	}
 	return sr.cr.Close()
 }

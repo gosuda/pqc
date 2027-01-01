@@ -22,6 +22,26 @@ func TestPrivateKeyRequiresExplicitBinaryExport(t *testing.T) {
 	}
 }
 
+func TestSealBoxReaderRejectsTrailingBytes(t *testing.T) {
+	sk, err := sealbox.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	wire, _ := writeSealStreamPayload(t, sk.PublicKey(), nil)
+	src := io.MultiReader(bytes.NewReader(wire), strings.NewReader("x"))
+	r, err := sk.NewReader(src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.VerifyEnd(); !errors.Is(err, pqc.ErrTrailingData) || r.Complete() {
+		t.Fatalf("trailing data: %v", err)
+	}
+	if err := r.Close(); !errors.Is(err, pqc.ErrTrailingData) {
+		t.Fatal(err)
+	}
+}
+
 func TestSealBoxReaderCompletion(t *testing.T) {
 	sk, err := sealbox.GenerateKey()
 	if err != nil {
@@ -175,5 +195,13 @@ func verifySealCommitFailure(t *testing.T, dec sealbox.PSKDecryptor, wire, aad [
 				t.Fatalf("failed input published output or was not aborted: commits %d, aborts %d", dst.commits, dst.aborts)
 			}
 		})
+	}
+}
+
+func TestUninitializedReaderIsNotVerified(t *testing.T) {
+	for _, r := range []*sealbox.StreamReader{nil, {}} {
+		if r.Complete() || !errors.Is(r.Close(), pqc.ErrInvalidInput) {
+			t.Fatal("uninitialized reader signaled verified output")
+		}
 	}
 }

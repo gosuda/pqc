@@ -10,6 +10,42 @@ import (
 	"gosuda.org/pqc/authbox"
 )
 
+func TestBorrowedSignerDuringStream(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkStreamSigner(t, false) })
+	t.Run("delegated", func(t *testing.T) { checkStreamSigner(t, true) })
+}
+
+func checkStreamSigner(t *testing.T, delegated bool) {
+	t.Helper()
+	fx := newAuthCopyFixture(t)
+	vk := fx.alice.VerifyKey()
+	var dst bytes.Buffer
+	cfg := authbox.WriterConfig{EphemeralDelegate: delegated}
+	support := fx.alice.Support(pqc.OpNewWriter)
+	w, err := fx.alice.NewWriterToWithConfig(&dst, fx.bob.PublicKey(), fx.aad, cfg)
+	if !support.Allowed || err != nil {
+		t.Fatalf("writer support=%+v, open=%v", support, err)
+	}
+	if _, err := w.Write(fx.msg); err != nil {
+		t.Fatal(err)
+	}
+	fx.alice.Destroy()
+	err = w.Close()
+	if !delegated {
+		if !errors.Is(err, pqc.ErrKeyDestroyed) {
+			t.Fatalf("direct signature after destruction: %v", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got bytes.Buffer
+	if err := fx.bob.DecryptTo(&got, vk, &dst, fx.aad); err != nil || !bytes.Equal(got.Bytes(), fx.msg) {
+		t.Fatalf("delegated stream lost its independent key: %v", err)
+	}
+}
+
 func TestStreamCompletionWithPendingPlaintext(t *testing.T) {
 	fx := newAuthCopyFixture(t)
 	raw := writeAuthStreamWithConfig(t, fx, authbox.WriterConfig{EphemeralDelegate: true})

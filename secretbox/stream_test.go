@@ -228,3 +228,22 @@ func TestStreamSettingsValidationBeforeIO(t *testing.T) {
 		t.Fatalf("DecryptTo = %v, got %q", err, dst.String())
 	}
 }
+
+func TestTypedNilStreams(t *testing.T) {
+	key := newStreamTestKey(t)
+	var missing *bytes.Buffer
+	var destination bytes.Buffer
+	if err := key.EncryptTo(&destination, missing, nil); !errors.Is(err, pqc.ErrInvalidInput) || destination.Len() != 0 {
+		t.Fatalf("nil reader: %v", err)
+	}
+	if _, err := key.NewWriter(missing, nil); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("nil writer: %v", err)
+	}
+	source := bytes.NewBufferString("untouched")
+	if err := key.DecryptTo(missing, source, nil); !errors.Is(err, pqc.ErrInvalidInput) || source.String() != "untouched" {
+		t.Fatalf("nil destination: %v", err)
+	}
+	if err := new(secretbox.StreamReader).Close(); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("zero reader: %v", err)
+	}
+}

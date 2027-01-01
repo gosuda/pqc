@@ -20,11 +20,15 @@ func TestRFC10073PublishedDER(t *testing.T) {
 func checkPublishedDER[P testPublic, S testPrivate[P]](t *testing.T, name string, c x509key.Codec[P, S]) {
 	t.Helper()
 	tc := readCompositeFixture(t, name)
-	public, err := c.ParseSPKI(tc.SPKI)
+	spki := bytes.Clone(tc.SPKI)
+	public, err := c.ParseSPKI(spki)
+	clear(spki)
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := c.ParsePKCS8(tc.PKCS8)
+	input := bytes.Clone(tc.PKCS8)
+	private, err := c.ParsePKCS8(input)
+	pqc.ClearBytes(input)
 	if err != nil {
 		t.Fatal(err)
 	}

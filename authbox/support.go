@@ -10,6 +10,8 @@ import (
 
 // Support reports runtime support for a suite operation. For operations with
 // distinct sender and recipient key roles, both roles must be supported.
+// OpNewWriter covers the default, non-delegated stream. Delegation also
+// requires generating an ephemeral signing key before writing the header.
 func (s Suite) Support(op pqc.Operation) pqc.OperationSupport {
 	if !s.valid() {
 		return policy.Deny(pqc.ErrUnsupportedSuite)
@@ -21,10 +23,8 @@ func (s Suite) Support(op pqc.Operation) pqc.OperationSupport {
 		return combineSupport(s.sig.keySupport(pqc.OpImportPublicKey), s.sig.keySupport(pqc.OpImportSeed), s.recipientSeedSupport())
 	case pqc.OpExportBinary, pqc.OpMarshalBinary:
 		return policy.Allow(pqc.BackendLocal)
-	case pqc.OpSeal:
+	case pqc.OpSeal, pqc.OpNewWriter:
 		return combineSupport(s.envelopeSupport(op), s.sig.keySupport(pqc.OpImportSeed))
-	case pqc.OpNewWriter:
-		return combineSupport(s.envelopeSupport(op), s.sig.keySupport(pqc.OpGenerateKey))
 	case pqc.OpOpen, pqc.OpNewReader:
 		return combineSupport(s.envelopeSupport(op), s.sig.keySupport(pqc.OpImportPublicKey))
 	default:

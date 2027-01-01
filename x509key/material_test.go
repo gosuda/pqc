@@ -134,7 +134,9 @@ func checkExportDenied[P testPublic, S testPrivate[P]](t *testing.T, c x509key.C
 
 func checkExpandedOnly[P testPublic, S exportablePrivate[P]](t *testing.T, c x509key.Codec[P, S], expanded []byte) {
 	t.Helper()
-	sk, err := c.ParsePKCS8(expanded)
+	input := bytes.Clone(expanded)
+	sk, err := c.ParsePKCS8(input)
+	pqc.ClearBytes(input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +156,9 @@ func checkExpandedOnly[P testPublic, S exportablePrivate[P]](t *testing.T, c x50
 
 func checkBothRoundTrip[P testPublic, S exportablePrivate[P]](t *testing.T, c x509key.Codec[P, S], both, seedDER []byte) {
 	t.Helper()
-	sk, err := c.ParsePKCS8(both)
+	input := bytes.Clone(both)
+	sk, err := c.ParsePKCS8(input)
+	pqc.ClearBytes(input)
 	if err != nil {
 		t.Fatal(err)
 	}

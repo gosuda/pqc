@@ -17,7 +17,9 @@ import (
 const wireChunk = 64 << 10
 
 type wireStreamReader interface {
-	io.Reader
+	io.ReadCloser
+	VerifyEnd() error
+	Complete() bool
 	Abort() error
 }
 
@@ -174,7 +176,11 @@ func readWireStream(open wireOpenStream, packet, aad []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(r)
+	out, err := io.ReadAll(r)
+	if r.Complete() != (err == nil) || !errors.Is(r.Close(), err) || !errors.Is(r.VerifyEnd(), err) {
+		return nil, errors.New("stream completion disagrees with authenticated read")
+	}
+	return out, err
 }
 
 func wireRejectStreamHeader(t *testing.T, what string, got wireResult[wireStreamReader], want error) {
