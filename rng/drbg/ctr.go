@@ -14,9 +14,9 @@ import (
 func ctrUpdate(block cipher.Block, key, v, provided []byte) {
 	var temp [maxEntropySize]byte
 	seedLen := len(key) + aes.BlockSize
-	for i := 0; i < seedLen; i += aes.BlockSize {
+	for rest := temp[:]; len(rest) >= aes.BlockSize && len(rest) > len(temp)-seedLen; rest = rest[aes.BlockSize:] {
 		increment(v)
-		block.Encrypt(temp[i:i+aes.BlockSize], v)
+		block.Encrypt(rest[:aes.BlockSize], v)
 	}
 	if len(provided) != 0 {
 		subtle.XORBytes(temp[:seedLen], temp[:seedLen], provided)
@@ -26,27 +26,36 @@ func ctrUpdate(block cipher.Block, key, v, provided []byte) {
 	pqc.ClearBytes(temp[:])
 }
 
-func (s *generatorState) ctrReseed(material []byte) {
+func (s *generatorState) ctrReseed(material []byte) error {
 	p := s.profile
 	keyLen := p.SecurityStrength() / 8
 	key, v := s.c[:keyLen], s.v[:aes.BlockSize]
-	block, _ := aes.NewCipher(key) // supported profiles always have a valid AES key size
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
 	if p.noDF() {
 		ctrUpdate(block, key, v, material)
-		return
+		return nil
 	}
 	var seed [maxEntropySize]byte
 	provided := seed[:keyLen+aes.BlockSize]
-	blockCipherDF(provided, keyLen, material)
+	defer pqc.ClearBytes(provided)
+	if err := blockCipherDF(provided, keyLen, material); err != nil {
+		return err
+	}
 	ctrUpdate(block, key, v, provided)
-	pqc.ClearBytes(provided)
+	return nil
 }
 
 // SP 800-90A Rev. 1 §10.2.1.5, without additional input.
-func (s *generatorState) ctrGenerate(dst []byte) {
+func (s *generatorState) ctrGenerate(dst []byte) error {
 	keyLen := s.profile.SecurityStrength() / 8
 	key, v := s.c[:keyLen], s.v[:aes.BlockSize]
-	block, _ := aes.NewCipher(key)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return err
+	}
 	for len(dst) >= aes.BlockSize {
 		increment(v)
 		block.Encrypt(dst[:aes.BlockSize], v)
@@ -60,42 +69,52 @@ func (s *generatorState) ctrGenerate(dst []byte) {
 		pqc.ClearBytes(last[:])
 	}
 	ctrUpdate(block, key, v, nil)
+	return nil
 }
 
 // blockCipherDF implements SP 800-90A Rev. 1 §10.3.2 with AES.
-func blockCipherDF(dst []byte, keyLen int, material []byte) {
+func blockCipherDF(dst []byte, keyLen int, material []byte) error {
 	// S = L || N || input || 0x80 || zero padding. Length fields, unlike
-	// those in Hash_df, are measured in bytes.
+	// those in Hash_df, are measured in bytes. Both lengths are at most
+	// maxEntropySize, so only the low byte of each field can be nonzero.
 	var buf [4 * aes.BlockSize]byte
-	binary.BigEndian.PutUint32(buf[:4], uint32(len(material)))
-	binary.BigEndian.PutUint32(buf[4:8], uint32(len(dst)))
-	copy(buf[8:], material)
-	buf[8+len(material)] = 0x80
-	n := (8 + len(material) + 1 + aes.BlockSize - 1) &^ (aes.BlockSize - 1)
+	defer pqc.ClearBytes(buf[:])
+	buf[3] = byte(len(material) & 0xff)
+	buf[7] = byte(len(dst) & 0xff)
+	padded := buf[8:]
+	size := copy(padded[:len(padded)-1], material)
+	padded[size] = 0x80
+	n := 8 + size + 1
 
 	// The BCC key is the leftmost keyLen bytes of 0x000102...1f.
 	var initialKey [32]byte
 	for i := range initialKey[:keyLen] {
 		initialKey[i] = byte(i)
 	}
-	block, _ := aes.NewCipher(initialKey[:keyLen])
+	block, err := aes.NewCipher(initialKey[:keyLen])
+	if err != nil {
+		return err
+	}
 	var temp [maxEntropySize]byte
-	for i, pos := uint32(0), 0; pos < len(dst); i, pos = i+1, pos+aes.BlockSize {
-		chain := temp[pos : pos+aes.BlockSize]
+	defer pqc.ClearBytes(temp[:])
+	for i, rest := uint32(0), temp[:]; len(rest) >= aes.BlockSize && len(rest) > len(temp)-len(dst); i, rest = i+1, rest[aes.BlockSize:] {
+		chain := rest[:aes.BlockSize]
 		binary.BigEndian.PutUint32(chain[:4], i) // first BCC block is the IV
 		block.Encrypt(chain, chain)
-		for j := 0; j < n; j += aes.BlockSize {
-			subtle.XORBytes(chain, chain, buf[j:j+aes.BlockSize])
+		for input := buf[:]; len(input) >= aes.BlockSize && len(input) > len(buf)-n; input = input[aes.BlockSize:] {
+			subtle.XORBytes(chain, chain, input[:aes.BlockSize])
 			block.Encrypt(chain, chain)
 		}
 	}
-	pqc.ClearBytes(buf[:])
 
-	block, _ = aes.NewCipher(temp[:keyLen])
+	block, err = aes.NewCipher(temp[:keyLen])
+	if err != nil {
+		return err
+	}
 	v := temp[keyLen : keyLen+aes.BlockSize]
 	for len(dst) != 0 {
 		block.Encrypt(v, v)
 		dst = dst[copy(dst, v):]
 	}
-	pqc.ClearBytes(temp[:])
+	return nil
 }

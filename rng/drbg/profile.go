@@ -2,7 +2,8 @@ package drbg
 
 import (
 	"crypto"
-	"crypto/aes"
+	"crypto/sha256"
+	"crypto/sha512"
 )
 
 // Profile fixes the DRBG mechanism, primitive and security strength.
@@ -75,31 +76,55 @@ func (p Profile) noDF() bool {
 	return p >= CTRAES128NoDF && p <= CTRAES256NoDF
 }
 
-func (p Profile) seedInputSize() (entropy, nonce int) {
-	keySize := p.SecurityStrength() / 8
-	if p.noDF() {
-		return keySize + aes.BlockSize, 0
+// Initialization includes a nonce except for NoDF. AES-192 with DF uses
+// the 128-bit nonce length exercised by the CAVS vectors.
+func (p Profile) seedInputSize() (init, reseed int) {
+	switch p {
+	case CTRAES128:
+		return 24, 16
+	case CTRAES192:
+		return 40, 24
+	case CTRAES128NoDF:
+		return 32, 32
+	case CTRAES192NoDF:
+		return 40, 40
+	case CTRAES256NoDF:
+		return 48, 48
+	default:
+		return 48, 32
 	}
-	if p == CTRAES192 {
-		// The nonce may exceed half the strength. Use the 128-bit length
-		// exercised by the CAVS vectors for AES-192 with DF.
-		return keySize, 16
-	}
-	return keySize, keySize / 2
 }
 
-func (p Profile) hash() crypto.Hash {
+type hashAlgorithm crypto.Hash
+
+const (
+	sha256Algorithm hashAlgorithm = hashAlgorithm(crypto.SHA256)
+	sha384Algorithm hashAlgorithm = hashAlgorithm(crypto.SHA384)
+	sha512Algorithm hashAlgorithm = hashAlgorithm(crypto.SHA512)
+)
+
+func (p Profile) hash() hashAlgorithm {
 	switch p {
 	case HashSHA256, HMACSHA256:
-		return crypto.SHA256
+		return sha256Algorithm
 	case HashSHA384, HMACSHA384:
-		return crypto.SHA384
+		return sha384Algorithm
 	default:
-		return crypto.SHA512
+		return sha512Algorithm
 	}
 }
 
-func (p Profile) hashSeedSize() int {
+func (h hashAlgorithm) size() int {
+	if h == sha256Algorithm {
+		return sha256.Size
+	}
+	if h == sha384Algorithm {
+		return sha512.Size384
+	}
+	return sha512.Size
+}
+
+func (p Profile) hashSeedSize() uint32 {
 	if p == HashSHA256 {
 		return 55 // 440 bits
 	}

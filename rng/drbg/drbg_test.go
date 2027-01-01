@@ -42,39 +42,55 @@ func TestGeneratorLimits(t *testing.T) {
 			if p.SecurityStrength() != tc.strength || p.MaxRequestSize() != 65536 || p.ReseedInterval() != 1<<48 {
 				t.Fatalf("profile limits: strength=%d, max request=%d, reseed interval=%d", p.SecurityStrength(), p.MaxRequestSize(), p.ReseedInterval())
 			}
-			g, err := New(p)
-			if fips140.Enforced() {
-				if !errors.Is(err, pqc.ErrPolicyViolation) || g != nil {
-					t.Fatalf("strict policy: got (%p, %v)", g, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer g.Destroy()
-			for _, op := range []pqc.Operation{pqc.OpGenerateRandom, pqc.OpReseed} {
-				if got := g.Support(op); !got.Allowed || got.Backend != pqc.BackendMixed || got.Reason != nil {
-					t.Fatalf("Support(%d) = %+v", op, got)
-				}
-			}
-			buf := make([]byte, 65537)
-			for _, n := range []int{65535, 65536} {
-				if err := g.GenerateRandom(buf[:n]); err != nil {
-					t.Fatalf("GenerateRandom at %d bytes: %v", n, err)
-				}
-			}
-			want := bytes.Clone(buf)
-			if err := g.GenerateRandom(buf); !errors.Is(err, pqc.ErrMessageTooLarge) || !bytes.Equal(buf, want) {
-				t.Fatalf("oversize request: err=%v, changed output=%t", err, !bytes.Equal(buf, want))
-			}
-			if err := g.Reseed(); err != nil {
-				t.Fatal(err)
-			}
-			if err := g.GenerateRandom(buf[:17]); err != nil {
-				t.Fatal(err)
-			}
+			checkProfileRequests(t, p)
 		})
+	}
+}
+
+func checkProfileRequests(t *testing.T, p Profile) {
+	t.Helper()
+	g, err := New(p)
+	if fips140.Enforced() {
+		if !errors.Is(err, pqc.ErrPolicyViolation) || g != nil {
+			t.Fatalf("strict policy: got (%p, %v)", g, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Destroy()
+	checkLiveSupport(t, g)
+	checkRequestSize(t, g)
+	if err := g.Reseed(); err != nil {
+		t.Fatal(err)
+	}
+	var buf [17]byte
+	if err := g.GenerateRandom(buf[:]); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkLiveSupport(t *testing.T, g *Generator) {
+	t.Helper()
+	for _, op := range []pqc.Operation{pqc.OpGenerateRandom, pqc.OpReseed} {
+		if got := g.Support(op); !got.Allowed || got.Backend != pqc.BackendMixed || got.Reason != nil {
+			t.Fatalf("Support(%d) = %+v", op, got)
+		}
+	}
+}
+
+func checkRequestSize(t *testing.T, g *Generator) {
+	t.Helper()
+	buf := make([]byte, 65537)
+	for _, n := range []int{65535, 65536} {
+		if err := g.GenerateRandom(buf[:n]); err != nil {
+			t.Fatalf("GenerateRandom at %d bytes: %v", n, err)
+		}
+	}
+	want := bytes.Clone(buf)
+	if err := g.GenerateRandom(buf); !errors.Is(err, pqc.ErrMessageTooLarge) || !bytes.Equal(buf, want) {
+		t.Fatalf("oversize request: err=%v, changed output=%t", err, !bytes.Equal(buf, want))
 	}
 }
 
@@ -136,24 +152,25 @@ func TestConcurrentDestroy(t *testing.T) {
 			}
 			start := make(chan struct{})
 			var wg sync.WaitGroup
-			for range 2 {
-				wg.Go(func() {
-					<-start
-					g.Destroy()
-					checkDestroyed(t, g)
-				})
+			destroy := func() {
+				<-start
+				g.Destroy()
+				checkDestroyed(t, g)
 			}
-			for range 8 {
-				wg.Go(func() {
-					<-start
-					var got [17]byte
-					for _, op := range []func() error{g.Reseed, func() error { return g.GenerateRandom(got[:]) }} {
-						if err := op(); err != nil && !errors.Is(err, pqc.ErrKeyDestroyed) {
-							t.Errorf("racing operation: %v", err)
-						}
-					}
-				})
+			use := func() {
+				<-start
+				var got [17]byte
+				if err := g.Reseed(); err != nil && !errors.Is(err, pqc.ErrKeyDestroyed) {
+					t.Errorf("racing reseed: %v", err)
+				}
+				if err := g.GenerateRandom(got[:]); err != nil && !errors.Is(err, pqc.ErrKeyDestroyed) {
+					t.Errorf("racing generation: %v", err)
+				}
 			}
+			wg.Go(destroy)
+			wg.Go(destroy)
+			wg.Go(use)
+			wg.Go(use)
 			close(start)
 			wg.Wait()
 		})

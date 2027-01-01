@@ -83,9 +83,9 @@ func newGenerator(profile Profile, source entropySource) (*Generator, error) {
 		return nil, pqc.ErrPolicyViolation
 	}
 
-	entropyLen, nonceLen := profile.seedInputSize()
+	seedSize, _ := profile.seedInputSize()
 	var seed [maxEntropySize]byte
-	material := seed[:entropyLen+nonceLen]
+	material := seed[:seedSize]
 	defer pqc.ClearBytes(material)
 	if err := source.fill(material); err != nil {
 		return nil, errors.Join(pqc.ErrEntropyUnavailable, err)
@@ -98,12 +98,18 @@ func newGenerator(profile Profile, source entropySource) (*Generator, error) {
 	case profile <= HashSHA512:
 		s.hashInstantiate(material)
 	case profile <= HMACSHA512:
-		for i := range s.v[:profile.hash().Size()] {
+		size := profile.hash().size()
+		for i := range s.v {
+			if i == size {
+				break
+			}
 			s.v[i] = 1
 		}
 		s.hmacReseed(material)
 	default:
-		s.ctrReseed(material)
+		if err := s.ctrReseed(material); err != nil {
+			return nil, err
+		}
 	}
 	s.counter = 1
 	owner.handle.state = s
@@ -144,6 +150,10 @@ func (g *Generator) GenerateRandom(dst []byte) error {
 	if len(dst) > maxRequestSize {
 		return pqc.ErrMessageTooLarge
 	}
+	return s.generate(dst)
+}
+
+func (s *generatorState) generate(dst []byte) error {
 	if s.counter > reseedInterval {
 		if err := s.reseed(); err != nil {
 			return err
@@ -155,7 +165,9 @@ func (g *Generator) GenerateRandom(dst []byte) error {
 	case p <= HMACSHA512:
 		s.hmacGenerate(dst)
 	default:
-		s.ctrGenerate(dst)
+		if err := s.ctrGenerate(dst); err != nil {
+			return err
+		}
 	}
 	s.counter++
 	return nil
@@ -189,7 +201,7 @@ func (s *generatorState) checkLive() error {
 
 func (s *generatorState) reseed() error {
 	var seed [maxEntropySize]byte
-	entropyLen, _ := s.profile.seedInputSize()
+	_, entropyLen := s.profile.seedInputSize()
 	entropy := seed[:entropyLen]
 	defer pqc.ClearBytes(entropy)
 	if err := s.source.fill(entropy); err != nil {
@@ -201,7 +213,9 @@ func (s *generatorState) reseed() error {
 	case p <= HMACSHA512:
 		s.hmacReseed(entropy)
 	default:
-		s.ctrReseed(entropy)
+		if err := s.ctrReseed(entropy); err != nil {
+			return err
+		}
 	}
 	s.counter = 1
 	return nil

@@ -15,89 +15,103 @@ import (
 func TestEntropyFailureAndReseedInterval(t *testing.T) {
 	for _, tc := range profiles() {
 		t.Run(tc.name, func(t *testing.T) {
-			p := tc.profile
-			cause := errors.New("entropy device failed")
-			var partial []byte
-			var fail bool
-			read := entropySource{read: func(dst []byte) error {
-				if fail {
-					dst[0] = 0x39
-					partial = dst
-					return cause
-				}
-				for i := range dst {
-					dst[i] = byte(i + 1)
-				}
-				return nil
-			}}
-			if fips140.Enforced() {
-				fail = true
-				if g, err := newGenerator(p, read); !errors.Is(err, pqc.ErrPolicyViolation) || g != nil || partial != nil {
-					t.Fatalf("strict policy: generator=%p err=%v, entropy requested=%t", g, err, partial != nil)
-				}
-				return
-			}
-			checkFail := func(err error) {
-				t.Helper()
-				if !errors.Is(err, pqc.ErrEntropyUnavailable) || !errors.Is(err, cause) {
-					t.Fatalf("entropy error causes missing: %v", err)
-				}
-				if len(partial) == 0 || !bytes.Equal(partial, make([]byte, len(partial))) {
-					t.Fatal("partial entropy not erased")
-				}
-				partial = nil
-			}
-
-			fail = true
-			if g, err := newGenerator(p, read); g != nil {
-				t.Fatalf("entropy failure produced a generator: %v", err)
-			} else {
-				checkFail(err)
-			}
-			fail = false
-			g := katNew(t, p, read)
-			control := katNew(t, p, read)
-			fail = true
-			checkFail(g.Reseed())
-			if a, b := katOutput(t, g), katOutput(t, control); a != b {
-				t.Fatal("failed explicit reseed changed subsequent output")
-			}
-
-			g.state.counter = reseedInterval - 1
-			control.state.counter = reseedInterval - 1
-			for _, generator := range []*Generator{g, control} {
-				if err := generator.GenerateRandom(nil); err != nil {
-					t.Fatalf("zero-length request before automatic reseed: %v", err)
-				}
-			}
-			if a, b := katOutput(t, g), katOutput(t, control); a != b {
-				t.Fatal("last request before automatic reseed diverged")
-			}
-			var got [19]byte
-			for i := range got {
-				got[i] = 0xa5
-			}
-			want := got
-			// Oversize validation must not consume entropy, even at the limit.
-			if err := g.GenerateRandom(make([]byte, maxRequestSize+1)); !errors.Is(err, pqc.ErrMessageTooLarge) || partial != nil {
-				t.Fatalf("oversize request at reseed boundary: %v", err)
-			}
-			for range 2 {
-				checkFail(g.GenerateRandom(got[:]))
-				if got != want {
-					t.Fatal("failed automatic reseed changed output")
-				}
-			}
-			fail = false
-			if err := control.Reseed(); err != nil {
-				t.Fatal(err)
-			}
-			for range 2 {
-				if a, b := katOutput(t, g), katOutput(t, control); a != b {
-					t.Fatal("automatic reseed recovery diverged from an explicit reseed")
-				}
-			}
+			checkEntropyFailure(t, tc.profile)
 		})
+	}
+}
+
+type failedEntropy struct {
+	cause   error
+	fail    bool
+	partial []byte
+}
+
+func (f *failedEntropy) read(dst []byte) error {
+	if f.fail {
+		dst[0] = 0x39
+		f.partial = dst
+		return f.cause
+	}
+	return fixedEntropy(dst)
+}
+
+func (f *failedEntropy) check(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, pqc.ErrEntropyUnavailable) || !errors.Is(err, f.cause) {
+		t.Fatalf("entropy error causes missing: %v", err)
+	}
+	if len(f.partial) == 0 || !bytes.Equal(f.partial, make([]byte, len(f.partial))) {
+		t.Fatal("partial entropy not erased")
+	}
+	f.partial = nil
+}
+
+func checkEntropyFailure(t *testing.T, p Profile) {
+	t.Helper()
+	fault := &failedEntropy{cause: errors.New("entropy device failed"), fail: true}
+	source := entropySource{read: fault.read}
+	g, err := newGenerator(p, source)
+	if fips140.Enforced() {
+		if !errors.Is(err, pqc.ErrPolicyViolation) || g != nil || fault.partial != nil {
+			t.Fatalf("strict policy: generator=%p err=%v, entropy requested=%t", g, err, fault.partial != nil)
+		}
+		return
+	}
+	if g != nil {
+		t.Fatalf("entropy failure produced a generator: %v", err)
+	}
+	fault.check(t, err)
+
+	fault.fail = false
+	g = katNew(t, p, source)
+	control := katNew(t, p, source)
+	fault.fail = true
+	fault.check(t, g.Reseed())
+	if a, b := katOutput(t, g), katOutput(t, control); a != b {
+		t.Fatal("failed explicit reseed changed subsequent output")
+	}
+	checkReseedBoundary(t, g, control, fault)
+}
+
+func checkReseedBoundary(t *testing.T, g, control *Generator, fault *failedEntropy) {
+	t.Helper()
+	for _, generator := range []*Generator{g, control} {
+		generator.state.counter = reseedInterval - 1
+		if err := generator.GenerateRandom(nil); err != nil {
+			t.Fatalf("zero-length request before automatic reseed: %v", err)
+		}
+	}
+	if a, b := katOutput(t, g), katOutput(t, control); a != b {
+		t.Fatal("last request before automatic reseed diverged")
+	}
+	checkAutoReseedFailure(t, g, fault)
+	fault.fail = false
+	if err := control.Reseed(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if a, b := katOutput(t, g), katOutput(t, control); a != b {
+			t.Fatal("automatic reseed recovery diverged from an explicit reseed")
+		}
+	}
+}
+
+func checkAutoReseedFailure(t *testing.T, g *Generator, fault *failedEntropy) {
+	t.Helper()
+	// Oversize validation must not consume entropy, even at the limit.
+	if err := g.GenerateRandom(make([]byte, maxRequestSize+1)); !errors.Is(err, pqc.ErrMessageTooLarge) || fault.partial != nil {
+		t.Fatalf("oversize request at reseed boundary: %v", err)
+	}
+	var got [19]byte
+	for i := range got {
+		got[i] = 0xa5
+	}
+	want := got
+	for range 2 {
+		fault.check(t, g.GenerateRandom(got[:]))
+		if got != want {
+			t.Fatal("failed automatic reseed changed output")
+		}
 	}
 }
 
@@ -120,18 +134,16 @@ func TestConcurrentGenerateSequence(t *testing.T) {
 			start := make(chan struct{})
 			var wg sync.WaitGroup
 			var got [calls][19]byte
-			for i := range got {
-				g := concurrent
-				if i%2 == 1 {
-					g = &handle
-				}
-				wg.Go(func() {
-					<-start
-					if err := g.GenerateRandom(got[i][:]); err != nil {
+			generate := func(g *Generator, outputs [][19]byte) {
+				<-start
+				for i := range outputs {
+					if err := g.GenerateRandom(outputs[i][:]); err != nil {
 						t.Error(err)
 					}
-				})
+				}
 			}
+			wg.Go(func() { generate(concurrent, got[:calls/2]) })
+			wg.Go(func() { generate(&handle, got[calls/2:]) })
 			close(start)
 			wg.Wait()
 			for _, output := range got {
@@ -184,14 +196,14 @@ func TestDestroyWithInFlightReseed(t *testing.T) {
 			}
 			done := make(chan struct{}, 2)
 			started := make(chan struct{}, 2)
-			for range 2 {
-				wg.Go(func() {
-					started <- struct{}{}
-					g.Destroy()
-					done <- struct{}{}
-					checkDestroyed(t, g)
-				})
+			destroy := func() {
+				started <- struct{}{}
+				g.Destroy()
+				done <- struct{}{}
+				checkDestroyed(t, g)
 			}
+			wg.Go(destroy)
+			wg.Go(destroy)
 			<-started
 			<-started
 			select {

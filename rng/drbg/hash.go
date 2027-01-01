@@ -1,7 +1,6 @@
 package drbg
 
 import (
-	"crypto"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
@@ -12,7 +11,7 @@ import (
 // SP 800-90A Rev. 1 §10.1.1.2.
 func (s *generatorState) hashInstantiate(material []byte) {
 	p := s.profile
-	hashDF(p.hash(), s.v[:p.hashSeedSize()], material)
+	p.hashDF(&s.v, material)
 	s.hashConstant()
 }
 
@@ -22,10 +21,10 @@ func (s *generatorState) hashReseed(entropy []byte) {
 	v := s.v[:p.hashSeedSize()]
 	var buf [1 + maxHashSeed + 32]byte
 	buf[0] = 1
-	copy(buf[1:], v)
-	copy(buf[1+len(v):], entropy)
-	hashDF(p.hash(), v, buf[:1+len(v)+len(entropy)])
-	pqc.ClearBytes(buf[:])
+	material := append(buf[:1], v...)
+	material = append(material, entropy...)
+	p.hashDF(&s.v, material)
+	pqc.ClearBytes(material)
 	s.hashConstant()
 }
 
@@ -34,7 +33,7 @@ func (s *generatorState) hashConstant() {
 	n := p.hashSeedSize()
 	var buf [1 + maxHashSeed]byte
 	copy(buf[1:], s.v[:n]) // C = Hash_df(0x00 || V, seedlen)
-	hashDF(p.hash(), s.c[:n], buf[:1+n])
+	p.hashDF(&s.c, buf[:1+n])
 	pqc.ClearBytes(buf[:])
 }
 
@@ -42,14 +41,13 @@ func (s *generatorState) hashConstant() {
 func (s *generatorState) hashGenerate(dst []byte) {
 	p := s.profile
 	h := p.hash()
+	size := h.size()
 	n := p.hashSeedSize()
 	v := s.v[:n]
 	var data [1 + maxHashSeed]byte
 	copy(data[1:], v)
 	for len(dst) != 0 {
-		out := min(len(dst), h.Size())
-		digest(h, dst[:out], data[1:1+n])
-		dst = dst[out:]
+		dst = digest(h, dst, data[1:1+n])
 		if len(dst) != 0 {
 			increment(data[1 : 1+n])
 		}
@@ -58,8 +56,8 @@ func (s *generatorState) hashGenerate(dst []byte) {
 	data[0] = 3
 	copy(data[1:], v)
 	var sum [sha512.Size]byte
-	digest(h, sum[:h.Size()], data[:1+n])
-	add(v, sum[:h.Size()])
+	digest(h, sum[:size], data[:1+n])
+	add(v, sum[:size])
 	add(v, s.c[:n])
 	var counter [8]byte
 	binary.BigEndian.PutUint64(counter[:], s.counter)
@@ -69,50 +67,55 @@ func (s *generatorState) hashGenerate(dst []byte) {
 }
 
 // hashDF expands material using SP 800-90A Rev. 1 §10.3.1.
-func hashDF(h crypto.Hash, dst, material []byte) {
+func (p Profile) hashDF(out *[maxHashSeed]byte, material []byte) {
+	h := p.hash()
+	seedSize := p.hashSeedSize()
+	dst := out[:seedSize]
 	var msg [5 + 1 + maxHashSeed + 32]byte
 	msg[0] = 1
-	binary.BigEndian.PutUint32(msg[1:5], uint32(len(dst)*8))
-	copy(msg[5:], material)
+	binary.BigEndian.PutUint32(msg[1:5], seedSize*8)
+	input := append(msg[:5], material...)
 	for len(dst) != 0 {
-		n := min(len(dst), h.Size())
-		digest(h, dst[:n], msg[:5+len(material)])
-		dst = dst[n:]
-		msg[0]++
+		dst = digest(h, dst, input)
+		input[0]++
 	}
-	pqc.ClearBytes(msg[:])
+	pqc.ClearBytes(input)
 }
 
-func digest(h crypto.Hash, dst, msg []byte) {
+// digest writes one digest (truncated if necessary) and returns the remaining
+// output slice.
+func digest(h hashAlgorithm, dst, msg []byte) []byte {
 	switch h {
-	case crypto.SHA256:
+	case sha256Algorithm:
 		sum := sha256.Sum256(msg)
-		copy(dst, sum[:])
+		dst = dst[copy(dst, sum[:]):]
 		pqc.ClearBytes(sum[:])
-	case crypto.SHA384:
+	case sha384Algorithm:
 		sum := sha512.Sum384(msg)
-		copy(dst, sum[:])
+		dst = dst[copy(dst, sum[:]):]
 		pqc.ClearBytes(sum[:])
-	case crypto.SHA512:
+	case sha512Algorithm:
 		sum := sha512.Sum512(msg)
-		copy(dst, sum[:])
+		dst = dst[copy(dst, sum[:]):]
 		pqc.ClearBytes(sum[:])
 	}
+	return dst
 }
 
 // add computes dst += x modulo 2^(8*len(dst)) on big-endian integers.
 // It always traverses the full destination, regardless of the carry.
 func add(dst, x []byte) {
 	var carry uint16
-	offset := len(dst) - len(x)
-	for i := len(dst) - 1; i >= offset; i-- {
-		carry += uint16(dst[i]) + uint16(x[i-offset])
-		dst[i] = byte(carry)
+	for len(dst) != 0 && len(x) != 0 {
+		i, j := len(dst)-1, len(x)-1
+		carry += uint16(dst[i]) + uint16(x[j])
+		dst[i] = byte(carry & 0xff)
 		carry >>= 8
+		dst, x = dst[:i], x[:j]
 	}
-	for i := offset - 1; i >= 0; i-- {
+	for i := len(dst) - 1; i >= 0; i-- {
 		carry += uint16(dst[i])
-		dst[i] = byte(carry)
+		dst[i] = byte(carry & 0xff)
 		carry >>= 8
 	}
 }
@@ -121,7 +124,7 @@ func increment(v []byte) {
 	carry := uint16(1)
 	for i := len(v) - 1; i >= 0; i-- {
 		carry += uint16(v[i])
-		v[i] = byte(carry)
+		v[i] = byte(carry & 0xff)
 		carry >>= 8
 	}
 }

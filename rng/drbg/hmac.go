@@ -1,20 +1,25 @@
 package drbg
 
 import (
+	"crypto"
 	"crypto/hmac"
 	"hash"
 )
 
 // SP 800-90A Rev. 1 §10.1.2.2. Update does a second round only when
 // provided_data is nonempty (instantiate/reseed in this implementation).
-func hmacUpdate(newHash func() hash.Hash, mac hash.Hash, k, v, material []byte) {
+func (s *generatorState) hmacUpdate(mac hash.Hash, material []byte) {
+	algorithm := s.profile.hash()
+	h := crypto.Hash(algorithm)
+	size := algorithm.size()
+	k, v := s.c[:size], s.v[:size]
 	var separator [1]byte
 	for {
 		mac.Write(v)
 		mac.Write(separator[:])
 		mac.Write(material)
 		mac.Sum(k[:0])
-		mac = hmac.New(newHash, k)
+		mac = hmac.New(h.New, k)
 		mac.Write(v)
 		mac.Sum(v[:0])
 		if len(material) == 0 || separator[0] == 1 {
@@ -26,15 +31,16 @@ func hmacUpdate(newHash func() hash.Hash, mac hash.Hash, k, v, material []byte) 
 }
 
 func (s *generatorState) hmacReseed(material []byte) {
-	h := s.profile.hash()
-	k, v := s.c[:h.Size()], s.v[:h.Size()]
-	hmacUpdate(h.New, hmac.New(h.New, k), k, v, material)
+	algorithm := s.profile.hash()
+	s.hmacUpdate(hmac.New(crypto.Hash(algorithm).New, s.c[:algorithm.size()]), material)
 }
 
 // SP 800-90A Rev. 1 §10.1.2.5, without additional input.
 func (s *generatorState) hmacGenerate(dst []byte) {
-	h := s.profile.hash()
-	k, v := s.c[:h.Size()], s.v[:h.Size()]
+	algorithm := s.profile.hash()
+	h := crypto.Hash(algorithm)
+	size := algorithm.size()
+	k, v := s.c[:size], s.v[:size]
 	mac := hmac.New(h.New, k)
 	for len(dst) != 0 {
 		mac.Write(v)
@@ -42,5 +48,5 @@ func (s *generatorState) hmacGenerate(dst []byte) {
 		dst = dst[copy(dst, v):]
 		mac.Reset()
 	}
-	hmacUpdate(h.New, mac, k, v, nil)
+	s.hmacUpdate(mac, nil)
 }
