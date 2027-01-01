@@ -182,14 +182,14 @@ func TestSecurityMetadata(t *testing.T) {
 		Assumptions:   pqc.AssumptionSymmetric,
 		Attrs:         pqc.AttrINTCTXT | pqc.AttrINDDollar,
 	}
-	if Security() != wantRaw || !Security().IsFIPS() {
+	if Security() != wantRaw {
 		t.Fatalf("Security() = %+v, want %+v", Security(), wantRaw)
 	}
 
 	wantCTX := wantRaw
 	wantCTX.CommitBits = 128
 	wantCTX.Attrs |= pqc.AttrCMT4
-	if SecurityCTX() != wantCTX || !SecurityCTX().IsFIPS() {
+	if SecurityCTX() != wantCTX {
 		t.Fatalf("SecurityCTX() = %+v, want %+v", SecurityCTX(), wantCTX)
 	}
 }

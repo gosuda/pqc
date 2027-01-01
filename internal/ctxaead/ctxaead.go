@@ -169,6 +169,22 @@ func (w *wrapper) Security() pqc.Security {
 	return w.sec
 }
 
+// Support reports the backend for a live cipher without performing an operation.
+func (w *wrapper) Support(op pqc.Operation) pqc.OperationSupport {
+	if op != pqc.OpSeal && op != pqc.OpOpen {
+		return pqc.OperationSupport{Reason: pqc.ErrUnsupportedSuite}
+	}
+	if w == nil {
+		return pqc.OperationSupport{Reason: pqc.ErrInvalidKey}
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.destroyed {
+		return pqc.OperationSupport{Reason: pqc.ErrKeyDestroyed}
+	}
+	return pqc.OperationSupport{Backend: pqc.BackendMixed, Allowed: true}
+}
+
 // Seal encrypts and authenticates plaintext and appends the 16-byte inner tag
 // followed by the 32-byte SHA-512/256 CTX commitment tag.
 //

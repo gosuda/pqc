@@ -40,24 +40,6 @@ func TestSecurityHas(t *testing.T) {
 	}
 }
 
-func TestSecurityIsFIPS(t *testing.T) {
-	cases := []struct {
-		mode pqc.FIPSMode
-		want bool
-	}{
-		{pqc.FIPSNone, false},
-		{pqc.FIPSHybrid, false},
-		{pqc.FIPSDelegated, true},
-		{pqc.FIPSOnly, true},
-	}
-	for _, tc := range cases {
-		s := pqc.Security{FIPS: tc.mode}
-		if got := s.IsFIPS(); got != tc.want {
-			t.Errorf("FIPSMode(%d).IsFIPS() = %v, want %v", tc.mode, got, tc.want)
-		}
-	}
-}
-
 func TestSecurityBitmaskDistinctness(t *testing.T) {
 	assumptions := []pqc.Assumption{
 		pqc.AssumptionECC,

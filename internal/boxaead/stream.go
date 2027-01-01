@@ -551,7 +551,7 @@ func (cw *ChunkWriter) checkWritableLocked() error {
 		return cw.err
 	}
 	if cw.closed {
-		return pqc.ErrInvalidInput
+		return pqc.ErrClosed
 	}
 	return nil
 }
@@ -639,24 +639,17 @@ func (cw *ChunkWriter) Close() error {
 	return err
 }
 
-// Destroy aborts the stream without emitting FrameFinal and wipes all buffered plaintext and key material.
-func (cw *ChunkWriter) Destroy() {
+// Abort releases buffered data without writing a final frame.
+func (cw *ChunkWriter) Abort() error {
 	if cw == nil {
-		return
+		return nil
 	}
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
-	cw.closed = true
-	if cw.err == nil {
-		cw.err = pqc.ErrInvalidInput
+	if !cw.closed {
+		cw.failLocked(pqc.ErrClosed)
 	}
-	if cap(cw.buf) > 0 {
-		subtleext.ClearBytes(cw.buf[:cap(cw.buf)])
-	}
-	cw.buf = nil
-	if cw.state != nil {
-		cw.state.Destroy()
-	}
+	return nil
 }
 
 // ChunkReader decrypts and authenticates frames from a StreamState with fail-closed cleanup.
@@ -670,6 +663,8 @@ type ChunkReader struct {
 	pending []byte
 	// +checklocks:mu
 	eof bool
+	// +checklocks:mu
+	closed bool
 	// +checklocks:mu
 	err error
 }
@@ -692,6 +687,12 @@ func (cr *ChunkReader) Read(p []byte) (int, error) {
 	if cr.err != nil {
 		return 0, cr.err
 	}
+	if cr.closed {
+		return 0, pqc.ErrClosed
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if len(cr.pending) == 0 {
 		if cr.eof {
 			return 0, io.EOF
@@ -713,23 +714,78 @@ func (cr *ChunkReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// Close wipes buffered plaintext and destroys stream key state early. Repeated calls are idempotent.
-func (cr *ChunkReader) Close() error {
+// Complete reports whether the final frame and the input boundary were authenticated.
+func (cr *ChunkReader) Complete() bool {
 	if cr == nil {
-		return nil
+		return false
 	}
 	cr.mu.Lock()
 	defer cr.mu.Unlock()
-	if cap(cr.pending) > 0 {
-		subtleext.ClearBytes(cr.pending[:cap(cr.pending)])
+	return cr.eof
+}
+
+// VerifyEnd discards remaining plaintext while authenticating the stream.
+func (cr *ChunkReader) VerifyEnd() error {
+	if cr == nil {
+		return pqc.ErrInvalidInput
 	}
-	cr.pending = nil
-	if cr.state != nil {
-		cr.state.Destroy()
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cr.state == nil {
+		return pqc.ErrInvalidInput
 	}
-	if cr.err == nil {
-		cr.err = pqc.ErrInvalidInput
+	if cr.closed || cr.err != nil {
+		return cr.resultLocked()
 	}
+	for {
+		subtleext.ClearBytes(cr.pending)
+		cr.pending = nil
+		if cr.eof {
+			cr.state.Destroy()
+			return nil
+		}
+		if err := cr.fillNextLocked(); err != nil {
+			cr.err = err
+			cr.state.Destroy()
+			return err
+		}
+	}
+}
+
+// +checklocks:cr.mu
+func (cr *ChunkReader) resultLocked() error {
+	if cr.err != nil {
+		return cr.err
+	}
+	if !cr.eof {
+		return pqc.ErrStreamIncomplete
+	}
+	return nil
+}
+
+// Close reports the verification result so far. It does not read from the source.
+func (cr *ChunkReader) Close() error {
+	if cr == nil {
+		return pqc.ErrInvalidInput
+	}
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if !cr.closed {
+		cr.closed = true
+		if cap(cr.pending) > 0 {
+			subtleext.ClearBytes(cr.pending[:cap(cr.pending)])
+		}
+		cr.pending = nil
+		if cr.state != nil {
+			cr.state.Destroy()
+		}
+	}
+	return cr.resultLocked()
+}
+
+// Abort wipes pending plaintext without asking the caller to verify completion.
+func (cr *ChunkReader) Abort() error {
+	_ = cr.Close()
 	return nil
 }
 
