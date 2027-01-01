@@ -10,24 +10,60 @@ import (
 )
 
 func TestVerifierCancellationAndLifetime(t *testing.T) {
-	for _, action := range []string{"reject", "cancel", "destroy", "panic"} {
-		t.Run(action, func(t *testing.T) { checkVerifierTerminal(t, action) })
+	for _, role := range []string{"ik-server", "xx-client", "xx-server"} {
+		for _, action := range []string{"reject", "cancel", "destroy", "panic"} {
+			t.Run(role+"/"+action, func(t *testing.T) { checkVerifierTerminal(t, role, action) })
+		}
 	}
 }
 
-func checkVerifierTerminal(t *testing.T, action string) {
+func pendingFlight(t *testing.T, role string, verify cascade.PeerPolicy) (*cascade.Handshake, []byte, *cascade.StaticPublicKey) {
 	t.Helper()
 	s := cascade.Default()
 	a, b := mustIdentity(t, s), mustIdentity(t, s)
+	client := cascade.ClientConfig{Identity: a, Peer: cascade.AnyPeer()}
+	server := cascade.ServerConfig{Identity: b, Peer: verify}
+	if role == "ik-server" {
+		client.Peer = cascade.PinnedPeer(b.PublicKey())
+		return mustServer(t, server), resolverTestFlight(t, client), a.PublicKey()
+	}
+	if role == "xx-client" {
+		client.Peer = verify
+		server.Peer = cascade.AnyPeer()
+	}
+	cli, srv := mustClient(t, client), mustServer(t, server)
+	mustRead(t, srv, mustFlight(t, cli, nil), "")
+	reply := mustFlight(t, srv, nil)
+	if role == "xx-client" {
+		return cli, reply, b.PublicKey()
+	}
+	mustRead(t, cli, reply, "")
+	return srv, mustFlight(t, cli, nil), a.PublicKey()
+}
+
+func assertPending(t *testing.T, h *cascade.Handshake) {
+	t.Helper()
+	if session, info, err := h.Finish(); session != nil || info != nil || !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("pending Finish: %v", err)
+	}
+	if data, err := h.WriteFlight(nil, nil); data != nil || !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("pending write: %v", err)
+	}
+	if data, err := h.ReadFlight(nil); data != nil || !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("pending read: %v", err)
+	}
+}
+
+func checkVerifierTerminal(t *testing.T, role, action string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	declined := errors.New("peer declined")
-	var srv *cascade.Handshake
+	var h *cascade.Handshake
+	var want *cascade.StaticPublicKey
 	verify := cascade.VerifyPeer(func(callback context.Context, peer *cascade.StaticPublicKey) error {
-		if session, info, err := srv.Finish(); session != nil || info != nil || !errors.Is(err, pqc.ErrInvalidInput) {
-			t.Fatalf("pending Finish: %v", err)
-		}
-		if !peer.Equal(a.PublicKey()) {
+		assertPending(t, h)
+		if !peer.Equal(want) {
 			t.Fatal("unexpected public key")
 		}
 		switch action {
@@ -37,27 +73,27 @@ func checkVerifierTerminal(t *testing.T, action string) {
 			cancel()
 			<-callback.Done()
 		case "destroy":
-			srv.Destroy()
+			h.Destroy()
 			return nil
 		}
 		return declined
 	})
-	srv = mustServer(t, cascade.ServerConfig{Identity: b, Peer: verify})
-	flight := resolverTestFlight(t, cascade.ClientConfig{Identity: a, Peer: cascade.PinnedPeer(b.PublicKey())})
+	var flight []byte
+	h, flight, want = pendingFlight(t, role, verify)
 	if action == "panic" {
 		defer func() {
 			if err, ok := recover().(error); !ok || !errors.Is(err, declined) {
 				t.Error("wrong panic")
 			}
-			assertHandshakeRejected(t, srv)
+			assertHandshakeRejected(t, h)
 		}()
 	}
-	out, err := srv.ReadFlightContext(ctx, flight)
+	out, err := h.ReadFlightContext(ctx, flight)
 	if len(out) != 0 {
 		t.Fatal("unapproved payload")
 	}
 	checkVerifierError(t, err, action, declined)
-	assertHandshakeRejected(t, srv)
+	assertHandshakeRejected(t, h)
 }
 
 func checkVerifierError(t *testing.T, err error, action string, cause error) {

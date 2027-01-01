@@ -61,7 +61,8 @@ func PinnedPeer(key *StaticPublicKey) PeerPolicy {
 
 // VerifyPeer accepts only keys approved by verify. The callback runs without
 // handshake locks and receives the peer's public key and the handshake context.
-// It should stop when ctx is canceled. On a client it selects XX.
+// It must honor cancellation: the handshake waits for it to return and
+// discards approval if the context was canceled. On a client it selects XX.
 func VerifyPeer(verify func(context.Context, *StaticPublicKey) error) PeerPolicy {
 	return PeerPolicy{kind: peerVerify, verify: verify}
 }

@@ -11,12 +11,14 @@ import (
 )
 
 func TestNetconnCancelsPeerVerifier(t *testing.T) {
-	for _, mode := range []string{"close", "cancel"} {
-		t.Run(mode, func(t *testing.T) { cancelPeerVerification(t, mode) })
+	for _, pattern := range []string{"XX", "IK"} {
+		for _, mode := range []string{"close", "cancel"} {
+			t.Run(pattern+"/"+mode, func(t *testing.T) { cancelPeerVerification(t, mode, pattern) })
+		}
 	}
 }
 
-func cancelPeerVerification(t *testing.T, mode string) {
+func cancelPeerVerification(t *testing.T, mode, pattern string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -28,7 +30,11 @@ func cancelPeerVerification(t *testing.T, mode string) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	cli, srv := dialPipePair(t, cascade.ClientConfig{Identity: a, Peer: cascade.PinnedPeer(b.PublicKey())}, cascade.ServerConfig{Identity: b, Peer: verifier})
+	peer := cascade.AnyPeer()
+	if pattern == "IK" {
+		peer = cascade.PinnedPeer(b.PublicKey())
+	}
+	cli, srv := dialPipePair(t, cascade.ClientConfig{Identity: a, Peer: peer}, cascade.ServerConfig{Identity: b, Peer: verifier})
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	defer cli.Close()
