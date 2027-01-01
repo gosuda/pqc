@@ -3,9 +3,13 @@ package xwing
 import (
 	"crypto"
 	"crypto/fips140"
+	"crypto/rand"
 
+	"golang.org/x/crypto/curve25519"
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/policy"
+	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/kem/mlkem"
 )
 
 var (
@@ -87,47 +91,74 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 // The adapter is unavailable in FIPS mode: X25519 can be
 // prohibited in the receiving goroutine, and the interface has no error return.
 func (pk *PublicKey) AsEncapsulator() (crypto.Encapsulator, error) {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return nil, s.Reason
+	a, err := pk.encapsulationAdapter()
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func (pk *PublicKey) encapsulationAdapter() (encapAdapter, error) {
+	if pk == nil || !pk.ok {
+		return encapAdapter{}, pqc.ErrInvalidKey
 	}
 	if fips140.Enabled() {
-		return nil, pqc.ErrUnsupportedSuite
+		return encapAdapter{}, pqc.ErrUnsupportedSuite
 	}
-	return encapAdapter{pk: pk}, nil
+	pq, err := pk.pq.AsEncapsulator()
+	if err != nil {
+		return encapAdapter{}, err
+	}
+	peer := pk.raw[mlkem.MLKEM768PublicKeySize:]
+	return encapAdapter{pk: pk, pq: pq, peer: peer}, nil
 }
 
 // AsDecapsulator returns a standard adapter borrowing sk, or nil if no
 // corresponding standard encapsulator is available. It does not extend sk's lifetime.
 func (sk *PrivateKey) AsDecapsulator() crypto.Decapsulator {
-	if _, err := sk.PublicKey().AsEncapsulator(); err != nil {
+	a, err := sk.PublicKey().encapsulationAdapter()
+	if err != nil {
 		return nil
 	}
-	return decapAdapter{sk: sk}
+	return decapAdapter{sk: sk, enc: a}
 }
 
-type encapAdapter struct{ pk *PublicKey }
+type encapAdapter struct {
+	pk   *PublicKey
+	pq   crypto.Encapsulator
+	peer []byte
+}
 
 func (a encapAdapter) Bytes() []byte {
 	raw, _ := a.pk.ExportRaw()
 	return raw
 }
 
-// nopanic:allow-stdlib-encapsulator
 func (a encapAdapter) Encapsulate() (sharedKey, ciphertext []byte) {
-	// Construction checks the immutable key and backend. No caller input
-	// or external provider can fail this operation.
-	ss, ct, err := a.pk.encapsulate()
-	if err != nil {
-		panic("pqc: invalid hybrid encapsulator: " + err.Error())
-	}
+	var seed [32]byte
+	_, _ = rand.Read(seed[:])
+	defer subtleext.Clear32(&seed)
+	var ctX [32]byte
+	// Conversion ruled out FIPS enforcement and import rejected low-order
+	// points, the only cases that make the standard X25519 operation fail.
+	curve25519.ScalarBaseMult(&ctX, &seed)
+	ssX, _ := curve25519.X25519(seed[:], a.peer)
+	defer subtleext.ClearBytes(ssX)
+	ssPQ, ctPQ := a.pq.Encapsulate()
+	defer subtleext.ClearBytes(ssPQ)
+	ss := make([]byte, SharedKeySize)
+	ct := make([]byte, CiphertextSize)
+	// Both encapsulators produce precisely the sizes the combiner and packer require.
+	combineAndPack(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, encapResult{ssX, ctX[:]}, a.peer)
 	return ss, ct
 }
 
-type decapAdapter struct{ sk *PrivateKey }
-
-func (a decapAdapter) Encapsulator() crypto.Encapsulator {
-	return encapAdapter{pk: a.sk.PublicKey()}
+type decapAdapter struct {
+	sk  *PrivateKey
+	enc encapAdapter
 }
+
+func (a decapAdapter) Encapsulator() crypto.Encapsulator { return a.enc }
 
 func (a decapAdapter) Decapsulate(ciphertext []byte) ([]byte, error) {
 	return a.sk.Decapsulate(ciphertext)

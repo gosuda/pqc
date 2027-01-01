@@ -12,22 +12,22 @@ import (
 
 // EncapsulateWithSeedForKAT performs derandomized hybrid encapsulation for known-answer testing.
 func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return nil, nil, s.Reason
+	target, err := pk.encapsulationTarget()
+	if err != nil {
+		return nil, nil, err
 	}
-	spec := paramTable[pk.params.id]
-	if len(seed) != spec.encSeedSize {
+	if len(seed) != target.spec.encSeedSize {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	ssPQ, ctPQ, err := pk.pq.EncapsulateWithSeedForKAT(seed[:32])
+	ssPQ, ctPQ, err := target.pq.EncapsulateWithSeedForKAT(seed[:32])
 	if err != nil {
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ssPQ)
-	ephT := deriveECDHKeyFromSeed(pk.t.Curve(), seed[32:])
+	ephT := deriveECDHKeyFromSeed(target.t.Curve(), seed[32:])
 	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, spec.ctSize)
-	if err := pk.finishEncapsulation(spec, encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephT); err != nil {
+	ct := make([]byte, target.spec.ctSize)
+	if err := target.finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephT); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil

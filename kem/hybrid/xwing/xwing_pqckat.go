@@ -28,7 +28,7 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	}
 	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, CiphertextSize)
-	if err := pk.finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephX); err != nil {
+	if err := finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephX, pk.recipient()); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil

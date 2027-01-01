@@ -17,6 +17,7 @@ import (
 
 type publicKey interface {
 	ExportRaw() ([]byte, error)
+	Encapsulate() ([]byte, []byte, error)
 	EncapsulateWithRNG(rng.Provider) ([]byte, []byte, error)
 	AsEncapsulator() (crypto.Encapsulator, error)
 	Support(pqc.Operation) pqc.OperationSupport
@@ -136,10 +137,9 @@ func TestHybridProviderAndAdapter(t *testing.T) {
 			defer pair.priv.Destroy()
 			pk := reimportPublic(t, s, pair.pub)
 			checkProviderEncapsulation(t, s, pk, pair.priv)
-			if s.x25519 && fips140.Enabled() {
-				if a, err := pk.AsEncapsulator(); a != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
-					t.Fatalf("X25519 standard conversion in FIPS mode: %v", err)
-				}
+			if fips140.Enabled() {
+				checkAdapterUnavailable(t, pk, pair.priv)
+				checkNativeRoundTrip(t, pk, pair.priv)
 				return
 			}
 			checkAdapterRoundTrip(t, pk, pair.priv)
@@ -343,5 +343,27 @@ func checkStrictNISTKey(t *testing.T, pair keyPair, p *scriptedProvider) {
 	if s := pair.pub.Support(pqc.OpEncapsulate); !s.Allowed || s.Reason != nil || s.Backend != pqc.BackendStandard {
 		t.Fatalf("strict NIST encapsulation support: %+v", s)
 	}
-	checkAdapterRoundTrip(t, pair.pub, pair.priv)
+	checkAdapterUnavailable(t, pair.pub, pair.priv)
+	checkNativeRoundTrip(t, pair.pub, pair.priv)
+}
+
+func checkAdapterUnavailable(t *testing.T, pk publicKey, sk privateKey) {
+	t.Helper()
+	if a, err := pk.AsEncapsulator(); a != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("standard public conversion in FIPS mode: %v", err)
+	}
+	if sk.AsDecapsulator() != nil {
+		t.Fatal("standard private conversion succeeded without a supported encapsulator")
+	}
+}
+
+func checkNativeRoundTrip(t *testing.T, pk publicKey, sk privateKey) {
+	t.Helper()
+	ss, ct, err := pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sk.Decapsulate(ct); err != nil || !bytes.Equal(got, ss) {
+		t.Fatalf("native round trip: %v", err)
+	}
 }

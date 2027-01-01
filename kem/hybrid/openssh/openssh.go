@@ -116,16 +116,15 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 
 // Encapsulate generates a fresh shared secret and ciphertext.
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return nil, nil, s.Reason
+	if pk == nil || !pk.ok {
+		return nil, nil, pqc.ErrInvalidKey
 	}
-	return pk.encapsulate()
-}
-
-func (pk *PublicKey) encapsulate() (sharedKey, ciphertext []byte, err error) {
+	if err := executionPolicy(); err != nil {
+		return nil, nil, err
+	}
 	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, CiphertextSize)
-	if err := pk.encapsulateDefault(ss, ct); err != nil {
+	if err := encapsulateDefault(encapResult{ss, ct}, pk.pq, pk.x25); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil
@@ -155,16 +154,13 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	defer subtleext.ClearBytes(ssPQ)
 	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, CiphertextSize)
-	if err := pk.finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephSK); err != nil {
+	if err := finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephSK, pk.x25); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil
 }
 
-func (pk *PublicKey) validateEncapInputs(sharedKey, ciphertext []byte) error {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return s.Reason
-	}
+func validateEncapInputs(sharedKey, ciphertext []byte) error {
 	if !validateOpenSSHEncapOutLensCore(len(sharedKey), len(ciphertext)) {
 		return pqc.ErrShortBuffer
 	}
@@ -176,13 +172,19 @@ func (pk *PublicKey) validateEncapInputs(sharedKey, ciphertext []byte) error {
 
 // EncapsulateTo writes the 64-byte shared secret and 1071-byte ciphertext into exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	if err := pk.validateEncapInputs(sharedKey, ciphertext); err != nil {
+	if pk == nil || !pk.ok {
+		return pqc.ErrInvalidKey
+	}
+	if err := executionPolicy(); err != nil {
 		return err
 	}
-	return pk.encapsulateDefault(sharedKey, ciphertext)
+	if err := validateEncapInputs(sharedKey, ciphertext); err != nil {
+		return err
+	}
+	return encapsulateDefault(encapResult{sharedKey, ciphertext}, pk.pq, pk.x25)
 }
 
-func (pk *PublicKey) encapsulateDefault(sharedKey, ciphertext []byte) error {
+func encapsulateDefault(out encapResult, pq *sntrup.PublicKey, peer *ecdh.PublicKey) error {
 	var ephSeed [x25519Size]byte
 	_, _ = rand.Read(ephSeed[:])
 	defer subtleext.Clear32(&ephSeed)
@@ -194,27 +196,36 @@ func (pk *PublicKey) encapsulateDefault(sharedKey, ciphertext []byte) error {
 	var pqSS [sntrup.SharedKeySize]byte
 	defer subtleext.Clear32(&pqSS)
 	var pqCT [opensshCoreSNTRUPCTSize]byte
-	if err := pk.pq.EncapsulateTo(pqSS[:], pqCT[:]); err != nil {
+	if err := pq.EncapsulateTo(pqSS[:], pqCT[:]); err != nil {
 		return err
 	}
-	return pk.finishEncapsulation(encapResult{sharedKey, ciphertext}, encapResult{pqSS[:], pqCT[:]}, ephSK)
+	return finishEncapsulation(out, encapResult{pqSS[:], pqCT[:]}, ephSK, peer)
 }
 
 type encapResult struct{ ss, ct []byte }
 
-func (pk *PublicKey) finishEncapsulation(out, pq encapResult, ephSK *ecdh.PrivateKey) error {
-	xSS, err := ephSK.ECDH(pk.x25)
+func finishEncapsulation(out, pq encapResult, ephSK *ecdh.PrivateKey, peer *ecdh.PublicKey) error {
+	xSS, err := ephSK.ECDH(peer)
 	if err != nil {
 		return pqc.ErrInvalidKey
 	}
 	defer subtleext.ClearBytes(xSS)
-	var ss [SharedKeySize]byte
-	defer subtleext.ClearBytes(ss[:])
-	if !combineOpenSSH(&ss, pq.ss, xSS) || !packOpenSSHCiphertextCore((*[CiphertextSize]byte)(out.ct), pq.ct, ephSK.PublicKey().Bytes()) {
+	if !combineAndPack(out, pq, encapResult{xSS, ephSK.PublicKey().Bytes()}) {
 		return pqc.ErrInvalidKey
 	}
-	copy(out.ss, ss[:])
 	return nil
+}
+
+func combineAndPack(out, pq, x encapResult) bool {
+	var ss [SharedKeySize]byte
+	defer subtleext.ClearBytes(ss[:])
+	var packed [CiphertextSize]byte
+	if !combineOpenSSH(&ss, pq.ss, x.ss) || !packOpenSSHCiphertextCore(&packed, pq.ct, x.ct) {
+		return false
+	}
+	copy(out.ct, packed[:])
+	copy(out.ss, ss[:])
+	return true
 }
 
 func combineOpenSSH(out *[SharedKeySize]byte, pqSS, xSS []byte) bool {

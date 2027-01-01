@@ -253,17 +253,13 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 
 // Encapsulate generates a combined shared secret and ciphertext.
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return nil, nil, s.Reason
+	target, err := pk.encapsulationTarget()
+	if err != nil {
+		return nil, nil, err
 	}
-	return pk.encapsulate()
-}
-
-func (pk *PublicKey) encapsulate() (sharedKey, ciphertext []byte, err error) {
-	spec := paramTable[pk.params.id]
 	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, spec.ctSize)
-	if err := pk.encapsulateDefault(spec, ss, ct); err != nil {
+	ct := make([]byte, target.spec.ctSize)
+	if err := target.encapsulateDefault(encapResult{ss, ct}); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil
@@ -275,39 +271,43 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	if err := entropy.Validate(provider); err != nil {
 		return nil, nil, err
 	}
-	if pk.rawBytes() == nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	if pk.pq.Support(pqc.OpEncapsulate).Backend != pqc.BackendLocal {
-		return nil, nil, pqc.ErrUnsupportedSuite
-	}
-	spec := paramTable[pk.params.id]
-	eph, err := pk.generateEphemeral(spec, provider)
+	target, err := pk.encapsulationTarget()
 	if err != nil {
 		return nil, nil, err
 	}
-	ssPQ, ctPQ, err := pk.pq.EncapsulateWithRNG(provider)
+	if target.pq.Support(pqc.OpEncapsulate).Backend != pqc.BackendLocal {
+		return nil, nil, pqc.ErrUnsupportedSuite
+	}
+	eph, err := target.generateEphemeral(provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	ssPQ, ctPQ, err := target.pq.EncapsulateWithRNG(provider)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer subtleext.ClearBytes(ssPQ)
 	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, spec.ctSize)
-	if err := pk.finishEncapsulation(spec, encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, eph); err != nil {
+	ct := make([]byte, target.spec.ctSize)
+	if err := target.finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, eph); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil
 }
 
-func (pk *PublicKey) generateEphemeral(spec paramSpec, provider rng.Provider) (*ecdh.PrivateKey, error) {
+func (target encapTarget) generateEphemeral(provider rng.Provider) (*ecdh.PrivateKey, error) {
+	curve := target.t.Curve()
+	if curve == nil {
+		return nil, pqc.ErrInvalidKey
+	}
 	var candidate [48]byte
 	defer subtleext.ClearBytes(candidate[:])
-	raw := candidate[:spec.ecdhSize]
+	raw := candidate[:target.spec.ecdhSize]
 	for {
 		if err := entropy.Fill(provider, raw); err != nil {
 			return nil, err
 		}
-		if eph, err := pk.t.Curve().NewPrivateKey(raw); err == nil {
+		if eph, err := curve.NewPrivateKey(raw); err == nil {
 			return eph, nil
 		}
 	}
@@ -320,16 +320,28 @@ func (pk *PublicKey) rawTail(pqPKSize, pkSize int) ([]byte, bool) {
 	return pk.raw[pqPKSize:pkSize], true
 }
 
-func writeHybridCT(dst, ctPQ, ctT []byte, id paramID) bool {
-	_, ok := packHybridCiphertextCore(dst, uint8(id), ctPQ, ctT)
-	return ok
+type encapTarget struct {
+	spec paramSpec
+	id   paramID
+	pq   *mlkem.PublicKey
+	t    *ecdh.PublicKey
+	raw  []byte
 }
 
-func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) error {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return s.Reason
+func (pk *PublicKey) encapsulationTarget() (encapTarget, error) {
+	if pk == nil || pk.rawLen == 0 {
+		return encapTarget{}, pqc.ErrInvalidKey
 	}
-	if _, _, ok := validateHybridEncapOutLensCore(uint8(pk.params.id), len(sharedKey), len(ciphertext)); !ok {
+	spec := paramTable[pk.params.id]
+	raw, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
+	if !ok {
+		return encapTarget{}, pqc.ErrInvalidKey
+	}
+	return encapTarget{spec: spec, id: pk.params.id, pq: pk.pq, t: pk.t, raw: raw}, nil
+}
+
+func validateEncapBuffers(id paramID, sharedKey, ciphertext []byte) error {
+	if _, _, ok := validateHybridEncapOutLensCore(uint8(id), len(sharedKey), len(ciphertext)); !ok {
 		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
@@ -338,12 +350,13 @@ func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) error {
 	return nil
 }
 
-func (pk *PublicKey) encapPQ(ssPQ *[mlkem.SharedKeySize]byte, ctPQBuf *[mlkem.MLKEM1024CiphertextSize]byte, pqCTSize int) ([]byte, error) {
+func (target encapTarget) encapPQ(ssPQ *[mlkem.SharedKeySize]byte, ctPQBuf *[mlkem.MLKEM1024CiphertextSize]byte) ([]byte, error) {
+	pqCTSize := target.spec.pqCTSize
 	if pqCTSize <= 0 || pqCTSize > mlkem.MLKEM1024CiphertextSize {
 		return nil, pqc.ErrInvalidKey
 	}
 	ctPQ := ctPQBuf[:pqCTSize]
-	if err := pk.pq.EncapsulateTo(ssPQ[:], ctPQ); err != nil {
+	if err := target.pq.EncapsulateTo(ssPQ[:], ctPQ); err != nil {
 		return nil, err
 	}
 	return ctPQ, nil
@@ -351,51 +364,68 @@ func (pk *PublicKey) encapPQ(ssPQ *[mlkem.SharedKeySize]byte, ctPQBuf *[mlkem.ML
 
 // EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	if err := pk.validateEncapBuffers(sharedKey, ciphertext); err != nil {
+	target, err := pk.encapsulationTarget()
+	if err != nil {
 		return err
 	}
-	return pk.encapsulateDefault(paramTable[pk.params.id], sharedKey, ciphertext)
+	if err := validateEncapBuffers(target.id, sharedKey, ciphertext); err != nil {
+		return err
+	}
+	return target.encapsulateDefault(encapResult{sharedKey, ciphertext})
 }
 
-func (pk *PublicKey) encapsulateDefault(spec paramSpec, sharedKey, ciphertext []byte) error {
-	eph, err := pk.t.Curve().GenerateKey(rand.Reader)
+func (target encapTarget) encapsulateDefault(out encapResult) error {
+	curve := target.t.Curve()
+	if curve == nil {
+		return pqc.ErrInvalidKey
+	}
+	eph, err := curve.GenerateKey(rand.Reader)
 	if err != nil {
 		return pqc.ErrInvalidKey
 	}
 	var ssPQ [mlkem.SharedKeySize]byte
 	defer subtleext.Clear32(&ssPQ)
 	var ctPQBuf [mlkem.MLKEM1024CiphertextSize]byte
-	ctPQ, err := pk.encapPQ(&ssPQ, &ctPQBuf, spec.pqCTSize)
+	ctPQ, err := target.encapPQ(&ssPQ, &ctPQBuf)
 	if err != nil {
 		return err
 	}
-	return pk.finishEncapsulation(spec, encapResult{sharedKey, ciphertext}, encapResult{ssPQ[:], ctPQ}, eph)
+	return target.finishEncapsulation(out, encapResult{ssPQ[:], ctPQ}, eph)
 }
 
 type encapResult struct{ ss, ct []byte }
 
-func (pk *PublicKey) finishEncapsulation(spec paramSpec, out, pq encapResult, eph *ecdh.PrivateKey) error {
-	pkT, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
-	if !ok {
-		return pqc.ErrInvalidKey
-	}
-	ssT, err := eph.ECDH(pk.t)
+func (target encapTarget) finishEncapsulation(out, pq encapResult, eph *ecdh.PrivateKey) error {
+	ssT, err := eph.ECDH(target.t)
 	if err != nil {
 		return pqc.ErrInvalidKey
 	}
 	defer subtleext.ClearBytes(ssT)
-	ctT := eph.PublicKey().Bytes()
+	if !target.combineAndPack(out, pq, encapResult{ssT, eph.PublicKey().Bytes()}) {
+		return pqc.ErrInvalidKey
+	}
+	return nil
+}
+
+func (target encapTarget) combineAndPack(out, pq, t encapResult) bool {
 	var ss [SharedKeySize]byte
 	defer subtleext.Clear32(&ss)
 	var combineOK bool
+	args := hybridCombinerArgs{SSPQ: pq.ss, SST: t.ss, CTT: t.ct, PKT: target.raw}
 	secretmem.Do(func() {
-		ss, combineOK = spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: pq.ss, SST: ssT, CTT: ctT, PKT: pkT})
+		ss, combineOK = target.spec.combineSharedSecret(target.id, args)
 	})
-	if !combineOK || !writeHybridCT(out.ct, pq.ct, ctT, pk.params.id) {
-		return pqc.ErrInvalidKey
+	if !combineOK {
+		return false
 	}
+	var packed [MLKEM1024P384CiphertextSize]byte
+	n, ok := packHybridCiphertextCore(packed[:], uint8(target.id), pq.ct, t.ct)
+	if !ok {
+		return false
+	}
+	copy(out.ct, packed[:n])
 	copy(out.ss, ss[:])
-	return nil
+	return true
 }
 
 // PrivateKey is an ML-KEM + NIST ECDH hybrid decapsulation key.

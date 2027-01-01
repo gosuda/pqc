@@ -121,16 +121,16 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 
 // Encapsulate generates a combined X-Wing shared secret and ciphertext.
 func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return nil, nil, s.Reason
+	if pk == nil || !pk.ok {
+		return nil, nil, pqc.ErrInvalidKey
 	}
-	return pk.encapsulate()
-}
-
-func (pk *PublicKey) encapsulate() (sharedKey, ciphertext []byte, err error) {
+	if err := executionPolicy(); err != nil {
+		return nil, nil, err
+	}
 	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, CiphertextSize)
-	if err := pk.encapsulateDefault(ss, ct); err != nil {
+	dst := encapResult{ss, ct}
+	if err := encapsulateDefault(dst, pk.pq, pk.x, pk.raw[mlkem.MLKEM768PublicKeySize:]); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil
@@ -142,8 +142,8 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	if err := entropy.Validate(provider); err != nil {
 		return nil, nil, err
 	}
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return nil, nil, s.Reason
+	if pk == nil || !pk.ok {
+		return nil, nil, pqc.ErrInvalidKey
 	}
 	if pk.pq.Support(pqc.OpEncapsulate).Backend != pqc.BackendLocal {
 		return nil, nil, pqc.ErrUnsupportedSuite
@@ -164,16 +164,13 @@ func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphe
 	defer subtleext.ClearBytes(ssPQ)
 	ss := make([]byte, SharedKeySize)
 	ct := make([]byte, CiphertextSize)
-	if err := pk.finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephX); err != nil {
+	if err := finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, ephX, pk.recipient()); err != nil {
 		return nil, nil, err
 	}
 	return ss, ct, nil
 }
 
-func (pk *PublicKey) validateEncapInputs(sharedKey, ciphertext []byte) error {
-	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
-		return s.Reason
-	}
+func validateEncapInputs(sharedKey, ciphertext []byte) error {
 	if !validateXWingEncapOutLensCore(len(sharedKey), len(ciphertext)) {
 		return pqc.ErrShortBuffer
 	}
@@ -185,13 +182,19 @@ func (pk *PublicKey) validateEncapInputs(sharedKey, ciphertext []byte) error {
 
 // EncapsulateTo writes the X-Wing shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	if err := pk.validateEncapInputs(sharedKey, ciphertext); err != nil {
+	if pk == nil || !pk.ok {
+		return pqc.ErrInvalidKey
+	}
+	if err := executionPolicy(); err != nil {
 		return err
 	}
-	return pk.encapsulateDefault(sharedKey, ciphertext)
+	if err := validateEncapInputs(sharedKey, ciphertext); err != nil {
+		return err
+	}
+	return encapsulateDefault(encapResult{sharedKey, ciphertext}, pk.pq, pk.x, pk.raw[mlkem.MLKEM768PublicKeySize:])
 }
 
-func (pk *PublicKey) encapsulateDefault(sharedKey, ciphertext []byte) error {
+func encapsulateDefault(out encapResult, pq *mlkem.PublicKey, x *ecdh.PublicKey, raw []byte) error {
 	ephX, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return pqc.ErrInvalidKey
@@ -199,32 +202,49 @@ func (pk *PublicKey) encapsulateDefault(sharedKey, ciphertext []byte) error {
 	var ssPQ [mlkem.SharedKeySize]byte
 	defer subtleext.Clear32(&ssPQ)
 	var ctPQ [mlkem.MLKEM768CiphertextSize]byte
-	if err := pk.pq.EncapsulateTo(ssPQ[:], ctPQ[:]); err != nil {
+	if err := pq.EncapsulateTo(ssPQ[:], ctPQ[:]); err != nil {
 		return err
 	}
-	return pk.finishEncapsulation(encapResult{sharedKey, ciphertext}, encapResult{ssPQ[:], ctPQ[:]}, ephX)
+	return finishEncapsulation(out, encapResult{ssPQ[:], ctPQ[:]}, ephX, xwingRecipient{x, raw})
 }
 
 type encapResult struct{ ss, ct []byte }
 
-func (pk *PublicKey) finishEncapsulation(out, pq encapResult, ephX *ecdh.PrivateKey) error {
-	ssX, err := ephX.ECDH(pk.x)
+type xwingRecipient struct {
+	x   *ecdh.PublicKey
+	raw []byte
+}
+
+func (pk *PublicKey) recipient() xwingRecipient {
+	return xwingRecipient{pk.x, pk.raw[mlkem.MLKEM768PublicKeySize:]}
+}
+
+func finishEncapsulation(out, pq encapResult, ephX *ecdh.PrivateKey, peer xwingRecipient) error {
+	ssX, err := ephX.ECDH(peer.x)
 	if err != nil {
 		return pqc.ErrInvalidKey
 	}
 	defer subtleext.ClearBytes(ssX)
-	ctX := ephX.PublicKey().Bytes()
+	if !combineAndPack(out, pq, encapResult{ssX, ephX.PublicKey().Bytes()}, peer.raw) {
+		return pqc.ErrInvalidKey
+	}
+	return nil
+}
+
+func combineAndPack(out, pq, x encapResult, peerX []byte) bool {
 	var ss [SharedKeySize]byte
 	defer subtleext.Clear32(&ss)
 	var combineOK bool
 	secretmem.Do(func() {
-		ss, combineOK = combineSharedSecret(pq.ss, ssX, ctX, pk.raw[mlkem.MLKEM768PublicKeySize:])
+		ss, combineOK = combineSharedSecret(pq.ss, x.ss, x.ct, peerX)
 	})
-	if !combineOK || !packXWingCiphertextCore((*[CiphertextSize]byte)(out.ct), pq.ct, ctX) {
-		return pqc.ErrInvalidKey
+	var packed [CiphertextSize]byte
+	if !combineOK || !packXWingCiphertextCore(&packed, pq.ct, x.ct) {
+		return false
 	}
+	copy(out.ct, packed[:])
 	copy(out.ss, ss[:])
-	return nil
+	return true
 }
 
 // PrivateKey is an X-Wing (MLKEM768-X25519) decapsulation key.
