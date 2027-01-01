@@ -124,7 +124,8 @@ func resolveSignerOpts(opts crypto.SignerOpts) (resolvedOpts, error) {
 	}
 }
 
-// Support reports whether op is available in this package under current policy.
+// Support describes the default operation. An explicit provider is checked
+// separately and is not accepted in strict mode.
 func Support(op pqc.Operation) pqc.OperationSupport {
 	switch op {
 	case pqc.OpGenerateKey, pqc.OpImportSeed, pqc.OpImportPublicKey:

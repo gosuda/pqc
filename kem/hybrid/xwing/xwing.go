@@ -253,6 +253,7 @@ func GenerateKey() (*PrivateKey, error) {
 }
 
 // GenerateKeyWithRNG generates a fresh X-Wing private key using provider.
+// In strict mode provider refusal takes precedence over suite availability.
 func GenerateKeyWithRNG(provider rng.Provider) (*PrivateKey, error) {
 	if s := Support(pqc.OpGenerateKey); !s.Allowed {
 		if err := entropy.Validate(provider); err != nil {

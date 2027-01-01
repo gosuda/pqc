@@ -148,7 +148,7 @@ func TestMLKEMProviderAndSupport(t *testing.T) {
 
 func checkStrictMLKEMPolicy(t *testing.T, pk *mlkem.PublicKey, provider *mlkemProvider) {
 	t.Helper()
-	if got, err := mlkem.GenerateKeyWithRNG(pk.Parameters(), provider); got != nil || !errors.Is(err, pqc.ErrPolicyViolation) {
+	if got, err := mlkem.GenerateKeyWithRNG(pk.Parameters(), provider); got != nil || !errors.Is(err, pqc.ErrPolicyViolation) || provider.calls != 0 {
 		t.Fatalf("strict provider key generation: %v", err)
 	}
 	if ss, ct, err := pk.EncapsulateWithRNG(provider); ss != nil || ct != nil || !errors.Is(err, pqc.ErrPolicyViolation) || provider.calls != 0 {
