@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Join independently built consumer reports. Reject missing cells, skips and duplicate evidence."""
+
+import argparse
+import itertools
+import json
+import re
+from pathlib import Path
+
+from check_revision import digest, load
+
+BOX = {'0x11', '0x12', '0x13', '0x31', '0x32', '0x41', '0x42'}
+CASCADE = {hex(i) for i in range(0x21, 0x27)}
+CONFIGS = tuple(itertools.product(('amd64', 'arm64'), ('1.26', '1.27')))
+BASIC = set(itertools.product(CASCADE, ('xx', 'ik'), ('stream', 'datagram')))
+PAIRS = ('native-native', 'native-purego', 'purego-native')
+
+
+def checked_events(data, family):
+    rows = data['cases']
+    ids = CASCADE if family == 'cascade' else BOX
+    if {r['id'] for r in rows} != ids:
+        raise ValueError(f'{family}: wrong suite set')
+    for row in rows:
+        if (row['passed'] is not True or not row['scenario'] or row.get('skipped')
+                or row.get('expected') is None or row.get('observed') != row['expected']):
+            raise ValueError(f"{row['id']}: failed or incomplete {family} scenario")
+    if family == 'cascade':
+        basic = [(r['id'], r['pattern'].lower(), r['transport'].lower()) for r in rows if r['scenario'] == 'basic']
+        if set(basic) != BASIC or len(basic) != len(BASIC):
+            raise ValueError('expected exactly 24 basic Cascade sessions per native configuration')
+        if {r['id'] for r in rows if r['scenario'] != 'basic'} != CASCADE:
+            raise ValueError('Cascade variants missing')
+    return rows
+
+
+def checked_paths(data):
+    rows = data['rows']
+    if len(rows) != len(BOX | CASCADE) or {r['id'] for r in rows} != BOX | CASCADE:
+        raise ValueError('missing or duplicated backend profile')
+    for row in rows:
+        operations = row['operations']
+        if not operations or row.get('unknown') or row.get('unclassified'):
+            raise ValueError('unclassified backend profile')
+        for op in operations:
+            if op['backend'].lower() not in ('local', 'standard', 'mixed', 'external'):
+                raise ValueError(f"{row['id']}: unknown backend")
+            for field in ('operation', 'functional', 'memory', 'constant_time', 'execution', 'assumptions'):
+                if not op[field] or str(op[field]).lower() in ('unknown', 'unclassified', 'skipped'):
+                    raise ValueError(f"{row['id']}: missing {field} evidence")
+    return rows
+
+
+def native_config(directory, arch, version, sha):
+    native = load(directory / 'native.json')
+    other = '1.26' if version == '1.27' else '1.27'
+    if ((native['sha'], native['os'], native['arch']) != (sha, 'linux', arch)
+            or not native['go'].startswith('go' + version + '.')
+            or not native['alternate'].startswith('go' + other + '.')):
+        raise ValueError('wrong commit, architecture or toolchain')
+    names = [line.split('  ', 1) for line in (directory / 'binaries.sha256').read_text().splitlines()]
+    if (len(names) != 4 or {name for _, name in names} != {n + '-' + m for n in ('boxmatrix', 'peermatrix')
+                                                           for m in ('native', 'purego')}
+            or any(not re.fullmatch('[a-f0-9]{64}', value) for value, _ in names)):
+        raise ValueError('consumer binary inventory incomplete')
+    native['binaries'] = {name: value for value, name in names}
+    return native
+
+
+def aggregate(root, sha):
+    profiles, histories, api = [], [], {}
+    for arch, version in CONFIGS:
+        directory = root / f'native-{arch}-{version}'
+        native = native_config(directory, arch, version, sha)
+        public = digest(directory / 'api.json')
+        if api.setdefault(version, public) != public:
+            raise ValueError('public declarations disagree between architectures')
+        evidence = {}
+        for pair in PAIRS:
+            for family in ('box', 'cascade'):
+                path = directory / f'{family}-{pair}.json'
+                cases = checked_events(load(path), family)
+                evidence[path.name] = digest(path)
+                if family == 'cascade':
+                    histories.append({'native': native, 'pair': pair, 'cases': cases})
+        for row in checked_paths(load(directory / 'paths.json')):
+            family = 'cascade' if row['id'] in CASCADE else 'box'
+            profiles.append({'native': native, 'profile': row,
+                             'evidence': {k: v for k, v in evidence.items() if k.startswith(family + '-')}})
+    return ({'sha': sha, 'profiles': profiles, 'api': api},
+            {'sha': sha, 'basic_native_sessions': len(CONFIGS) * len(BASIC), 'histories': histories})
+
+
+def byte_exchange(directory):
+    paths = ['amd64', 'arm64', '386', 's390x']
+    hashes = {arch: (directory / f'bytes-{arch}' / 'corpus.sha256').read_text().strip() for arch in paths}
+    if len(set(hashes.values())) != 1 or not re.fullmatch('[0-9a-f]{64}', hashes['amd64']):
+        raise ValueError('corpus bytes differ across native, compatibility and emulated builds')
+    return hashes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('--sha', required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    coverage, histories = aggregate(args.evidence, args.sha)
+    coverage['corpus'] = byte_exchange(args.evidence)
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, data in [('production-coverage', coverage), ('cascade-histories', histories)]:
+        (args.out / f'{name}.json').write_text(json.dumps(data, sort_keys=True, indent=2) + '\n')
+    print('52 native profiles, 96 native Cascade sessions and both cross-build directions passed')
+
+
+if __name__ == '__main__':
+    main()
