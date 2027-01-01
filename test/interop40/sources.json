@@ -1,0 +1,20 @@
+{
+  "openssl": {
+    "version": "3.5.4",
+    "file": "openssl.tar.gz",
+    "url": "https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/openssl-3.5.4",
+    "sha256": "758b69feed5787dc12d34b0eb29b60d3c9d73d5a64760c62d93a6d26b344d65d"
+  },
+  "bouncy-castle": {
+    "version": "1.83",
+    "file": "bcprov.jar",
+    "url": "https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk18on/1.83/bcprov-jdk18on-1.83.jar",
+    "sha256": "82cf3a2af766c3bc874f6d36b9f20a8b99a8f09762dc776e8a227a45d8daaafb"
+  },
+  "pqclean": {
+    "version": "0586a824fc0d49df0b6b6e9179d8d15d06d0974f",
+    "file": "pqclean.tar.gz",
+    "url": "https://codeload.github.com/PQClean/PQClean/tar.gz/0586a824fc0d49df0b6b6e9179d8d15d06d0974f",
+    "sha256": "5269325009c2de0fa48750174ae5ed6bc47f9f1e8c16b1184c9d5d4a3e828e8e"
+  }
+}

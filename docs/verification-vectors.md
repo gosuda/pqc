@@ -92,3 +92,9 @@ These are compatibility checks against a previous release, not external protocol
 ## Third-party checks
 
 The 36 Wycheproof suites and CIRCL comparisons run separately from the published-vector job.
+
+Run `GOWORK=off go mod download` and `./scripts/test_interop40.sh interop.json` for the [pinned external implementations](../test/interop40/sources.json). The driver builds OpenSSL and the PQClean C code and uses Bouncy Castle with a JDK. `INTEROP40_CACHE` selects a directory for the downloaded sources. Set `INTEROP40_OFFLINE=1` to require those files without fetching them.
+
+Each record names the key producer, encoding and operation performed by the other implementation. OpenSSL and Bouncy Castle exchange SPKI and PKCS#8 in DER and PEM. The C check uses raw public and expanded private ML-KEM keys. A failed lookup of an OpenSSL algorithm name says nothing about other aliases or codecs. The report separates those probes and untested combinations from the successful operations.
+
+A failed profile may leave test-only reproduction files next to the report. Treat them as private: they include generated private keys. Do not attach them to a public report.
