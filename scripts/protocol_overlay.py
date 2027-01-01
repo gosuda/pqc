@@ -76,13 +76,16 @@ def instrument(path: str, src: str) -> str:
     if path == 'cascade/handshake.go':
         src = replace_once(src, 'for _, s := range ss {\n\t\tif err := st.mixKey(s);',
                            'for traceStage, s := range ss {\n\t\tif err := st.mixKey(s);')
-    hooks = HOOKS[path]
+    return mark_sites(path, src, HOOKS[path], 'PQC32:op')
+
+
+def mark_sites(path: str, src: str, hooks: dict[str, str], prefix: str) -> str:
     lines, seen = [], dict.fromkeys(hooks, 0)
     for line in src.splitlines():
         site = line.strip()
         if site in hooks:
             seen[site] += 1
-            mark = f'println("PQC32:op", {hooks[site]})'
+            mark = f'println("{prefix}", {hooks[site]})'
             if site.startswith('func '):
                 line += '\n' + mark
             else:
@@ -108,14 +111,18 @@ def instrument_replay(src: str) -> str:
 
 
 def replay() -> list[str]:
+    sources = {path: instrument(path, (ROOT / path).read_text(encoding='utf-8')) for path in HOOKS}
+    harness = 'suites/wire_cascade_test.go'
+    sources[harness] = instrument_replay((ROOT / harness).read_text(encoding='utf-8'))
+    return run_overlay(sources, 'scripts/testdata/protocol/trace_test.go', 'TestProtocolTrace')
+
+
+def run_overlay(sources: dict[str, str], driver: str, test: str) -> list[str]:
+    """Compile a test-only suites driver and its instrumented sources in isolation."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        overlay = {str(ROOT / 'suites/protocol_trace_test.go'):
-                   str(ROOT / 'scripts/testdata/protocol/trace_test.go')}
-        harness = 'suites/wire_cascade_test.go'
-        for path in [*HOOKS, harness]:
-            src = (ROOT / path).read_text(encoding='utf-8')
-            patched = instrument_replay(src) if path == harness else instrument(path, src)
+        overlay = {str(ROOT / 'suites/protocol_trace_test.go'): str(ROOT / driver)}
+        for path, patched in sources.items():
             target = tmp / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(patched, encoding='utf-8')
@@ -124,7 +131,7 @@ def replay() -> list[str]:
         config.write_text(json.dumps({'Replace': overlay}), encoding='utf-8')
         env = dict(os.environ, CGO_ENABLED='0', GODEBUG='fips140=off', GOEXPERIMENT='')
         command = ['go', 'test', '-overlay=' + str(config), '-count=1', '-v',
-                   '-run=^TestProtocolTrace$', './suites']
+                   f'-run=^{test}$', './suites']
         try:
             result = subprocess.run(command, cwd=ROOT, env=env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
