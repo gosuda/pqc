@@ -14,7 +14,10 @@ func ExampleGenerateKey() {
 	}
 	defer sk.Destroy()
 
-	ss1, ct := sk.PublicKey().Encapsulate()
+	ss1, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		panic(err)
+	}
 	ss2, err := sk.Decapsulate(ct)
 	if err != nil {
 		panic(err)

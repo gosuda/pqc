@@ -152,14 +152,6 @@ func (p Parameters) PublicKeySize() int {
 	return p.pkBytes
 }
 
-// PrivateKeySize returns the compact seed_KEM (dk_KEM) size in bytes (32), or 0 for zero values.
-func (p Parameters) PrivateKeySize() int {
-	if !p.valid() {
-		return 0
-	}
-	return SeedSize
-}
-
 // CiphertextSize returns the ciphertext size in bytes, or 0 for zero values.
 func (p Parameters) CiphertextSize() int {
 	if !p.valid() {

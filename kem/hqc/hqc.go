@@ -14,10 +14,12 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 )
 
 const (
@@ -161,7 +163,7 @@ func unpackCiphertext(p Parameters, ct pkeCiphertext, raw []byte) bool {
 	return true
 }
 
-// PublicKey is an immutable HQC v5.1 encapsulation key implementing crypto.Encapsulator.
+// PublicKey is an immutable HQC v5.1 encapsulation key.
 type PublicKey struct {
 	params Parameters
 	h      [maxVecWords]uint64
@@ -171,9 +173,9 @@ type PublicKey struct {
 	ok     bool
 }
 
-// NewPublicKey parses and validates an HQC v5.1 public key (seed_ek || s).
+// ImportPublicKey parses and validates an HQC v5.1 public key (seed_ek || s).
 // Rejects non-canonical encodings where unused high bits in the final byte of s are non-zero.
-func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
+func (params Parameters) ImportPublicKey(encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -204,21 +206,21 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-// Bytes returns a fresh copy of the public key encoding, or nil if uninitialized.
+// ExportRaw returns a fresh copy of the public key encoding, or nil if uninitialized.
 //
 //go:noinline
-func (pk *PublicKey) Bytes() []byte {
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	if pk == nil || !pk.ok {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	pkB := pk.params.pkBytes
 	if pkB <= 0 || pkB > maxPKBytes {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	src := pk.raw[:pkB]
 	out := make([]byte, pkB)
 	copy(out, src)
-	return out
+	return out, nil
 }
 
 // Equal reports whether pk and x represent the same public key.
@@ -234,33 +236,58 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw[:pkB], other.raw[:pkB]) == 1
 }
 
-// Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
-//
-// nopanic:allow-stdlib-encapsulator
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
+// Encapsulate generates a fresh shared secret and ciphertext.
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return nil, nil, pqc.ErrInvalidKey
 	}
-	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, pk.params.ctBytes)
-	if err := pk.EncapsulateTo(ss, ct); err != nil {
-		panic(err)
+	sharedKey = make([]byte, SharedKeySize)
+	ciphertext = make([]byte, pk.params.ctBytes)
+	if err := pk.EncapsulateTo(sharedKey, ciphertext); err != nil {
+		return nil, nil, err
 	}
-	return ss, ct
+	return sharedKey, ciphertext, nil
 }
 
-// EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
+// EncapsulateWithRNG encapsulates using only provider for randomness.
+func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphertext []byte, err error) {
+	if pk == nil || !pk.ok {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	k := pk.params.k
+	var m [maxK]byte
+	var salt [SaltSize]byte
+	defer subtleext.ClearBytes(m[:])
+	defer subtleext.ClearBytes(salt[:])
+	if err := entropy.Fill(provider, m[:k]); err != nil {
+		return nil, nil, err
+	}
+	if err := entropy.Fill(provider, salt[:]); err != nil {
+		return nil, nil, err
+	}
+	sharedKey = make([]byte, SharedKeySize)
+	ciphertext = make([]byte, pk.params.ctBytes)
+	if !pk.encapsCore(sharedKey, ciphertext, m[:k], &salt) {
+		subtleext.ClearBytes(sharedKey)
+		subtleext.ClearBytes(ciphertext)
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	return sharedKey, ciphertext, nil
+}
+
+// EncapsulateTo writes directly into non-overlapping exact-length output buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
-	k, _, ok := validateHQCEncapLensCore(pk.params.id, len(sharedKey), len(ciphertext))
-	if !ok || k <= 0 || k > maxK {
+	_, _, ok := validateHQCEncapLensCore(pk.params.id, len(sharedKey), len(ciphertext))
+	if !ok {
 		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
 		return pqc.ErrInvalidInput
 	}
+	k := pk.params.k
 	var m [maxK]byte
 	var salt [SaltSize]byte
 	_, _ = rand.Read(m[:k])
@@ -282,40 +309,28 @@ func (pk *PublicKey) encapsCore(sharedKey, ciphertext, m []byte, salt *[SaltSize
 	if !ok || ctB <= 0 || ctB > maxCTBytes || len(sharedKey) != SharedKeySize {
 		return false
 	}
-	var ssBuf [SharedKeySize]byte
-	var ctBuf [maxCTBytes]byte
-	ctSlice := ctBuf[:ctB]
 	var packOK bool
 	secretmem.Do(func() {
 		var kTheta [64]byte
 		sha3512WithDomain(&kTheta, fo.DomG, pk.ekHash[:], m, salt[:])
 		var theta [32]byte
-		splitHQCKThetaCore(&ssBuf, &theta, &kTheta)
+		splitHQCKThetaCore((*[SharedKeySize]byte)(sharedKey), &theta, &kTheta)
 
 		var u, v [maxVecWords]uint64
 		ct := pkeCiphertext{u: &u, v: &v, salt: salt}
 		pkeEncryptTheta(pk.params, ct, pkePubVecs{h: &pk.h, s: &pk.s}, [2][]byte{m, theta[:]})
-		packOK = packCiphertext(pk.params, ctSlice, ct)
+		packOK = packCiphertext(pk.params, ciphertext, ct)
 
 		subtleext.ClearBytes(kTheta[:])
 		subtleext.Clear32(&theta)
 		subtleext.ClearU64(u[:])
 		subtleext.ClearU64(v[:])
 	})
-	if !packOK {
-		subtleext.Clear32(&ssBuf)
-		subtleext.ClearBytes(ctSlice)
-		return false
-	}
-	copy(ciphertext, ctSlice)
-	copy(sharedKey, ssBuf[:])
-	subtleext.Clear32(&ssBuf)
-	subtleext.ClearBytes(ctSlice)
-	return true
+	return packOK
 }
 
 // PrivateKey is an HQC v5.1 decapsulation key (compressed 32B seed_KEM with cached
-// expanded vectors) implementing crypto.Decapsulator.
+// expanded vectors).
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -339,9 +354,22 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
-	sk, err := NewPrivateKey(params, seed[:])
+	sk, err := params.ImportSeed(seed[:])
 	subtleext.Clear32(&seed)
 	return sk, err
+}
+
+// GenerateKeyWithRNG generates a key using only provider for randomness.
+func GenerateKeyWithRNG(params Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	var seed [SeedSize]byte
+	defer subtleext.Clear32(&seed)
+	if err := entropy.Fill(provider, seed[:]); err != nil {
+		return nil, err
+	}
+	return params.ImportSeed(seed[:])
 }
 
 type hqcDerivedMaterial struct {
@@ -401,8 +429,8 @@ func deriveHQCKeyMaterial(params Parameters, seed *[SeedSize]byte, out *hqcDeriv
 	return true
 }
 
-// NewPrivateKey derives an HQC v5.1 private key from a 32-byte seed_KEM (dk_KEM).
-func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
+// ImportSeed derives an HQC v5.1 private key from a 32-byte seed_KEM (dk_KEM).
+func (params Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -455,25 +483,17 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Encapsulator implements crypto.Decapsulator.
-func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
-	if sk == nil || sk.pub == nil {
-		return nil
-	}
-	return sk.pub
-}
-
-// Seed returns a fresh copy of the 32-byte compressed dk_KEM (seed_KEM).
-func (sk *PrivateKey) Seed() ([]byte, error) {
+// ExportSeed returns a fresh copy of the 32-byte compressed dk_KEM (seed_KEM).
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
 	out := make([]byte, SeedSize)
-	if err := sk.SeedTo(out); err != nil {
+	if err := sk.seedTo(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// SeedTo writes the 32-byte compressed dk_KEM (seed_KEM) into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
+// seedTo writes the 32-byte compressed dk_KEM (seed_KEM) into dst without allocating.
+func (sk *PrivateKey) seedTo(dst []byte) error {
 	if sk == nil {
 		return pqc.ErrInvalidKey
 	}
@@ -492,7 +512,7 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	return nil
 }
 
-// Decapsulate implements crypto.Decapsulator.
+// Decapsulate recovers a shared secret from ciphertext.
 func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
@@ -540,20 +560,17 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if ctB <= 0 || ctB > maxCTBytes || len(ciphertext) != ctB {
 		return pqc.ErrInvalidKey
 	}
-	var ctLocal [maxCTBytes]byte
-	copy(ctLocal[:ctB], ciphertext)
-	ctIn := ctLocal[:ctB]
+	// Commit the shared key only after the core has read all ciphertext, even in place.
 	yLocal := sk.y
 	sigmaLocal := sk.sigma
 
 	var ssBuf [SharedKeySize]byte
 	var okDecap bool
 	secretmem.Do(func() {
-		okDecap = sk.decapsCore(&ssBuf, ctIn, &yLocal, &sigmaLocal)
+		okDecap = sk.decapsCore(&ssBuf, ciphertext, &yLocal, &sigmaLocal)
 	})
 	subtleext.ClearU64(yLocal[:])
 	subtleext.ClearBytes(sigmaLocal[:])
-	subtleext.ClearBytes(ctLocal[:])
 	if !okDecap {
 		subtleext.Clear32(&ssBuf)
 		subtleext.ClearBytes(sharedKey)

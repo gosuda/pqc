@@ -14,9 +14,9 @@ func newDeterministicHQCKey(f *testing.F, params hqc.Parameters) *hqc.PrivateKey
 	for i := range seed {
 		seed[i] = byte(i + 43)
 	}
-	sk, err := hqc.NewPrivateKey(params, seed[:])
+	sk, err := params.ImportSeed(seed[:])
 	if err != nil {
-		f.Fatalf("NewPrivateKey: %v", err)
+		f.Fatalf("ImportSeed: %v", err)
 	}
 	return sk
 }
@@ -40,8 +40,15 @@ func seedHQCCorpus(f *testing.F, params hqc.Parameters, sk *hqc.PrivateKey) {
 	// All-0xFF ciphertext triggering constant-time implicit rejection.
 	f.Add(filledBytes(params.CiphertextSize(), 0xff))
 	// Valid public key and ciphertext.
-	f.Add(sk.PublicKey().Bytes())
-	_, ct := sk.PublicKey().Encapsulate()
+	raw, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(raw)
+	_, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		f.Fatal(err)
+	}
 	f.Add(ct)
 }
 
@@ -55,9 +62,9 @@ func FuzzHQCDecoders(f *testing.F) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = hqc.NewPublicKey(params, data)
-		_, _ = hqc.NewPublicKey(hqc.HQC3(), data)
-		_, _ = hqc.NewPublicKey(hqc.HQC5(), data)
+		_, _ = params.ImportPublicKey(data)
+		_, _ = hqc.HQC3().ImportPublicKey(data)
+		_, _ = hqc.HQC5().ImportPublicKey(data)
 		_, _ = sk.Decapsulate(data)
 	})
 }

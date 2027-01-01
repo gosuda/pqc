@@ -76,12 +76,12 @@ func roundThreeVectors(t *testing.T, p sntrup.Parameters) []roundThreeVector {
 
 func testSNTRUPOfficialVector(t *testing.T, p sntrup.Parameters, v roundThreeVector) {
 	t.Helper()
-	pk, err := sntrup.NewPublicKey(p, v.PK)
+	pk, err := p.ImportPublicKey(v.PK)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The published expanded key embeds the exact public key; store it once.
-	sk, err := sntrup.NewPrivateKeyFromExpanded(p, slices.Concat(v.SKHead, v.PK, v.SKTail))
+	sk, err := p.ImportExpandedKey(slices.Concat(v.SKHead, v.PK, v.SKTail))
 	if err != nil {
 		t.Fatal(err)
 	}

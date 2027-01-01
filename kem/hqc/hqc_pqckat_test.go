@@ -118,7 +118,7 @@ func runHQCVector(t *testing.T, p hqc.Parameters, kLen int, seed []byte) hqcResu
 	drbg := newNISTDRBG(seed)
 	var seedKEM [hqc.SeedSize]byte
 	drbg.read(seedKEM[:])
-	sk, err := hqc.NewPrivateKey(p, seedKEM[:])
+	sk, err := p.ImportSeed(seedKEM[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,11 @@ func runHQCVector(t *testing.T, p hqc.Parameters, kLen int, seed []byte) hqcResu
 	if err != nil || !bytes.Equal(opened, ss) {
 		t.Fatalf("HQC decapsulation mismatch: %v", err)
 	}
-	return hqcResult{sk.PublicKey().Bytes(), seedKEM[:], ct, ss}
+	pk, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hqcResult{pk, seedKEM[:], ct, ss}
 }
 
 func hqcDigest(t *testing.T, p hqc.Parameters, kLen int, seed []byte) []byte {

@@ -8,22 +8,24 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 )
 
 // PublicKey is an immutable Classic McEliece encapsulation key backed by a pointer-free
-// (noscan) byte slice implementing crypto.Encapsulator.
+// (noscan) byte slice.
 type PublicKey struct {
 	params Parameters
 	raw    []byte // pointer-free noscan buffer of length params.pkBytes
 	ok     bool
 }
 
-// NewPublicKey parses and validates a Classic McEliece public key.
-func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
+// ImportPublicKey parses and validates a Classic McEliece public key.
+func (params Parameters) ImportPublicKey(encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -57,14 +59,14 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-// Bytes returns a fresh copy of the public key encoding.
-func (pk *PublicKey) Bytes() []byte {
+// ExportRaw returns a fresh copy of the public key encoding.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	if pk == nil || !pk.ok {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, len(pk.raw))
 	copy(out, pk.raw)
-	return out
+	return out, nil
 }
 
 // Equal reports whether pk and x represent the same public key.
@@ -76,22 +78,36 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw, other.raw) == 1
 }
 
-// Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
-//
-// nopanic:allow-stdlib-encapsulator
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
+// Encapsulate generates a fresh shared secret and ciphertext.
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return nil, nil, pqc.ErrInvalidKey
 	}
-	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, pk.params.ctBytes)
-	if err := pk.EncapsulateTo(ss, ct); err != nil {
-		panic(err)
+	sharedKey = make([]byte, SharedKeySize)
+	ciphertext = make([]byte, pk.params.ctBytes)
+	if err := pk.EncapsulateTo(sharedKey, ciphertext); err != nil {
+		return nil, nil, err
 	}
-	return ss, ct
+	return sharedKey, ciphertext, nil
 }
 
-// EncapsulateTo writes the shared secret and ciphertext into exact-length buffers.
+// EncapsulateWithRNG encapsulates using only provider for randomness.
+func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphertext []byte, err error) {
+	if pk == nil || !pk.ok {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	var seed [EncapsSeedSize]byte
+	defer subtleext.Clear32(&seed)
+	if err := entropy.Fill(provider, seed[:]); err != nil {
+		return nil, nil, err
+	}
+	sharedKey = make([]byte, SharedKeySize)
+	ciphertext = make([]byte, pk.params.ctBytes)
+	pk.encapsFromSeed(sharedKey, ciphertext, &seed)
+	return sharedKey, ciphertext, nil
+}
+
+// EncapsulateTo writes directly into non-overlapping exact-length output buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
@@ -116,22 +132,16 @@ func (pk *PublicKey) encapsFromSeed(sharedKey, ciphertext []byte, seed *[EncapsS
 		return
 	}
 	var eBytes [maxNBytes]byte
-	var ctBuf [maxCTBytes]byte
-	var ssBuf [SharedKeySize]byte
 	eSlice := eBytes[:nBytes]
-	ctSlice := ctBuf[:ctB]
 	secretmem.Do(func() {
 		sampleFixedWeightE(p, eSlice, seed)
-		computeSyndrome(p, ctSlice, pk.raw, eSlice)
-		hashSession(&ssBuf, 1, eSlice, ctSlice)
+		computeSyndrome(p, ciphertext, pk.raw, eSlice)
+		hashSession((*[SharedKeySize]byte)(sharedKey), 1, eSlice, ciphertext)
 	})
-	copy(ciphertext, ctSlice)
-	copy(sharedKey, ssBuf[:])
 	subtleext.ClearBytes(eSlice)
-	subtleext.Clear32(&ssBuf)
 }
 
-// PrivateKey is a Classic McEliece decapsulation key implementing crypto.Decapsulator.
+// PrivateKey is a Classic McEliece decapsulation key.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -162,6 +172,19 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	return GenerateKeyWithWorkspace(ws)
 }
 
+// GenerateKeyWithRNG generates a key using only provider for randomness.
+func GenerateKeyWithRNG(params Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	var seed [SeedSize]byte
+	defer subtleext.Clear32(&seed)
+	if err := entropy.Fill(provider, seed[:]); err != nil {
+		return nil, err
+	}
+	return params.ImportSeed(seed[:])
+}
+
 // GenerateKeyWithWorkspace generates a fresh Classic McEliece keypair reusing caller-owned ws.
 func GenerateKeyWithWorkspace(ws *Workspace) (*PrivateKey, error) {
 	if ws == nil || !ws.params.valid() {
@@ -173,8 +196,8 @@ func GenerateKeyWithWorkspace(ws *Workspace) (*PrivateKey, error) {
 	return NewPrivateKeyWithWorkspace(ws, seed[:])
 }
 
-// NewPrivateKey derives a Classic McEliece keypair from a 32-byte seed using a temporary workspace.
-func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
+// ImportSeed derives a Classic McEliece keypair from a 32-byte seed using a temporary workspace.
+func (params Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -504,13 +527,13 @@ func newPrivateKeyFromParts(params Parameters, skRaw []byte, pub *PublicKey) (*P
 	return sk, nil
 }
 
-// NewPrivateKeyFromExpanded parses an expanded Classic McEliece private key paired with its public key,
+// ImportExpandedKey parses an expanded Classic McEliece private key paired with its public key,
 // verifying PK/SK algebraic consistency via a 128-bit Freivalds check over GF(2) (<= 2^-128 false accept).
-func NewPrivateKeyFromExpanded(params Parameters, skEncoding, pkEncoding []byte) (*PrivateKey, error) {
+func (params Parameters) ImportExpandedKey(skEncoding, pkEncoding []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
-	pub, err := NewPublicKey(params, pkEncoding)
+	pub, err := params.ImportPublicKey(pkEncoding)
 	if err != nil {
 		return nil, err
 	}
@@ -541,25 +564,17 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Encapsulator implements crypto.Decapsulator.
-func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
-	if sk == nil || sk.pub == nil {
-		return nil
-	}
-	return sk.pub
-}
-
-// Seed returns a fresh copy of the 32-byte input seed, or pqc.ErrNoSeed if loaded from expanded bytes.
-func (sk *PrivateKey) Seed() ([]byte, error) {
+// ExportSeed returns a fresh copy of the 32-byte input seed, or pqc.ErrNoSeed if loaded from expanded bytes.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
 	out := make([]byte, SeedSize)
-	if err := sk.SeedTo(out); err != nil {
+	if err := sk.seedTo(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// SeedTo writes the 32-byte input seed into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
+// seedTo writes the 32-byte input seed into dst without allocating.
+func (sk *PrivateKey) seedTo(dst []byte) error {
 	if sk == nil {
 		return pqc.ErrInvalidKey
 	}
@@ -581,8 +596,8 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	return nil
 }
 
-// ExpandedBytes returns a fresh copy of the expanded Classic McEliece private key.
-func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+// ExportExpanded returns a fresh copy of the expanded Classic McEliece private key.
+func (sk *PrivateKey) ExportExpanded() ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -599,7 +614,7 @@ func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
 	return out, nil
 }
 
-// Decapsulate implements crypto.Decapsulator.
+// Decapsulate recovers a shared secret from ciphertext.
 func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
@@ -654,21 +669,18 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if ctB <= 0 || ctB > maxCTBytes || len(ciphertext) != ctB {
 		return pqc.ErrInvalidKey
 	}
-	var ctLocal [maxCTBytes]byte
-	copy(ctLocal[:ctB], ciphertext)
-	ctIn := ctLocal[:ctB]
+	// Commit the shared key only after the core has read all ciphertext, even in place.
 	snap := decapKeySnap{g: sk.g, cbits: sk.cbits, s: sk.s}
 	params := sk.params
 
 	var ssBuf [SharedKeySize]byte
 	secretmem.Do(func() {
-		decapsCore(params, &ssBuf, ctIn, &snap)
+		decapsCore(params, &ssBuf, ciphertext, &snap)
 	})
 	copy(sharedKey, ssBuf[:])
 	subtleext.ClearU16(snap.g[:])
 	subtleext.ClearBytes(snap.s[:])
 	subtleext.Clear32(&ssBuf)
-	subtleext.ClearBytes(ctLocal[:])
 	return nil
 }
 

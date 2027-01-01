@@ -14,9 +14,9 @@ func newDeterministicSNTRUPKey(f *testing.F, params sntrup.Parameters) *sntrup.P
 	for i := range seed {
 		seed[i] = byte(i + 41)
 	}
-	sk, err := sntrup.NewPrivateKey(params, seed[:])
+	sk, err := params.ImportSeed(seed[:])
 	if err != nil {
-		f.Fatalf("NewPrivateKey: %v", err)
+		f.Fatalf("ImportSeed: %v", err)
 	}
 	return sk
 }
@@ -40,8 +40,15 @@ func seedSNTRUPCorpus(f *testing.F, params sntrup.Parameters, sk *sntrup.Private
 	// All-0xFF ciphertext triggering constant-time implicit rejection.
 	f.Add(filledBytes(params.CiphertextSize(), 0xff))
 	// Valid public key and ciphertext.
-	f.Add(sk.PublicKey().Bytes())
-	_, ct := sk.PublicKey().Encapsulate()
+	raw, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(raw)
+	_, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		f.Fatal(err)
+	}
 	f.Add(ct)
 }
 
@@ -55,9 +62,9 @@ func FuzzSNTRUPDecoders(f *testing.F) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = sntrup.NewPublicKey(params, data)
-		_, _ = sntrup.NewPublicKey(sntrup.SNTRUP1013(), data)
-		_, _ = sntrup.NewPublicKey(sntrup.SNTRUP1277(), data)
+		_, _ = params.ImportPublicKey(data)
+		_, _ = sntrup.SNTRUP1013().ImportPublicKey(data)
+		_, _ = sntrup.SNTRUP1277().ImportPublicKey(data)
 		_, _ = sk.Decapsulate(data)
 	})
 }

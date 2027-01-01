@@ -9,12 +9,14 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 )
 
-// PublicKey is an immutable FrodoKEM encapsulation key implementing crypto.Encapsulator.
+// PublicKey is an immutable FrodoKEM encapsulation key.
 type PublicKey struct {
 	params Parameters
 	seedA  [lenSeedA]byte
@@ -37,8 +39,8 @@ func initFrodoPublicKey(params Parameters, encoding []byte, n, pkB int) (*Public
 	return pk, nil
 }
 
-// NewPublicKey parses an ISO FrodoKEM public key (seedA || pack(B)).
-func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
+// ImportPublicKey parses an ISO FrodoKEM public key (seedA || pack(B)).
+func (params Parameters) ImportPublicKey(encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -57,21 +59,21 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-// Bytes returns a fresh copy of the public key encoding.
+// ExportRaw returns a fresh copy of the public key encoding.
 //
 //go:noinline
-func (pk *PublicKey) Bytes() []byte {
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	if pk == nil || !pk.ok {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	pkB := pk.params.pkBytes
 	if pkB <= 0 || pkB > maxPKBytes {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
 	src := pk.raw[:pkB]
 	out := make([]byte, pkB)
 	copy(out, src)
-	return out
+	return out, nil
 }
 
 // Equal reports whether pk and x represent the same public key.
@@ -87,38 +89,59 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw[:pkB], other.raw[:pkB]) == 1
 }
 
-// Encapsulate implements crypto.Encapsulator, returning (sharedKey, ciphertext).
-//
-// nopanic:allow-stdlib-encapsulator
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
+// Encapsulate generates a fresh shared secret and ciphertext.
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
 	if pk == nil || !pk.ok {
-		panic("pqc: uninitialized public key")
+		return nil, nil, pqc.ErrInvalidKey
 	}
-	ss := make([]byte, pk.params.lenSS)
-	ct := make([]byte, pk.params.ctBytes)
-	if err := pk.EncapsulateTo(ss, ct); err != nil {
-		panic(err)
+	sharedKey = make([]byte, pk.params.lenSS)
+	ciphertext = make([]byte, pk.params.ctBytes)
+	if err := pk.EncapsulateTo(sharedKey, ciphertext); err != nil {
+		return nil, nil, err
 	}
-	return ss, ct
+	return sharedKey, ciphertext, nil
 }
 
-// EncapsulateTo writes the shared secret and salted ciphertext into exact-length buffers.
+// EncapsulateWithRNG encapsulates using only provider for randomness.
+func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphertext []byte, err error) {
+	if pk == nil || !pk.ok {
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	lenMu, lenSalt := pk.params.lenMu, pk.params.lenSalt
+	var mu [maxMu]byte
+	var salt [maxSalt]byte
+	defer subtleext.ClearBytes(mu[:])
+	defer subtleext.ClearBytes(salt[:])
+	if err := entropy.Fill(provider, mu[:lenMu]); err != nil {
+		return nil, nil, err
+	}
+	if err := entropy.Fill(provider, salt[:lenSalt]); err != nil {
+		return nil, nil, err
+	}
+	sharedKey = make([]byte, pk.params.lenSS)
+	ciphertext = make([]byte, pk.params.ctBytes)
+	if !pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt]) {
+		subtleext.ClearBytes(sharedKey)
+		subtleext.ClearBytes(ciphertext)
+		return nil, nil, pqc.ErrInvalidKey
+	}
+	return sharedKey, ciphertext, nil
+}
+
+// EncapsulateTo writes directly into non-overlapping exact-length output buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
 	if err := pk.validateEncapBuffers(sharedKey, ciphertext); err != nil {
 		return err
 	}
-	lenMu, lenSalt, ok := validateFrodoEncapLensCore(pk.params.id, len(sharedKey), len(ciphertext))
-	if !ok || lenMu <= 0 || lenMu > maxMu || lenSalt <= 0 || lenSalt > maxSalt {
-		return pqc.ErrShortBuffer
-	}
+	lenMu, lenSalt := pk.params.lenMu, pk.params.lenSalt
 	var mu [maxMu]byte
 	var salt [maxSalt]byte
 	_, _ = rand.Read(mu[:lenMu])
 	_, _ = rand.Read(salt[:lenSalt])
-	okEnc := pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt])
+	ok := pk.encapsCore(sharedKey, ciphertext, mu[:lenMu], salt[:lenSalt])
 	subtleext.ClearBytes(mu[:])
 	subtleext.ClearBytes(salt[:])
-	if !okEnc {
+	if !ok {
 		subtleext.ClearBytes(sharedKey)
 		subtleext.ClearBytes(ciphertext)
 		return pqc.ErrInvalidKey
@@ -161,33 +184,20 @@ func (pk *PublicKey) encapsCorePlan(fo frodoFOPlan, ioBufs [4][]byte) bool {
 	if !validFrodoEncapPlan(fo, len(sharedKey), len(ciphertext)) {
 		return false
 	}
-	ctB, lenSE, lenSS, lenPKH := int(fo.CTBytes), int(fo.LenSeedSE), int(fo.LenSS), int(fo.LenPKH)
-	var ssBuf [32]byte
-	var ctBuf [maxCTBytes]byte
+	lenSE, lenSS, lenPKH := int(fo.LenSeedSE), int(fo.LenSS), int(fo.LenPKH)
 	var seedSEAndK [maxSeedSE + 32]byte
-	ctSlice, _, ok1 := takeBytes(ctBuf[:], ctB)
-	ssSlice, _, ok2 := takeBytes(ssBuf[:], lenSS)
-	seKSlice, _, ok3 := takeBytes(seedSEAndK[:], lenSE+lenSS)
-	pkhSlice, _, ok4 := takeBytes(pk.pkh[:], lenPKH)
-	if !ok1 || !ok2 || !ok3 || !ok4 {
+	seKSlice, _, okSEK := takeBytes(seedSEAndK[:], lenSE+lenSS)
+	pkhSlice, _, okPKH := takeBytes(pk.pkh[:], lenPKH)
+	if !okSEK || !okPKH {
 		return false
 	}
 	var ok bool
 	secretmem.Do(func() {
 		frodoShake(p, seKSlice, pkhSlice, mu, salt)
-		ok = pk.encapsPackAndDerive(encapSlices{ctSlice: ctSlice, ssSlice: ssSlice, mu: mu, salt: salt, seKSlice: seKSlice})
+		ok = pk.encapsPackAndDerive(encapSlices{ctSlice: ciphertext, ssSlice: sharedKey, mu: mu, salt: salt, seKSlice: seKSlice})
 		subtleext.ClearBytes(seKSlice)
 	})
-	if !ok {
-		subtleext.Clear32(&ssBuf)
-		subtleext.ClearBytes(ctSlice)
-		return false
-	}
-	copy(ciphertext, ctSlice)
-	copy(sharedKey, ssSlice)
-	subtleext.Clear32(&ssBuf)
-	subtleext.ClearBytes(ctSlice)
-	return true
+	return ok
 }
 
 func (pk *PublicKey) encapsPackAndDerive(in encapSlices) bool {
@@ -260,7 +270,7 @@ func (pk *PublicKey) pkeEncrypt(bp *[nBar][maxN]uint16, cMat *[nBar * nBar]uint1
 	return true
 }
 
-// PrivateKey is an ISO FrodoKEM decapsulation key implementing crypto.Decapsulator.
+// PrivateKey is an ISO FrodoKEM decapsulation key.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -288,9 +298,23 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	}
 	var seed [112]byte
 	_, _ = rand.Read(seed[:seedB])
-	sk, err := NewPrivateKey(params, seed[:seedB])
+	sk, err := params.ImportSeed(seed[:seedB])
 	subtleext.ClearBytes(seed[:])
 	return sk, err
+}
+
+// GenerateKeyWithRNG generates a key using only provider for randomness.
+func GenerateKeyWithRNG(params Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if !params.valid() {
+		return nil, pqc.ErrInvalidInput
+	}
+	seedB := params.seedBytes
+	var seed [112]byte
+	defer subtleext.ClearBytes(seed[:])
+	if err := entropy.Fill(provider, seed[:seedB]); err != nil {
+		return nil, err
+	}
+	return params.ImportSeed(seed[:seedB])
 }
 
 func splitSeedParts(p Parameters, seed []byte) (sPart, seedSE, zPart []byte, ok bool) {
@@ -335,8 +359,8 @@ func buildPublicFromNoise(params Parameters, seedA [lenSeedA]byte, sT *[nBar][ma
 	return pub
 }
 
-// NewPrivateKey derives a FrodoKEM keypair deterministically from (s || seedSE || z).
-func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
+// ImportSeed derives a FrodoKEM keypair deterministically from (s || seedSE || z).
+func (params Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -431,8 +455,8 @@ func splitSKHeader(params Parameters, encoding []byte) (sPart, pkEnc, rest []byt
 	return takeSKHeaderParts(encoding, lenS, pkB)
 }
 
-// NewPrivateKeyFromExpanded parses an ISO expanded FrodoKEM private key (s || pk || S^T || pkh).
-func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey, error) {
+// ImportExpandedKey parses an ISO expanded FrodoKEM private key (s || pk || S^T || pkh).
+func (params Parameters) ImportExpandedKey(encoding []byte) (*PrivateKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -440,7 +464,7 @@ func NewPrivateKeyFromExpanded(params Parameters, encoding []byte) (*PrivateKey,
 	if !ok {
 		return nil, pqc.ErrInvalidKey
 	}
-	pub, err := NewPublicKey(params, pkEnc)
+	pub, err := params.ImportPublicKey(pkEnc)
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -479,65 +503,34 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Encapsulator implements crypto.Decapsulator.
-func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
-	if sk == nil || sk.pub == nil {
-		return nil
-	}
-	return sk.pub
+// ExportSeed returns a fresh copy of the key generation seed (s || seedSE || z), or pqc.ErrNoSeed if loaded from expanded bytes.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
+	var out [112]byte
+	return sk.exportSeed(&out)
 }
 
-// Seed returns a fresh copy of the key generation seed (s || seedSE || z), or pqc.ErrNoSeed if loaded from expanded bytes.
-func (sk *PrivateKey) Seed() ([]byte, error) {
+func (sk *PrivateKey) exportSeed(dst *[112]byte) ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
-	}
-	sk.mu.RLock()
-	seedB := sk.params.seedBytes
-	if sk.destroyed {
-		sk.mu.RUnlock()
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if sk.pub == nil || !sk.params.valid() || seedB <= 0 || seedB > len(sk.seed) {
-		sk.mu.RUnlock()
-		return nil, pqc.ErrInvalidKey
-	}
-	if !sk.hasSeed {
-		sk.mu.RUnlock()
-		return nil, pqc.ErrNoSeed
-	}
-	out := make([]byte, seedB)
-	copy(out, sk.seed[:seedB])
-	sk.mu.RUnlock()
-	return out, nil
-}
-
-// SeedTo writes the key generation seed (s || seedSE || z) into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
-	if sk == nil {
-		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
 	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
+		return nil, pqc.ErrKeyDestroyed
 	}
 	seedB := sk.params.seedBytes
 	if sk.pub == nil || !sk.params.valid() || seedB <= 0 || seedB > len(sk.seed) {
-		return pqc.ErrInvalidKey
+		return nil, pqc.ErrInvalidKey
 	}
 	if !sk.hasSeed {
-		return pqc.ErrNoSeed
+		return nil, pqc.ErrNoSeed
 	}
-	if len(dst) != seedB {
-		return pqc.ErrShortBuffer
-	}
-	copy(dst, sk.seed[:seedB])
-	return nil
+	copy(dst[:seedB], sk.seed[:seedB])
+	return dst[:seedB:seedB], nil
 }
 
-// ExpandedBytes returns a fresh copy of the expanded ISO FrodoKEM private key.
-func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
+// ExportExpanded returns a fresh copy of the expanded ISO FrodoKEM private key.
+func (sk *PrivateKey) ExportExpanded() ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -555,7 +548,7 @@ func (sk *PrivateKey) ExpandedBytes() ([]byte, error) {
 	return out, nil
 }
 
-// Decapsulate implements crypto.Decapsulator.
+// Decapsulate recovers a shared secret from ciphertext.
 func (sk *PrivateKey) Decapsulate(ciphertext []byte) ([]byte, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
@@ -600,9 +593,7 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	if ctB <= 0 || ctB > maxCTBytes || lenSS <= 0 || lenSS > 32 {
 		return pqc.ErrInvalidKey
 	}
-	var ctLocal [maxCTBytes]byte
-	copy(ctLocal[:ctB], ciphertext)
-	ctIn := ctLocal[:ctB]
+	// Commit the shared key only after the core has read all ciphertext, even in place.
 	sTLocal := sk.sT
 	sLocal := sk.s
 
@@ -610,11 +601,10 @@ func (sk *PrivateKey) DecapsulateTo(sharedKey, ciphertext []byte) error {
 	ssSlice := ssBuf[:lenSS]
 	var okDecap bool
 	secretmem.Do(func() {
-		okDecap = sk.decapsCore(ssSlice, ctIn, &sTLocal, &sLocal)
+		okDecap = sk.decapsCore(ssSlice, ciphertext, &sTLocal, &sLocal)
 	})
 	clear(sTLocal[:])
 	subtleext.Clear32(&sLocal)
-	subtleext.ClearBytes(ctLocal[:])
 	if !okDecap {
 		subtleext.Clear32(&ssBuf)
 		subtleext.ClearBytes(sharedKey)

@@ -2,7 +2,6 @@ package sntrup_test
 
 import (
 	"bytes"
-	"crypto"
 	"errors"
 	"sync"
 	"testing"
@@ -34,7 +33,7 @@ func TestSNTRUPAllParameterSetsRoundTrip(t *testing.T) {
 func checkSNTRUPSetRoundTrip(t *testing.T, tc sntrupTestCase) {
 	t.Helper()
 	p := tc.p
-	if p.PublicKeySize() != tc.pkLen || p.CiphertextSize() != tc.ctLen || p.PrivateKeySize() != tc.skLen {
+	if p.PublicKeySize() != tc.pkLen || p.CiphertextSize() != tc.ctLen || p.ExpandedPrivateKeySize() != tc.skLen {
 		t.Fatalf("unexpected sizes for %s", p)
 	}
 	sk, err := sntrup.GenerateKey(p)
@@ -43,12 +42,13 @@ func checkSNTRUPSetRoundTrip(t *testing.T, tc sntrupTestCase) {
 	}
 	defer sk.Destroy()
 
-	var _ crypto.Decapsulator = sk
-	var _ crypto.Encapsulator = sk.PublicKey()
-
-	pk2, err := sntrup.NewPublicKey(p, sk.PublicKey().Bytes())
+	rawPK, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk2, err := p.ImportPublicKey(rawPK)
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip failed: %v", err)
+		t.Fatalf("ImportPublicKey round-trip failed: %v", err)
 	}
 	sk2 := checkSNTRUPSeedAndExpanded(t, p, sk)
 	defer sk2.Destroy()
@@ -58,26 +58,26 @@ func checkSNTRUPSetRoundTrip(t *testing.T, tc sntrupTestCase) {
 
 func checkSNTRUPSeedAndExpanded(t *testing.T, p sntrup.Parameters, sk *sntrup.PrivateKey) *sntrup.PrivateKey {
 	t.Helper()
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil || len(seed) != sntrup.SeedSize {
 		t.Fatalf("Seed failed: err=%v", err)
 	}
-	skSeed, err := sntrup.NewPrivateKey(p, seed)
+	skSeed, err := p.ImportSeed(seed)
 	if err != nil || !skSeed.Equal(sk) {
-		t.Fatalf("NewPrivateKey(seed) round-trip failed: %v", err)
+		t.Fatalf("ImportSeed(seed) round-trip failed: %v", err)
 	}
 	defer skSeed.Destroy()
 
-	exp, err := sk.ExpandedBytes()
+	exp, err := sk.ExportExpanded()
 	if err != nil {
-		t.Fatalf("ExpandedBytes: %v", err)
+		t.Fatalf("ExportExpanded: %v", err)
 	}
-	sk2, err := sntrup.NewPrivateKeyFromExpanded(p, exp)
+	sk2, err := p.ImportExpandedKey(exp)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKeyFromExpanded round-trip failed: %v", err)
+		t.Fatalf("ImportExpandedKey round-trip failed: %v", err)
 	}
-	if _, err := sk2.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
-		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
+	if _, err := sk2.ExportSeed(); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded key ExportSeed() err = %v, want ErrNoSeed", err)
 	}
 	return sk2
 }
@@ -88,7 +88,10 @@ func checkSNTRUPEncapDecap(t *testing.T, pk *sntrup.PublicKey, sk *sntrup.Privat
 	if err := pk.EncapsulateTo(overlap[:sntrup.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
 	}
-	ss1, ct := pk.Encapsulate()
+	ss1, ct, err := pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(ss1) != sntrup.SharedKeySize || len(ct) != ctLen {
 		t.Fatalf("ss/ct len mismatch: %d / %d", len(ss1), len(ct))
 	}
@@ -125,11 +128,11 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	}
 	var zeroSK sntrup.PrivateKey
 	var nilSK *sntrup.PrivateKey
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.Seed err = %v", err)
 	}
-	if _, err := nilSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("nilSK.ExpandedBytes err = %v", err)
+	if _, err := nilSK.ExportExpanded(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.ExportExpanded err = %v", err)
 	}
 	if _, err := zeroSK.Decapsulate(make([]byte, 1039)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.Decapsulate err = %v", err)
@@ -141,10 +144,10 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 func TestSNTRUPInvalidInputsAndConcurrency(t *testing.T) {
 	p := sntrup.SNTRUP761()
 	badPK := bytes.Repeat([]byte{0xFF}, p.PublicKeySize())
-	if _, err := sntrup.NewPublicKey(p, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("all-0xFF pk err = %v, want ErrInvalidKey", err)
 	}
-	if _, err := sntrup.NewPublicKey(p, badPK[:10]); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportPublicKey(badPK[:10]); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("short pk err = %v", err)
 	}
 	sk, err := sntrup.GenerateKey(p)
@@ -154,11 +157,11 @@ func TestSNTRUPInvalidInputsAndConcurrency(t *testing.T) {
 	if _, err := sk.Decapsulate(make([]byte, p.CiphertextSize()-1)); !errors.Is(err, pqc.ErrInvalidCiphertext) {
 		t.Fatalf("short ct err = %v, want ErrInvalidCiphertext", err)
 	}
-	exp, err := sk.ExpandedBytes()
+	exp, err := sk.ExportExpanded()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := sntrup.NewPrivateKeyFromExpanded(p, exp)
+	sk2, err := p.ImportExpandedKey(exp)
 	if err != nil {
 		t.Fatal(err)
 	}

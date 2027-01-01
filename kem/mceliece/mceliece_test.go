@@ -2,7 +2,6 @@ package mceliece_test
 
 import (
 	"bytes"
-	"crypto"
 	"errors"
 	"testing"
 
@@ -33,7 +32,7 @@ func TestMcEliece348864AndSemiSysAnd460896RoundTrip(t *testing.T) {
 func checkMcElieceSetRoundTrip(t *testing.T, tc mcTestCase) {
 	t.Helper()
 	p := tc.p
-	if p.PublicKeySize() != tc.pkLen || p.CiphertextSize() != tc.ctLen || p.PrivateKeySize() != tc.skLen {
+	if p.PublicKeySize() != tc.pkLen || p.CiphertextSize() != tc.ctLen || p.ExpandedPrivateKeySize() != tc.skLen {
 		t.Fatalf("size mismatch for %s", p)
 	}
 	ws, err := mceliece.NewWorkspace(p)
@@ -48,16 +47,13 @@ func checkMcElieceSetRoundTrip(t *testing.T, tc mcTestCase) {
 	}
 	defer sk.Destroy()
 
-	var _ crypto.Decapsulator = sk
-	var _ crypto.Encapsulator = sk.PublicKey()
-
 	checkMcElieceSeedRoundTrip(t, ws, sk)
 	checkMcElieceKeysAndEncap(t, p, sk)
 }
 
 func checkMcElieceSeedRoundTrip(t *testing.T, ws *mceliece.Workspace, sk *mceliece.PrivateKey) {
 	t.Helper()
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil || len(seed) != mceliece.SeedSize {
 		t.Fatalf("Seed failed: err=%v", err)
 	}
@@ -70,34 +66,43 @@ func checkMcElieceSeedRoundTrip(t *testing.T, ws *mceliece.Workspace, sk *mcelie
 
 func checkMcElieceKeysAndEncap(t *testing.T, p mceliece.Parameters, sk *mceliece.PrivateKey) {
 	t.Helper()
-	pk2, err := mceliece.NewPublicKey(p, sk.PublicKey().Bytes())
-	if err != nil || !pk2.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip failed: %v", err)
-	}
-	exp, err := sk.ExpandedBytes()
+	rawPK, err := sk.PublicKey().ExportRaw()
 	if err != nil {
-		t.Fatalf("ExpandedBytes: %v", err)
+		t.Fatal(err)
 	}
-	sk2, err := mceliece.NewPrivateKeyFromExpanded(p, exp, pk2.Bytes())
+	pk2, err := p.ImportPublicKey(rawPK)
+	if err != nil || !pk2.Equal(sk.PublicKey()) {
+		t.Fatalf("ImportPublicKey round-trip failed: %v", err)
+	}
+	exp, err := sk.ExportExpanded()
+	if err != nil {
+		t.Fatalf("ExportExpanded: %v", err)
+	}
+	sk2, err := p.ImportExpandedKey(exp, rawPK)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKeyFromExpanded round-trip failed: %v", err)
+		t.Fatalf("ImportExpandedKey round-trip failed: %v", err)
 	}
 	defer sk2.Destroy()
-	if _, err := sk2.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
-		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
+	if _, err := sk2.ExportSeed(); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded key ExportSeed() err = %v, want ErrNoSeed", err)
 	}
-	// Freivalds check must reject any tampered PK bit or tampered Goppa polynomial byte.
-	badPK := pk2.Bytes()
+	checkMcElieceExpandedInvalid(t, p, rawPK, exp)
+	checkMcElieceEncapDecap(t, pk2, sk2)
+}
+
+func checkMcElieceExpandedInvalid(t *testing.T, p mceliece.Parameters, rawPK, exp []byte) {
+	t.Helper()
+	// The consistency check rejects altered public and expanded private keys.
+	badPK := bytes.Clone(rawPK)
 	badPK[len(badPK)/2] ^= 0x01
-	if _, err := mceliece.NewPrivateKeyFromExpanded(p, exp, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("tampered PK in NewPrivateKeyFromExpanded err = %v, want ErrInvalidKey", err)
+	if _, err := p.ImportExpandedKey(exp, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("tampered PK in ImportExpandedKey err = %v, want ErrInvalidKey", err)
 	}
 	badSK := append([]byte(nil), exp...)
 	badSK[42] ^= 0x01
-	if _, err := mceliece.NewPrivateKeyFromExpanded(p, badSK, pk2.Bytes()); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("tampered SK in NewPrivateKeyFromExpanded err = %v, want ErrInvalidKey", err)
+	if _, err := p.ImportExpandedKey(badSK, rawPK); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("tampered SK in ImportExpandedKey err = %v, want ErrInvalidKey", err)
 	}
-	checkMcElieceEncapDecap(t, pk2, sk2)
 }
 
 func checkMcElieceEncapDecap(t *testing.T, pk *mceliece.PublicKey, sk *mceliece.PrivateKey) {
@@ -106,7 +111,10 @@ func checkMcElieceEncapDecap(t *testing.T, pk *mceliece.PublicKey, sk *mceliece.
 	if err := pk.EncapsulateTo(overlap[:mceliece.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
 	}
-	ss1, ct := pk.Encapsulate()
+	ss1, ct, err := pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ss2, err := sk.Decapsulate(ct)
 	if err != nil || !bytes.Equal(ss1, ss2) {
 		t.Fatalf("encaps/decaps mismatch: err=%v", err)
@@ -131,11 +139,11 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	}
 	var zeroSK mceliece.PrivateKey
 	var nilSK *mceliece.PrivateKey
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.Seed err = %v", err)
 	}
-	if _, err := nilSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("nilSK.ExpandedBytes err = %v", err)
+	if _, err := nilSK.ExportExpanded(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.ExportExpanded err = %v", err)
 	}
 	if _, err := zeroSK.Decapsulate(make([]byte, 96)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.Decapsulate err = %v", err)
@@ -163,7 +171,7 @@ func TestMcElieceParameterMetadataAll10Sets(t *testing.T) {
 		{mceliece.McEliece8192128f(), 1357824, 208, 14120},
 	}
 	for _, tc := range all {
-		if tc.p.PublicKeySize() != tc.pkLen || tc.p.CiphertextSize() != tc.ctLen || tc.p.PrivateKeySize() != tc.skLen {
+		if tc.p.PublicKeySize() != tc.pkLen || tc.p.CiphertextSize() != tc.ctLen || tc.p.ExpandedPrivateKeySize() != tc.skLen {
 			t.Fatalf("%s sizes mismatch", tc.p)
 		}
 	}
@@ -180,7 +188,7 @@ func TestMcElieceWorkspaceZeroAllocReuse(t *testing.T) {
 	seed := make([]byte, mceliece.SeedSize)
 	seed[0] = 0x5A
 	pkBuf := make([]byte, p.PublicKeySize())
-	skBuf := make([]byte, p.PrivateKeySize())
+	skBuf := make([]byte, p.ExpandedPrivateKeySize())
 
 	allocs := testing.AllocsPerRun(2, func() {
 		if err := mceliece.GenerateKeyBytesWithWorkspace(ws, seed, pkBuf, skBuf); err != nil {

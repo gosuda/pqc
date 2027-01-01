@@ -86,14 +86,18 @@ func testFrodoOfficialVector(t *testing.T, p frodo.Parameters, v frodoOfficialVe
 	rng.update(v.Seed)
 	seed := make([]byte, p.SeedSize())
 	rng.generate(seed)
-	sk, err := frodo.NewPrivateKey(p, seed)
+	sk, err := p.ImportSeed(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
 	pk := sk.PublicKey()
-	checkFrodoDigest(t, "public key", pk.Bytes(), v.PK)
-	skBytes, err := sk.ExpandedBytes()
+	rawPK, err := pk.ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFrodoDigest(t, "public key", rawPK, v.PK)
+	skBytes, err := sk.ExportExpanded()
 	if err != nil {
 		t.Fatal(err)
 	}
