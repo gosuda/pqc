@@ -54,6 +54,9 @@ func TestGenerateWireV3(t *testing.T) {
 				continue
 			}
 			archiveBox(t, e, f)
+			if wireSLH(spec.ID) {
+				f.FullDelegate = archiveFullDelegate(t, e.AuthBox, f)
+			}
 		}
 		boxes = append(boxes, f)
 	}
@@ -128,6 +131,17 @@ func archiveSealBox(t *testing.T, s sealbox.Suite, f wireFixture) {
 	archiveStream(t, f, pqc.ModeStreamPSK, func(w io.Writer) wireStreamWriter {
 		return wireOK(pk.NewWriterWithPSK(w, psk, wireAAD, sealbox.WithChunkSize(wireChunk))).must(t)
 	})
+}
+
+func archiveFullDelegate(t *testing.T, s authbox.Suite, f wireFixture) []byte {
+	t.Helper()
+	sk := wireOK(s.UnmarshalSigningKey(f.Keys[pqc.KeyKindAuthSK])).must(t)
+	defer sk.Destroy()
+	pk := wireOK(s.UnmarshalRecipientPublicKey(f.Keys[pqc.KeyKindAuthRecipPK])).must(t)
+	var buf bytes.Buffer
+	w := wireOK(sk.NewWriterTo(&buf, pk, wireAAD, authbox.WithChunkSize(wireChunk), authbox.WithEphemeralDelegate())).must(t)
+	writeWireStream(t, w, wireStreamFirst(f.Spec.ID, pqc.ModeStream))
+	return buf.Bytes()
 }
 
 func archiveAuthBox(t *testing.T, s authbox.Suite, f wireFixture) {

@@ -30,9 +30,10 @@ var (
 )
 
 type wireFixture struct {
-	Spec    pqc.SuiteSpec
-	Keys    map[pqc.KeyKind][]byte
-	Packets map[pqc.Mode][]byte `json:",omitempty"`
+	Spec         pqc.SuiteSpec
+	Keys         map[pqc.KeyKind][]byte
+	Packets      map[pqc.Mode][]byte `json:",omitempty"`
+	FullDelegate []byte              `json:",omitempty"`
 }
 
 func decodeWireFixture[T any](t testing.TB, name string) T {
