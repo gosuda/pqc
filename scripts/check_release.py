@@ -10,6 +10,7 @@ import re
 from bench_public import validate_budget
 from check_cascade_schedule import STAGES, validate
 from check_cryptoverif_traces import DIFFERENCES, match, model_roles
+from check_memory_sites import ROOT, verify as verify_sites
 from check_protocol_traces import DELEGATE, DIRECT, IK, MODELS, check_go
 from cv_inventory import inventory
 from protocol_roles import check_roles
@@ -147,6 +148,25 @@ def check_review(root, env):
     return reviewed
 
 
+def verify_memory(evidence: dict, root: Path = ROOT) -> None:
+    policy = load(root / 'verify/memory-contracts.json')
+    fields = ('package', 'function', 'location', 'kind', 'reason')
+    report = {
+        'stats': evidence['stats'],
+        'sites': ['\t'.join(row[k] for k in fields) for row in evidence['sites']],
+        'sources': {p: item['fingerprint']['source'] for p, item in policy['files'].items()},
+    }
+    if evidence['contracts'] != policy['contracts'] or verify_sites(report, policy, root) != evidence['sites']:
+        raise ValueError('memory evidence differs from the source contracts')
+
+
+def verify_official(text: str) -> None:
+    names = re.findall(r'^PASS gosuda\.org/pqc/\S+ (Test\w+)$', text, re.M)
+    if (len(names) != 44 or len(set(names)) != 44 or 'TestOfficialDRBG' not in names
+            or text.splitlines()[-1] != 'PASS: 44 test groups, no skips'):
+        raise ValueError('missing required vector run')
+
+
 def verify_reports(root, sha, tree, env):
     coverage, histories = aggregate(root, sha)
     coverage['corpus'] = byte_exchange(root)
@@ -156,11 +176,8 @@ def verify_reports(root, sha, tree, env):
     verify_api(root, coverage['api'])
     verify_protocols(root)
     verify_external(load(root / 'external-interop/interop.json'))
-    if not load(root / 'memory-evidence/memory-evidence.json')['sites']:
-        raise ValueError('empty SSA evidence')
-    official = (root / 'official-vector-results/official-vectors.txt').read_text()
-    if not re.search(r'^PASS: \d+ test groups, no skips$', official, re.M) or ' TestOfficialDRBG\n' not in official:
-        raise ValueError('missing required vector run')
+    verify_memory(load(root / 'memory-evidence/memory-evidence.json'))
+    verify_official((root / 'official-vector-results/official-vectors.txt').read_text())
     if 'ML-KEM-768/1024 passed' not in (root / 'production-evidence/production-probe.txt').read_text():
         raise ValueError('missing certified module probe')
     for layer in LAYERS:
