@@ -112,29 +112,33 @@ if not matches:
     raise SystemExit(0)
 
 # Strip original security queries (query, weaksecret, noninterf) and insert a combined reachability query.
-# For phased models, check phase-0 reachability (replacing `(phase 1; ...)` with `0`):
-# any concrete trace reaching acceptance events in phase 0 is strictly stronger (honest reachability
-# prior to static-key/epoch compromise) and valid in the full process, avoiding phase-1 blowup.
+# For reachability (proving an acceptance event IS reachable via a concrete counterexample to `not event(...)`),
+# restricting the top-level process to a single phase-0 execution (replacing `(phase 1; ...)` with `0` and
+# removing top-level `!` replication) is strictly stronger: every trace of the restricted process is a valid
+# trace of the full replicated/phased process, while avoiding unbounded cross-session saturation blowup.
 stripped = re.sub(r"(?ms)^(?:query|weaksecret|noninterf)\b.*?\.\s*$", "", no_comments)
 m_top_proc = re.search(r"(?m)^process\b", stripped)
-if m_top_proc and re.search(r"\bphase\s+1\b", stripped[m_top_proc.start() :]):
+if m_top_proc:
     proc_tail = stripped[m_top_proc.start() :]
-    buf, i, n = [], 0, len(proc_tail)
-    while i < n:
-        if re.match(r"\(\s*phase\s+1\b", proc_tail[i:]):
-            depth, j = 1, i + 1
-            while j < n and depth > 0:
-                if proc_tail[j] == "(":
-                    depth += 1
-                elif proc_tail[j] == ")":
-                    depth -= 1
-                j += 1
-            buf.append("0")
-            i = j
-        else:
-            buf.append(proc_tail[i])
-            i += 1
-    stripped = stripped[: m_top_proc.start()] + "".join(buf)
+    if re.search(r"\bphase\s+1\b", proc_tail):
+        buf, i, n = [], 0, len(proc_tail)
+        while i < n:
+            if re.match(r"\(\s*phase\s+1\b", proc_tail[i:]):
+                depth, j = 1, i + 1
+                while j < n and depth > 0:
+                    if proc_tail[j] == "(":
+                        depth += 1
+                    elif proc_tail[j] == ")":
+                        depth -= 1
+                    j += 1
+                buf.append("0")
+                i = j
+            else:
+                buf.append(proc_tail[i])
+                i += 1
+        proc_tail = "".join(buf)
+    proc_tail = re.sub(r"!(?=\s*[A-Za-z(])", "", proc_tail)
+    stripped = stripped[: m_top_proc.start()] + proc_tail
 binders = []
 queries = []
 for idx, (ev_name, raw_types) in enumerate(matches):
