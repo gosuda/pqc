@@ -108,9 +108,9 @@ let SenderTwoStage(suiteDom : bitstring, pkR : kem_pk, psk_val : bitstring, pid 
   let psk_id_hash = labeled_extract(DOM_HPKE_2dv1, suiteDom, EMPTY_SALT, LBL_PSK_ID_HASH, pid) in
   let info_hash = labeled_extract(DOM_HPKE_2dv1, suiteDom, EMPTY_SALT, LBL_INFO_HASH, info) in
   let ks_ctx = (MODE_PSK, psk_id_hash, info_hash) in
-  let secret = labeled_extract(DOM_HPKE_2dv1, suiteDom, ss, LBL_SECRET, psk_val) in
-  let k = labeled_expand_k(DOM_HPKE_2dv1, suiteDom, secret, LBL_KEY, ks_ctx) in
-  let n = labeled_expand_n(DOM_HPKE_2dv1, suiteDom, secret, LBL_BASE_NONCE, ks_ctx) in
+  let hpke_secret = labeled_extract(DOM_HPKE_2dv1, suiteDom, ss, LBL_SECRET, psk_val) in
+  let k = labeled_expand_k(DOM_HPKE_2dv1, suiteDom, hpke_secret, LBL_KEY, ks_ctx) in
+  let n = labeled_expand_n(DOM_HPKE_2dv1, suiteDom, hpke_secret, LBL_BASE_NONCE, ks_ctx) in
   event HPKEPSKSent(pkR, pid, info, msg);
   out(c, (ct, aead_enc(k, n, aad, msg))).
 
@@ -121,9 +121,9 @@ let RecipientTwoStage(suiteDom : bitstring, skR : kem_sk, psk_val : bitstring, p
   let psk_id_hash = labeled_extract(DOM_HPKE_2dv1, suiteDom, EMPTY_SALT, LBL_PSK_ID_HASH, pid) in
   let info_hash = labeled_extract(DOM_HPKE_2dv1, suiteDom, EMPTY_SALT, LBL_INFO_HASH, info) in
   let ks_ctx = (MODE_PSK, psk_id_hash, info_hash) in
-  let secret = labeled_extract(DOM_HPKE_2dv1, suiteDom, ss, LBL_SECRET, psk_val) in
-  let k = labeled_expand_k(DOM_HPKE_2dv1, suiteDom, secret, LBL_KEY, ks_ctx) in
-  let n = labeled_expand_n(DOM_HPKE_2dv1, suiteDom, secret, LBL_BASE_NONCE, ks_ctx) in
+  let hpke_secret = labeled_extract(DOM_HPKE_2dv1, suiteDom, ss, LBL_SECRET, psk_val) in
+  let k = labeled_expand_k(DOM_HPKE_2dv1, suiteDom, hpke_secret, LBL_KEY, ks_ctx) in
+  let n = labeled_expand_n(DOM_HPKE_2dv1, suiteDom, hpke_secret, LBL_BASE_NONCE, ks_ctx) in
   let pt = aead_dec(body, k, n, aad) in
   event HPKEPSKAccepted(pkR, pid, info, pt).
 

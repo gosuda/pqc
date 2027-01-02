@@ -14,6 +14,10 @@
 *)
 
 set selFun = Term.
+set ignoreTypes = false.
+set featureNames = true.
+set featureDepth = true.
+set featureWidth = true.
 
 free c : channel.
 
@@ -24,6 +28,8 @@ type kem_sk.
 type kem_pk.
 type kem_rand.
 type key.
+type transcript.
+type ck.
 
 (* Classical DH (decaf448 / P-521) *)
 fun pk_dh(dh_sk) : dh_pk.
@@ -48,27 +54,34 @@ reduc forall k : key, ctx : bitstring, lbl : bitstring, cf : bitstring;
   aead_verify_cf(aead_enc_cf(k, ctx, lbl, cf), k, ctx, lbl, cf) = true.
 
 (* HKDF-SHA-512 / SHA-512 / SHAKE256 domain-separated primitives *)
-fun sha512_h0(bitstring, bitstring) : bitstring.
-fun mix_h(bitstring, bitstring, bitstring, bitstring) : bitstring.
-fun mix_k(bitstring, bitstring, bitstring) : bitstring.
-fun hkdf_k(bitstring, bitstring, bitstring, bitstring) : key.
-fun hkdf_cf(bitstring, bitstring, bitstring, bitstring) : bitstring.
-fun hkdf_tr(bitstring, bitstring, bitstring) : key.
+fun sha512_h0(bitstring, bitstring) : transcript.
+fun mix_h(bitstring, bitstring, transcript, bitstring) : transcript.
+fun init_ck(bitstring, bitstring, transcript) : ck.
+fun mix_k(ck, bitstring, bitstring) : ck.
+fun hkdf_psk_prk(bitstring, bitstring, bitstring) : bitstring.
+fun hkdf_k(bitstring, bitstring, ck, transcript) : key.
+fun hkdf_cf(bitstring, bitstring, ck, transcript) : bitstring.
+fun hkdf_tr(bitstring, ck, transcript) : key.
 fun hkdf_bs(bitstring, bitstring, bitstring) : bitstring.
+fun hkdf_ck_bs(bitstring, ck, transcript) : bitstring.
 fun id_dh(bitstring, bitstring) : dh_sk.
 fun id_kem(bitstring, bitstring) : kem_sk.
 
-(* Resolution hints *)
+(* Resolution hints for public / attacker-computable constructors *)
 nounif x : dh_sk; attacker(pk_dh(x)).
 nounif x : kem_sk; attacker(kem_pk_of(x)).
 nounif d : bitstring, x : bitstring; attacker(sha512_h0(d, x)).
-nounif d : bitstring, l : bitstring, h : bitstring, x : bitstring; attacker(mix_h(d, l, h, x)).
+nounif d : bitstring, l : bitstring, h : transcript, x : bitstring; attacker(mix_h(d, l, h, x)).
+nounif d : bitstring, t : bitstring, h : transcript; attacker(init_ck(d, t, h)).
 nounif p : kem_pk, r : kem_rand; attacker(kem_ct(p, r)).
 
 (* SSA-extracted CascadePQS v3 Pattern IK normal hybrid FS:
    cumulative mix_h chain including ik.f1c = mix_h(outerCT) and ik.f2c = mix_h(f2_outer),
    h1b inputs (ek_i, ct_sr), and NOPSK k_sym derived from ZERO_PSK. *)
 const DOM_cascade_2ev3_2eid, DOM_cascade_2ev3_2eh0, DOM_cascade_2ev3_2eck0, DOM_cascade_2ev3_2eh, DOM_cascade_2ev3_2ek, DOM_cascade_2ev3_2econfirm, DOM_gosuda_2epqc_2ectx_2ecascade_2ehs_2ev3, DOM_cascade_2ev3_2epsk_2esalt, DOM_cascade_2ev3_2esym, DOM_cascade_2ev3_2etr_2ei2r, DOM_cascade_2ev3_2etr_2er2i, HDR_IK, MODE_NOPSK, ZERO_PSK, TAG_CK0, TAG_PSK_EX, TAG_SYM, TAG_IK_ES, TAG_IK_KSR, TAG_IK_EE, TAG_IK_SE, TAG_IK_KE, TAG_IK_KSI, TAG_TR_I2R, TAG_TR_R2I, LBL_IK_F1A, LBL_IK_F1O, LBL_IK_F1B, LBL_IK_F1I, LBL_IK_F1C, LBL_IK_F2A, LBL_MODE, LBL_IK_F2PRE, LBL_IK_F2S, LBL_IK_F2POST, LBL_IK_F2C, ROLE_R1 : bitstring.
+
+nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).
+nounif d : bitstring, d2 : bitstring, t2 : bitstring, t : bitstring; attacker(hkdf_bs(d, hkdf_psk_prk(d2, t2, ZERO_PSK), t)).
 
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
@@ -87,10 +100,10 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   new e_i : dh_sk;
   new ek_i : kem_sk;
   new r_sr : kem_rand;
-  let prk_zero = mix_k(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
   let k_sym = hkdf_bs(DOM_cascade_2ev3_2esym, prk_zero, TAG_SYM) in
   let h0 = sha512_h0(DOM_cascade_2ev3_2eh0, (HDR_IK, rpk0, rpk1)) in
-  let ck0 = mix_k(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
+  let ck0 = init_ck(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
   let h1a = mix_h(DOM_cascade_2ev3_2eh, LBL_IK_F1A, h0, (HDR_IK, pk_dh(e_i))) in
   let ck1a = mix_k(ck0, TAG_IK_ES, dh(e_i, rpk0)) in
   let k_f1o = hkdf_k(DOM_cascade_2ev3_2ek, LBL_IK_F1O, ck1a, h1a) in
@@ -126,11 +139,11 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk) =
   new e_r : dh_sk;
   new r_ei : kem_rand;
   new r_si : kem_rand;
-  let prk_zero = mix_k(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
   let k_sym = hkdf_bs(DOM_cascade_2ev3_2esym, prk_zero, TAG_SYM) in
   in(c, (=HDR_IK, e_i_pub : dh_pk, f1_outer : bitstring));
   let h0 = sha512_h0(DOM_cascade_2ev3_2eh0, (HDR_IK, pk_dh(rs0), kem_pk_of(rs1))) in
-  let ck0 = mix_k(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
+  let ck0 = init_ck(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
   let h1a = mix_h(DOM_cascade_2ev3_2eh, LBL_IK_F1A, h0, (HDR_IK, e_i_pub)) in
   let ck1a = mix_k(ck0, TAG_IK_ES, dh(rs0, e_i_pub)) in
   let k_f1o = hkdf_k(DOM_cascade_2ev3_2ek, LBL_IK_F1O, ck1a, h1a) in

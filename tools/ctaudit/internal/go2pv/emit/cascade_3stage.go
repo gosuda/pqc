@@ -12,6 +12,9 @@ const pvV3ThreeStageTemplate = `%s
    dh_ee mixed in F3, cumulative mix_h chain, NOPSK k_sym, and Stage 1 PQ keys leaked. *)
 __CONST_DECL__
 
+nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).
+nounif d : bitstring, d2 : bitstring, t2 : bitstring, t : bitstring; attacker(hkdf_bs(d, hkdf_psk_prk(d2, t2, ZERO_PSK), t)).
+
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
 free pub_msg : bitstring.
@@ -35,11 +38,11 @@ let Initiator3(is0 : dh_sk, is1 : kem_sk, is2 : kem_sk, exp_rpk0 : dh_pk, exp_rp
   new r_sr1 : kem_rand;
   out(c, r_sr1);
   new r_sr2 : kem_rand;
-  let prk_zero = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
   let k_pake = hkdf_bs(__DOM_CPACE__, prk_zero, TAG_CPACE) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_zero, TAG_SYM) in
   let h0 = sha512_h0(__DOM_H0__, HDR_XX3) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let sid = (HDR_XX3, CTX_APP) in
   let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
   let y_i = cpace_pt_of(x_i) in
@@ -97,12 +100,12 @@ let Responder3(rs0 : dh_sk, rs1 : kem_sk, rs2 : kem_sk, exp_ipk0 : dh_pk, exp_ip
   new r_si1 : kem_rand;
   out(c, r_si1);
   new r_si2 : kem_rand;
-  let prk_zero = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
   let k_pake = hkdf_bs(__DOM_CPACE__, prk_zero, TAG_CPACE) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_zero, TAG_SYM) in
   in(c, (=HDR_XX3, y_i : cpace_pt, ek_i1_pub : kem_pk, ek_i2_pub : kem_pk));
   let h0 = sha512_h0(__DOM_H0__, HDR_XX3) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, (HDR_XX3, y_i, ek_i1_pub, ek_i2_pub)) in
   let sid = (HDR_XX3, CTX_APP) in
   let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
@@ -211,7 +214,7 @@ func emitCascadeThreeStage(prog *ir.ProgramIR, _ ir.ScenarioSpec) (string, error
 		"ROLE_R1", "ROLE_I1", "ROLE_R2",
 	}
 	aead := pvV3AEADHSDecl + pvV3AEAD4KCFDecl + pvV3AEAD3KCFDecl + pvV3AEAD2BCFDecl
-	hdr := pvV3Header(v3HeaderSpec{
+	hdr := pvV3HandshakeHeader(v3HeaderSpec{
 		summary:   "CascadePQS v3 3-stage XX with CPace isCPace()==true",
 		dhDecl:    pvDHCRQCDecl,
 		extraAEAD: aead,

@@ -14,6 +14,10 @@
 *)
 
 set selFun = Term.
+set ignoreTypes = false.
+set featureNames = true.
+set featureDepth = true.
+set featureWidth = true.
 
 free c : channel.
 
@@ -24,11 +28,14 @@ type kem_sk.
 type kem_pk.
 type kem_rand.
 type key.
+type transcript.
+type ck.
 
 (* Classical DH (decaf448 / P-521) *)
 fun pk_dh(dh_sk) : dh_pk.
 (* CRQC discrete-log oracle: adversary computes Stage 0 DH directly from public keys *)
 fun dh_pub(dh_pk, dh_pk) : bitstring.
+nounif a : dh_pk, b : dh_pk; attacker(dh_pub(a, b)).
 
 (* IND-CCA2 Post-Quantum KEM (ML-KEM-1024 / sntrup1277 / HQC-5) *)
 fun kem_pk_of(kem_sk) : kem_pk.
@@ -54,21 +61,25 @@ reduc forall k : key, ctx : bitstring, lbl : bitstring, a : bitstring, b : bitst
   aead_dec_2bcf(aead_enc_2bcf(k, ctx, lbl, a, b, cf), k, ctx, lbl, cf) = (a, b).
 
 (* HKDF-SHA-512 / SHA-512 / SHAKE256 domain-separated primitives *)
-fun sha512_h0(bitstring, bitstring) : bitstring.
-fun mix_h(bitstring, bitstring, bitstring, bitstring) : bitstring.
-fun mix_k(bitstring, bitstring, bitstring) : bitstring.
-fun hkdf_k(bitstring, bitstring, bitstring, bitstring) : key.
-fun hkdf_cf(bitstring, bitstring, bitstring, bitstring) : bitstring.
-fun hkdf_tr(bitstring, bitstring, bitstring) : key.
+fun sha512_h0(bitstring, bitstring) : transcript.
+fun mix_h(bitstring, bitstring, transcript, bitstring) : transcript.
+fun init_ck(bitstring, bitstring, transcript) : ck.
+fun mix_k(ck, bitstring, bitstring) : ck.
+fun hkdf_psk_prk(bitstring, bitstring, bitstring) : bitstring.
+fun hkdf_k(bitstring, bitstring, ck, transcript) : key.
+fun hkdf_cf(bitstring, bitstring, ck, transcript) : bitstring.
+fun hkdf_tr(bitstring, ck, transcript) : key.
 fun hkdf_bs(bitstring, bitstring, bitstring) : bitstring.
+fun hkdf_ck_bs(bitstring, ck, transcript) : bitstring.
 fun id_dh(bitstring, bitstring) : dh_sk.
 fun id_kem(bitstring, bitstring) : kem_sk.
 
-(* Resolution hints *)
+(* Resolution hints for public / attacker-computable constructors *)
 nounif x : dh_sk; attacker(pk_dh(x)).
 nounif x : kem_sk; attacker(kem_pk_of(x)).
 nounif d : bitstring, x : bitstring; attacker(sha512_h0(d, x)).
-nounif d : bitstring, l : bitstring, h : bitstring, x : bitstring; attacker(mix_h(d, l, h, x)).
+nounif d : bitstring, l : bitstring, h : transcript, x : bitstring; attacker(mix_h(d, l, h, x)).
+nounif d : bitstring, t : bitstring, h : transcript; attacker(init_ck(d, t, h)).
 nounif p : kem_pk, r : kem_rand; attacker(kem_ct(p, r)).
 
 (* CRQC-broken CPace-decaf448: discrete log broken relative to basepoint *)
@@ -78,11 +89,18 @@ fun cpace_gen(bitstring, bitstring, bitstring) : cpace_g.
 fun cpace_pt_of(dh_sk) : cpace_pt.
 fun cpace_dh_crqc(cpace_g, cpace_pt, cpace_pt) : bitstring.
 fun cpace_isk(bitstring, bitstring, cpace_pt, bitstring, cpace_pt) : bitstring.
+nounif k : bitstring, ci : bitstring, s : bitstring; attacker(cpace_gen(k, ci, s)).
+nounif x : dh_sk; attacker(cpace_pt_of(x)).
+nounif g : cpace_g, p1 : cpace_pt, p2 : cpace_pt; attacker(cpace_dh_crqc(g, p1, p2)).
+nounif s : bitstring, z : bitstring, p1 : cpace_pt, ad : bitstring, p2 : cpace_pt; attacker(cpace_isk(s, z, p1, ad, p2)).
 
 (* SSA-extracted 3-stage XX (suites 0x24/0x25, isCPace() == true):
    CPace-decaf448 y_i/y_r (CRQC-broken), e_r encrypted in F2, e_i encrypted in Block 3A,
    dh_ee mixed in F3, cumulative mix_h chain, NOPSK k_sym, and Stage 1 PQ keys leaked. *)
 const DOM_cascade_2ev3_2eid, DOM_cascade_2ev3_2eh0, DOM_cascade_2ev3_2eck0, DOM_cascade_2ev3_2eh, DOM_cascade_2ev3_2ek, DOM_cascade_2ev3_2econfirm, DOM_gosuda_2epqc_2ectx_2ecascade_2ehs_2ev3, DOM_cascade_2ev3_2epsk_2esalt, DOM_cascade_2ev3_2ecpace, DOM_cascade_2ev3_2esym, DOM_cascade_2ev3_2ecpace_2eci, DOM_cascade_2ev3_2ecpace_2ead, DOM_cascade_2ev3_2etr_2ei2r, DOM_cascade_2ev3_2etr_2er2i, HDR_XX3, CTX_APP, MODE_NOPSK, ZERO_PSK, PEER_HONEST, PEER_DISHONEST, TAG_CK0, TAG_PSK_EX, TAG_CPACE, TAG_SYM, TAG_XX_KE1, TAG_XX_KE2, TAG_XX_ES, TAG_XX_EE, TAG_XX_KSR1, TAG_XX_KSR2, TAG_XX_SE, TAG_XX_KSI1, TAG_XX_KSI2, TAG_TR_I2R, TAG_TR_R2I, LBL_XX_F1, LBL_XX_F2A, LBL_MODE, LBL_XX_F2, LBL_XX_F2C, LBL_XX_F3A, LBL_XX_F3B, LBL_XX_F4, ROLE_R1, ROLE_I1, ROLE_R2 : bitstring.
+
+nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).
+nounif d : bitstring, d2 : bitstring, t2 : bitstring, t : bitstring; attacker(hkdf_bs(d, hkdf_psk_prk(d2, t2, ZERO_PSK), t)).
 
 free m_i2r : bitstring [private].
 free m_r2i : bitstring [private].
@@ -107,11 +125,11 @@ let Initiator3(is0 : dh_sk, is1 : kem_sk, is2 : kem_sk, exp_rpk0 : dh_pk, exp_rp
   new r_sr1 : kem_rand;
   out(c, r_sr1);
   new r_sr2 : kem_rand;
-  let prk_zero = mix_k(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
   let k_pake = hkdf_bs(DOM_cascade_2ev3_2ecpace, prk_zero, TAG_CPACE) in
   let k_sym = hkdf_bs(DOM_cascade_2ev3_2esym, prk_zero, TAG_SYM) in
   let h0 = sha512_h0(DOM_cascade_2ev3_2eh0, HDR_XX3) in
-  let ck0 = mix_k(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
+  let ck0 = init_ck(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
   let sid = (HDR_XX3, CTX_APP) in
   let gen = cpace_gen(k_pake, DOM_cascade_2ev3_2ecpace_2eci, sid) in
   let y_i = cpace_pt_of(x_i) in
@@ -169,12 +187,12 @@ let Responder3(rs0 : dh_sk, rs1 : kem_sk, rs2 : kem_sk, exp_ipk0 : dh_pk, exp_ip
   new r_si1 : kem_rand;
   out(c, r_si1);
   new r_si2 : kem_rand;
-  let prk_zero = mix_k(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(DOM_cascade_2ev3_2epsk_2esalt, TAG_PSK_EX, ZERO_PSK) in
   let k_pake = hkdf_bs(DOM_cascade_2ev3_2ecpace, prk_zero, TAG_CPACE) in
   let k_sym = hkdf_bs(DOM_cascade_2ev3_2esym, prk_zero, TAG_SYM) in
   in(c, (=HDR_XX3, y_i : cpace_pt, ek_i1_pub : kem_pk, ek_i2_pub : kem_pk));
   let h0 = sha512_h0(DOM_cascade_2ev3_2eh0, HDR_XX3) in
-  let ck0 = mix_k(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
+  let ck0 = init_ck(DOM_cascade_2ev3_2eck0, TAG_CK0, h0) in
   let h1 = mix_h(DOM_cascade_2ev3_2eh, LBL_XX_F1, h0, (HDR_XX3, y_i, ek_i1_pub, ek_i2_pub)) in
   let sid = (HDR_XX3, CTX_APP) in
   let gen = cpace_gen(k_pake, DOM_cascade_2ev3_2ecpace_2eci, sid) in

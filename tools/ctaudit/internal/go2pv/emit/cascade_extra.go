@@ -57,6 +57,9 @@ const pvV3DowngradeTemplate = `%s
    downgrade resistance with cumulative mix_h chain and wire-ciphertext binding. *)
 __CONST_DECL__
 
+nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).
+nounif d : bitstring, d2 : bitstring, t2 : bitstring, t : bitstring; attacker(hkdf_bs(d, hkdf_psk_prk(d2, t2, ZERO_PSK), t)).
+
 free m_xx_psk : bitstring [private].
 free m_xx_nopsk : bitstring [private].
 free m_ik_psk : bitstring [private].
@@ -78,11 +81,11 @@ let InitiatorXXMode(is0 : dh_sk, is1 : kem_sk, rpk0_exp : dh_pk, rpk1_exp : kem_
   new e_i : dh_sk;
   new ek_i : kem_sk;
   new r_sr : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
+  let prk_psk = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
   let k_pake = hkdf_bs(__DOM_CPACE__, prk_psk, TAG_CPACE) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
   let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let sid = (HDR_XX, CTX_APP) in
   let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
   let y_i = cpace_pt_of(x_i) in
@@ -130,12 +133,12 @@ let ResponderXXMode(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_
   new e_r : dh_sk;
   new r_ei : kem_rand;
   new r_si : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
+  let prk_psk = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
   let k_pake = hkdf_bs(__DOM_CPACE__, prk_psk, TAG_CPACE) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
   in(c, (=HDR_XX, y_i : cpace_pt, ek_i_pub : kem_pk));
   let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, (HDR_XX, y_i, ek_i_pub)) in
   let sid = (HDR_XX, CTX_APP) in
   let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
@@ -185,11 +188,11 @@ let InitiatorIKMode(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk, mode
   new e_i : dh_sk;
   new ek_i : kem_sk;
   new r_sr : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
+  let prk_psk = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
   let k_pake = hkdf_bs(__DOM_CPACE__, prk_psk, TAG_CPACE) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
   let h0 = sha512_h0(__DOM_H0__, (HDR_IK, rpk0, rpk1)) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let sid = (HDR_IK, CTX_APP) in
   let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
   let y_i = cpace_pt_of(x_i) in
@@ -233,12 +236,12 @@ let ResponderIKMode(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_
   new e_r : dh_sk;
   new r_ei : kem_rand;
   new r_si : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
+  let prk_psk = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, psk_val) in
   let k_pake = hkdf_bs(__DOM_CPACE__, prk_psk, TAG_CPACE) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
   in(c, (=HDR_IK, y_i : cpace_pt, e_i_pub : dh_pk, f1_outer : bitstring));
   let h0 = sha512_h0(__DOM_H0__, (HDR_IK, pk_dh(rs0), kem_pk_of(rs1))) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let sid = (HDR_IK, CTX_APP) in
   let gen = cpace_gen(k_pake, __DOM_CPACE_CI__, sid) in
   let h1a = mix_h(__DOM_H__, LBL_IK_F1A, h0, (HDR_IK, y_i, e_i_pub)) in
@@ -306,6 +309,9 @@ const pvV3XXToIKResumeTemplate = `%s
    mix_h chains, wire-ciphertext binding, and NOPSK k_sym mixing. *)
 __CONST_DECL__
 
+nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).
+nounif d : bitstring, d2 : bitstring, t2 : bitstring, t : bitstring; attacker(hkdf_bs(d, hkdf_psk_prk(d2, t2, ZERO_PSK), t)).
+
 free init_ticket_ch : channel [private].
 free resp_ticket_ch : channel [private].
 
@@ -329,10 +335,10 @@ let InitiatorXX(is0 : dh_sk, is1 : kem_sk, rpk0_exp : dh_pk, rpk1_exp : kem_pk, 
   new e_i : dh_sk;
   new ek_i : kem_sk;
   new r_sr : kem_rand;
-  let prk_zero = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
   let k_sym_z = hkdf_bs(__DOM_SYM__, prk_zero, TAG_SYM) in
   let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, (HDR_XX, pk_dh(e_i), kem_pk_of(ek_i))) in
   out(c, (HDR_XX, pk_dh(e_i), kem_pk_of(ek_i)));
 
@@ -365,8 +371,8 @@ let InitiatorXX(is0 : dh_sk, is1 : kem_sk, rpk0_exp : dh_pk, rpk1_exp : kem_pk, 
   let ss_si = kem_dec(ct_si, is1) in
   let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, dh_pub(pk_dh(is0), e_r)), TAG_XX_KSI, ss_si) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h4) in
-  let next_psk = hkdf_bs(__DOM_PSK_NEXT__, ck_fin, h4) in
-  let next_psk_id = hkdf_bs(__DOM_PSK_ID__, ck_fin, h4) in
+  let next_psk = hkdf_ck_bs(__DOM_PSK_NEXT__, ck_fin, h4) in
+  let next_psk_id = hkdf_ck_bs(__DOM_PSK_ID__, ck_fin, h4) in
   out(c, aead_enc(ki2r, TAG_TR_I2R, TAG_XX_CONFIRM));
   if peer_kind = PEER_HONEST then
     out(init_ticket_ch, (next_psk, next_psk_id))
@@ -377,11 +383,11 @@ let ResponderXX(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk, 
   new e_r : dh_sk;
   new r_ei : kem_rand;
   new r_si : kem_rand;
-  let prk_zero = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
+  let prk_zero = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, ZERO_PSK) in
   let k_sym_z = hkdf_bs(__DOM_SYM__, prk_zero, TAG_SYM) in
   in(c, (=HDR_XX, e_i_pub : dh_pk, ek_i_pub : kem_pk));
   let h0 = sha512_h0(__DOM_H0__, HDR_XX) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let h1 = mix_h(__DOM_H__, LBL_XX_F1, h0, (HDR_XX, e_i_pub, ek_i_pub)) in
 
   let ct_ei = kem_ct(ek_i_pub, r_ei) in
@@ -418,8 +424,8 @@ let ResponderXX(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : kem_pk, 
 
   in(c, ct_i2r : bitstring);
   let pt_i2r = aead_dec(ct_i2r, ki2r, TAG_TR_I2R) in
-  let next_psk = hkdf_bs(__DOM_PSK_NEXT__, ck_fin, h4) in
-  let next_psk_id = hkdf_bs(__DOM_PSK_ID__, ck_fin, h4) in
+  let next_psk = hkdf_ck_bs(__DOM_PSK_NEXT__, ck_fin, h4) in
+  let next_psk_id = hkdf_ck_bs(__DOM_PSK_ID__, ck_fin, h4) in
   if peer_kind = PEER_HONEST then
     out(resp_ticket_ch, (next_psk, next_psk_id))
   else
@@ -430,10 +436,10 @@ let InitiatorIKResume(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk, ti
   new e_i : dh_sk;
   new ek_i : kem_sk;
   new r_sr : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, next_psk) in
+  let prk_psk = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, next_psk) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
   let h0 = sha512_h0(__DOM_H0__, (HDR_IK, rpk0, rpk1)) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let h1a = mix_h(__DOM_H__, LBL_IK_F1A, h0, (HDR_IK, pk_dh(e_i))) in
   let ck1a = mix_k(ck0, TAG_IK_ES, dh_pub(pk_dh(e_i), rpk0)) in
   let k_f1o = hkdf_k(__DOM_K__, LBL_IK_F1O, ck1a, h1a) in
@@ -470,11 +476,11 @@ let ResponderIKResume(rs0 : dh_sk, rs1 : kem_sk, ipk0_exp : dh_pk, ipk1_exp : ke
   new e_r : dh_sk;
   new r_ei : kem_rand;
   new r_si : kem_rand;
-  let prk_psk = mix_k(__DOM_PSK_SALT__, TAG_PSK_EX, next_psk) in
+  let prk_psk = hkdf_psk_prk(__DOM_PSK_SALT__, TAG_PSK_EX, next_psk) in
   let k_sym = hkdf_bs(__DOM_SYM__, prk_psk, TAG_SYM) in
   in(c, (=HDR_IK, e_i_pub : dh_pk, f1_outer : bitstring));
   let h0 = sha512_h0(__DOM_H0__, (HDR_IK, pk_dh(rs0), kem_pk_of(rs1))) in
-  let ck0 = mix_k(__DOM_CK0__, TAG_CK0, h0) in
+  let ck0 = init_ck(__DOM_CK0__, TAG_CK0, h0) in
   let h1a = mix_h(__DOM_H__, LBL_IK_F1A, h0, (HDR_IK, e_i_pub)) in
   let ck1a = mix_k(ck0, TAG_IK_ES, dh_pub(e_i_pub, pk_dh(rs0))) in
   let k_f1o = hkdf_k(__DOM_K__, LBL_IK_F1O, ck1a, h1a) in
@@ -566,7 +572,7 @@ func emitCascadeDowngrade(prog *ir.ProgramIR, _ ir.ScenarioSpec) (string, error)
 		"ROLE_R1", "ROLE_I1", "ROLE_R2",
 	}
 	aead := pvV3AEADHSDecl + pvV3AEADCFDecl + pvV3AEAD3CFDecl + pvV3AEAD2CFDecl + pvV3AEAD1CFDecl
-	hdr := pvV3Header(v3HeaderSpec{
+	hdr := pvV3HandshakeHeader(v3HeaderSpec{
 		summary:   "CascadePQS v3 cross-pattern and cross-mode downgrade resistance",
 		dhDecl:    pvDHCRQCDecl,
 		extraAEAD: aead,
@@ -605,7 +611,7 @@ func emitCascadeXXToIKResume(prog *ir.ProgramIR, _ ir.ScenarioSpec) (string, err
 		"ROLE_R1", "ROLE_I1", "ROLE_R2",
 	}
 	aead := pvV3AEADHSDecl + pvV3AEADCFDecl + pvV3AEAD2CFDecl + pvV3AEAD2CF1Decl + pvV3AEAD1CFDecl
-	hdr := pvV3Header(v3HeaderSpec{
+	hdr := pvV3HandshakeHeader(v3HeaderSpec{
 		summary:   "CascadePQS v3 XX to IK session resumption",
 		dhDecl:    pvDHCRQCDecl,
 		extraAEAD: aead,

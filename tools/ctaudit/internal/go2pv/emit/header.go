@@ -56,6 +56,7 @@ equation forall a : dh_sk, b : dh_sk; dh(a, pk_dh(b)) = dh(b, pk_dh(a)).
 
 const pvDHCRQCDecl = `(* CRQC discrete-log oracle: adversary computes Stage 0 DH directly from public keys *)
 fun dh_pub(dh_pk, dh_pk) : bitstring.
+nounif a : dh_pk, b : dh_pk; attacker(dh_pub(a, b)).
 `
 
 const pvExtraBody = `set selFun = Term.
@@ -124,6 +125,61 @@ nounif x : bitstring, y : bitstring; attacker(h2(x, y)).
 nounif x : bitstring, y : bitstring, z : bitstring; attacker(h3(x, y, z)).
 nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x, y, z, w)).
 `
+
+const pvV3HandshakeBody = `set selFun = Term.
+set ignoreTypes = false.
+set featureNames = true.
+set featureDepth = true.
+set featureWidth = true.
+
+free c : channel.
+
+(* Cryptographic types *)
+type dh_sk.
+type dh_pk.
+type kem_sk.
+type kem_pk.
+type kem_rand.
+type key.
+type transcript.
+type ck.
+
+(* Classical DH (decaf448 / P-521) *)
+fun pk_dh(dh_sk) : dh_pk.
+%s
+(* IND-CCA2 Post-Quantum KEM (ML-KEM-1024 / sntrup1277 / HQC-5) *)
+fun kem_pk_of(kem_sk) : kem_pk.
+fun kem_ct(kem_pk, kem_rand) : bitstring.
+fun kem_ss(kem_pk, kem_rand) : bitstring.
+reduc forall sk : kem_sk, r : kem_rand; kem_dec(kem_ct(kem_pk_of(sk), r), sk) = kem_ss(kem_pk_of(sk), r).
+
+(* CMT-4 Handshake and Transport AEAD (AEGIS-256-CMT / AES-256-GCM+CTX) *)
+fun aead_enc(key, bitstring, bitstring) : bitstring.
+reduc forall k : key, aad : bitstring, m : bitstring;
+  aead_dec(aead_enc(k, aad, m), k, aad) = m.
+%s
+(* HKDF-SHA-512 / SHA-512 / SHAKE256 domain-separated primitives *)
+fun sha512_h0(bitstring, bitstring) : transcript.
+fun mix_h(bitstring, bitstring, transcript, bitstring) : transcript.
+fun init_ck(bitstring, bitstring, transcript) : ck.
+fun mix_k(ck, bitstring, bitstring) : ck.
+fun hkdf_psk_prk(bitstring, bitstring, bitstring) : bitstring.
+fun hkdf_k(bitstring, bitstring, ck, transcript) : key.
+fun hkdf_cf(bitstring, bitstring, ck, transcript) : bitstring.
+fun hkdf_tr(bitstring, ck, transcript) : key.
+fun hkdf_bs(bitstring, bitstring, bitstring) : bitstring.
+fun hkdf_ck_bs(bitstring, ck, transcript) : bitstring.
+fun id_dh(bitstring, bitstring) : dh_sk.
+fun id_kem(bitstring, bitstring) : kem_sk.
+
+(* Resolution hints for public / attacker-computable constructors *)
+nounif x : dh_sk; attacker(pk_dh(x)).
+nounif x : kem_sk; attacker(kem_pk_of(x)).
+nounif d : bitstring, x : bitstring; attacker(sha512_h0(d, x)).
+nounif d : bitstring, l : bitstring, h : transcript, x : bitstring; attacker(mix_h(d, l, h, x)).
+nounif d : bitstring, t : bitstring, h : transcript; attacker(init_ck(d, t, h)).
+nounif p : kem_pk, r : kem_rand; attacker(kem_ct(p, r)).
+%s`
 
 const pvV3BaseBody = `set selFun = Term.
 
@@ -220,6 +276,8 @@ equation forall g : cpace_g, a : dh_sk, b : dh_sk;
   cpace_dh(a, cpace_pub(g, b)) = cpace_dh(b, cpace_pub(g, a)).
 fun cpace_isk(bitstring, bitstring, cpace_pt, bitstring, cpace_pt) : bitstring.
 nounif g : cpace_g, x : dh_sk; attacker(cpace_pub(g, x)).
+nounif k : bitstring, ci : bitstring, s : bitstring; attacker(cpace_gen(k, ci, s)).
+nounif s : bitstring, z : bitstring, p1 : cpace_pt, ad : bitstring, p2 : cpace_pt; attacker(cpace_isk(s, z, p1, ad, p2)).
 `
 
 const pvV3CPaceCRQCDecl = `
@@ -230,6 +288,10 @@ fun cpace_gen(bitstring, bitstring, bitstring) : cpace_g.
 fun cpace_pt_of(dh_sk) : cpace_pt.
 fun cpace_dh_crqc(cpace_g, cpace_pt, cpace_pt) : bitstring.
 fun cpace_isk(bitstring, bitstring, cpace_pt, bitstring, cpace_pt) : bitstring.
+nounif k : bitstring, ci : bitstring, s : bitstring; attacker(cpace_gen(k, ci, s)).
+nounif x : dh_sk; attacker(cpace_pt_of(x)).
+nounif g : cpace_g, p1 : cpace_pt, p2 : cpace_pt; attacker(cpace_dh_crqc(g, p1, p2)).
+nounif s : bitstring, z : bitstring, p1 : cpace_pt, ad : bitstring, p2 : cpace_pt; attacker(cpace_isk(s, z, p1, ad, p2)).
 `
 
 func pvExtraHeader(summary, dhDecl string, fileGroups ...[]ir.GoFileDigest) string {
@@ -246,4 +308,9 @@ type v3HeaderSpec struct {
 func pvV3Header(spec v3HeaderSpec, fileGroups ...[]ir.GoFileDigest) string {
 	return BuildHeader(spec.summary, fileGroups...) + "\n" +
 		fmt.Sprintf(pvV3BaseBody, spec.dhDecl, spec.extraAEAD, spec.extraBody)
+}
+
+func pvV3HandshakeHeader(spec v3HeaderSpec, fileGroups ...[]ir.GoFileDigest) string {
+	return BuildHeader(spec.summary, fileGroups...) + "\n" +
+		fmt.Sprintf(pvV3HandshakeBody, spec.dhDecl, spec.extraAEAD, spec.extraBody)
 }

@@ -32,6 +32,7 @@ fun non2bs(nonce) : bitstring [typeConverter].
 fun pk_dh(dh_sk) : dh_pk.
 (* CRQC discrete-log oracle: adversary computes Stage 0 DH directly from public keys *)
 fun dh_pub(dh_pk, dh_pk) : bitstring.
+nounif a : dh_pk, b : dh_pk; attacker(dh_pub(a, b)).
 
 (* IND-CCA2 Post-Quantum KEM *)
 fun kem_pk_of(kem_sk) : kem_pk.
