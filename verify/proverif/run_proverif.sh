@@ -112,32 +112,40 @@ if not matches:
     raise SystemExit(0)
 
 # Strip original security queries (query, weaksecret, noninterf) and insert a combined reachability query.
-# For reachability (proving an acceptance event IS reachable via a concrete counterexample to `not event(...)`),
-# restricting the top-level process to a single phase-0 execution (replacing `(phase 1; ...)` with `0` and
-# removing top-level `!` replication) is strictly stronger: every trace of the restricted process is a valid
-# trace of the full replicated/phased process, while avoiding unbounded cross-session saturation blowup.
+# For reachability (proving each acceptance event IS reachable via a concrete counterexample to `not event(...)`),
+# restricting the top-level process to honest phase-0 sessions (replacing `(phase 1; ...)` and `PEER_DISHONEST`
+# parallel branches with `0`) is strictly stronger: every trace of the honest phase-0 sub-process is a valid
+# trace of the full process, proving honest reachability without phase-1 compromise or dishonest-peer blowup.
 stripped = re.sub(r"(?ms)^(?:query|weaksecret|noninterf)\b.*?\.\s*$", "", no_comments)
 m_top_proc = re.search(r"(?m)^process\b", stripped)
 if m_top_proc:
     proc_tail = stripped[m_top_proc.start() :]
-    if re.search(r"\bphase\s+1\b", proc_tail):
-        buf, i, n = [], 0, len(proc_tail)
+    def strip_top_branches(src: str) -> str:
+        buf, i, n = [], 0, len(src)
         while i < n:
-            if re.match(r"\(\s*phase\s+1\b", proc_tail[i:]):
+            if src[i] == "(":
                 depth, j = 1, i + 1
                 while j < n and depth > 0:
-                    if proc_tail[j] == "(":
+                    if src[j] == "(":
                         depth += 1
-                    elif proc_tail[j] == ")":
+                    elif src[j] == ")":
                         depth -= 1
                     j += 1
-                buf.append("0")
-                i = j
-            else:
-                buf.append(proc_tail[i])
-                i += 1
-        proc_tail = "".join(buf)
-    proc_tail = re.sub(r"!(?=\s*[A-Za-z(])", "", proc_tail)
+                branch = src[i:j]
+                if re.match(r"^\(\s*phase\s+1\b", branch) or (
+                    re.match(r"^\(\s*!?[A-Za-z0-9_]+\(", branch)
+                    and re.search(r"\bPEER_DISHONEST\b", branch)
+                    and "|" not in branch
+                ):
+                    buf.append("0")
+                    i = j
+                    continue
+            buf.append(src[i])
+            i += 1
+        return "".join(buf)
+
+    if re.search(r"\bphase\s+1\b|\bPEER_DISHONEST\b", proc_tail):
+        proc_tail = strip_top_branches(proc_tail)
     stripped = stripped[: m_top_proc.start()] + proc_tail
 binders = []
 queries = []
