@@ -302,28 +302,19 @@ func (sk *PrivateKey) state() error {
 // ECDH computes the 56-byte RFC 7748 X448 shared secret with remote.
 // Low-order peer points that produce the all-zero output are rejected with pqc.ErrInvalidKey.
 func (sk *PrivateKey) ECDH(remote *PublicKey) ([]byte, error) {
-	out := make([]byte, SharedKeySize)
-	if err := sk.ECDHTo(out, remote); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return sk.ecdh(new([SharedKeySize]byte), remote)
 }
 
-// ECDHTo writes the 56-byte RFC 7748 X448 shared secret with remote into dst without allocating.
-// Dst must have length SharedKeySize and is unchanged on failure.
-func (sk *PrivateKey) ECDHTo(dst []byte, remote *PublicKey) error {
+func (sk *PrivateKey) ecdh(dst *[SharedKeySize]byte, remote *PublicKey) ([]byte, error) {
 	if err := sk.state(); err != nil {
-		return err
+		return nil, err
 	}
 	if remote == nil || !remote.ok {
-		return pqc.ErrInvalidKey
-	}
-	if !validX448SharedLen(len(dst)) {
-		return pqc.ErrShortBuffer
+		return nil, pqc.ErrInvalidKey
 	}
 	var seedLocal [SeedSize]byte
 	if err := sk.snapshotSeed(&seedLocal); err != nil {
-		return err
+		return nil, err
 	}
 	peer := &remote.raw
 	var ss [SharedKeySize]byte
@@ -334,11 +325,11 @@ func (sk *PrivateKey) ECDHTo(dst []byte, remote *PublicKey) error {
 	subtleext.Clear56(&seedLocal)
 	if !x448AcceptSharedSecret(isZero) {
 		subtleext.Clear56(&ss)
-		return pqc.ErrInvalidKey
+		return nil, pqc.ErrInvalidKey
 	}
-	copy(dst, ss[:])
+	*dst = ss
 	subtleext.Clear56(&ss)
-	return nil
+	return dst[:], nil
 }
 
 // Equal reports whether sk and x represent the same X448 private key in constant time.

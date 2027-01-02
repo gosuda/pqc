@@ -1,5 +1,3 @@
-//go:build go1.27
-
 // Package stdinterop converts ML-DSA keys between gosuda.org/pqc/sign/mldsa and crypto/mldsa.
 package stdinterop
 

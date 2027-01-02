@@ -105,7 +105,7 @@ func TestDifferentArchitectureBodies(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, src := range map[string]string{
-		"go.mod":                      "module example.com/wire\ngo 1.26.0\n",
+		"go.mod":                      "module example.com/wire\ngo 1.27.0\n",
 		"internal/wire/core_386.go":   fixture,
 		"internal/wire/core_amd64.go": strings.Replace(fixture, "bound = 16", "bound = 17", 1),
 	} {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gosuda.org/pqc"
@@ -78,7 +79,8 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 
 // PrivateKey is an XMSS/XMSS^MT signer bound to an atomic StateStore. It must not be copied.
 type PrivateKey struct {
-	mu sync.RWMutex
+	destroying atomic.Bool
+	mu         sync.RWMutex
 	// +checklocks:mu
 	destroyed bool
 	params    Parameters
@@ -402,7 +404,10 @@ func (sk *PrivateKey) Sign(msg []byte) ([]byte, error) {
 }
 
 // SignContext passes ctx to the store when reserving an OTS index for msg.
-// Once reserved, the index is spent even if signing cannot complete.
+// Once reserved, the index is spent even if signing cannot complete (for
+// example, if Destroy runs concurrently after a reservation has begun).
+// Calls that start after Destroy begins return pqc.ErrKeyDestroyed before
+// invoking StateStore.Reserve.
 func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, error) {
 	if ctx == nil {
 		return nil, pqc.ErrInvalidInput
@@ -413,6 +418,9 @@ func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, erro
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if sk.destroying.Load() {
+		return nil, pqc.ErrKeyDestroyed
 	}
 	res, err := sk.store.Reserve(ctx, sk.keyID, lease, 1)
 	if err != nil {
@@ -592,10 +600,18 @@ func (pk *PublicKey) Verify(msg, sig []byte) error {
 }
 
 // Destroy wipes secret key material and marks sk unusable.
+//
+// Destroy never blocks on StateStore I/O: it sets an atomic destroying flag
+// before acquiring sk.mu so subsequent signing calls fail with
+// pqc.ErrKeyDestroyed before invoking StateStore.Reserve. At most one
+// concurrent signing call that had already passed that check before Destroy
+// began may still reserve a leaf index in store before failing with
+// pqc.ErrKeyDestroyed during signing.
 func (sk *PrivateKey) Destroy() {
 	if sk == nil {
 		return
 	}
+	sk.destroying.Store(true)
 	sk.mu.Lock()
 	defer sk.mu.Unlock()
 	if sk.destroyed {

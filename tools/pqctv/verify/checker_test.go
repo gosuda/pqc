@@ -286,7 +286,7 @@ func checkMisalignedStrideRejected(t *testing.T) {
 func loadFixturePkgAndFunc(t *testing.T, src, funcName, goarch string) (*packages.Package, *ssa.Function) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/negfix\n\ngo 1.26.0\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/negfix\n\ngo 1.27.0\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "fix.go"), []byte(src), 0o600); err != nil {

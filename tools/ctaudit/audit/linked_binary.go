@@ -279,7 +279,7 @@ func writeLinkedSmokeWorkspace(tmpDir, absRepoRoot string) error {
 func readGoVersionFromGoMod(repoRoot string) string {
 	raw, err := os.ReadFile(filepath.Join(repoRoot, "go.mod")) //nolint:gosec // repo root go.mod
 	if err != nil {
-		return "1.26.0"
+		return "1.27.0"
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "go "); ok {
@@ -288,7 +288,7 @@ func readGoVersionFromGoMod(repoRoot string) string {
 			}
 		}
 	}
-	return "1.26.0"
+	return "1.27.0"
 }
 
 func buildLinkedBinary(ctx context.Context, buildDir string, tgt auditTarget, useLocalGoWork bool) (string, error) {

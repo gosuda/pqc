@@ -109,6 +109,91 @@ func TestFindAnchorExactABIWithWrapper(t *testing.T) {
 	}
 }
 
+func TestSupportedVersionGo127Only(t *testing.T) {
+	if !supportedVersion("go1.27.5") || !supportedVersion("go1.27.0") {
+		t.Fatal("expected go1.27.* to be supported")
+	}
+	for _, v := range []string{"go1.26.12", "go1.26.0", "go1.25.0", "go1.28.0"} {
+		if supportedVersion(v) {
+			t.Fatalf("expected %s to be unsupported", v)
+		}
+	}
+}
+
+func TestCheckReachabilityFlagExclusivity(t *testing.T) {
+	badArgs := [][]string{
+		{"-check-reachability", "-inventory"},
+		{"-check-reachability", "-box", "b", "-cascade", "c"},
+		{"-check-reachability", "-target", "linux/amd64"},
+		{"-check-reachability", "-tags", "purego"},
+	}
+	for _, args := range badArgs {
+		o, err := parseOptions(args)
+		if err != nil {
+			t.Fatalf("parseOptions(%v): %v", args, err)
+		}
+		if _, err := o.collect(&policy{}); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("collect(%v) = %v, want mutually exclusive error", args, err)
+		}
+	}
+}
+
+func TestKeyGenerateAllowsEmptyTheoremsWithComponentFunctional(t *testing.T) {
+	groups := []string{"key_generate", "open"}
+	ops := []operationDef{
+		{Name: "Generate", Group: "key_generate", Anchors: []string{"pkg.Gen"}, Theorems: []string{}, Execution: "box.json", Assumptions: []string{"ok"}},
+		{Name: "Open", Group: "open", Anchors: []string{"pkg.Open"}, Theorems: []string{"Spec.Refinement.T"}, Execution: "box.json", Assumptions: []string{"ok"}},
+	}
+	if err := validateOperations("secretbox", groups, ops); err != nil {
+		t.Fatalf("key_generate with empty theorems rejected: %v", err)
+	}
+	badOp := slices.Clone(ops)
+	badOp[1].Theorems = nil
+	if err := validateOperations("secretbox", groups, badOp); err == nil {
+		t.Fatal("non-key_generate with empty theorems accepted")
+	}
+	badEmpty := slices.Clone(ops)
+	badEmpty[0].Theorems = []string{""}
+	if err := validateOperations("secretbox", groups, badEmpty); err == nil {
+		t.Fatal("key_generate with blank theorem string accepted")
+	}
+
+	m := &policy{
+		Components: map[string]component{
+			"random": {Backend: "Standard", Functional: []string{"crypto/rand"}},
+			"empty":  {Backend: "Standard", Functional: nil},
+		},
+	}
+	if !m.hasFunctionalEvidence(ops[0], []string{"random"}) {
+		t.Fatal("expected routed component functional evidence to satisfy key_generate")
+	}
+	if m.hasFunctionalEvidence(ops[0], []string{"empty"}) {
+		t.Fatal("expected empty routed component functional evidence to fail")
+	}
+}
+
+func TestArchitectureAnchorsRequireX448MulAndSqrAsm(t *testing.T) {
+	base := []string{
+		module + "/aead/aegis256.aegisUpdateArch",
+		module + "/aead/aegis256.aegisUpdateAsm.abi0",
+		module + "/aead/aegis256.aegisUpdateBitslice",
+		module + "/aead/aegis256.aesRoundBitslice",
+		module + "/internal/kernels.X448FeMul",
+		module + "/internal/kernels.x448FeMulAsm.abi0",
+		module + "/internal/kernels.x448FeSqrAsm.abi0",
+	}
+	slices.Sort(base)
+	if _, err := architectureAnchors(base); err != nil {
+		t.Fatalf("complete anchors failed: %v", err)
+	}
+	withoutSqr := slices.DeleteFunc(slices.Clone(base), func(s string) bool {
+		return strings.Contains(s, "x448FeSqrAsm")
+	})
+	if _, err := architectureAnchors(withoutSqr); err == nil || !strings.Contains(err.Error(), "x448FeSqrAsm") {
+		t.Fatalf("missing x448FeSqrAsm accepted: %v", err)
+	}
+}
+
 func compileGuard(t *testing.T, body string) *ssa.Function {
 	t.Helper()
 	fset := token.NewFileSet()

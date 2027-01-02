@@ -28,21 +28,18 @@ func Fail() { panic("wrong build target") }
 `,
 	})
 	for _, tc := range []struct {
-		name    string
-		caps    map[string]map[string]int
-		enforce bool
-		want    string
+		name string
+		caps map[string]map[string]int
+		want string
 	}{
-		{"within cap", map[string]map[string]int{"sub": {"oob-index": 2}}, true, ""},
-		{"cannot borrow root cap", map[string]map[string]int{".": {"oob-index": 1}, "sub": {"oob-index": 1}}, true, `package "sub" exceeds oob-index ratchet cap (2 > 1)`},
-		{"unlisted package has zero cap", map[string]map[string]int{}, true, `package "sub" exceeds oob-index ratchet cap (1 > 0)`},
-		{"stale kind in audited package", map[string]map[string]int{"sub": {"oob-index": 2, "nil-field": 1}}, true, `package "sub" has stale nil-field ratchet cap`},
-		{"numerical checks disabled", map[string]map[string]int{"sub": {"oob-index": 1, "nil-field": 1}}, false, ""},
+		{"within cap", map[string]map[string]int{"sub": {"oob-index": 2}}, ""},
+		{"cannot borrow root cap", map[string]map[string]int{".": {"oob-index": 1}, "sub": {"oob-index": 1}}, `package "sub" exceeds oob-index ratchet cap (2 > 1)`},
+		{"unlisted package has zero cap", map[string]map[string]int{}, `package "sub" exceeds oob-index ratchet cap (1 > 0)`},
+		{"stale kind in audited package", map[string]map[string]int{"sub": {"oob-index": 2, "nil-field": 1}}, `package "sub" has stale nil-field ratchet cap`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkMemSafeGate(context.Background(), root, memSafeGateOpts{
 				skipCoverageCheck: true,
-				enforceRatchet:    tc.enforce,
 				ratchetOverride:   tc.caps,
 			})
 			assertMemSafeGateError(t, err, tc.want)
@@ -100,8 +97,6 @@ func TestMemSafeGateMalformedCaps(t *testing.T) {
 			report := memSafeReport{TargetPkgs: map[string]bool{".": true}}
 			opts := memSafeGateOpts{skipCoverageCheck: true, ratchetOverride: map[string]map[string]int{".": tc.caps}}
 			assertMemSafeGateError(t, validateMemSafeReport(report, opts), tc.want)
-			opts.enforceRatchet = true
-			assertMemSafeGateError(t, validateMemSafeReport(report, opts), tc.want)
 		})
 	}
 }
@@ -122,8 +117,6 @@ func TestMemSafeGateUnauditedCaps(t *testing.T) {
 		t.Run(pkg, func(t *testing.T) {
 			t.Parallel()
 			opts := memSafeGateOpts{skipCoverageCheck: true, ratchetOverride: map[string]map[string]int{pkg: {"oob-index": 1}}}
-			assertMemSafeGateError(t, validateMemSafeReport(report, opts), "")
-			opts.enforceRatchet = true
 			assertMemSafeGateError(t, validateMemSafeReport(report, opts), "is not audited")
 		})
 	}
@@ -131,25 +124,23 @@ func TestMemSafeGateUnauditedCaps(t *testing.T) {
 
 func TestMemSafeGateMandatoryChecks(t *testing.T) {
 	t.Parallel()
-	for _, enforce := range []bool{false, true} {
-		opts := memSafeGateOpts{enforceRatchet: enforce, ratchetOverride: map[string]map[string]int{}}
-		for _, tc := range []struct {
-			stats memSafeStats
-			want  string
-		}{
-			{memSafeStats{}, "expected 1 audited module"},
-			{memSafeStats{Modules: 1}, "expected >= 45 audited production packages"},
-			{memSafeStats{Modules: 1, Packages: 45}, "expected >= 700 checked Gobra boundary calls"},
-		} {
-			assertMemSafeGateError(t, validateMemSafeReport(memSafeReport{Stats: tc.stats}, opts), tc.want)
+	opts := memSafeGateOpts{ratchetOverride: map[string]map[string]int{}}
+	for _, tc := range []struct {
+		stats memSafeStats
+		want  string
+	}{
+		{memSafeStats{}, "expected 1 audited module"},
+		{memSafeStats{Modules: 1}, "expected >= 45 audited production packages"},
+		{memSafeStats{Modules: 1, Packages: 45}, "expected >= 700 checked Gobra boundary calls"},
+	} {
+		assertMemSafeGateError(t, validateMemSafeReport(memSafeReport{Stats: tc.stats}, opts), tc.want)
+	}
+	for _, kind := range []string{"gobra-precond", "unrecorded-gobra-call", "panic", "slice-to-array-ptr", "type-assert", "div-by-zero", "signed-div-overflow", "make-chan", "nil-deref", "nil-store", "nil-map", "future-kind"} {
+		report := memSafeReport{
+			Stats:    memSafeStats{Modules: 1, Packages: 45, GobraBoundaryCalls: 700},
+			Findings: []memSafeFinding{{pkg: ".", kind: kind}},
 		}
-		for _, kind := range []string{"gobra-precond", "unrecorded-gobra-call", "panic", "slice-to-array-ptr", "type-assert", "div-by-zero", "signed-div-overflow", "make-chan", "nil-deref", "nil-store", "nil-map", "future-kind"} {
-			report := memSafeReport{
-				Stats:    memSafeStats{Modules: 1, Packages: 45, GobraBoundaryCalls: 700},
-				Findings: []memSafeFinding{{pkg: ".", kind: kind}},
-			}
-			assertMemSafeGateError(t, validateMemSafeReport(report, opts), "forbidden "+kind+" finding")
-		}
+		assertMemSafeGateError(t, validateMemSafeReport(report, opts), "forbidden "+kind+" finding")
 	}
 }
 

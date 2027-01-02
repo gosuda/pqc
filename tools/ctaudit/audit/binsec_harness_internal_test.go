@@ -10,7 +10,7 @@ import (
 func writeBinsecModule(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
-	writeBinsecSource(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeBinsecSource(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	for rel, content := range files {
 		writeBinsecSource(t, root, rel, content)
 	}

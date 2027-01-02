@@ -179,19 +179,15 @@ jobs:
           PY
 
   test-linux-amd64:
-    name: Test Linux amd64 (Go ${{ matrix.go-version }})
+    name: Test Linux amd64 (Go 1.27.x)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        go-version: ["1.26.x", "1.27.x"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go-version }}
+          go-version: "1.27.x"
           cache: true
           cache-dependency-path: |
             go.sum
@@ -233,12 +229,9 @@ jobs:
           export GODEBUG=fips140=only CGO_ENABLED=0
           go test -count=1 ./kem/mlkem ./aead/aesgcmsiv ./kem/hybrid/mlkemecdh ./x509key
           python3 -B scripts/check_strict.py
-          if [ "${{ matrix.go-version }}" = "1.27.x" ]; then
-            go test -count=1 ./sign/mldsa ./sign/mldsa/stdinterop ./sign/hybrid/mldsaed25519
-          fi
+          go test -count=1 ./sign/mldsa ./sign/mldsa/stdinterop ./sign/hybrid/mldsaed25519
 
       - name: Linux amd64 runtimesecret and GOEXPERIMENT=simd (Go 1.27)
-        if: matrix.go-version == '1.27.x'
         run: |
           GOEXPERIMENT=runtimesecret CGO_ENABLED=0 go test -short ./...
           GOEXPERIMENT=simd CGO_ENABLED=0 go test -short ./...
@@ -302,8 +295,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: depot-ubuntu-24.04-4
-            go-version: "1.26.x"
           - runner: depot-ubuntu-24.04-4
             go-version: "1.27.x"
           - runner: depot-ubuntu-24.04-arm-8
@@ -470,7 +461,7 @@ jobs:
           try:
               with open(os.path.join(tmp, "go.mod"), "w") as f:
                   f.write(
-                      f"module readmecheck\n\ngo 1.26.0\n\n"
+                      f"module readmecheck\n\ngo 1.27.0\n\n"
                       f"require gosuda.org/pqc v0.0.0\n\n"
                       f"replace gosuda.org/pqc => {root}\n"
                   )
@@ -1558,13 +1549,9 @@ jobs:
           retention-days: 30
 
   api-compatibility:
-    name: Public API and buffer costs (Go ${{ matrix.go }})
+    name: Public API and buffer costs (Go 1.27)
     runs-on: depot-ubuntu-24.04-8
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        go: ['1.26', '1.27']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1572,21 +1559,21 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go == '1.26' && '1.26.12' || '1.27.5' }}
+          go-version: '1.27.5'
           cache-dependency-path: |
             go.sum
             tools/ctaudit/go.sum
-      - name: Compare with the v0.3.3 consumer API and allocation baseline
+      - name: Compare with the v0.4.0 consumer API and allocation baseline
         run: |
           set -euo pipefail
           baseline=$(mktemp -d)
           trap 'rm -rf "$baseline"' EXIT
-          git archive 97ee93484d1d1e69ff9b340ef43137b4370e84e3 | tar -x -C "$baseline"
+          git archive bab0946310123654cb3a02791d4d686a4b97c5b0 | tar -x -C "$baseline"
           mkdir api
           go run ./tools/ctaudit/cmd/apisurface -root "$baseline" > api/before.json
           go run ./tools/ctaudit/cmd/apisurface > api/after.json
-          python3 -B scripts/check_api_surface.py '${{ matrix.go }}' api/before.json api/after.json
-          python3 -B scripts/bench_public.py --legacy --root "$baseline" --out api/baseline-costs.json
+          python3 -B scripts/check_api_surface.py 1.27 api/before.json api/after.json
+          python3 -B scripts/bench_public.py --baseline-v040 --root "$baseline" --out api/baseline-costs.json
           python3 -B scripts/bench_public.py --compare api/baseline-costs.json --out api/costs.json
       - name: Inventory normal and pure-Go build paths for all ten targets
         run: |
@@ -1604,12 +1591,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           overwrite: true
-          name: api-${{ matrix.go }}
+          name: api-1.27
           path: api/
           if-no-files-found: error
 
   production-matrix:
-    name: Native consumers (${{ matrix.host.arch }}, Go ${{ matrix.tool.primary }})
+    name: Native consumers (${{ matrix.host.arch }}, Go 1.27)
     runs-on: ${{ matrix.host.runner }}
     timeout-minutes: 55
     strategy:
@@ -1618,29 +1605,20 @@ jobs:
         host:
           - {arch: amd64, runner: depot-ubuntu-24.04-8}
           - {arch: arm64, runner: depot-ubuntu-24.04-arm-8}
-        tool:
-          - {primary: '1.26', alternate: '1.27'}
-          - {primary: '1.27', alternate: '1.26'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.tool.alternate == '1.26' && '1.26.12' || '1.27.5' }}
-          cache: false
-      - name: Record alternate compiler for cross-build peers
-        run: echo "ALTERNATE_GO=$(go env GOROOT)/bin/go" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ matrix.tool.primary == '1.26' && '1.26.12' || '1.27.5' }}
+          go-version: '1.27.5'
           cache-dependency-path: |
             go.sum
             tools/ctaudit/go.sum
       - name: Check separate Box and Cascade consumers in both directions
-        run: ./scripts/production_matrix.sh "$ALTERNATE_GO" reports
+        run: ./scripts/production_matrix.sh reports
       - uses: actions/upload-artifact@v4
         with:
           overwrite: true
-          name: native-${{ matrix.host.arch }}-${{ matrix.tool.primary }}
+          name: native-${{ matrix.host.arch }}-1.27
           path: reports/
           if-no-files-found: error
 
@@ -1720,7 +1698,7 @@ jobs:
           if-no-files-found: error
 
   consumer-evidence:
-    name: Verify 52 native profiles and 96 Cascade sessions
+    name: Verify 26 native profiles and 48 Cascade sessions
     timeout-minutes: 15
     needs: [production-matrix, byte-exchange]
     runs-on: depot-ubuntu-24.04-4

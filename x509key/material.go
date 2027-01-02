@@ -163,7 +163,7 @@ func (tag privateTag) marshal(raw []byte, err error) ([]byte, error) {
 		return nil, err
 	}
 	defer subtleext.ClearBytes(raw)
-	return marshalTLV(byte(tag), raw), nil
+	return marshalTLV(byte(tag), raw)
 }
 
 func (c Codec[P, S]) marshalChoice(sk S, kind PrivateMaterial) ([]byte, error) {

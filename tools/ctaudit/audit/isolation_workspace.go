@@ -123,8 +123,8 @@ func checkWorkspaceManifest(ctx context.Context, repoRoot string) error {
 	if err := checkWorkspaceUses(parsed.Use); err != nil {
 		return err
 	}
-	// Go 1.26 omits godebug from -json. The canonical form includes both
-	// single directives and parenthesized blocks on all supported versions.
+	// Parse -print output because -json omits godebug directives. The canonical
+	// form includes both single directives and parenthesized blocks.
 	formatted, err := isolationGoCommand(ctx, repoRoot, "work", "edit", "-print", "go.work").Output()
 	if err != nil {
 		return fmt.Errorf("isolation format go.work: %w%s", err, isolationGoStderr(err))

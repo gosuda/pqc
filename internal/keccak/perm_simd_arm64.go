@@ -1,4 +1,4 @@
-//go:build arm64 && goexperiment.simd && go1.27 && !purego
+//go:build arm64 && goexperiment.simd && !purego
 
 package keccak
 

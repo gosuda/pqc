@@ -110,6 +110,11 @@ func AppendLP64(dst, data []byte) []byte {
 	return append(dst, data...)
 }
 
+// DecodeU16BE decodes a big-endian uint16 from the start of b using the verified wire core.
+func DecodeU16BE(b []byte) (uint16, bool) {
+	return decodeU16BE(b, 0)
+}
+
 // StreamHeaderResult holds parsed fields of a validated OAE2 STREAM header.
 // EncOrSalt aliases the input slice passed to ValidateStreamHeader.
 type StreamHeaderResult struct {

@@ -14,7 +14,7 @@ var memSafePackageRatchet = map[string]map[string]int{
 	"aead/aegis256":                    {"nil-array-index": 2, "nil-array-slice": 2, "nil-field": 2},
 	"aead/aesgcmsiv":                   {"nil-array-slice": 2, "nil-field": 2},
 	"aead/xaes256gcm":                  {"nil-iface-call": 3},
-	"authbox":                          {"nil-field": 5, "nil-func-call": 10, "oob-slice": 16},
+	"authbox":                          {"nil-field": 5, "nil-func-call": 10, "oob-slice": 11},
 	"cascade":                          {"make-slice": 8, "nil-field": 33, "nil-iface-call": 31, "oob-index": 22, "oob-slice": 69},
 	"cascade/cookie":                   {"oob-index": 4},
 	"cascade/netconn":                  {"nil-func-call": 1, "oob-slice": 1},
@@ -57,7 +57,6 @@ var memSafePackageRatchet = map[string]map[string]int{
 
 type memSafeGateOpts struct {
 	skipCoverageCheck bool
-	enforceRatchet    bool
 	ratchetOverride   map[string]map[string]int
 }
 
@@ -66,10 +65,10 @@ type memSafeFindingKey struct {
 	kind string
 }
 
-// CheckMemSafeGate enforces coverage and rejects fatal findings on all supported Go
-// versions. Go 1.27 and later also enforce the per-package heuristic ratchet.
+// CheckMemSafeGate enforces coverage, rejects fatal findings, and checks the
+// per-package heuristic ratchet.
 func CheckMemSafeGate(ctx context.Context, repoRoot string) error {
-	return checkMemSafeGate(ctx, repoRoot, memSafeGateOpts{enforceRatchet: enforceMemSafeRatchet})
+	return checkMemSafeGate(ctx, repoRoot, memSafeGateOpts{})
 }
 
 func checkMemSafeGate(ctx context.Context, repoRoot string, opts memSafeGateOpts) error {
@@ -90,22 +89,16 @@ func validateMemSafeReport(report memSafeReport, opts memSafeGateOpts) error {
 			return err
 		}
 	}
-	if err := validateMemSafeCaps(report, caps, opts.enforceRatchet); err != nil {
+	if err := validateMemSafeCaps(report, caps); err != nil {
 		return err
 	}
-	var counts map[memSafeFindingKey]int
-	if opts.enforceRatchet {
-		counts = make(map[memSafeFindingKey]int)
-	}
+	counts := make(map[memSafeFindingKey]int)
 	for _, finding := range report.Findings {
 		if err := checkMemSafeFinding(finding, caps, counts); err != nil {
 			return err
 		}
 	}
-	if counts != nil {
-		return checkStaleMemSafeCaps(caps, counts)
-	}
-	return nil
+	return checkStaleMemSafeCaps(caps, counts)
 }
 
 func checkMemSafeCoverage(stats memSafeStats) error {
@@ -121,9 +114,9 @@ func checkMemSafeCoverage(stats memSafeStats) error {
 	return nil
 }
 
-func validateMemSafeCaps(report memSafeReport, caps map[string]map[string]int, enforce bool) error {
+func validateMemSafeCaps(report memSafeReport, caps map[string]map[string]int) error {
 	for _, pkg := range slices.Sorted(maps.Keys(caps)) {
-		if enforce && !report.TargetPkgs[pkg] {
+		if !report.TargetPkgs[pkg] {
 			return fmt.Errorf("memsafe-gate: ratchet package %q is not audited", pkg)
 		}
 		if err := validateMemSafePackageCaps(pkg, caps[pkg]); err != nil {
@@ -160,9 +153,6 @@ func isMemSafeHeuristic(kind string) bool {
 func checkMemSafeFinding(finding memSafeFinding, caps map[string]map[string]int, counts map[memSafeFindingKey]int) error {
 	if !isMemSafeHeuristic(finding.kind) {
 		return fmt.Errorf("memsafe-gate: package %q has forbidden %s finding: %s", finding.pkg, finding.kind, finding)
-	}
-	if counts == nil {
-		return nil
 	}
 	key := memSafeFindingKey{pkg: finding.pkg, kind: finding.kind}
 	counts[key]++

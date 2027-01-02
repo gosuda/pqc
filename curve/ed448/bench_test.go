@@ -18,37 +18,45 @@ func BenchmarkEd448KeyGen(b *testing.B) {
 	}
 }
 
-func BenchmarkEd448SignWithContextTo(b *testing.B) {
+func BenchmarkEd448SignWithOptions(b *testing.B) {
 	sk, err := ed448.GenerateKey()
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer sk.Destroy()
 	msg := []byte("benchmark payload for RFC 8032 Ed448")
+	opts := ed448.Options{Context: "ctx"}
 	var sig [ed448.SignatureSize]byte
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if err := sk.SignWithContextTo(sig[:], msg, nil); err != nil {
+		out, err := sk.SignWithOptions(msg, opts)
+		if err != nil {
 			b.Fatal(err)
 		}
+		copy(sig[:], out)
+		pqc.ClearBytes(out)
 	}
 }
 
-func BenchmarkEd448SignPreHashTo(b *testing.B) {
+func BenchmarkEd448SignPreHash(b *testing.B) {
 	sk, err := ed448.GenerateKey()
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer sk.Destroy()
 	msg := []byte("benchmark payload for RFC 8032 Ed448ph")
+	ctx := []byte("ctx")
 	var sig [ed448.SignatureSize]byte
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if err := sk.SignPreHashTo(sig[:], msg, nil); err != nil {
+		out, err := sk.SignPreHash(msg, ctx)
+		if err != nil {
 			b.Fatal(err)
 		}
+		copy(sig[:], out)
+		pqc.ClearBytes(out)
 	}
 }
 
@@ -134,18 +142,34 @@ func TestZeroAllocHotPath(t *testing.T) {
 		t.Fatalf("ExportSeed immediate allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
-		if err := sk.SignWithContextTo(sig[:], msg, ctx); err != nil {
+		out, err := sk.Sign(msg)
+		if err != nil {
 			t.Fatal(err)
 		}
+		copy(sig[:], out)
+		pqc.ClearBytes(out)
 	}); allocs != 0 {
-		t.Fatalf("SignWithContextTo allocs = %v, want 0", allocs)
+		t.Fatalf("Sign allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
-		if err := sk.SignPreHashTo(phSig[:], msg, ctx); err != nil {
+		out, err := sk.SignWithOptions(msg, ed448.Options{Context: "ctx"})
+		if err != nil {
 			t.Fatal(err)
 		}
+		copy(sig[:], out)
+		pqc.ClearBytes(out)
 	}); allocs != 0 {
-		t.Fatalf("SignPreHashTo allocs = %v, want 0", allocs)
+		t.Fatalf("SignWithOptions allocs = %v, want 0", allocs)
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		out, err := sk.SignPreHash(msg, ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(phSig[:], out)
+		pqc.ClearBytes(out)
+	}); allocs != 0 {
+		t.Fatalf("SignPreHash allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
 		if err := pk.VerifyPreHash(msg, phSig[:], ctx); err != nil {

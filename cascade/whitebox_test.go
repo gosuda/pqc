@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"sync"
 	"testing"
+	"time"
 
 	"gosuda.org/pqc"
 )
@@ -48,6 +50,7 @@ func newWhiteboxSessions(t *testing.T, s Suite, win uint64, headerMask bool) (*S
 func setSendSeqForTest(s *Session, seq uint64) {
 	s.sendMu.Lock()
 	s.send.seq = seq
+	s.send.core.SendSeq = seq
 	s.sendMu.Unlock()
 }
 
@@ -497,4 +500,237 @@ func TestWhiteboxStreamConsecutiveControlFrameCap(t *testing.T) {
 	// Exceeding maxConsecutiveControlFrames (65) with padding or empty data fails closed.
 	verifyExceedingControlFrameCap(t, frameCorePadding, aad)
 	verifyExceedingControlFrameCap(t, frameCoreData, aad)
+}
+
+type blockingStreamReader struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingStreamReader) Read([]byte) (int, error) {
+	close(r.entered)
+	<-r.release
+	return 0, io.EOF
+}
+
+func writeStreamConfirmation(t *testing.T, iSess *Session) []byte {
+	t.Helper()
+	var wireBuf bytes.Buffer
+	sw, err := iSess.NewWriter(&wireBuf, nil)
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	if _, err := sw.Write([]byte("confirm-stream")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := sw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return wireBuf.Bytes()
+}
+
+func verifyNextPSKAfterStreamClose(t *testing.T, iSess, rSess *Session) {
+	t.Helper()
+	wantPSK, wantID, err := iSess.NextPSK()
+	if err != nil {
+		t.Fatalf("I.NextPSK: %v", err)
+	}
+	wireBytes := writeStreamConfirmation(t, iSess)
+	sr, err := rSess.NewReader(bytes.NewReader(wireBytes), nil)
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	if _, err := io.ReadAll(sr); err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	gotPSK, gotID, err := rSess.NextPSK()
+	if err != nil || gotPSK != wantPSK || gotID != wantID {
+		t.Fatalf("R.NextPSK after FrameClose = (%v, match=%v/%v), want match", err, gotPSK == wantPSK, gotID == wantID)
+	}
+}
+
+func verifyNextPSKDuringBlockingStreamRead(t *testing.T) {
+	t.Helper()
+	i2, r2 := newWhiteboxSessions(t, Default(), DefaultReplayWindow, false)
+	blocker := &blockingStreamReader{entered: make(chan struct{}), release: make(chan struct{})}
+	sr2, err := r2.NewReader(blocker, nil)
+	if err != nil {
+		t.Fatalf("NewReader blocker: %v", err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, _ = sr2.Read(make([]byte, 8))
+	})
+	<-blocker.entered
+
+	pskDone := make(chan error, 1)
+	wg.Go(func() {
+		_, _, pErr := r2.NextPSK()
+		pskDone <- pErr
+	})
+	select {
+	case pErr := <-pskDone:
+		if !errors.Is(pErr, ErrNotConfirmed) {
+			t.Fatalf("blocked R.NextPSK = %v, want ErrNotConfirmed", pErr)
+		}
+	case <-time.After(2 * time.Second):
+		close(blocker.release)
+		wg.Wait()
+		t.Fatal("NextPSK deadlocked waiting on s.recvMu during blocking StreamReader.Read")
+	}
+	close(blocker.release)
+	wg.Wait()
+	i2.Destroy()
+	r2.Destroy()
+	if _, _, err := r2.NextPSK(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed R.NextPSK = %v, want ErrKeyDestroyed", err)
+	}
+}
+
+func TestWhiteboxNextPSKUsesMetaCoreWithoutRecvLock(t *testing.T) {
+	iSess, rSess := newWhiteboxSessions(t, Default(), DefaultReplayWindow, false)
+	if _, _, err := rSess.NextPSK(); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatalf("unconfirmed R.NextPSK = %v, want ErrNotConfirmed", err)
+	}
+	verifyNextPSKAfterStreamClose(t, iSess, rSess)
+	verifyNextPSKDuringBlockingStreamRead(t)
+}
+
+func TestWhiteboxDatagramSealCoreMaxSeqFailsClosed(t *testing.T) {
+	iSess, _ := newWhiteboxSessions(t, Default(), DefaultReplayWindow, false)
+	if err := iSess.ensureDatagramMode(); err != nil {
+		t.Fatalf("ensureDatagramMode: %v", err)
+	}
+	setSendSeqForTest(iSess, maxTransportSeq)
+	if _, err := iSess.Seal([]byte("overflow"), nil); !errors.Is(err, pqc.ErrMessageTooLarge) {
+		t.Fatalf("Seal at maxTransportSeq = %v, want ErrMessageTooLarge", err)
+	}
+	iSess.sendMu.Lock()
+	failed := iSess.send.failed && iSess.send.core.Failed
+	chain := iSess.send.chain
+	iSess.sendMu.Unlock()
+	if !failed {
+		t.Fatal("send state did not fail closed at maxTransportSeq")
+	}
+	assertAllZero(t, "send.chain", chain[:])
+	if _, err := iSess.Seal([]byte("after-overflow"), nil); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("Seal after maxTransportSeq = %v, want ErrKeyDestroyed", err)
+	}
+}
+
+func TestWhiteboxFailedPendingPromotionDestroysSession(t *testing.T) {
+	iSess, rSess := newWhiteboxSessions(t, Default(), DefaultReplayWindow, true)
+	aad := []byte("failed-promote")
+
+	rInit, err := iSess.AppendKEMRatchetInit(nil, aad)
+	if err != nil {
+		t.Fatalf("AppendKEMRatchetInit: %v", err)
+	}
+	evInit, _, err := rSess.Open(rInit, aad)
+	if err != nil {
+		t.Fatalf("Open init: %v", err)
+	}
+	rResp, err := rSess.AppendKEMRatchetResp(nil, evInit.RatchetInit, aad)
+	if err != nil {
+		t.Fatalf("AppendKEMRatchetResp: %v", err)
+	}
+	if _, _, err := iSess.Open(rResp, aad); err != nil {
+		t.Fatalf("Open resp: %v", err)
+	}
+	ep1Pkt, err := iSess.Seal([]byte("trigger-promote"), aad)
+	if err != nil {
+		t.Fatalf("Seal ep1: %v", err)
+	}
+
+	// Exhaust rSess send direction so initEpoch fails during pending epoch promotion.
+	setSendSeqForTest(rSess, maxTransportSeq)
+	if _, err := rSess.Seal([]byte("exhaust"), aad); !errors.Is(err, pqc.ErrMessageTooLarge) {
+		t.Fatalf("exhaust rSess send = %v, want ErrMessageTooLarge", err)
+	}
+
+	if _, _, err := rSess.Open(ep1Pkt, aad); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("Open with failing promotion = %v, want ErrKeyDestroyed", err)
+	}
+	verifyFailedPromotionDestroyedAll(t, rSess, ep1Pkt, aad)
+}
+
+func verifyFailedPromotionDestroyedAll(t *testing.T, rSess *Session, ep1Pkt, aad []byte) {
+	t.Helper()
+	assertSessionZeroed(t, rSess)
+	verifyFailedPromotionFlags(t, rSess)
+	verifyFailedPromotionRejectsOps(t, rSess, ep1Pkt, aad)
+}
+
+func verifyFailedPromotionFlags(t *testing.T, rSess *Session) {
+	t.Helper()
+	rSess.recvMu.Lock()
+	rSess.sendMu.Lock()
+	rSess.metaMu.RLock()
+	destroyedAll := rSess.destroyed && rSess.destroyedAtomic.Load() &&
+		rSess.metaCore.Failed && rSess.send.core.Failed && rSess.recv.core.Failed &&
+		!rSess.recv.pendingSendActive
+	pendChain := rSess.recv.pendingSendChain
+	pendHP := rSess.recv.pendingSendHPKey
+	rSess.metaMu.RUnlock()
+	rSess.sendMu.Unlock()
+	rSess.recvMu.Unlock()
+	if !destroyedAll {
+		t.Fatal("failed pending promotion did not atomically destroy send, recv, and metaCore")
+	}
+	assertAllZero(t, "pendingSendChain", pendChain[:])
+	assertAllZero(t, "pendingSendHPKey", pendHP[:])
+}
+
+func verifyFailedPromotionRejectsOps(t *testing.T, rSess *Session, ep1Pkt, aad []byte) {
+	t.Helper()
+	if rSess.PeerConfirmed() {
+		t.Fatal("PeerConfirmed remained true after failed promotion")
+	}
+	if psk, id, err := rSess.NextPSK(); !errors.Is(err, pqc.ErrKeyDestroyed) || psk != ([32]byte{}) || id != ([8]byte{}) {
+		t.Fatalf("NextPSK after failed promotion = (%v, zero=%v/%v)", err, psk == [32]byte{}, id == [8]byte{})
+	}
+	if _, err := rSess.Seal([]byte("after"), aad); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("Seal after failed promotion = %v, want ErrKeyDestroyed", err)
+	}
+	if _, _, err := rSess.Open(ep1Pkt, aad); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("Open after failed promotion = %v, want ErrKeyDestroyed", err)
+	}
+}
+
+func TestWhiteboxRejectedCoreStepDoesNotMutateSlot(t *testing.T) {
+	_, rSess := newWhiteboxSessions(t, Default(), 4, false)
+	if err := rSess.ensureDatagramMode(); err != nil {
+		t.Fatalf("ensureDatagramMode: %v", err)
+	}
+	rSess.recvMu.Lock()
+	defer rSess.recvMu.Unlock()
+	verifyRejectedSlotMatch(t, rSess, matchedPacket{kind: slotKindPrev, slot: &rSess.recv.curSlot, epoch: 0, pktSeq: 7}, "stepDatagramEpochAuthCore")
+	verifyRejectedSlotMatch(t, rSess, matchedPacket{kind: slotKindPending, slot: &rSess.recv.curSlot, epoch: 0, pktSeq: 8}, "stepDatagramPromotePendingCore")
+	verifyRejectedInactiveSlot(t, rSess, 9)
+}
+
+// +checklocks:rSess.recvMu
+func verifyRejectedSlotMatch(t *testing.T, rSess *Session, m matchedPacket, label string) {
+	t.Helper()
+	beforeCore := rSess.recv.curSlot.core
+	if ok, err := rSess.commitSlotMatchLocked(m); ok || !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("%s rejected = (%v, %v), want (false, ErrOpenFailed)", label, ok, err)
+	}
+	if rSess.recv.curSlot.core != beforeCore || !rSess.recv.curSlot.replay.check(m.pktSeq) {
+		t.Fatalf("rejected %s mutated slot core or replay window", label)
+	}
+}
+
+// +checklocks:rSess.recvMu
+func verifyRejectedInactiveSlot(t *testing.T, rSess *Session, seq uint64) {
+	t.Helper()
+	savedRecvCore := rSess.recv.core
+	rSess.recv.curSlot.core.Active = false
+	m := matchedPacket{kind: slotKindCur, slot: &rSess.recv.curSlot, epoch: 0, pktSeq: seq}
+	if ok, err := rSess.commitSlotMatchLocked(m); ok || !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("rejected inactive slot step = (%v, %v), want (false, ErrOpenFailed)", ok, err)
+	}
+	if rSess.recv.core != savedRecvCore || !rSess.recv.curSlot.replay.check(seq) {
+		t.Fatal("rejected stepEpochRecvOpenCore mutated session core or replay window")
+	}
 }

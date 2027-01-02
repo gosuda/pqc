@@ -1,5 +1,3 @@
-//go:build go1.27
-
 package x509key_test
 
 import (

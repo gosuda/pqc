@@ -32,7 +32,7 @@ func MLKEM(p mlkem.Parameters) Codec[*mlkem.PublicKey, *mlkem.PrivateKey] {
 
 func mlkemFormat(oid asn1.ObjectIdentifier, p mlkem.Parameters) keyFormat {
 	return keyFormat{
-		KeyInfo:    KeyInfo{OID: oid, Algorithm: p.String(), MLKEM: p},
+		OID: oid, Algorithm: p.String(), MLKEM: p,
 		publicSize: p.PublicKeySize(), seedSize: p.SeedSize(), privateSize: p.ExpandedPrivateKeySize(),
 		layout: layoutChoice,
 	}
@@ -54,7 +54,7 @@ func MLDSA(p mldsa.Parameters) Codec[*mldsa.PublicKey, *mldsa.PrivateKey] {
 
 func mldsaFormat(oid asn1.ObjectIdentifier, p mldsa.Parameters) keyFormat {
 	return keyFormat{
-		KeyInfo:    KeyInfo{OID: oid, Algorithm: p.String(), MLDSA: p},
+		OID: oid, Algorithm: p.String(), MLDSA: p,
 		publicSize: p.PublicKeySize(), seedSize: p.SeedSize(), privateSize: p.ExpandedPrivateKeySize(),
 		layout: layoutChoice,
 	}
@@ -99,7 +99,7 @@ func SLHDSA(p slhdsa.Parameters) Codec[*slhdsa.PublicKey, *slhdsa.PrivateKey] {
 
 func slhdsaFormat(oid asn1.ObjectIdentifier, p slhdsa.Parameters) keyFormat {
 	return keyFormat{
-		KeyInfo:    KeyInfo{OID: oid, Algorithm: p.String(), SLHDSA: p},
+		OID: oid, Algorithm: p.String(), SLHDSA: p,
 		publicSize: p.PublicKeySize(), privateSize: p.ExpandedPrivateKeySize(), layout: layoutExpandedRaw,
 	}
 }
@@ -133,7 +133,7 @@ func MLDSA65Ed25519() Codec[*mldsaed25519.PublicKey, *mldsaed25519.PrivateKey] {
 
 func mldsaed25519Format(oid asn1.ObjectIdentifier) keyFormat {
 	return keyFormat{
-		KeyInfo:    KeyInfo{OID: oid, Algorithm: "ML-DSA-65+Ed25519"},
+		OID: oid, Algorithm: "ML-DSA-65+Ed25519",
 		publicSize: mldsaed25519.PublicKeySize, privateSize: ed25519.SeedSize, layout: layoutComponentSeeds,
 	}
 }
@@ -151,7 +151,7 @@ func MLDSA87Ed448() Codec[*mldsaed448.PublicKey, *mldsaed448.PrivateKey] {
 
 func mldsaed448Format(oid asn1.ObjectIdentifier) keyFormat {
 	return keyFormat{
-		KeyInfo:    KeyInfo{OID: oid, Algorithm: "ML-DSA-87+Ed448"},
+		OID: oid, Algorithm: "ML-DSA-87+Ed448",
 		publicSize: mldsaed448.PublicKeySize, privateSize: ed448.SeedSize, layout: layoutComponentSeeds,
 	}
 }

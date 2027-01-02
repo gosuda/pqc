@@ -378,8 +378,7 @@ func acvpPreHash(t *testing.T, name string) pqc.PreHash {
 }
 
 // TestMLDSANISTACVPFIPS204Vectors verifies cleanroom and stdlib ML-DSA against official
-// NIST ACVP FIPS 204 KeyGen (44/65/87) and SigGen (pure, HashML-DSA, ExternalMu) vectors
-// across both Go 1.26 and Go 1.27.
+// NIST ACVP FIPS 204 KeyGen (44/65/87) and SigGen (pure, HashML-DSA, ExternalMu) vectors.
 func TestMLDSANISTACVPFIPS204Vectors(t *testing.T) {
 	raw, err := os.ReadFile("testdata/acvp_mldsa.json")
 	if err != nil {

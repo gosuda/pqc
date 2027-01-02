@@ -475,7 +475,7 @@ func checkUninitPrivateKeyOpsEd448(t *testing.T) {
 	}
 }
 
-func checkEqualAndShortBuffers(t *testing.T, sk1 *ed448.PrivateKey) *ed448.PrivateKey {
+func checkEqualAndLongContext(t *testing.T, sk1 *ed448.PrivateKey) *ed448.PrivateKey {
 	t.Helper()
 	sk2, err := ed448.GenerateKey()
 	if err != nil {
@@ -495,9 +495,9 @@ func checkEqualAndShortBuffers(t *testing.T, sk1 *ed448.PrivateKey) *ed448.Priva
 		sk1Clone.Destroy()
 		t.Fatal("PrivateKey.Equal returned unexpected result")
 	}
-	if err := sk1.SignWithContextTo(make([]byte, ed448.SignatureSize-1), []byte("m"), nil); !errors.Is(err, pqc.ErrShortBuffer) {
+	if _, err := sk1.SignWithOptions([]byte("m"), ed448.Options{Context: string(make([]byte, ed448.ContextMaxSize+1))}); !errors.Is(err, pqc.ErrContextTooLong) {
 		sk1Clone.Destroy()
-		t.Fatalf("SignWithContextTo short err = %v, want ErrShortBuffer", err)
+		t.Fatalf("SignWithOptions long context err = %v, want ErrContextTooLong", err)
 	}
 	return sk1Clone
 }
@@ -508,7 +508,7 @@ func checkDestroyedKeyEd448(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk1Clone := checkEqualAndShortBuffers(t, sk1)
+	sk1Clone := checkEqualAndLongContext(t, sk1)
 	defer sk1Clone.Destroy()
 
 	sk1.Destroy()

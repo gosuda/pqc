@@ -1,9 +1,13 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from check_revision import fingerprint
-from collect_matrix import BASIC, BOX, CASCADE, byte_exchange, check_catalog, checked_events, checked_paths, execution_witnesses
+from collect_matrix import (
+    BASIC, BOX, CASCADE, CONFIGS, byte_exchange, check_catalog, check_peers,
+    checked_events, checked_paths, execution_witnesses, native_config,
+)
 
 
 def case(suite, scenario='basic'):
@@ -79,3 +83,29 @@ class MatrixTests(unittest.TestCase):
         rows[0]['operations'] = []
         with self.assertRaisesRegex(ValueError, 'unclassified'):
             checked_paths({'rows': rows})
+
+    def test_single_go127_native_config_and_peers(self):
+        self.assertEqual(CONFIGS, (('amd64', '1.27'), ('arm64', '1.27')))
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            sha = 'a' * 40
+            digest_hex = 'b' * 64
+            bins = '\n'.join(f'{digest_hex}  {n}-{m}' for n in ('boxmatrix', 'peermatrix') for m in ('native', 'purego'))
+            (directory / 'binaries.sha256').write_text(bins + '\n')
+            valid = {'os': 'linux', 'arch': 'amd64', 'go': 'go1.27.5', 'sha': sha}
+            (directory / 'native.json').write_text(json.dumps(valid))
+            parsed = native_config(directory, 'amd64', '1.27', sha)
+            self.assertEqual(parsed['go'], 'go1.27.5')
+            check_peers({'peers': [
+                {'go': 'go1.27.5', 'os': 'linux', 'arch': 'amd64', 'purego': False, 'fips': False},
+                {'go': 'go1.27.5', 'os': 'linux', 'arch': 'amd64', 'purego': True, 'fips': False},
+            ]}, 'native-purego', parsed)
+            with self.assertRaisesRegex(ValueError, 'peer configuration'):
+                check_peers({'peers': [
+                    {'go': 'go1.27.5', 'os': 'linux', 'arch': 'amd64', 'purego': False, 'fips': False},
+                    {'go': 'go1.26.12', 'os': 'linux', 'arch': 'amd64', 'purego': True, 'fips': False},
+                ]}, 'native-purego', parsed)
+            for bad in (dict(valid, go='go1.26.12'), dict(valid, alternate='go1.26.12')):
+                (directory / 'native.json').write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, 'toolchain'):
+                    native_config(directory, 'amd64', '1.27', sha)

@@ -61,7 +61,7 @@ func checkGeneratedSeed(t *testing.T, sk *x448.PrivateKey, seed []byte) {
 	pqc.ClearBytes(got)
 }
 
-func TestECDHToUsesImportedPointAfterBufferReuse(t *testing.T) {
+func TestECDHUsesImportedPointAfterBufferReuse(t *testing.T) {
 	sk, err := x448.ImportSeed(make([]byte, x448.SeedSize))
 	if err != nil {
 		t.Fatal(err)
@@ -77,10 +77,13 @@ func TestECDHToUsesImportedPointAfterBufferReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sk.ECDHTo(buf, pk); err != nil || !bytes.Equal(buf, want) {
-		t.Fatalf("reused input buffer: output=%x err=%v", buf, err)
+	ss, err := sk.ECDH(pk)
+	if err != nil || !bytes.Equal(ss, want) {
+		t.Fatalf("first ECDH: output=%x err=%v", ss, err)
 	}
-	checkECDHToReusedBuffer(t, sk, pk, ecdhBuffers{dst: buf, want: want})
+	copy(buf, ss)
+	pqc.ClearBytes(ss)
+	checkECDHReusedInput(t, sk, pk, want)
 	checkECDHSupport(t, sk)
 }
 
@@ -95,19 +98,18 @@ func checkECDHSupport(t *testing.T, sk *x448.PrivateKey) {
 	}
 }
 
-type ecdhBuffers struct{ dst, want []byte }
-
-func checkECDHToReusedBuffer(t *testing.T, sk *x448.PrivateKey, pk *x448.PublicKey, bufs ecdhBuffers) {
+func checkECDHReusedInput(t *testing.T, sk *x448.PrivateKey, pk *x448.PublicKey, want []byte) {
 	t.Helper()
-	buf, want := bufs.dst, bufs.want
-	if err := sk.ECDHTo(buf, pk); err != nil || !bytes.Equal(buf, want) {
-		t.Fatalf("second use with overwritten input: output=%x err=%v", buf, err)
+	ss, err := sk.ECDH(pk)
+	if err != nil || !bytes.Equal(ss, want) {
+		t.Fatalf("second use with overwritten input: output=%x err=%v", ss, err)
 	}
+	pqc.ClearBytes(ss)
 	low, err := x448.ImportPublicKey(make([]byte, x448.PublicKeySize))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sk.ECDHTo(buf, low); !errors.Is(err, pqc.ErrInvalidKey) || !bytes.Equal(buf, want) {
-		t.Fatalf("rejected ECDH changed dst or returned incorrect error: %v", err)
+	if rejected, err := sk.ECDH(low); rejected != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("rejected ECDH returned (%x, %v), want (nil, ErrInvalidKey)", rejected, err)
 	}
 }

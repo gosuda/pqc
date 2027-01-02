@@ -95,7 +95,7 @@ func assembleNative(m *policy, c configuration, box, cascade string) (*nativeRep
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", input.command, err)
 		}
-		info.LinkedDispatch, err = architectureAnchors(c, symbols)
+		info.LinkedDispatch, err = architectureAnchors(symbols)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", input.command, err)
 		}
@@ -243,21 +243,15 @@ func checkSymbol(kind, sym string, approved packagePolicy) error {
 	return nil
 }
 
-func architectureAnchors(c configuration, symbols []string) (map[string]string, error) {
+func architectureAnchors(symbols []string) (map[string]string, error) {
 	anchors := []string{
 		module + "/aead/aegis256.aesRoundBitslice",
 		module + "/aead/aegis256.aegisUpdateArch",
 		module + "/aead/aegis256.aegisUpdateAsm",
 		module + "/aead/aegis256.aegisUpdateBitslice",
 		module + "/internal/kernels.X448FeMul",
-	}
-	if c.GOARCH == "amd64" || strings.HasPrefix(runtime.Version(), "go1.27.") {
-		anchors = append(anchors, module+"/internal/kernels.x448FeMulAsm")
-	} else {
-		anchors = append(anchors, module+"/internal/kernels.X448FeMulPureGo")
-		if findAnchor(symbols, module+"/internal/kernels.x448FeMulAsm") != "" {
-			return nil, errors.New("unexpected X448 assembly backend in Go 1.26 arm64")
-		}
+		module + "/internal/kernels.x448FeMulAsm",
+		module + "/internal/kernels.x448FeSqrAsm",
 	}
 	matched := make(map[string]string, len(anchors))
 	return matched, requireAnchors(matched, symbols, anchors)

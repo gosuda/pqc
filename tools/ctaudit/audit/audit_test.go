@@ -108,7 +108,7 @@ func TestNegativeModuleIsolation(t *testing.T) {
 func writeToolStubModules(t *testing.T, root string, subs ...string) {
 	t.Helper()
 	for _, sub := range subs {
-		writeIsoFixture(t, root, sub+"/go.mod", "module example.com/"+sub+"\n\ngo 1.26.0\n")
+		writeIsoFixture(t, root, sub+"/go.mod", "module example.com/"+sub+"\n\ngo 1.27.0\n")
 		writeIsoFixture(t, root, sub+"/stub.go", "package stub\n")
 	}
 }
@@ -123,7 +123,7 @@ func assertIsoViolation(t *testing.T, label string, err error, wantPkg string) {
 func testIsoCoreImportsExp(t *testing.T, ctx context.Context) {
 	t.Helper()
 	root := t.TempDir()
-	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
 	writeIsoFixture(t, root, "bad_test.go", "package pqc_test\nimport _ \"gosuda.org/pqc/sign/exp/fndsa\"\n")
 	writeIsoFixture(t, root, "sign/exp/fndsa/fndsa.go", "package fndsa\n")
@@ -133,7 +133,7 @@ func testIsoCoreImportsExp(t *testing.T, ctx context.Context) {
 func testIsoProdImportsKemtest(t *testing.T, ctx context.Context) {
 	t.Helper()
 	root := t.TempDir()
-	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\nimport _ \"gosuda.org/pqc/internal/kemtest\"\n")
 	writeIsoFixture(t, root, "internal/kemtest/kemtest.go", "package kemtest\n")
 	writeToolStubModules(t, root, "test/diffuzz", "tools/pqcgen", "tools/pqctv", "tools/ctaudit", "tools/go2lean")
@@ -143,11 +143,11 @@ func testIsoProdImportsKemtest(t *testing.T, ctx context.Context) {
 func testIsoToolImportsExp(t *testing.T, ctx context.Context) {
 	t.Helper()
 	root := t.TempDir()
-	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
 	writeIsoFixture(t, root, "sign/exp/fndsa/fndsa.go", "package fndsa\n")
 	writeToolStubModules(t, root, "test/diffuzz", "tools/pqctv", "tools/ctaudit", "tools/go2lean")
-	writeIsoFixture(t, root, "tools/pqcgen/go.mod", "module example.com/tools/pqcgen\n\ngo 1.26.0\n\nrequire gosuda.org/pqc v0.0.0\n\nreplace gosuda.org/pqc => ../..\n")
+	writeIsoFixture(t, root, "tools/pqcgen/go.mod", "module example.com/tools/pqcgen\n\ngo 1.27.0\n\nrequire gosuda.org/pqc v0.0.0\n\nreplace gosuda.org/pqc => ../..\n")
 	writeIsoFixture(t, root, "tools/pqcgen/main.go", "package main\nimport _ \"gosuda.org/pqc/sign/exp/fndsa\"\nfunc main() {}\n")
 	assertIsoViolation(t, "tools/pqcgen sign/exp import", audit.CheckModuleIsolation(ctx, root), "gosuda.org/pqc/sign/exp")
 }
@@ -155,7 +155,7 @@ func testIsoToolImportsExp(t *testing.T, ctx context.Context) {
 func testIsoBaselineSuiteByIDImportsConservative(t *testing.T, ctx context.Context) {
 	t.Helper()
 	root := t.TempDir()
-	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\ntype SuiteID uint16\n")
 	writeIsoFixture(t, root, "kem/hqc/hqc.go", "package hqc\nfunc Name() string { return \"hqc\" }\n")
 	writeIsoFixture(t, root, "sealbox/sealbox.go", "package sealbox\nimport (\n\t\"gosuda.org/pqc\"\n\t\"gosuda.org/pqc/kem/hqc\"\n)\nfunc SuiteByID(id pqc.SuiteID) string {\n\tswitch id {\n\tcase 1:\n\t\treturn hqc.Name()\n\tdefault:\n\t\treturn \"\"\n\t}\n}\n")
@@ -166,7 +166,7 @@ func testIsoBaselineSuiteByIDImportsConservative(t *testing.T, ctx context.Conte
 func testIsoBaselineTransitiveConservative(t *testing.T, ctx context.Context) {
 	t.Helper()
 	root := t.TempDir()
-	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
 	writeIsoFixture(t, root, "kem/sntrup/sntrup.go", "package sntrup\nfunc Tag() int { return 1 }\n")
 	writeIsoFixture(t, root, "internal/helper/helper.go", "package helper\nimport \"gosuda.org/pqc/kem/sntrup\"\nfunc Tag() int { return sntrup.Tag() }\n")
@@ -178,7 +178,7 @@ func testIsoBaselineTransitiveConservative(t *testing.T, ctx context.Context) {
 func testIsoXWingImportsMLDSA(t *testing.T, ctx context.Context) {
 	t.Helper()
 	root := t.TempDir()
-	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	writeIsoFixture(t, root, "pqc.go", "package pqc\n")
 	writeIsoFixture(t, root, "sign/mldsa/mldsa.go", "package mldsa\n")
 	writeIsoFixture(t, root, "kem/hybrid/xwing/xwing.go", "package xwing\nimport _ \"gosuda.org/pqc/sign/mldsa\"\n")
@@ -200,7 +200,7 @@ func writeIsoFixture(t *testing.T, root, rel, content string) {
 func makeTempModule(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/ctneg\n\ngo 1.26.0\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/ctneg\n\ngo 1.27.0\n"), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
 	for name, src := range files {
@@ -608,7 +608,7 @@ func TestNegativeMorestackAndArm64Zeroize(t *testing.T) {
 func makeFullUnsafeRepoFixture(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.26.0\n")
+	writeIsoFixture(t, root, "go.mod", "module gosuda.org/pqc\n\ngo 1.27.0\n")
 	writeIsoFixture(t, root, "internal/kernels/mvp_unsafe_le_gen.go", "package kernels\nimport \"unsafe\"\nvar _ unsafe.Pointer\n")
 	writeIsoFixture(t, root, "internal/slicealias/alias.go", "package slicealias\nimport \"unsafe\"\nvar _ unsafe.Pointer\n")
 	writeIsoFixture(t, root, "internal/slicealias/prospective.go", "package slicealias\nfunc P() bool { return false }\n")

@@ -53,9 +53,12 @@ func iterateECDH(t *testing.T, k, u [PublicKeySize]byte) [PublicKeySize]byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var next [PublicKeySize]byte
-	if err := sk.ECDHTo(next[:], pk); err != nil {
+	out, err := sk.ECDH(pk)
+	if err != nil {
 		t.Fatal(err)
 	}
+	var next [PublicKeySize]byte
+	copy(next[:], out)
+	clear(out)
 	return next
 }

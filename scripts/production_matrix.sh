@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-other=${1:?path to the other Go compiler}
-out=${2:?evidence directory}
+if [[ $# -ne 1 ]]; then
+    echo 'usage: production_matrix.sh <out_dir>' >&2
+    exit 1
+fi
+out=$1
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -10,18 +13,17 @@ export CGO_ENABLED=0 GOTOOLCHAIN=local GOEXPERIMENT= GODEBUG=fips140=off GOFIPS1
 arch=$(go env GOHOSTARCH)
 os=$(go env GOHOSTOS)
 version=$(go env GOVERSION)
-alt_version=$(env -u GOROOT "$other" env GOVERSION)
-if [[ $(go env GOOS) != "$os" || $(go env GOARCH) != "$arch" || ${version%.*} == "${alt_version%.*}" ]]; then
-    echo 'expected two distinct native Go toolchains' >&2
+if [[ $(go env GOOS) != "$os" || $(go env GOARCH) != "$arch" || $version != go1.27.* ]]; then
+    echo 'expected native Go 1.27 toolchain' >&2
     exit 1
 fi
 
 build() {
-    local name=$1 compiler=$2 kind=$3
+    local name=$1 kind=$2
     local tags=()
     if [[ $kind == purego ]]; then tags=(-tags=purego); fi
     local binary="$work/$name-$kind"
-    GOWORK=off env -u GOROOT "$compiler" build -mod=readonly "${tags[@]}" -o "$binary" "./scripts/testdata/$name"
+    GOWORK=off go build -mod=readonly "${tags[@]}" -o "$binary" "./scripts/testdata/$name"
     go version -m "$binary" > "$work/buildinfo"
     if grep -Eq 'pqckat|diffuzz|-overlay=' "$work/buildinfo"; then
         echo 'consumer built with instrumentation' >&2
@@ -46,8 +48,8 @@ build() {
 out=$(cd "$out" && pwd -P)
 : > "$out/binaries.sha256.tmp"
 for name in boxmatrix peermatrix; do
-    build "$name" go native
-    build "$name" "$other" purego
+    build "$name" native
+    build "$name" purego
 done
 mv "$out/binaries.sha256.tmp" "$out/binaries.sha256"
 
@@ -62,5 +64,5 @@ for pair in native:native native:purego purego:native; do
     python3 -B scripts/cascade_histories.py --initiator "$work/peermatrix-$first" \
         --responder "$work/peermatrix-$second" --out "$out/cascade-$first-$second.json"
 done
-printf '{"os":"%s","arch":"%s","go":"%s","alternate":"%s","sha":"%s"}\n' \
-    "$os" "$arch" "$version" "$alt_version" "${GITHUB_SHA:?missing commit identity}" > "$out/native.json"
+printf '{"os":"%s","arch":"%s","go":"%s","sha":"%s"}\n' \
+    "$os" "$arch" "$version" "${GITHUB_SHA:?missing commit identity}" > "$out/native.json"

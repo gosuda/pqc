@@ -365,7 +365,7 @@ func (sk *PrivateKey) signAdapter(_ io.Reader, input []byte, opts crypto.SignerO
 	if len(input) != 64 {
 		return nil, pqc.ErrInvalidInput
 	}
-	return sk.sign(signInput{ctx: []byte(ro.ctx), digest: (*[64]byte)(input)})
+	return sk.signInto(new([SignatureSize]byte), signInput{ctxStr: ro.ctx, digest: (*[64]byte)(input)})
 }
 
 func (sk *PrivateKey) signMessageAdapter(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
@@ -374,90 +374,77 @@ func (sk *PrivateKey) signMessageAdapter(_ io.Reader, message []byte, opts crypt
 		return nil, err
 	}
 	if ro.preHash {
-		return sk.SignPreHash(message, []byte(ro.ctx))
+		return sk.signInto(new([SignatureSize]byte), signInput{message: message, ctxStr: ro.ctx, preHash: true})
 	}
 	return sk.SignWithOptions(message, Options{Context: ro.ctx})
 }
 
 // Sign produces a deterministic pure Ed448 signature with an empty context.
 func (sk *PrivateKey) Sign(message []byte) ([]byte, error) {
-	return sk.SignWithOptions(message, Options{})
+	return sk.signInto(new([SignatureSize]byte), signInput{message: message})
 }
 
 // SignWithOptions produces a deterministic pure Ed448 signature with the specified context.
 func (sk *PrivateKey) SignWithOptions(message []byte, opts Options) ([]byte, error) {
-	return sk.sign(signInput{message: message, ctx: []byte(opts.Context)})
-}
-
-// SignWithContextTo writes a pure RFC 8032 Ed448 signature into dst without allocating.
-// Dst must have length SignatureSize and may overlap message or ctx.
-func (sk *PrivateKey) SignWithContextTo(dst, message, ctx []byte) error {
-	return sk.signTo(dst, signInput{message: message, ctx: ctx})
+	return sk.signInto(new([SignatureSize]byte), signInput{message: message, ctxStr: opts.Context})
 }
 
 // SignPreHash produces an RFC 8032 Ed448ph signature over message with optional context (0..255 bytes).
 // It computes PH(message) = SHAKE256(message, 64) internally per RFC 8032 rather than accepting a precomputed digest.
 func (sk *PrivateKey) SignPreHash(message, ctx []byte) ([]byte, error) {
-	return sk.sign(signInput{message: message, ctx: ctx, preHash: true})
-}
-
-// SignPreHashTo writes an RFC 8032 Ed448ph signature over message into dst without allocating.
-// Like SignPreHash, it takes the original message. Dst must have length SignatureSize
-// and may overlap message or ctx.
-func (sk *PrivateKey) SignPreHashTo(dst, message, ctx []byte) error {
-	return sk.signTo(dst, signInput{message: message, ctx: ctx, preHash: true})
+	return sk.signInto(new([SignatureSize]byte), signInput{message: message, ctx: ctx, preHash: true})
 }
 
 type signInput struct {
 	message, ctx []byte
+	ctxStr       string
 	preHash      bool
 	digest       *[64]byte
 }
 
-func (sk *PrivateKey) sign(input signInput) ([]byte, error) {
-	sig := make([]byte, SignatureSize)
-	if err := sk.signTo(sig, input); err != nil {
-		return nil, err
-	}
-	return sig, nil
-}
-
-func (sk *PrivateKey) signTo(dst []byte, input signInput) error {
+func (sk *PrivateKey) signInto(dst *[SignatureSize]byte, input signInput) ([]byte, error) {
 	if sk == nil {
-		return pqc.ErrInvalidKey
+		return nil, pqc.ErrInvalidKey
 	}
-	if len(input.ctx) > ContextMaxSize {
-		return pqc.ErrContextTooLong
-	}
-	if len(dst) != SignatureSize {
-		if err := sk.state(); err != nil {
-			return err
+	ctx := input.ctx
+	var ctxBuf [ContextMaxSize]byte
+	if n := len(input.ctxStr); n > 0 {
+		if n > len(ctxBuf) {
+			return nil, pqc.ErrContextTooLong
 		}
-		return pqc.ErrShortBuffer
+		copy(ctxBuf[:n], input.ctxStr)
+		ctx = ctxBuf[:n]
+	} else if len(ctx) > ContextMaxSize {
+		return nil, pqc.ErrContextTooLong
 	}
 	var skLocal [internaled448.PrivateKeySize]byte
 	if _, err := sk.exportSeed((*[SeedSize]byte)(skLocal[:SeedSize])); err != nil {
-		return err
+		return nil, err
 	}
 	copy(skLocal[SeedSize:], sk.pub.raw[:])
-	// The core signer finishes reading the message and context before writing dst.
-	sig := (*[SignatureSize]byte)(dst)
+	var sig [SignatureSize]byte
 	var err error
 	secretmem.Do(func() {
 		switch {
 		case input.digest != nil:
-			err = internaled448.SignPreHash(&skLocal, input.digest, input.ctx, sig)
+			err = internaled448.SignPreHash(&skLocal, input.digest, ctx, &sig)
 		case input.preHash:
 			var ph [64]byte
 			keccak.SumSHAKE256(ph[:], input.message)
-			err = internaled448.SignPreHash(&skLocal, &ph, input.ctx, sig)
+			err = internaled448.SignPreHash(&skLocal, &ph, ctx, &sig)
 			subtleext.ClearBytes(ph[:])
 		default:
-			err = internaled448.Sign(&skLocal, input.message, input.ctx, sig)
+			err = internaled448.Sign(&skLocal, input.message, ctx, &sig)
 		}
 		subtleext.ClearBytes(skLocal[:])
 	})
-	return err
+	if err != nil {
+		subtleext.ClearBytes(sig[:])
+		return nil, err
+	}
+	*dst = sig
+	subtleext.ClearBytes(sig[:])
+	return dst[:], nil
 }
 
 // Equal reports whether sk and x represent the same Ed448 private key in constant time.

@@ -29,8 +29,16 @@ const (
 )
 
 // FileStateStore is a local single-host crash-safe StateStore backed by exclusive file
-// locking (flock/LockFileEx), alternating CRC32C+SHA-256 authenticated dual slots, and
-// durable file + parent directory fsync (F_FULLFSYNC on Apple platforms).
+// locking (flock/LockFileEx), alternating CRC32C+SHA-256 authenticated dual slots
+// (GPST v0x01 fixed 264-byte layout: two 132-byte slots, slotTotalSize = 132,
+// fileTotalSize = 264), and durable file + parent directory fsync (F_FULLFSYNC on
+// Apple platforms).
+//
+// Lease TTL behavior: the GPST v0x01 264-byte dual-slot format persists only the
+// fencing lease identifier and monotonic lease epoch; it does not persist ttl or
+// wall-clock lease expiration timestamps across process restarts. AcquireLease
+// validates ttl >= 0 and RenewLease validates ttl > 0, and exclusivity is enforced
+// solely through monotonic fencing epochs.
 //
 // Operational boundary: FileStateStore is strictly for a single local host filesystem.
 // VM snapshot rollback, volume backup restoration, or shared NFS/SMB mounts can rewind
@@ -249,6 +257,8 @@ func (s *FileStateStore) Init(ctx context.Context, keyID [32]byte, startIndex, m
 }
 
 // AcquireLease persists a new monotonic fencing lease epoch for keyID.
+// It rejects negative ttl values; the GPST v0x01 264-byte dual-slot format does
+// not persist ttl or lease expiry across process restarts.
 func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl time.Duration) (leaseID [16]byte, epoch uint64, err error) {
 	if err := s.validateCtx(ctx); err != nil {
 		return leaseID, 0, err
@@ -283,6 +293,9 @@ func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl t
 }
 
 // RenewLease verifies leaseID matches the active fencing lease without fencing peer epochs.
+// It requires ttl > 0; because the GPST v0x01 264-byte dual-slot format does not
+// persist ttl or lease deadlines across restarts, renewal validates the active lease
+// and returns its monotonic epoch.
 func (s *FileStateStore) RenewLease(ctx context.Context, keyID [32]byte, leaseID [16]byte, ttl time.Duration) (epoch uint64, err error) {
 	if err := s.validateCtx(ctx); err != nil {
 		return 0, err

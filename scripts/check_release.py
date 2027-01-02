@@ -248,11 +248,11 @@ def check_target_inputs(report: dict, rules: list[dict], reviewed: dict) -> None
 
 def verify_api(root, api):
     ledger = load(Path(__file__).resolve().parents[1] / 'verify/symbol-migration.json')
-    if api.keys() != {'1.26', '1.27'}:
+    if api.keys() != {'1.27'}:
         raise ValueError('missing public API toolchain')
     rules = load(ROOT / 'verify/production.yml')['dispatch']
     reviewed = load(ROOT / 'verify/target-inputs.json')
-    if len(reviewed) != 4 * len(PLATFORMS):
+    if len(reviewed) != 2 * len(PLATFORMS):
         raise ValueError('incomplete source inventory')
     for version, checksum in api.items():
         directory = root / f'api-{version}'

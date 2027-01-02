@@ -623,7 +623,7 @@ func writeIsoModuleBase(tmpDir, absRoot string) error {
 	if err != nil {
 		return err
 	}
-	goMod := fmt.Sprintf("module iso\ngo 1.26.0\nrequire (\n\tgolang.org/x/crypto %s\n\tgolang.org/x/sys %s\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", xCryptoVer, xSysVer, filepath.ToSlash(absRoot))
+	goMod := fmt.Sprintf("module iso\ngo 1.27.0\nrequire (\n\tgolang.org/x/crypto %s\n\tgolang.org/x/sys %s\n\tgosuda.org/pqc v0.0.0\n)\nreplace gosuda.org/pqc => %s\n", xCryptoVer, xSysVer, filepath.ToSlash(absRoot))
 	if sumBytes, err := os.ReadFile(filepath.Join(absRoot, "go.sum")); err == nil { //nolint:gosec // repo root go.sum
 		if err := os.WriteFile(filepath.Join(tmpDir, "go.sum"), sumBytes, 0o600); err != nil { //nolint:gosec // temp isolation dir
 			return err

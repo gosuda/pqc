@@ -21,7 +21,7 @@ func createValidDITFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	const mod = "example.com/ditfixture"
-	writeDITFixtureFile(t, dir, "go.mod", "module "+mod+"\n\ngo 1.26.0\n")
+	writeDITFixtureFile(t, dir, "go.mod", "module "+mod+"\n\ngo 1.27.0\n")
 	writeDITFixtureFile(t, dir, "verify/gobra/manifest.json", `{
   "schema_version": 1,
   "targets": [

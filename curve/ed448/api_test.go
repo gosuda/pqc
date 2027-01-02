@@ -127,34 +127,58 @@ func TestEd448ContextModes(t *testing.T) {
 	}
 }
 
-func TestSignToOverlap(t *testing.T) {
+func TestEd448SignZeroAllocs(t *testing.T) {
 	sk, err := ed448.ImportSeed(make([]byte, ed448.SeedSize))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	for _, mode := range []struct {
-		name string
-		sign func(dst, message, ctx []byte) error
-	}{
-		{"pure", sk.SignWithContextTo},
-		{"prehash", sk.SignPreHashTo},
-	} {
-		t.Run(mode.name, func(t *testing.T) {
-			var dst, reference [ed448.SignatureSize]byte
-			msg := []byte("overlapping message")
-			ctx := []byte("overlapping context")
-			if err := mode.sign(reference[:], msg, ctx); err != nil {
-				t.Fatal(err)
-			}
-			copy(dst[5:], msg)
-			copy(dst[31:], ctx)
-			if err := mode.sign(dst[:], dst[5:5+len(msg)], dst[31:31+len(ctx)]); err != nil || dst != reference {
-				t.Fatalf("overlap changed the signature: err=%v", err)
-			}
-			if err := mode.sign(dst[1:], msg, ctx); !errors.Is(err, pqc.ErrShortBuffer) || dst != reference {
-				t.Fatalf("wrong output length wrote to dst or returned incorrect error: %v", err)
-			}
-		})
+	pk := sk.PublicKey()
+	msg := []byte("zero-alloc ed448 signature message")
+	const ctxStr = "zero-alloc-ctx"
+	ctxBytes := []byte(ctxStr)
+
+	var sig [ed448.SignatureSize]byte
+	if allocs := testing.AllocsPerRun(20, func() {
+		out, err := sk.Sign(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(sig[:], out)
+		pqc.ClearBytes(out)
+	}); allocs != 0 {
+		t.Fatalf("Sign allocs = %v, want 0", allocs)
+	}
+	if err := pk.Verify(msg, sig[:]); err != nil {
+		t.Fatalf("Verify(Sign): %v", err)
+	}
+
+	opts := ed448.Options{Context: ctxStr}
+	if allocs := testing.AllocsPerRun(20, func() {
+		out, err := sk.SignWithOptions(msg, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(sig[:], out)
+		pqc.ClearBytes(out)
+	}); allocs != 0 {
+		t.Fatalf("SignWithOptions allocs = %v, want 0", allocs)
+	}
+	if err := pk.VerifyContext(msg, sig[:], ctxStr); err != nil {
+		t.Fatalf("VerifyContext(SignWithOptions): %v", err)
+	}
+
+	if allocs := testing.AllocsPerRun(20, func() {
+		out, err := sk.SignPreHash(msg, ctxBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(sig[:], out)
+		pqc.ClearBytes(out)
+	}); allocs != 0 {
+		t.Fatalf("SignPreHash allocs = %v, want 0", allocs)
+	}
+	if err := pk.VerifyPreHash(msg, sig[:], ctxBytes); err != nil {
+		t.Fatalf("VerifyPreHash(SignPreHash): %v", err)
 	}
 }

@@ -29,6 +29,7 @@ var (
 		"./kem/frodo",
 		"./kem/mceliece",
 		"./sign/mldsa",
+		"./sign/mldsa/stdinterop",
 		"./sign/slhdsa",
 		"./sign/hybrid/mldsaed25519",
 		"./sign/hybrid/mldsaed448",

@@ -207,3 +207,14 @@ func checkStreamEOF(st authStreamState, hasTrailing bool) (code uint8) {
 	}
 	return errCodeOK
 }
+
+/*@
+requires true
+ensures  next.Closed && next.ExpectDelegate == st.ExpectDelegate && next.Delegated == st.Delegated && next.FinalSeen == st.FinalSeen && next.ChunkSeq == st.ChunkSeq
+@*/
+
+func closeAuthStream(st authStreamState) (next authStreamState) {
+	next = st
+	next.Closed = true
+	return next
+}

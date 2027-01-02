@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the v0.3.3 buffer APIs or their current replacements from a Go caller."""
+"""Measure the v0.4.0 buffer APIs or their current replacements from a Go caller."""
 
 import argparse
 import json
@@ -37,7 +37,7 @@ def exports(name, read, direct):
     return result + 'clear(held); held=nil; clear(dst)\n'
 
 
-def key_case(path, param, legacy, direct):
+def key_case(path, param, legacy, direct, baseline_v040=False):
     pkg = path.split('/')[-1]
     arg = f'{pkg}.{param}()' if param else ''
     code = f'sk,err:={pkg}.GenerateKey({arg});check(b,err);defer sk.Destroy()\n'
@@ -50,16 +50,31 @@ def key_case(path, param, legacy, direct):
         code += 'clear(ss)\n'
     elif pkg == 'x448':
         code += 'out:=make([]byte,x448.SharedKeySize);pk:=sk.PublicKey()\n'
-        code += bench('ECDHTo', 'check(b,sk.ECDHTo(out,pk));octet=out[0]')
+        if legacy or baseline_v040:
+            code += bench('ECDHTo', 'check(b,sk.ECDHTo(out,pk));octet=out[0]')
+        else:
+            code += bench('ECDHTo', 'ss,err:=sk.ECDH(pk);check(b,err);copy(out,ss);clear(ss);octet=out[0]')
     elif pkg == 'ed448':
         code += 'out:=make([]byte,ed448.SignatureSize);msg:=make([]byte,64)\n'
-        for method in ('SignWithContextTo', 'SignPreHashTo'):
-            code += bench(method, f'check(b,sk.{method}(out,msg,nil));octet=out[0]')
+        if legacy:
+            for method in ('SignWithContextTo', 'SignPreHashTo'):
+                code += bench(method, f'check(b,sk.{method}(out,msg,nil));octet=out[0]')
+        elif baseline_v040:
+            code += 'ctx:=[]byte("pqc-bench-ctx")\n'
+            for method in ('SignWithContextTo', 'SignPreHashTo'):
+                code += bench(method, f'check(b,sk.{method}(out,msg,ctx));octet=out[0]')
+        else:
+            code += 'ctx:=[]byte("pqc-bench-ctx")\n'
+            code += bench('SignWithContextTo',
+                          'sig,err:=sk.SignWithOptions(msg,ed448.Options{Context:"pqc-bench-ctx"});check(b,err);copy(out,sig);octet=out[0]')
+            code += bench('SignPreHashTo',
+                          'sig,err:=sk.SignPreHash(msg,ctx);check(b,err);copy(out,sig);octet=out[0]')
     return code
 
 
-def source(legacy, direct):
-    cases = {path.split('/')[-1]: key_case(path, param, legacy, direct) for path, param in SEEDS.items()}
+def source(legacy, direct, baseline_v040=False):
+    cases = {path.split('/')[-1]: key_case(path, param, legacy, direct, baseline_v040=baseline_v040)
+             for path, param in SEEDS.items()}
     for kind in ('Key', 'DeterministicKey'):
         cases['secretbox'+kind] = (f'sk,err:=secretbox.Generate{kind}();check(b,err);defer sk.Destroy()\n'
                                    + exports('BytesTo', 'Bytes' if legacy else 'ExportRaw', legacy or 'secretbox'+kind in direct))
@@ -107,7 +122,9 @@ def validate_budget(results, legacy):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument('--legacy', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--legacy', action='store_true')
+    mode.add_argument('--baseline-v040', action='store_true')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--benchtime', default='100ms')
     parser.add_argument('--compare', type=Path)
@@ -115,7 +132,7 @@ def main():
     _, _, direct = budgets()
     with tempfile.TemporaryDirectory() as tmp:
         test = Path(tmp) / 'cost_test.go'
-        test.write_text(source(args.legacy, direct))
+        test.write_text(source(args.legacy, direct, baseline_v040=args.baseline_v040))
         cmd = ['go', 'test', '-run=^$', '-bench=^BenchmarkAPI_', '-benchmem', '-benchtime='+args.benchtime, str(test)]
         run = subprocess.run(cmd, cwd=args.root, stdout=subprocess.PIPE, text=True,
                              env=dict(os.environ, GOWORK='off', CGO_ENABLED='0', GODEBUG='fips140=off'))
@@ -125,7 +142,7 @@ def main():
     for name, ns, size, count in re.findall(r'^BenchmarkAPI_(\S+?)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op\s+(\d+) B/op\s+(\d+) allocs/op', run.stdout, re.M):
         results[name] = {'ns/op': float(ns), 'B/op': int(size), 'allocs/op': int(count)}
     # Retained exports transfer ownership. Their allocation counts are report-only.
-    validate_budget(results, args.legacy)
+    validate_budget(results, args.legacy or args.baseline_v040)
     args.out.write_text(json.dumps(results, sort_keys=True, indent=2) + '\n')
     if args.compare:
         before = json.loads(args.compare.read_text())

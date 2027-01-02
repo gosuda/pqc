@@ -21,9 +21,10 @@
         "stepDelegateFrame",
         "stepDataOrFinalFrame",
         "stepRekeyFrame",
-        "checkStreamEOF"
+        "checkStreamEOF",
+        "closeAuthStream"
       ],
-      "min_funcs": 8,
+      "min_funcs": 10,
       "min_loops": 0,
       "timeout_sec": 480,
       "serial": false,
@@ -70,6 +71,11 @@
         },
         {
           "symbol": "gosuda.org/pqc/authbox.canVerifyDataOrFinalFrame",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/authbox.closeAuthStream",
           "self_validates_scalars": true,
           "caller_preconds": []
         }
@@ -1213,6 +1219,11 @@
         },
         {
           "symbol": "gosuda.org/pqc/internal/wire.encodeLP64Header",
+          "self_validates_scalars": true,
+          "caller_preconds": []
+        },
+        {
+          "symbol": "gosuda.org/pqc/internal/wire.decodeU16BE",
           "self_validates_scalars": true,
           "caller_preconds": []
         }

@@ -507,10 +507,12 @@ func (sk *PrivateKey) finishSignature(mPrime, pqSig []byte) ([]byte, error) {
 	if err := sk.activeLocked(); err != nil {
 		return nil, err
 	}
-	var edSig [ed448.SignatureSize]byte
-	if err := sk.ed.SignWithContextTo(edSig[:], mPrime, nil); err != nil {
+	edSigBytes, err := sk.ed.Sign(mPrime)
+	if err != nil {
 		return nil, err
 	}
+	var edSig [ed448.SignatureSize]byte
+	copy(edSig[:], edSigBytes)
 	sig := make([]byte, SignatureSize)
 	if !packComposite448SigCore(sig, pqSig, &edSig) {
 		return nil, pqc.ErrInvalidSignature

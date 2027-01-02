@@ -23,7 +23,7 @@ func TestLinkedBinaryNegativeDivAndMissingZeroStore(t *testing.T) {
 
 	dir := t.TempDir()
 	const mod = "example.com/linkedneg"
-	goMod := "module " + mod + "\n\ngo 1.26.0\n"
+	goMod := "module " + mod + "\n\ngo 1.27.0\n"
 	mainSrc := `package main
 
 import (
@@ -136,7 +136,7 @@ func TestCheckObjdumpMultiTargetLabelsAndWindowsOSFile(t *testing.T) {
 	// Verify CheckObjdump catches a hardware DIV that only compiles on windows/amd64.
 	dir := t.TempDir()
 	files := map[string]string{
-		"go.mod": "module example.com/winobjdump\n\ngo 1.26.0\n",
+		"go.mod": "module example.com/winobjdump\n\ngo 1.27.0\n",
 		"common.go": `package winobjdump
 
 //ct:strict
@@ -171,7 +171,7 @@ func TestZeroizeMultiTargetDarwinOSFile(t *testing.T) {
 	// Verify CheckZeroizeObjdump catches a broken destructor that only compiles on darwin/arm64.
 	dir := t.TempDir()
 	files := map[string]string{
-		"go.mod": "module example.com/darwinzero\n\ngo 1.26.0\n",
+		"go.mod": "module example.com/darwinzero\n\ngo 1.27.0\n",
 		"common.go": `package darwinzero
 
 import "runtime"

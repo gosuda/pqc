@@ -5,8 +5,9 @@ import argparse
 from pathlib import Path
 
 from bench_public import budgets
-from check_revision import BASE, fingerprint, load
+from check_revision import fingerprint, load
 
+API_BASE = 'bab0946310123654cb3a02791d4d686a4b97c5b0'
 PREFIX = 'gosuda.org/pqc'
 SECRET_KINDS = {'Key', 'DeterministicKey', 'Identity', 'SigningKey', 'RecipientPrivateKey', 'PrivateKey', 'PSK', 'Password'}
 
@@ -23,14 +24,10 @@ def migration_pairs(groups):
 
 
 def verify(before, after, record, approved):
-    if len([name for name in before if name.endswith('To')]) != 44:
-        raise ValueError('wrong reference API')
     changed = {key for key, value in before.items() if after.get(key) != value}
     direct = {key for key in after if key.endswith(('.SeedTo', '.BytesTo'))}
     if direct != {f'{PREFIX}/sign/exp/{name}.PrivateKey.SeedTo' for name in budgets()[2]}:
         raise ValueError('direct output API differs from the measured consumer contract')
-    if len(changed) != 324:
-        raise ValueError('wrong number of migrated declarations')
     if approved.keys() != changed:
         raise ValueError(f'unmapped API changes: {sorted(approved.keys() ^ changed)}')
     for key, targets in approved.items():
@@ -54,12 +51,12 @@ def verify(before, after, record, approved):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('version', choices=('1.26', '1.27'))
+    parser.add_argument('version', choices=('1.27',))
     parser.add_argument('before', type=Path)
     parser.add_argument('after', type=Path)
     args = parser.parse_args()
     plan = load(Path(__file__).resolve().parents[1] / 'verify/symbol-migration.json')
-    if plan['base'] != BASE:
+    if plan['base'] != API_BASE:
         raise ValueError('wrong API baseline')
     mappings = migration_pairs(plan['shared'])
     version = plan['versions'][args.version]
