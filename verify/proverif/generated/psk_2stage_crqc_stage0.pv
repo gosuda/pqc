@@ -6,8 +6,8 @@
      internal/boxaead/stream.go 1b122ed60ab13b24c522dd5424d69a0ae2eb0a028665307548e70e58e4d2b89e
      internal/cascade/cascade_gen.go 96acd9fd4427dc0765d5ac058fae65a3cc5f015065a5ccfcdad767f428ca98ed
      internal/cascade/header.go 6f04e7bad7bab18c9a201ded9db010c519a007b3c5765e0e74402d5fb7fdef57
-     sealbox/sealbox.go 87986e3cf29fe9462085201cdc0cb4c79ad72ac9cb27c1702269666403045ca2
-     sealbox/stream.go 58a0755f3e05474899afeee8fda64349f2b29f26643627facea2c8761d06de30
+     sealbox/sealbox.go 87965c7dcfa6e4b898be29e12f2e49be1c8fca2908dbadb86f90b71f323332d5
+     sealbox/stream.go 5e9d406cdcb9020999ad97866a40221e0920bba9ffda16872b58fc11b0669df9
 *)
 
 set selFun = Term.

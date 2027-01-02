@@ -219,18 +219,15 @@ func (sk *PrivateKey) openStreamHeader(hdr []byte, res wire.StreamHeaderResult, 
 	if err != nil {
 		return [48]byte{}, err
 	}
-	var rootKey [32]byte
-	var noncePrefix [16]byte
+	var streamKey [48]byte
 	secretmem.Do(func() {
-		rootKey, noncePrefix = or.State.DeriveStreamRoot()
+		rootKey, noncePrefix := or.State.DeriveStreamRoot()
+		copy(streamKey[:32], rootKey[:])
+		copy(streamKey[32:], noncePrefix[:])
+		subtleext.Clear32(&rootKey)
+		subtleext.ClearBytes(noncePrefix[:])
 	})
 	or.Destroy()
-
-	var streamKey [48]byte
-	copy(streamKey[:32], rootKey[:])
-	copy(streamKey[32:], noncePrefix[:])
-	subtleext.Clear32(&rootKey)
-	subtleext.ClearBytes(noncePrefix[:])
 	return streamKey, nil
 }
 

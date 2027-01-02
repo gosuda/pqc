@@ -464,7 +464,7 @@ units:
 
   - name: CascadeV3
     go_pkg: gosuda.org/pqc/cascade
-    files: [statemachine_core.go, replay.go]
+    files: [statemachine_core.go, statemachine_stream_core.go, replay.go]
     required_core_symbols:
       - isFinalFlight
       - validFlightBound

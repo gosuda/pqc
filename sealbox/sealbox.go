@@ -634,10 +634,11 @@ func (sk *PrivateKey) openEnvelopeNativeOrSeed(enc []byte, params cascade.Header
 	if seedPtr := sk.injectedSeed; seedPtr != nil {
 		return cascade.OpenResult{}, *seedPtr, true, nil
 	}
+	raw := sk.raw
 	var res cascade.OpenResult
 	var err error
 	secretmem.Do(func() {
-		res, err = cascade.OpenHeader(sk.raw, enc, params)
+		res, err = cascade.OpenHeader(raw, enc, params)
 	})
 	return res, [32]byte{}, false, err
 }

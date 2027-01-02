@@ -786,24 +786,24 @@
     "sealbox/sealbox.go": {
       "contract": "sealbox",
       "fingerprint": {
-        "source": "87986e3cf29fe9462085201cdc0cb4c79ad72ac9cb27c1702269666403045ca2",
-        "obligations": "59e2bc3393219637d90d0491edf2a93084999554020c65822d80832defdb5e7b",
+        "source": "87965c7dcfa6e4b898be29e12f2e49be1c8fca2908dbadb86f90b71f323332d5",
+        "obligations": "74ccaea8d99af52aa66d7972faaa95122e161a6294e9dbba8679fa3dd9de02a7",
         "count": 6
       }
     },
     "sealbox/stream.go": {
       "contract": "sealbox",
       "fingerprint": {
-        "source": "58a0755f3e05474899afeee8fda64349f2b29f26643627facea2c8761d06de30",
-        "obligations": "dfda2c91079d9891a7be834625d53936c1b2f72fc4b90accb35fc40d9f241451",
+        "source": "5e9d406cdcb9020999ad97866a40221e0920bba9ffda16872b58fc11b0669df9",
+        "obligations": "17f96ab1068bce416c216fa9df1210c647ceff10523c2ed1846e5e81400bef62",
         "count": 2
       }
     },
     "secretbox/secretbox.go": {
       "contract": "secretbox",
       "fingerprint": {
-        "source": "85d1ff9cb26b3442d62033ae5ff19a36d86c30cbfabdc6fdbbac082f54068b58",
-        "obligations": "4d6ec09c2b586ad65bc9f8a9a16eb7aeade29ec3a921136390acf3db2d7d4567",
+        "source": "6d103b87e8720238a54a01fbf02e96bbc6c6194c41675b7482e3ab5716ca825a",
+        "obligations": "dfb9182f9c71d61bd4a6f54641185f32211d8251f8dca15b7edfd2b3ab50cf6e",
         "count": 5
       }
     },

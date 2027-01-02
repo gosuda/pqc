@@ -155,11 +155,11 @@
     },
     {
       "path": "sealbox/sealbox.go",
-      "sha256": "87986e3cf29fe9462085201cdc0cb4c79ad72ac9cb27c1702269666403045ca2"
+      "sha256": "87965c7dcfa6e4b898be29e12f2e49be1c8fca2908dbadb86f90b71f323332d5"
     },
     {
       "path": "sealbox/stream.go",
-      "sha256": "58a0755f3e05474899afeee8fda64349f2b29f26643627facea2c8761d06de30"
+      "sha256": "5e9d406cdcb9020999ad97866a40221e0920bba9ffda16872b58fc11b0669df9"
     },
     {
       "path": "sign/hybrid/mldsaed25519/core_verified.go",
@@ -9127,11 +9127,11 @@
         },
         {
           "path": "sealbox/sealbox.go",
-          "sha256": "87986e3cf29fe9462085201cdc0cb4c79ad72ac9cb27c1702269666403045ca2"
+          "sha256": "87965c7dcfa6e4b898be29e12f2e49be1c8fca2908dbadb86f90b71f323332d5"
         },
         {
           "path": "sealbox/stream.go",
-          "sha256": "58a0755f3e05474899afeee8fda64349f2b29f26643627facea2c8761d06de30"
+          "sha256": "5e9d406cdcb9020999ad97866a40221e0920bba9ffda16872b58fc11b0669df9"
         }
       ],
       "public_roots": [
@@ -9257,7 +9257,7 @@
               "outputs": [
                 "t54"
               ],
-              "source_pos": "sealbox/sealbox.go:673"
+              "source_pos": "sealbox/sealbox.go:674"
             },
             {
               "op": "aead_open",
@@ -9270,7 +9270,7 @@
               "outputs": [
                 "t15"
               ],
-              "source_pos": "sealbox/sealbox.go:683"
+              "source_pos": "sealbox/sealbox.go:684"
             }
           ]
         },
@@ -9338,7 +9338,7 @@
               "outputs": [
                 "t44"
               ],
-              "source_pos": "sealbox/stream.go:252"
+              "source_pos": "sealbox/stream.go:249"
             },
             {
               "op": "stream_init",
@@ -9349,7 +9349,7 @@
               "outputs": [
                 "t65"
               ],
-              "source_pos": "sealbox/stream.go:258"
+              "source_pos": "sealbox/stream.go:255"
             }
           ]
         },
@@ -9383,9 +9383,9 @@
                 "or.State"
               ],
               "outputs": [
-                "t1"
+                "t3"
               ],
-              "source_pos": "sealbox/stream.go:225"
+              "source_pos": "sealbox/stream.go:224"
             }
           ]
         },
