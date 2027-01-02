@@ -63,11 +63,8 @@ func ValidateScenarioSpec(spec ScenarioSpec, fam *FamilyIR) error {
 	if spec.Name == "" || spec.Family == "" || fam == nil {
 		return fmt.Errorf("scenario %q: missing family IR", spec.Name)
 	}
-	if spec.DHEncoding == DHPair && !allowedDHPairModels[spec.Name] {
-		return fmt.Errorf("scenario %q: dh_pair encoding forbidden outside justified deviations", spec.Name)
-	}
-	if spec.TranscriptDigest != "" && spec.TranscriptDigest != "cmt4_plaintext" {
-		return fmt.Errorf("scenario %q: unsupported transcript digest %q", spec.Name, spec.TranscriptDigest)
+	if err := validateScenarioEncoding(spec); err != nil {
+		return err
 	}
 	if len(spec.AcceptanceEvents) == 0 {
 		return fmt.Errorf("scenario %q: must declare at least one acceptance event", spec.Name)
@@ -76,6 +73,16 @@ func ValidateScenarioSpec(spec ScenarioSpec, fam *FamilyIR) error {
 		return err
 	}
 	return validateRequiredGuards(spec, fam)
+}
+
+func validateScenarioEncoding(spec ScenarioSpec) error {
+	if spec.DHEncoding == DHPair && !allowedDHPairModels[spec.Name] {
+		return fmt.Errorf("scenario %q: dh_pair encoding forbidden outside justified deviations", spec.Name)
+	}
+	if spec.TranscriptDigest != "" && spec.TranscriptDigest != "cmt4_plaintext" {
+		return fmt.Errorf("scenario %q: unsupported transcript digest %q", spec.Name, spec.TranscriptDigest)
+	}
+	return nil
 }
 
 func validateRequiredGuards(spec ScenarioSpec, fam *FamilyIR) error {
