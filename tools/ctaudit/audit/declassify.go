@@ -119,7 +119,14 @@ func checkDeclassify(ctx context.Context, repoRoot string, bindings map[declassi
 	}
 	usedTheorems := make(map[string]bool, len(theorems))
 	usedBindings := make(map[declassifyBinding]int, len(bindings))
-	callCount, violations, err := scanDeclassifyCallsites(ctx, repoRoot, theorems, usedTheorems, bindings, usedBindings)
+	scan := &declassifyScanState{
+		repoRoot:     repoRoot,
+		theorems:     theorems,
+		usedTheorems: usedTheorems,
+		bindings:     bindings,
+		usedBindings: usedBindings,
+	}
+	callCount, violations, err := scan.scanCallsites(ctx)
 	if err != nil {
 		return err
 	}
@@ -339,13 +346,16 @@ func verifyPrintedAxioms(decls []leanTheoremInfo, printed map[string]bool) (map[
 	return theorems, nil
 }
 
-func scanDeclassifyCallsites(
-	ctx context.Context,
-	repoRoot string,
-	theorems, usedTheorems map[string]bool,
-	bindings, usedBindings map[declassifyBinding]int,
-) (int, []string, error) {
-	repoRoot = filepath.Clean(repoRoot)
+type declassifyScanState struct {
+	repoRoot     string
+	theorems     map[string]bool
+	usedTheorems map[string]bool
+	bindings     map[declassifyBinding]int
+	usedBindings map[declassifyBinding]int
+}
+
+func (s *declassifyScanState) scanCallsites(ctx context.Context) (int, []string, error) {
+	repoRoot := filepath.Clean(s.repoRoot)
 	var callCount int
 	var violations []string
 
@@ -363,7 +373,7 @@ func scanDeclassifyCallsites(
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
-		n, fileViolations, err := auditGoFileDeclassify(repoRoot, path, theorems, usedTheorems, bindings, usedBindings)
+		n, fileViolations, err := s.auditGoFile(path)
 		if err != nil {
 			return err
 		}
@@ -390,11 +400,7 @@ func shouldSkipDeclassifyDir(repoRoot, path, name string) error {
 	return nil
 }
 
-func auditGoFileDeclassify(
-	repoRoot, path string,
-	theorems, usedTheorems map[string]bool,
-	bindings, usedBindings map[declassifyBinding]int,
-) (int, []string, error) {
+func (s *declassifyScanState) auditGoFile(path string) (int, []string, error) {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return 0, nil, fmt.Errorf("read %s: %w", path, err)
@@ -404,7 +410,7 @@ func auditGoFileDeclassify(
 	if err != nil {
 		return 0, nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	rel, err := filepath.Rel(repoRoot, path)
+	rel, err := filepath.Rel(s.repoRoot, path)
 	if err != nil {
 		rel = path
 	}
@@ -419,10 +425,10 @@ func auditGoFileDeclassify(
 		srcLines:     strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"),
 		rel:          relSlash,
 		relPkg:       relPkg,
-		theorems:     theorems,
-		usedTheorems: usedTheorems,
-		bindings:     bindings,
-		usedBindings: usedBindings,
+		theorems:     s.theorems,
+		usedTheorems: s.usedTheorems,
+		bindings:     s.bindings,
+		usedBindings: s.usedBindings,
 		usedComments: make(map[token.Pos]int),
 	}
 	calls, allowedIdents := collectDeclassifyCalls(parsed)

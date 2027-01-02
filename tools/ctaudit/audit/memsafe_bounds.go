@@ -45,20 +45,19 @@ func hasAllowedPanicAnnotation(loc siteLoc, lp *packages.Package, pkgPath string
 }
 
 func fileHasAllowedPanic(fset *token.FileSet, file *ast.File, spec panicSiteSpec) bool {
-	cmap := ast.NewCommentMap(fset, file, file.Comments)
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Body == nil || fd.Name == nil || fd.Name.Name != spec.fnName {
 			continue
 		}
-		if funcDeclAllowsPanic(fset, cmap, file.Comments, fd, spec) {
+		if funcDeclAllowsPanic(fset, file, fd, spec) {
 			return true
 		}
 	}
 	return false
 }
 
-func funcDeclAllowsPanic(fset *token.FileSet, cmap ast.CommentMap, comments []*ast.CommentGroup, fd *ast.FuncDecl, spec panicSiteSpec) bool {
+func funcDeclAllowsPanic(fset *token.FileSet, file *ast.File, fd *ast.FuncDecl, spec panicSiteSpec) bool {
 	if isAllowedStdlibEncapsulate(fd) || isAllowedStdlibAEADSeal(fd) {
 		return true
 	}
@@ -67,7 +66,7 @@ func funcDeclAllowsPanic(fset *token.FileSet, cmap ast.CommentMap, comments []*a
 			return false
 		}
 		return panicCallMatchesLine(fset, fd, spec.targetPos.Line, func(call *ast.CallExpr) bool {
-			return hasLineAllowTag(fset, comments, call, keccakPanicAllowTag)
+			return hasLineAllowTag(fset, file.Comments, call, keccakPanicAllowTag)
 		})
 	}
 	baseName := filepath.Base(spec.targetPos.Filename)
@@ -77,6 +76,7 @@ func funcDeclAllowsPanic(fset *token.FileSet, cmap ast.CommentMap, comments []*a
 	if fd.Doc != nil && strings.Contains(fd.Doc.Text(), "nopanic:allow-internal-bce") {
 		return true
 	}
+	cmap := ast.NewCommentMap(fset, file, file.Comments)
 	return panicCallMatchesLine(fset, fd, spec.targetPos.Line, func(call *ast.CallExpr) bool {
 		return hasAllowComment(cmap, call)
 	})

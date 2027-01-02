@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -96,12 +97,7 @@ func isAuditedInternalPattern(p string) bool {
 }
 
 func isAuditedInternalPanicPkg(importPath string) bool {
-	for _, pkg := range auditedInternalPanicPkgs {
-		if importPath == pkg {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(auditedInternalPanicPkgs, importPath)
 }
 
 func listNoPanicTarget(ctx context.Context, modDir string, scanPatterns []string, tgt noPanicTarget) (string, error) {
