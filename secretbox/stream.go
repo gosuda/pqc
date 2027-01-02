@@ -8,6 +8,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/policy"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/streamio"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -82,11 +83,16 @@ func (k *Key) NewWriterWithConfig(w io.Writer, aad []byte, cfg WriterConfig) (*S
 	_, _ = rand.Read(hdr[wire.StartHeaderSize : wire.StartHeaderSize+spec.EncOrSaltSize])
 	binary.BigEndian.PutUint32(hdr[wire.StartHeaderSize+spec.EncOrSaltSize:], chunkSize)
 
-	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
+	streamCfg := boxaead.StreamConfig{
 		AEADID: spec.AEAD, StreamHeader: hdr, StreamKey: raw[:], UserAAD: aad, MaxFramePayload: chunkSize,
+	}
+	var st *boxaead.StreamState
+	var stErr error
+	secretmem.Do(func() {
+		st, stErr = boxaead.InitStreamState(streamCfg)
 	})
-	if err != nil {
-		return nil, err
+	if stErr != nil {
+		return nil, stErr
 	}
 	if err := boxaead.WriteFull(w, hdr); err != nil {
 		st.Destroy()
@@ -160,11 +166,16 @@ func (k *Key) NewReaderWithConfig(r io.Reader, aad []byte, cfg ReaderConfig) (*S
 	if res.ChunkSize > maxChunkSize {
 		return nil, pqc.ErrInvalidInput
 	}
-	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
+	streamCfg := boxaead.StreamConfig{
 		AEADID: spec.AEAD, StreamHeader: hdr, StreamKey: raw[:], UserAAD: aad, MaxFramePayload: res.ChunkSize,
+	}
+	var st *boxaead.StreamState
+	var stErr error
+	secretmem.Do(func() {
+		st, stErr = boxaead.InitStreamState(streamCfg)
 	})
-	if err != nil {
-		return nil, err
+	if stErr != nil {
+		return nil, stErr
 	}
 	return &StreamReader{cr: boxaead.NewChunkReader(r, st)}, nil
 }

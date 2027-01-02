@@ -24,11 +24,11 @@ func (s *Sponge4x) InitSHAKE256x4(in0, in1, in2, in3 []byte) {
 
 func (s *Sponge4x) init4(rate int, ins [4][]byte) {
 	if !validSponge4xRate(rate) {
-		panic("keccak: invalid 4x sponge rate")
+		panic("keccak: invalid 4x sponge rate") // nopanic:allow-internal-keccak-invariant
 	}
 	for k := range 4 {
 		if !sponge4xValidAbsorbLen(rate, len(ins[k])) {
-			panic("keccak: Sponge4x input length must be strictly less than rate")
+			panic("keccak: Sponge4x input length must be strictly less than rate") // nopanic:allow-internal-keccak-invariant
 		}
 	}
 	s.rate = rate
@@ -44,7 +44,7 @@ func (s *Sponge4x) init4(rate int, ins [4][]byte) {
 func absorbLane4(st *[25]uint64, b *[RateSHAKE128]byte, src []byte, rate int) {
 	words, ok := sponge4xPadLane(b, src, rate)
 	if !ok {
-		panic("keccak: invalid Sponge4x absorb lane")
+		panic("keccak: invalid Sponge4x absorb lane") // nopanic:allow-internal-keccak-invariant
 	}
 	for w := range 21 {
 		if w < words {
@@ -62,7 +62,7 @@ func clearBlk4(blk *[4][RateSHAKE128]byte) {
 func squeezeLaneBlock(b *[RateSHAKE128]byte, st *[25]uint64, rate int) []byte {
 	_, words, ok := sponge4xLaneParams(rate)
 	if !ok || words <= 0 || words > 21 || rate <= 0 || rate > RateSHAKE128 {
-		panic("keccak: invalid Sponge4x rate")
+		panic("keccak: invalid Sponge4x rate") // nopanic:allow-internal-keccak-invariant
 	}
 	for w := range 21 {
 		if w < words {
@@ -77,12 +77,12 @@ func squeezeLaneBlock(b *[RateSHAKE128]byte, st *[25]uint64, rate int) []byte {
 func (s *Sponge4x) SqueezeBlocks(out0, out1, out2, out3 []byte) {
 	rate := s.rate
 	if !validSponge4xRate(rate) {
-		panic("keccak: uninitialized Sponge4x")
+		panic("keccak: uninitialized Sponge4x") // nopanic:allow-internal-keccak-invariant
 	}
 	outs := [4][]byte{out0, out1, out2, out3}
 	for k := range 4 {
 		if !sponge4xValidSqueezeLen(rate, len(outs[k])) {
-			panic("keccak: Sponge4x SqueezeBlocks output length must equal rate")
+			panic("keccak: Sponge4x SqueezeBlocks output length must equal rate") // nopanic:allow-internal-keccak-invariant
 		}
 	}
 	var blk [4][RateSHAKE128]byte
@@ -98,10 +98,10 @@ func (s *Sponge4x) SqueezeBlocks(out0, out1, out2, out3 []byte) {
 func (s *Sponge4x) ReadExact(out0, out1, out2, out3 []byte) {
 	rate := s.rate
 	if !validSponge4xRate(rate) {
-		panic("keccak: uninitialized Sponge4x")
+		panic("keccak: uninitialized Sponge4x") // nopanic:allow-internal-keccak-invariant
 	}
 	if !sponge4xEqualLens(len(out0), len(out1), len(out2), len(out3)) {
-		panic("keccak: Sponge4x ReadExact requires equal-length outputs")
+		panic("keccak: Sponge4x ReadExact requires equal-length outputs") // nopanic:allow-internal-keccak-invariant
 	}
 	outs := [4][]byte{out0, out1, out2, out3}
 	var blk [4][RateSHAKE128]byte

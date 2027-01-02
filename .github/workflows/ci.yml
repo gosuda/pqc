@@ -70,6 +70,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p test_collect_matrix.py
           python3 -B -m unittest discover -s scripts -p test_check_release.py
           python3 -B -m unittest discover -s scripts -p test_check_deviations.py
+          python3 -B -m unittest discover -s verify/gobra -p test_validate_and_merge.py
           python3 -B scripts/check_deviations.py --root .
       - name: Run sloplint
         run: |
@@ -1368,7 +1369,7 @@ jobs:
           else
             TMP_REPORT="$(mktemp)"
             trap 'rm -f "$TMP_REPORT"' EXIT
-            BINSEC_JOBS=3 make binsec-core-ci | tee "$TMP_REPORT"
+            BINSEC_JOBS=4 make binsec-core-ci | tee "$TMP_REPORT"
             mkdir -p "$HOME/.cache/pqc-binsec-core-verified"
             mv "$TMP_REPORT" "$HOME/.cache/pqc-binsec-core-verified/report.txt"
           fi

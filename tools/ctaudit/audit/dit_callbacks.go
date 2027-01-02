@@ -42,6 +42,22 @@ var ditRequiredPkgs = []string{
 	"sign/exp/mayo",
 	"sign/exp/uov",
 	"sign/exp/sdith",
+	"secretbox",
+	"sealbox",
+	"rng/drbg",
+	"x509key",
+}
+
+var ditRequiredEntrypoints = map[string][]string{
+	"secretbox": {"(*Key).AppendSeal", "(*Key).AppendOpen", "(*DeterministicKey).AppendSeal", "(*DeterministicKey).AppendOpen"},
+	"sealbox":   {"(*PrivateKey).appendOpen", "(*PrivateKey).openStreamHeader"},
+	"rng/drbg":  {"newGenerator", "(*Generator).GenerateRandom", "(*Generator).Reseed"},
+	"x509key":   {"(Codec).MarshalPKCS8WithOptions", "(Codec).ParsePKCS8"},
+}
+
+type ditFileInfo struct {
+	name  string
+	funcs map[string]bool
 }
 
 func checkDITRequiredPackages(ctx context.Context, repoRoot, secretmemImp string) error {
@@ -54,39 +70,61 @@ func checkDITRequiredPackages(ctx context.Context, repoRoot, secretmemImp string
 		if err != nil {
 			return fmt.Errorf("package %s: %w", relPkg, err)
 		}
-		for _, tgt := range zeroizeTargets {
-			found, err := ditCallSelected(pkgDir, files, tgt)
-			if err != nil {
-				return err
-			}
-			if !found {
-				return fmt.Errorf("required secret-key package %s has 0 non-test calls to secretmem.Do in %s", relPkg, tgt.label())
+		if err := checkDITPackageTargets(relPkg, pkgDir, files); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkDITPackageTargets(relPkg, pkgDir string, files []ditFileInfo) error {
+	reqEntries := ditRequiredEntrypoints[relPkg]
+	for _, tgt := range zeroizeTargets {
+		selectedFuncs, found, err := ditCallSelected(pkgDir, files, tgt)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("required secret-key package %s has 0 non-test calls to secretmem.Do in %s", relPkg, tgt.label())
+		}
+		for _, ep := range reqEntries {
+			if !selectedFuncs[ep] {
+				return fmt.Errorf("required secret-key entrypoint %s.%s missing secretmem.Do call in %s", relPkg, ep, tgt.label())
 			}
 		}
 	}
 	return nil
 }
 
-func ditCallSelected(dir string, files []string, tgt auditTarget) (bool, error) {
+func ditCallSelected(dir string, files []ditFileInfo, tgt auditTarget) (map[string]bool, bool, error) {
 	buildCtx := ditBuildContext(tgt)
-	for _, name := range files {
-		match, err := buildCtx.MatchFile(dir, name)
+	var funcs map[string]bool
+	var found bool
+	for _, f := range files {
+		match, err := buildCtx.MatchFile(dir, f.name)
 		if err != nil {
-			return false, fmt.Errorf("MatchFile %s (%s): %w", filepath.Join(dir, name), tgt.label(), err)
+			return nil, false, fmt.Errorf("MatchFile %s (%s): %w", filepath.Join(dir, f.name), tgt.label(), err)
 		}
-		if match {
-			return true, nil
+		if !match {
+			continue
+		}
+		found = true
+		if funcs == nil {
+			funcs = make(map[string]bool, len(f.funcs))
+		}
+		for fn := range f.funcs {
+			funcs[fn] = true
 		}
 	}
-	return false, nil
+	return funcs, found, nil
 }
 
-func ditCallFiles(pkgDir, secretmemImp string) ([]string, error) {
+func ditCallFiles(pkgDir, secretmemImp string) ([]ditFileInfo, error) {
 	entries, err := os.ReadDir(pkgDir)
 	if err != nil {
 		return nil, fmt.Errorf("read directory: %w", err)
 	}
-	var files []string
+	var files []ditFileInfo
 	for _, ent := range entries {
 		if ent.IsDir() || !isNonTestGoFile(ent.Name()) {
 			continue
@@ -100,50 +138,89 @@ func ditCallFiles(pkgDir, secretmemImp string) ([]string, error) {
 		if _, _, cgo := inspectImport(parsed, "C"); cgo {
 			continue
 		}
-		found, err := checkDITCallbacks(fset, parsed, secretmemImp)
+		funcs, err := checkDITCallbacks(fset, parsed, secretmemImp)
 		if err != nil {
 			return nil, err
 		}
-		if found {
-			files = append(files, ent.Name())
+		if len(funcs) > 0 {
+			files = append(files, ditFileInfo{name: ent.Name(), funcs: funcs})
 		}
 	}
 	return files, nil
 }
 
-func checkDITCallbacks(fset *token.FileSet, file *ast.File, secretmemImp string) (bool, error) {
+func checkDITCallbacks(fset *token.FileSet, file *ast.File, secretmemImp string) (map[string]bool, error) {
 	alias := findImportAlias(file, secretmemImp)
 	if alias == "" {
-		return false, nil
+		return nil, nil
 	}
 	unsafeAlias := findImportAlias(file, "unsafe")
-	var found bool
-	var stub token.Pos
+	funcs := make(map[string]bool)
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
 			continue
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if stub.IsValid() {
-				return false
-			}
-			call, ok := n.(*ast.CallExpr)
-			if !ok || !isIdentSelectorCall(call, alias, "Do") {
-				return true
-			}
-			if len(call.Args) != 1 || !hasDITCallbackWork(ditCallbackBody(call.Args[0]), alias, unsafeAlias) {
-				stub = call.Pos()
-				return false
-			}
-			found = true
-			return true
-		})
+		hasCall, stub := inspectFuncDITCallbacks(fn.Body, alias, unsafeAlias)
 		if stub.IsValid() {
-			return false, fmt.Errorf("%s: secretmem.Do has a stub or uninspectable callback", fset.Position(stub))
+			return nil, fmt.Errorf("%s: secretmem.Do has a stub or uninspectable callback", fset.Position(stub))
+		}
+		if hasCall {
+			funcs[astFuncKey(fn)] = true
 		}
 	}
-	return found, nil
+	return funcs, nil
+}
+
+func inspectFuncDITCallbacks(body *ast.BlockStmt, alias, unsafeAlias string) (bool, token.Pos) {
+	var found bool
+	var stub token.Pos
+	ast.Inspect(body, func(n ast.Node) bool {
+		if stub.IsValid() {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !isIdentSelectorCall(call, alias, "Do") {
+			return true
+		}
+		if len(call.Args) != 1 || !hasDITCallbackWork(ditCallbackBody(call.Args[0]), alias, unsafeAlias) {
+			stub = call.Pos()
+			return false
+		}
+		found = true
+		return true
+	})
+	return found, stub
+}
+
+func astFuncKey(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return fn.Name.Name
+	}
+	recv := astReceiverTypeString(fn.Recv.List[0].Type)
+	if recv == "" {
+		return fn.Name.Name
+	}
+	return "(" + recv + ")." + fn.Name.Name
+}
+
+func astReceiverTypeString(expr ast.Expr) string {
+	switch t := ast.Unparen(expr).(type) {
+	case *ast.StarExpr:
+		base := astReceiverTypeString(t.X)
+		if base == "" {
+			return ""
+		}
+		return "*" + base
+	case *ast.IndexExpr:
+		return astReceiverTypeString(t.X)
+	case *ast.IndexListExpr:
+		return astReceiverTypeString(t.X)
+	case *ast.Ident:
+		return t.Name
+	default:
+		return ""
+	}
 }
 
 func ditCallbackBody(expr ast.Expr) *ast.BlockStmt {

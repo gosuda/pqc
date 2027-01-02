@@ -43,7 +43,7 @@ func initMatrixA(aHat *[maxK][maxL]poly, rho *[32]byte, k, l int) {
 
 /*@
 requires acc(dst) && acc(src, 1/4) && (l == 4 || l == 5 || l == 7)
-requires forall j int, n int :: 0 <= j && j < l && 0 <= n && n < 256 ==> -8380416 <= src[j][n] && src[j][n] <= 8380416
+requires forall j int, n int :: 0 <= j && j < maxL && 0 <= n && n < 256 ==> -2147483648 <= src[j][n] && src[j][n] <= 2147483647
 ensures  acc(dst) && acc(src, 1/4)
 ensures  forall j int, n int :: 0 <= j && j < l && 0 <= n && n < 256 ==> -75423753 <= dst[j][n] && dst[j][n] <= 75423753
 @*/
@@ -53,10 +53,10 @@ func initNTTVecL(dst, src *[maxL]poly, l int) {
 		return
 	}
 	//@ invariant 0 <= j && j <= l && acc(dst) && acc(src, 1/4)
-	//@ invariant forall c int, n int :: 0 <= c && c < l && 0 <= n && n < 256 ==> -8380416 <= src[c][n] && src[c][n] <= 8380416
+	//@ invariant forall c int, n int :: 0 <= c && c < maxL && 0 <= n && n < 256 ==> -2147483648 <= src[c][n] && src[c][n] <= 2147483647
 	//@ invariant forall r int, n int :: 0 <= r && r < j && 0 <= n && n < 256 ==> -75423753 <= dst[r][n] && dst[r][n] <= 75423753
 	for j := 0; j < l; {
-		dst[j] = src[j]
+		copyReducePoly(&dst[j], &src[j])
 		kernels.MLDSANTT((*[256]int32)(&dst[j]))
 		j++
 	}
@@ -64,7 +64,7 @@ func initNTTVecL(dst, src *[maxL]poly, l int) {
 
 /*@
 requires acc(dst) && acc(src, 1/4) && (k == 4 || k == 6 || k == 8)
-requires forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> -8380416 <= src[i][n] && src[i][n] <= 8380416
+requires forall i int, n int :: 0 <= i && i < maxK && 0 <= n && n < 256 ==> -2147483648 <= src[i][n] && src[i][n] <= 2147483647
 ensures  acc(dst) && acc(src, 1/4)
 ensures  forall i int, n int :: 0 <= i && i < k && 0 <= n && n < 256 ==> -75423753 <= dst[i][n] && dst[i][n] <= 75423753
 @*/
@@ -74,10 +74,10 @@ func initNTTVecK(dst, src *[maxK]poly, k int) {
 		return
 	}
 	//@ invariant 0 <= i && i <= k && acc(dst) && acc(src, 1/4)
-	//@ invariant forall r int, n int :: 0 <= r && r < k && 0 <= n && n < 256 ==> -8380416 <= src[r][n] && src[r][n] <= 8380416
+	//@ invariant forall r int, n int :: 0 <= r && r < maxK && 0 <= n && n < 256 ==> -2147483648 <= src[r][n] && src[r][n] <= 2147483647
 	//@ invariant forall r int, n int :: 0 <= r && r < i && 0 <= n && n < 256 ==> -75423753 <= dst[r][n] && dst[r][n] <= 75423753
 	for i := 0; i < k; {
-		dst[i] = src[i]
+		copyReducePoly(&dst[i], &src[i])
 		kernels.MLDSANTT((*[256]int32)(&dst[i]))
 		i++
 	}
@@ -86,8 +86,9 @@ func initNTTVecK(dst, src *[maxK]poly, k int) {
 /*@
 requires acc(sc) && acc(sk, 1/2) && acc(mu, 1/2) && acc(rnd, 1/2)
 requires (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
-requires forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -8380416 <= sk.s1[j][n] && sk.s1[j][n] <= 8380416
-requires forall i int, n int :: 0 <= i && i < spec.k && 0 <= n && n < 256 ==> -8380416 <= sk.s2[i][n] && sk.s2[i][n] <= 8380416 && -8380416 <= sk.t0[i][n] && sk.t0[i][n] <= 8380416
+requires forall j int, n int :: 0 <= j && j < maxL && 0 <= n && n < 256 ==> -2147483648 <= sk.s1[j][n] && sk.s1[j][n] <= 2147483647
+requires forall i int, n int :: 0 <= i && i < maxK && 0 <= n && n < 256 ==> -2147483648 <= sk.s2[i][n] && sk.s2[i][n] <= 2147483647
+requires forall i int, n int :: 0 <= i && i < maxK && 0 <= n && n < 256 ==> -2147483648 <= sk.t0[i][n] && sk.t0[i][n] <= 2147483647
 ensures  acc(sc) && acc(sk, 1/2) && acc(mu, 1/2) && acc(rnd, 1/2) && sc.spec == spec
 ensures  forall i int, j int, n int :: 0 <= i && i < spec.k && 0 <= j && j < spec.l && 0 <= n && n < 256 ==> 0 <= sc.aHat[i][j][n] && sc.aHat[i][j][n] < 8380417
 ensures  forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -75423753 <= sc.s1Hat[j][n] && sc.s1Hat[j][n] <= 75423753
@@ -114,20 +115,57 @@ func (sc *signScratch) init(spec paramSpec, sk *expandedSK, mu *[MuSize]byte, rn
 }
 
 /*@
-requires acc(sk, 1/2) && acc(mu, 1/2) && acc(rnd, 1/2) && validSigSpec(spec)
-requires (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
-requires (spec.gamma1 == 131072 && spec.polyZBytes == 576) || (spec.gamma1 == 524288 && spec.polyZBytes == 640)
-requires (spec.gamma2 == 95232 && spec.polyW1Bytes == 192) || (spec.gamma2 == 261888 && spec.polyW1Bytes == 128)
-requires 0 <= spec.beta && spec.beta < spec.gamma2 && spec.gamma2 < spec.gamma1 && 0 <= spec.tau && spec.tau <= 256
-requires spec.sigSize == spec.ctildeBytes+spec.l*spec.polyZBytes+spec.omega+spec.k && len(sigOut) == spec.sigSize
-requires forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -8380416 <= sk.s1[j][n] && sk.s1[j][n] <= 8380416
-requires forall i int, n int :: 0 <= i && i < spec.k && 0 <= n && n < 256 ==> -8380416 <= sk.s2[i][n] && sk.s2[i][n] <= 8380416 && -8380416 <= sk.t0[i][n] && sk.t0[i][n] <= 8380416
+pure
+decreases
+@*/
+
+func validMLDSAGamma1(spec paramSpec) bool {
+	return (spec.gamma1 == 131072 && spec.polyZBytes == 576) || (spec.gamma1 == 524288 && spec.polyZBytes == 640)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validMLDSAGamma2(spec paramSpec) bool {
+	return (spec.gamma2 == 95232 && spec.polyW1Bytes == 192) || (spec.gamma2 == 261888 && spec.polyW1Bytes == 128)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validMLDSABetaTau(spec paramSpec) bool {
+	return 0 <= spec.beta && spec.beta < spec.gamma2 && spec.gamma2 < spec.gamma1 && 0 <= spec.tau && spec.tau <= 256
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validSignMuInputs(spec paramSpec, sigLen int) bool {
+	return validSigSpec(spec) && validMLDSAKL(spec) && validMLDSAGamma1(spec) && validMLDSAGamma2(spec) &&
+		validMLDSABetaTau(spec) && spec.sigSize == spec.ctildeBytes+spec.l*spec.polyZBytes+spec.omega+spec.k &&
+		sigLen == spec.sigSize
+}
+
+/*@
+requires acc(sk, 1/2) && acc(mu, 1/2) && acc(rnd, 1/2)
+requires forall j int, n int :: 0 <= j && j < maxL && 0 <= n && n < 256 ==> -2147483648 <= sk.s1[j][n] && sk.s1[j][n] <= 2147483647
+requires forall i int, n int :: 0 <= i && i < maxK && 0 <= n && n < 256 ==> -2147483648 <= sk.s2[i][n] && sk.s2[i][n] <= 2147483647
+requires forall i int, n int :: 0 <= i && i < maxK && 0 <= n && n < 256 ==> -2147483648 <= sk.t0[i][n] && sk.t0[i][n] <= 2147483647
 requires forall i int :: 0 <= i && i < len(sigOut) ==> acc(&sigOut[i])
 ensures  acc(sk, 1/2) && acc(mu, 1/2) && acc(rnd, 1/2)
 ensures  forall i int :: 0 <= i && i < len(sigOut) ==> acc(&sigOut[i])
 @*/
 
 func (sk *expandedSK) signMu(spec paramSpec, mu *[MuSize]byte, rnd *[32]byte, sigOut []byte) {
+	if !validSignMuInputs(spec, len(sigOut)) {
+		return
+	}
 	var sc /*@ @ @*/ signScratch
 	sc.init(spec, sk, mu, rnd)
 

@@ -151,6 +151,33 @@ func validPKESpec(spec paramSpec) bool {
 }
 
 /*@
+pure
+decreases
+@*/
+
+func validKeyGenInputs(spec paramSpec, ekLen, dkLen int) bool {
+	return validDKLayout(spec, dkLen) && (spec.eta1 == 2 || spec.eta1 == 3) && ekLen == spec.pkSize && dkLen == spec.dkSize
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validEncapsInputs(spec paramSpec, ekLen, ctLen int) bool {
+	return validPKESpec(spec) && (spec.eta1 == 2 || spec.eta1 == 3) && ekLen == 384*spec.k+32 && ctLen == 32*spec.du*spec.k+32*spec.dv
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validDecapsInputs(spec paramSpec, dkLen, ctLen int) bool {
+	return validDKLayout(spec, dkLen) && validEncapsInputs(spec, 384*spec.k+32, ctLen) && spec.ctSize == ctLen && spec.ctSize <= MLKEM1024CiphertextSize && dkLen == spec.dkSize
+}
+
+/*@
 requires forall i int :: 0 <= i && i < len(dk) ==> acc(&dk[i], 1/2)
 ensures  forall i int :: 0 <= i && i < len(dk) ==> acc(&dk[i], 1/2)
 @*/
@@ -444,8 +471,7 @@ func kpkeDecrypt(spec paramSpec, dkPKE, ct []byte, mOut *[32]byte) {
 }
 
 /*@
-requires validDKLayout(spec, len(dkOut)) && (spec.eta1 == 2 || spec.eta1 == 3)
-requires len(ekOut) == spec.pkSize && len(dkOut) == spec.dkSize && acc(seed, 1/2)
+requires acc(seed, 1/2)
 requires forall i int :: 0 <= i && i < len(ekOut) ==> acc(&ekOut[i])
 requires forall i int :: 0 <= i && i < len(dkOut) ==> acc(&dkOut[i])
 ensures  acc(seed, 1/2)
@@ -454,7 +480,7 @@ ensures  forall i int :: 0 <= i && i < len(dkOut) ==> acc(&dkOut[i])
 @*/
 
 func keyGenInternal(spec paramSpec, seed *[SeedSize]byte, ekOut, dkOut []byte) {
-	if !validDKLayout(spec, len(dkOut)) {
+	if !validKeyGenInputs(spec, len(ekOut), len(dkOut)) {
 		return
 	}
 	hOff := spec.dkPKELen + spec.pkSize
@@ -499,8 +525,6 @@ func deriveEncapsCoins(ek []byte, m *[32]byte, ssOut *[SharedKeySize]byte, rOut 
 }
 
 /*@
-requires validPKESpec(spec) && (spec.eta1 == 2 || spec.eta1 == 3)
-requires len(ek) == 384*spec.k+32 && len(ctOut) == 32*spec.du*spec.k+32*spec.dv
 requires acc(m, 1/2) && acc(ssOut)
 requires forall i int :: 0 <= i && i < len(ek) ==> acc(&ek[i], 1/2)
 requires forall i int :: 0 <= i && i < len(ctOut) ==> acc(&ctOut[i])
@@ -510,6 +534,9 @@ ensures  forall i int :: 0 <= i && i < len(ctOut) ==> acc(&ctOut[i])
 @*/
 
 func (spec paramSpec) encapsInternal(ek []byte, m *[32]byte, ssOut *[SharedKeySize]byte, ctOut []byte) {
+	if !validEncapsInputs(spec, len(ek), len(ctOut)) {
+		return
+	}
 	var r /*@ @ @*/ [32]byte
 	deriveEncapsCoins(ek, m, ssOut, &r)
 	spec.kpkeEncrypt(ek, m, &r, ctOut)
@@ -584,9 +611,7 @@ func foSelectKey32(ssOut, kBar, kPrime *[SharedKeySize]byte, diff uint8) {
 }
 
 /*@
-requires validDKLayout(spec, len(dk)) && validPKESpec(spec) && (spec.eta1 == 2 || spec.eta1 == 3)
-requires spec.ctSize == 32*spec.du*spec.k+32*spec.dv && spec.ctSize <= MLKEM1024CiphertextSize
-requires len(dk) == spec.dkSize && len(ct) == spec.ctSize && acc(ssOut)
+requires acc(ssOut)
 requires forall i int :: 0 <= i && i < len(dk) ==> acc(&dk[i], 1/2)
 requires forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/2)
 ensures  acc(ssOut)
@@ -595,7 +620,7 @@ ensures  forall i int :: 0 <= i && i < len(ct) ==> acc(&ct[i], 1/2)
 @*/
 
 func decapsInternal(spec paramSpec, dk, ct []byte, ssOut *[SharedKeySize]byte) {
-	if !validDKLayout(spec, len(dk)) || spec.ctSize < 0 || spec.ctSize > MLKEM1024CiphertextSize || len(ct) != spec.ctSize {
+	if !validDecapsInputs(spec, len(dk), len(ct)) {
 		return
 	}
 	hOff := spec.dkPKELen + spec.pkSize

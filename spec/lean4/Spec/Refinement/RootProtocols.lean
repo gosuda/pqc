@@ -1697,6 +1697,7 @@ theorem boxcascade_stageProgression_preserves_valid
     cases hasStage2 <;> cases hasPSK <;> decide
   have hs0 : Spec.GoModel.BoxCascade.validCascadeState (Spec.GoModel.BoxCascade.stepCascadeStage0 st c0 a0).Next = true := by
     unfold Spec.GoModel.BoxCascade.stepCascadeStage0
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases h1 : (st.Failed || st.Sealed) = true
     · simp only [h1, ↓reduceIte]; exact hfail st 5 hval
     · simp only [h1, Bool.false_eq_true, ↓reduceIte]
@@ -1718,6 +1719,7 @@ theorem boxcascade_stageProgression_preserves_valid
         simp only [hne, ↓reduceIte]; exact hfail st 1 hval
   have hs1 : Spec.GoModel.BoxCascade.validCascadeState (Spec.GoModel.BoxCascade.stepCascadeStage1 st k1 a1).Next = true := by
     unfold Spec.GoModel.BoxCascade.stepCascadeStage1
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases h1 : (st.Failed || st.Sealed) = true
     · simp only [h1, ↓reduceIte]; exact hfail st 5 hval
     · simp only [h1, Bool.false_eq_true, ↓reduceIte]
@@ -1742,30 +1744,32 @@ theorem boxcascade_stageProgression_preserves_valid
           exact ⟨⟨⟨⟨htot, hle⟩, hval.1.1.2⟩, ⟨⟨hs0d, rfl⟩, hval.1.2.2⟩⟩, Or.inl (by simp [hns])⟩
   have hs2 : Spec.GoModel.BoxCascade.validCascadeState (Spec.GoModel.BoxCascade.stepCascadeStage2 st k2 a2).Next = true := by
     unfold Spec.GoModel.BoxCascade.stepCascadeStage2
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases h1 : (st.Failed || st.Sealed) = true
     · simp only [h1, ↓reduceIte]; exact hfail st 5 hval
     · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-      by_cases h2 : (st.TotalStages != 3 || !st.Stage0Done || !st.Stage1Done || st.StageIndex != 2) = true
-      · simp only [h2, ↓reduceIte]; exact hfail st 1 hval
-      · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+      by_cases h2 : Spec.GoModel.BoxCascade.readyForCascadeStage2 st = false
+      · simp only [h2, Bool.not_false, ↓reduceIte]; exact hfail st 1 hval
+      · have h2t : Spec.GoModel.BoxCascade.readyForCascadeStage2 st = true := by
+          cases h : Spec.GoModel.BoxCascade.readyForCascadeStage2 st <;> simp_all
+        simp only [h2t, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
         cases k2 <;> cases a2
         · exact hfail st 2 hval
         · exact hfail st 2 hval
         · exact hfail st 3 hval
         · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+          unfold Spec.GoModel.BoxCascade.readyForCascadeStage2 at h2t
           unfold Spec.GoModel.BoxCascade.validCascadeState Spec.GoModel.BoxCascade.validCascadeStageFlags at hval ⊢
-          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hval ⊢
-          have ht3 : st.TotalStages = 3 := by
-            cases h : (st.TotalStages == 3)
-            · simp [bne, h] at h2
-            · exact eq_of_beq h
-          have hs0d : st.Stage0Done = true := by cases h : st.Stage0Done <;> simp_all
-          have hs1d : st.Stage1Done = true := by cases h : st.Stage1Done <;> simp_all
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at h2t hval ⊢
+          have ht3 : st.TotalStages = 3 := h2t.1.1.1
+          have hs0d : st.Stage0Done = true := h2t.1.1.2
+          have hs1d : st.Stage1Done = true := h2t.1.2
           have hns : st.Sealed = false := by cases h : st.Sealed <;> simp_all
           exact ⟨⟨⟨⟨Or.inr ht3, by rw [ht3]; decide⟩, hval.1.1.2⟩, ⟨⟨hs0d, hs1d⟩, rfl⟩⟩,
                  Or.inl (by simp [hns])⟩
   have hsFin : Spec.GoModel.BoxCascade.validCascadeState (Spec.GoModel.BoxCascade.stepCascadeFinalize st pskOK).Next = true := by
     unfold Spec.GoModel.BoxCascade.stepCascadeFinalize
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases h1 : (st.Failed || st.Sealed) = true
     · simp only [h1, ↓reduceIte]; exact hfail st 5 hval
     · simp only [h1, Bool.false_eq_true, ↓reduceIte]
@@ -2235,13 +2239,16 @@ theorem cascadev3_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
       Spec.GoModel.CascadeV3.validHandshakeCore s = true →
       Spec.GoModel.CascadeV3.validHandshakeCore (Spec.GoModel.CascadeV3.failHandshakeCore s).Next = true := by
     intro s hs
-    unfold Spec.GoModel.CascadeV3.failHandshakeCore Spec.GoModel.CascadeV3.validHandshakeCore
+    unfold Spec.GoModel.CascadeV3.failHandshakeCore
+    simp only [hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    unfold Spec.GoModel.CascadeV3.validHandshakeCore
       Spec.GoModel.CascadeV3.validHandshakeFlags at hs ⊢
     simp only [Bool.and_eq_true] at hs ⊢
     exact ⟨hs.1, ⟨⟨⟨by simp, by simp⟩, by simp⟩, hs.2.2⟩⟩
   refine ⟨hfb, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro hp; rcases hp with h | h <;> subst h <;> cases initiator <;> decide
   · unfold Spec.GoModel.CascadeV3.stepHandshakeWriteCore
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases ht : Spec.GoModel.CascadeV3.isHandshakeTerminal st = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
@@ -2322,6 +2329,7 @@ theorem cascadev3_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
               · exact Or.inr ⟨h.1, by decide⟩
       · simp [hd, hval]
   · unfold Spec.GoModel.CascadeV3.stepHandshakeReadF1Core
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases ht : Spec.GoModel.CascadeV3.isHandshakeTerminal st = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
@@ -2347,6 +2355,7 @@ theorem cascadev3_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
             ⟨⟨⟨hval.2.1.1.1, Or.inl (by simp [hfin])⟩, hval.2.1.2⟩,
              ⟨hval.2.2.1, by rcases hval.2.2.2 with h | h; exact Or.inl h; exfalso; exact (by decide : ¬ ((2 : UInt8) ≤ 0)) h.2⟩⟩⟩
   · unfold Spec.GoModel.CascadeV3.stepHandshakeXXF3ACore
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases ht : (Spec.GoModel.CascadeV3.isHandshakeTerminal st || st.Block3AAuthed) = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
@@ -2387,6 +2396,7 @@ theorem cascadev3_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
           simp only [Bool.and_eq_true] at hval ⊢
           exact ⟨hval.1, ⟨hval.2.1, ⟨hval.2.2.1, by simp [hp1, hni, hf2]⟩⟩⟩
   · unfold Spec.GoModel.CascadeV3.stepHandshakeXXF3BCore
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases hc : Spec.GoModel.CascadeV3.canDecapsXXStaticCore st = true
     · simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       cases cryptoOK
@@ -2401,6 +2411,7 @@ theorem cascadev3_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
         exact ⟨⟨by decide, rfl⟩, ⟨⟨⟨by decide, by decide⟩, by decide⟩, ⟨hval.2.2.1, rfl⟩⟩⟩
     · simp [hc, hval]
   · unfold Spec.GoModel.CascadeV3.stepHandshakeXXF4Core
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases ht : Spec.GoModel.CascadeV3.isHandshakeTerminal st = true
     · simp [ht, hval]
     · simp only [ht, Bool.false_eq_true, ↓reduceIte]
@@ -2426,6 +2437,7 @@ theorem cascadev3_handshake_refines_spec (pattern : UInt8) (initiator cryptoOK :
           exact ⟨⟨by decide, Or.inl ⟨rfl, rfl⟩⟩, ⟨⟨⟨by decide, by decide⟩, by decide⟩,
             ⟨hval.2.2.1, by rcases hval.2.2.2 with h | h; exact Or.inl h; simp at h⟩⟩⟩
   · unfold Spec.GoModel.CascadeV3.stepHandshakeSplitCore
+    simp only [hval, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     by_cases h1 : (st.Failed || st.SplitDone) = true
     · simp [h1, hval]
     · simp only [h1, Bool.false_eq_true, ↓reduceIte]
@@ -2479,7 +2491,8 @@ theorem cascadev3_session_ratchet_and_stream_refines_spec
     rw [hbeq 0, hbeq 1, hbeq 2]; rfl
   refine ⟨by unfold Spec.GoModel.CascadeV3.validSessionEpochSlotsCore Spec.BoxProtocols.pqsEpochSlotsValid; rfl,
           hmEq, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · unfold Spec.GoModel.CascadeV3.stepAcquireDatagramModeCore
+  · simp only [Spec.GoModel.CascadeV3.stepAcquireDatagramModeCore, hMode, Bool.not_true,
+      Bool.false_eq_true, ↓reduceIte]
     by_cases hf : st.Failed = true
     · simp [hf, hMode]
     · by_cases hm2 : (st.Mode == 2) = true
@@ -2490,10 +2503,11 @@ theorem cascadev3_session_ratchet_and_stream_refines_spec
         rcases hMode with ⟨⟨_, hnw⟩, hnr⟩ | ⟨⟨_, hnw⟩, hnr⟩
         · exact Or.inl (Or.inr ⟨⟨rfl, hnw⟩, hnr⟩)
         · exact Or.inl (Or.inr ⟨⟨rfl, hnw⟩, hnr⟩)
-  · unfold Spec.GoModel.CascadeV3.stepAcquireStreamRoleCore
+  · simp only [Spec.GoModel.CascadeV3.stepAcquireStreamRoleCore, hMode, Bool.not_true,
+      Bool.false_eq_true, ↓reduceIte]
     by_cases hf : st.Failed = true
     · simp [hf, hMode]
-    · by_cases hc : ((st.Mode == 1) || (isWriter && st.HasStreamWriter) || (!isWriter && st.HasStreamReader)) = true
+    · by_cases hc : (!Spec.GoModel.CascadeV3.canAcquireStreamRoleCore st isWriter) = true
       · simp [hf, hc, hMode]
       · simp only [hf, hc, Bool.false_eq_true, ↓reduceIte]
         unfold Spec.GoModel.CascadeV3.validSessionModeCore
@@ -2524,8 +2538,10 @@ theorem cascadev3_session_ratchet_and_stream_refines_spec
     · by_cases hm : (st.Mode != 1) = true
       · simp [hf, hm, hSlots]
       · by_cases hp : st.HasPendingRecvEpoch = true
-        · simp only [hf, hm, hp, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-          cases st.PendingSwitchSend <;> simp [Spec.GoModel.CascadeV3.validSessionEpochSlotsCore]
+        · by_cases hrw : (128 : UInt64) < rwSz
+          · simp [hf, hm, hp, hrw, hSlots]
+          · simp only [hf, hm, hp, hrw, decide_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            cases st.PendingSwitchSend <;> simp [Spec.GoModel.CascadeV3.validSessionEpochSlotsCore]
         · simp [hf, hm, hp, hSlots]
   · intro hacc
     unfold Spec.GoModel.CascadeV3.stepDatagramSealCore at hacc ⊢
@@ -2550,6 +2566,9 @@ theorem cascadev3_session_ratchet_and_stream_refines_spec
     by_cases h1 : (sst.Failed || sst.Closed) = true
     · simp [h1] at hacc
     · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hacc hnoop ⊢
+      by_cases hvalS : (!Spec.GoModel.CascadeV3.validStreamCoreState sst) = true
+      · simp [hvalS] at hacc
+      simp only [hvalS, Bool.false_eq_true, ↓reduceIte] at hacc hnoop ⊢
       by_cases h2 : Spec.GoModel.CascadeV3.isAllowedStreamFrameCore ft = true
       · simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hacc hnoop ⊢
         by_cases h3 : ((ft == 3) && sst.LastWasRekey) = true

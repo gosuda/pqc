@@ -44,13 +44,45 @@ type leanTheoremInfo struct {
 	qualified string
 }
 
+type declassifyBinding struct {
+	relPkg   string
+	funcName string
+	theorem  string
+}
+
+var expectedDeclassifyBindings = map[declassifyBinding]int{
+	{relPkg: "kem/hqc", funcName: "sampleUniformIndex24", theorem: "hqc_uniform_rejection_independent"}:                            1,
+	{relPkg: "kem/hqc", funcName: "sampleFixedWeightKeyGen", theorem: "hqc_dup_rejection_independent"}:                             1,
+	{relPkg: "kem/mceliece", funcName: "readSortedPerm", theorem: "mceliece_keygen_singular_retry_independent"}:                    1,
+	{relPkg: "kem/mceliece", funcName: "computeInvGEvals", theorem: "mceliece_keygen_singular_retry_independent"}:                  1,
+	{relPkg: "kem/mceliece", funcName: "(*Workspace).eliminateColumnRange", theorem: "mceliece_keygen_singular_retry_independent"}: 1,
+	{relPkg: "kem/mceliece", funcName: "ctReduceSubMat32x64", theorem: "mceliece_keygen_singular_retry_independent"}:               1,
+	{relPkg: "kem/sntrup", funcName: "sntrupRecipCheck", theorem: "sntrup_recip_check_independent"}:                                1,
+	{relPkg: "sign/exp/internal/fndsaint", funcName: "ComputePublicH", theorem: "fndsa_keygen_f_invertible"}:                       1,
+	{relPkg: "sign/exp/mayo", funcName: "solveUnderdetermined", theorem: "mayo_uov_rank_retry_msg_independent"}:                    1,
+	{relPkg: "sign/exp/sdith", funcName: "sampleSecretBlock", theorem: "sdith_nonzero_byte_rejection_independent"}:                 1,
+	{relPkg: "sign/exp/uov", funcName: "solveLinearSystem", theorem: "mayo_uov_rank_retry_msg_independent"}:                        1,
+	{relPkg: "sign/mldsa", funcName: "(*signScratch).tryAttempt", theorem: "mldsa_z_rejection_independent"}:                        1,
+	{relPkg: "sign/mldsa", funcName: "(*signScratch).finishAttempt", theorem: "mldsa_r0_lowbits_boundary_and_invariance"}:          1,
+	{relPkg: "sign/mldsa", funcName: "(*signScratch).finishAttempt", theorem: "mldsa65_87_ct0_never_rejects"}:                      1,
+	{relPkg: "sign/mldsa", funcName: "(*signScratch).finishAttempt", theorem: "mldsa_hint_soundness_and_public_reconstruct"}:       1,
+}
+
+type declassifyCall struct {
+	call     *ast.CallExpr
+	funcName string
+}
+
 type declassifyFileCtx struct {
 	parsed       *ast.File
 	fset         *token.FileSet
 	srcLines     []string
 	rel          string
+	relPkg       string
 	theorems     map[string]bool
 	usedTheorems map[string]bool
+	bindings     map[declassifyBinding]int
+	usedBindings map[declassifyBinding]int
 	usedComments map[token.Pos]int
 }
 
@@ -67,10 +99,16 @@ type leanCommentState struct {
 	escaped       bool
 }
 
-// CheckDeclassify enforces a strict 1:1 link between every non-test DeclassifyBool
-// callsite in the repository and a verified, sorry-free theorem with #print axioms
-// in spec/lean4/Spec/ProbabilisticCT.lean.
+// CheckDeclassify enforces that every non-test DeclassifyBool callsite matches
+// an entry in the approved (relPkg, funcName, theorem) binding table with exact
+// per-binding multiplicity, every approved binding is present in Go source, and
+// every public theorem in spec/lean4/Spec/ProbabilisticCT.lean is sorry-free,
+// prints axioms, and is referenced by at least one callsite.
 func CheckDeclassify(ctx context.Context, repoRoot string) error {
+	return checkDeclassify(ctx, repoRoot, expectedDeclassifyBindings)
+}
+
+func checkDeclassify(ctx context.Context, repoRoot string, bindings map[declassifyBinding]int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -80,7 +118,15 @@ func CheckDeclassify(ctx context.Context, repoRoot string) error {
 		return err
 	}
 	usedTheorems := make(map[string]bool, len(theorems))
-	callCount, violations, err := scanDeclassifyCallsites(ctx, repoRoot, theorems, usedTheorems)
+	usedBindings := make(map[declassifyBinding]int, len(bindings))
+	scan := &declassifyScanState{
+		repoRoot:     repoRoot,
+		theorems:     theorems,
+		usedTheorems: usedTheorems,
+		bindings:     bindings,
+		usedBindings: usedBindings,
+	}
+	callCount, violations, err := scan.scanCallsites(ctx)
 	if err != nil {
 		return err
 	}
@@ -92,7 +138,28 @@ func CheckDeclassify(ctx context.Context, repoRoot string) error {
 	if callCount == 0 {
 		return fmt.Errorf("ctaudit declassify: found 0 DeclassifyBool callsites across %s", repoRoot)
 	}
-	return checkOrphanedDeclassifyTheorems(theorems, usedTheorems)
+	if err := checkOrphanedDeclassifyTheorems(theorems, usedTheorems); err != nil {
+		return err
+	}
+	return checkDeclassifyBindingCounts(bindings, usedBindings)
+}
+
+func checkDeclassifyBindingCounts(bindings, usedBindings map[declassifyBinding]int) error {
+	if bindings == nil {
+		return nil
+	}
+	var mismatches []string
+	for b, want := range bindings {
+		if got := usedBindings[b]; got != want {
+			mismatches = append(mismatches, fmt.Sprintf("%s.%s -> %s (got %d, want %d)", b.relPkg, b.funcName, b.theorem, got, want))
+		}
+	}
+	if len(mismatches) > 0 {
+		slices.Sort(mismatches)
+		return fmt.Errorf("ctaudit declassify: approved DeclassifyBool binding count mismatch(es): %s",
+			strings.Join(mismatches, ", "))
+	}
+	return nil
 }
 
 func checkOrphanedDeclassifyTheorems(theorems, usedTheorems map[string]bool) error {
@@ -279,8 +346,16 @@ func verifyPrintedAxioms(decls []leanTheoremInfo, printed map[string]bool) (map[
 	return theorems, nil
 }
 
-func scanDeclassifyCallsites(ctx context.Context, repoRoot string, theorems, usedTheorems map[string]bool) (int, []string, error) {
-	repoRoot = filepath.Clean(repoRoot)
+type declassifyScanState struct {
+	repoRoot     string
+	theorems     map[string]bool
+	usedTheorems map[string]bool
+	bindings     map[declassifyBinding]int
+	usedBindings map[declassifyBinding]int
+}
+
+func (s *declassifyScanState) scanCallsites(ctx context.Context) (int, []string, error) {
+	repoRoot := filepath.Clean(s.repoRoot)
 	var callCount int
 	var violations []string
 
@@ -298,7 +373,7 @@ func scanDeclassifyCallsites(ctx context.Context, repoRoot string, theorems, use
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
-		n, fileViolations, err := auditGoFileDeclassify(repoRoot, path, theorems, usedTheorems)
+		n, fileViolations, err := s.auditGoFile(path)
 		if err != nil {
 			return err
 		}
@@ -325,7 +400,7 @@ func shouldSkipDeclassifyDir(repoRoot, path, name string) error {
 	return nil
 }
 
-func auditGoFileDeclassify(repoRoot, path string, theorems, usedTheorems map[string]bool) (int, []string, error) {
+func (s *declassifyScanState) auditGoFile(path string) (int, []string, error) {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return 0, nil, fmt.Errorf("read %s: %w", path, err)
@@ -335,17 +410,25 @@ func auditGoFileDeclassify(repoRoot, path string, theorems, usedTheorems map[str
 	if err != nil {
 		return 0, nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	rel, err := filepath.Rel(repoRoot, path)
+	rel, err := filepath.Rel(s.repoRoot, path)
 	if err != nil {
 		rel = path
+	}
+	relSlash := filepath.ToSlash(rel)
+	relPkg := filepath.ToSlash(filepath.Dir(rel))
+	if relPkg == "." {
+		relPkg = ""
 	}
 	fctx := &declassifyFileCtx{
 		parsed:       parsed,
 		fset:         fset,
 		srcLines:     strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n"),
-		rel:          filepath.ToSlash(rel),
-		theorems:     theorems,
-		usedTheorems: usedTheorems,
+		rel:          relSlash,
+		relPkg:       relPkg,
+		theorems:     s.theorems,
+		usedTheorems: s.usedTheorems,
+		bindings:     s.bindings,
+		usedBindings: s.usedBindings,
 		usedComments: make(map[token.Pos]int),
 	}
 	calls, allowedIdents := collectDeclassifyCalls(parsed)
@@ -358,24 +441,39 @@ func auditGoFileDeclassify(repoRoot, path string, theorems, usedTheorems map[str
 	return len(calls), violations, nil
 }
 
-func collectDeclassifyCalls(parsed *ast.File) ([]*ast.CallExpr, map[*ast.Ident]bool) {
+func collectDeclassifyCalls(parsed *ast.File) ([]declassifyCall, map[*ast.Ident]bool) {
 	allowedIdents := make(map[*ast.Ident]bool)
-	var calls []*ast.CallExpr
-	ast.Inspect(parsed, func(n ast.Node) bool {
-		switch node := n.(type) {
+	var calls []declassifyCall
+	for _, decl := range parsed.Decls {
+		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if node.Name != nil && node.Name.Name == "DeclassifyBool" {
-				allowedIdents[node.Name] = true
+			if d.Name != nil && d.Name.Name == "DeclassifyBool" {
+				allowedIdents[d.Name] = true
 			}
-		case *ast.CallExpr:
-			if id := declassifyCallIdent(node.Fun); id != nil {
-				allowedIdents[id] = true
-				calls = append(calls, node)
+			fnName := astFuncKey(d)
+			if d.Body != nil {
+				calls = appendDeclassifyCallsInNode(d.Body, fnName, calls, allowedIdents)
 			}
+		default:
+			calls = appendDeclassifyCallsInNode(d, "<package-init>", calls, allowedIdents)
+		}
+	}
+	return calls, allowedIdents
+}
+
+func appendDeclassifyCallsInNode(node ast.Node, fnName string, calls []declassifyCall, allowedIdents map[*ast.Ident]bool) []declassifyCall {
+	ast.Inspect(node, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if id := declassifyCallIdent(call.Fun); id != nil {
+			allowedIdents[id] = true
+			calls = append(calls, declassifyCall{call: call, funcName: fnName})
 		}
 		return true
 	})
-	return calls, allowedIdents
+	return calls
 }
 
 func collectNonCallDeclassifyRefs(fctx *declassifyFileCtx, allowedIdents map[*ast.Ident]bool) []string {
@@ -407,9 +505,9 @@ func declassifyCallIdent(fun ast.Expr) *ast.Ident {
 	return nil
 }
 
-func (fctx *declassifyFileCtx) validateCallsite(call *ast.CallExpr) string {
-	callLine := fctx.fset.Position(call.Pos()).Line
-	matches, errMsg := fctx.extractTags(call, callLine)
+func (fctx *declassifyFileCtx) validateCallsite(dc declassifyCall) string {
+	callLine := fctx.fset.Position(dc.call.Pos()).Line
+	matches, errMsg := fctx.extractTags(dc.call, callLine)
 	if errMsg != "" {
 		return errMsg
 	}
@@ -436,6 +534,14 @@ func (fctx *declassifyFileCtx) validateCallsite(call *ast.CallExpr) string {
 			fctx.rel, callLine, m.name, probabilisticCTRelPath)
 	}
 	fctx.usedTheorems[m.name] = true
+	if fctx.bindings != nil {
+		b := declassifyBinding{relPkg: fctx.relPkg, funcName: dc.funcName, theorem: m.name}
+		if fctx.bindings[b] == 0 {
+			return fmt.Sprintf("%s:%d: DeclassifyBool callsite in %s.%s with theorem %q is not in approved binding table",
+				fctx.rel, callLine, fctx.relPkg, dc.funcName, m.name)
+		}
+		fctx.usedBindings[b]++
+	}
 	return ""
 }
 

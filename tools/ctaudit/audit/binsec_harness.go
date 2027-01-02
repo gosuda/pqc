@@ -478,8 +478,13 @@ func checkBinsecManifestParity(entries []binsecManifestEntry, decls []binsecHarn
 	return checkUnregisteredHarnesses(decls, manifestBinsec)
 }
 
-func indexManifestBinsec(entries []binsecManifestEntry, declBySym map[string]binsecHarnessDecl) (map[string]binsecManifestEntry, error) {
-	manifestBinsec := make(map[string]binsecManifestEntry)
+type binsecManifestKey struct {
+	buildMode string
+	symbol    string
+}
+
+func indexManifestBinsec(entries []binsecManifestEntry, declBySym map[string]binsecHarnessDecl) (map[binsecManifestKey]binsecManifestEntry, error) {
+	manifestBinsec := make(map[binsecManifestKey]binsecManifestEntry)
 	for _, e := range entries {
 		impPath, funcName, err := splitBinsecSymbol(e.symbol)
 		if err != nil {
@@ -491,18 +496,27 @@ func indexManifestBinsec(entries []binsecManifestEntry, declBySym map[string]bin
 		if err := checkManifestBinsecEntry(e, impPath, declBySym); err != nil {
 			return nil, err
 		}
-		if prev, dup := manifestBinsec[e.symbol]; dup {
-			return nil, fmt.Errorf("ctaudit binsec-harness: duplicate entry for harness %s in %s:%d and %s:%d", e.symbol, prev.shard, prev.line, e.shard, e.line)
+		key := binsecManifestKey{buildMode: e.buildMode, symbol: e.symbol}
+		if prev, dup := manifestBinsec[key]; dup {
+			return nil, fmt.Errorf("ctaudit binsec-harness: duplicate entry for harness (%s, %s) in %s:%d and %s:%d", e.buildMode, e.symbol, prev.shard, prev.line, e.shard, e.line)
 		}
-		manifestBinsec[e.symbol] = e
+		manifestBinsec[key] = e
 	}
 	return manifestBinsec, nil
 }
 
-func checkUnregisteredHarnesses(decls []binsecHarnessDecl, manifestBinsec map[string]binsecManifestEntry) error {
+func hasRegisteredBinsecHarness(manifestBinsec map[binsecManifestKey]binsecManifestEntry, symbol string) bool {
+	if _, ok := manifestBinsec[binsecManifestKey{buildMode: "purego", symbol: symbol}]; ok {
+		return true
+	}
+	_, ok := manifestBinsec[binsecManifestKey{buildMode: "default", symbol: symbol}]
+	return ok
+}
+
+func checkUnregisteredHarnesses(decls []binsecHarnessDecl, manifestBinsec map[binsecManifestKey]binsecManifestEntry) error {
 	var unregistered []string
 	for _, d := range decls {
-		if _, ok := manifestBinsec[d.symbol]; !ok {
+		if !hasRegisteredBinsecHarness(manifestBinsec, d.symbol) {
 			unregistered = append(unregistered, fmt.Sprintf("%s (%s:%d)", d.symbol, d.relFile, d.line))
 		}
 	}

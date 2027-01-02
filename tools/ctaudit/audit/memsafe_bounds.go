@@ -45,22 +45,29 @@ func hasAllowedPanicAnnotation(loc siteLoc, lp *packages.Package, pkgPath string
 }
 
 func fileHasAllowedPanic(fset *token.FileSet, file *ast.File, spec panicSiteSpec) bool {
-	cmap := ast.NewCommentMap(fset, file, file.Comments)
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Body == nil || fd.Name == nil || fd.Name.Name != spec.fnName {
 			continue
 		}
-		if funcDeclAllowsPanic(fset, cmap, fd, spec) {
+		if funcDeclAllowsPanic(fset, file, fd, spec) {
 			return true
 		}
 	}
 	return false
 }
 
-func funcDeclAllowsPanic(fset *token.FileSet, cmap ast.CommentMap, fd *ast.FuncDecl, spec panicSiteSpec) bool {
+func funcDeclAllowsPanic(fset *token.FileSet, file *ast.File, fd *ast.FuncDecl, spec panicSiteSpec) bool {
 	if isAllowedStdlibEncapsulate(fd) || isAllowedStdlibAEADSeal(fd) {
 		return true
+	}
+	if spec.pkgPath == keccakInternalPkg {
+		if countPanicCallsOnLine(fset, fd.Body, spec.targetPos.Line) != 1 {
+			return false
+		}
+		return panicCallMatchesLine(fset, fd, spec.targetPos.Line, func(call *ast.CallExpr) bool {
+			return hasLineAllowTag(fset, file.Comments, call, keccakPanicAllowTag)
+		})
 	}
 	baseName := filepath.Base(spec.targetPos.Filename)
 	if !isMLDSAPackUnexported(spec.pkgPath, baseName, fd) {
@@ -69,10 +76,13 @@ func funcDeclAllowsPanic(fset *token.FileSet, cmap ast.CommentMap, fd *ast.FuncD
 	if fd.Doc != nil && strings.Contains(fd.Doc.Text(), "nopanic:allow-internal-bce") {
 		return true
 	}
-	return panicCallHasAllowComment(fset, cmap, fd, spec.targetPos.Line)
+	cmap := ast.NewCommentMap(fset, file, file.Comments)
+	return panicCallMatchesLine(fset, fd, spec.targetPos.Line, func(call *ast.CallExpr) bool {
+		return hasAllowComment(cmap, call)
+	})
 }
 
-func panicCallHasAllowComment(fset *token.FileSet, cmap ast.CommentMap, fd *ast.FuncDecl, line int) bool {
+func panicCallMatchesLine(fset *token.FileSet, fd *ast.FuncDecl, line int, pred func(*ast.CallExpr) bool) bool {
 	allowed := false
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		if allowed {
@@ -82,7 +92,7 @@ func panicCallHasAllowComment(fset *token.FileSet, cmap ast.CommentMap, fd *ast.
 		if call == nil {
 			return true
 		}
-		if fset.Position(call.Pos()).Line == line && hasAllowComment(cmap, call) {
+		if fset.Position(call.Pos()).Line == line && pred(call) {
 			allowed = true
 			return false
 		}

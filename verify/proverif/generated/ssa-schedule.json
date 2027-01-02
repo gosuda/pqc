@@ -47,7 +47,7 @@
     },
     {
       "path": "cascade/epoch.go",
-      "sha256": "5ae0c51d85d0b0f1a4b9f9019df477c10ecb2ff0e85feaf2d67f68e23959c298"
+      "sha256": "e7763ab5b2b4b544b294f03edfeb6844bba16b3573717628bd189ff6fa1f83a8"
     },
     {
       "path": "cascade/handshake.go",
@@ -79,7 +79,7 @@
     },
     {
       "path": "cascade/ratchet.go",
-      "sha256": "47fd2fc26096bfb2436a8c1cc547b1aeae0d9b90607be84eabf57b66923aa14b"
+      "sha256": "15d676a22dcd72d0ec42ed173f7857aca93cf6caa65e5d5e92fa5f79c5e12d85"
     },
     {
       "path": "cascade/session.go",
@@ -107,7 +107,7 @@
     },
     {
       "path": "internal/boxaead/boxaead.go",
-      "sha256": "d5f5d0ea7b36e420485f54b0c31a97cadf5c71e677cacb6ffe1e3e405e548f59"
+      "sha256": "b0136430a9cbcdc91069ed4c8a15baa5f588487acaf63320fc55ab2b9417093c"
     },
     {
       "path": "internal/boxaead/domains_gen.go",
@@ -155,11 +155,11 @@
     },
     {
       "path": "sealbox/sealbox.go",
-      "sha256": "adb427a87140eae12f7be980d7c2241357e0b127c147842a1996c08ec1ac4651"
+      "sha256": "87965c7dcfa6e4b898be29e12f2e49be1c8fca2908dbadb86f90b71f323332d5"
     },
     {
       "path": "sealbox/stream.go",
-      "sha256": "66dfc1519a6cb88be18282dffa4a31cb7b4fd279bae4270a5f486eb0cd84653e"
+      "sha256": "5e9d406cdcb9020999ad97866a40221e0920bba9ffda16872b58fc11b0669df9"
     },
     {
       "path": "sign/hybrid/mldsaed25519/core_verified.go",
@@ -216,7 +216,7 @@
         },
         {
           "path": "internal/boxaead/boxaead.go",
-          "sha256": "d5f5d0ea7b36e420485f54b0c31a97cadf5c71e677cacb6ffe1e3e405e548f59"
+          "sha256": "b0136430a9cbcdc91069ed4c8a15baa5f588487acaf63320fc55ab2b9417093c"
         },
         {
           "path": "internal/boxaead/domains_gen.go",
@@ -888,12 +888,12 @@
               "callee": "gosuda.org/pqc/internal/boxaead.Op.computeCTXTag",
               "inputs": [
                 "op",
-                "t4[t30-16:int:]"
+                "t4[t29-16:int:]"
               ],
               "outputs": [
-                "t35"
+                "t34"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:199"
+              "source_pos": "internal/boxaead/boxaead.go:203"
             }
           ]
         },
@@ -916,7 +916,7 @@
               "outputs": [
                 "t32"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:252"
+              "source_pos": "internal/boxaead/boxaead.go:257"
             },
             {
               "op": "aead_open",
@@ -929,7 +929,7 @@
               "outputs": [
                 "t3"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:262"
+              "source_pos": "internal/boxaead/boxaead.go:267"
             }
           ]
         }
@@ -2492,7 +2492,7 @@
         },
         {
           "path": "cascade/ratchet.go",
-          "sha256": "47fd2fc26096bfb2436a8c1cc547b1aeae0d9b90607be84eabf57b66923aa14b"
+          "sha256": "15d676a22dcd72d0ec42ed173f7857aca93cf6caa65e5d5e92fa5f79c5e12d85"
         },
         {
           "path": "cascade/session.go",
@@ -7249,7 +7249,7 @@
               "outputs": [
                 "t15"
               ],
-              "source_pos": "cascade/ratchet.go:542"
+              "source_pos": "cascade/ratchet.go:548"
             },
             {
               "op": "kem_decaps",
@@ -7262,7 +7262,7 @@
               "outputs": [
                 "t29"
               ],
-              "source_pos": "cascade/ratchet.go:548"
+              "source_pos": "cascade/ratchet.go:554"
             },
             {
               "op": "ratchet_keys",
@@ -7274,7 +7274,7 @@
               "outputs": [
                 "t66"
               ],
-              "source_pos": "cascade/ratchet.go:554"
+              "source_pos": "cascade/ratchet.go:560"
             },
             {
               "op": "guard",
@@ -7287,7 +7287,7 @@
                 "t76"
               ],
               "guard": "verifyConfirmTag",
-              "source_pos": "cascade/ratchet.go:568"
+              "source_pos": "cascade/ratchet.go:574"
             }
           ]
         },
@@ -7490,7 +7490,7 @@
       "go_files": [
         {
           "path": "cascade/epoch.go",
-          "sha256": "5ae0c51d85d0b0f1a4b9f9019df477c10ecb2ff0e85feaf2d67f68e23959c298"
+          "sha256": "e7763ab5b2b4b544b294f03edfeb6844bba16b3573717628bd189ff6fa1f83a8"
         },
         {
           "path": "cascade/protocol_gen.go",
@@ -9107,7 +9107,7 @@
       "go_files": [
         {
           "path": "internal/boxaead/boxaead.go",
-          "sha256": "d5f5d0ea7b36e420485f54b0c31a97cadf5c71e677cacb6ffe1e3e405e548f59"
+          "sha256": "b0136430a9cbcdc91069ed4c8a15baa5f588487acaf63320fc55ab2b9417093c"
         },
         {
           "path": "internal/boxaead/domains_gen.go",
@@ -9127,11 +9127,11 @@
         },
         {
           "path": "sealbox/sealbox.go",
-          "sha256": "adb427a87140eae12f7be980d7c2241357e0b127c147842a1996c08ec1ac4651"
+          "sha256": "87965c7dcfa6e4b898be29e12f2e49be1c8fca2908dbadb86f90b71f323332d5"
         },
         {
           "path": "sealbox/stream.go",
-          "sha256": "66dfc1519a6cb88be18282dffa4a31cb7b4fd279bae4270a5f486eb0cd84653e"
+          "sha256": "5e9d406cdcb9020999ad97866a40221e0920bba9ffda16872b58fc11b0669df9"
         }
       ],
       "public_roots": [
@@ -9220,7 +9220,7 @@
               "outputs": [
                 "t63"
               ],
-              "source_pos": "sealbox/sealbox.go:398"
+              "source_pos": "sealbox/sealbox.go:399"
             },
             {
               "op": "aead_seal",
@@ -9233,7 +9233,7 @@
               "outputs": [
                 "t91"
               ],
-              "source_pos": "sealbox/sealbox.go:412"
+              "source_pos": "sealbox/sealbox.go:413"
             }
           ]
         },
@@ -9251,13 +9251,13 @@
               "callee": "gosuda.org/pqc/sealbox.(*PrivateKey).openEnvelope",
               "inputs": [
                 "sk",
-                "args.ciphertext[:t19][2:int:]",
+                "args.ciphertext[:t20][2:int:]",
                 "complit"
               ],
               "outputs": [
-                "t51"
+                "t54"
               ],
-              "source_pos": "sealbox/sealbox.go:652"
+              "source_pos": "sealbox/sealbox.go:674"
             },
             {
               "op": "aead_open",
@@ -9265,12 +9265,12 @@
               "inputs": [
                 "complit",
                 "dst",
-                "args.ciphertext[t19:]"
+                "body"
               ],
               "outputs": [
-                "t71"
+                "t15"
               ],
-              "source_pos": "sealbox/sealbox.go:663"
+              "source_pos": "sealbox/sealbox.go:684"
             }
           ]
         },
@@ -9292,7 +9292,7 @@
               "outputs": [
                 "t61"
               ],
-              "source_pos": "sealbox/stream.go:75"
+              "source_pos": "sealbox/stream.go:76"
             },
             {
               "op": "stream_init",
@@ -9303,7 +9303,7 @@
               "outputs": [
                 "t70"
               ],
-              "source_pos": "sealbox/stream.go:84"
+              "source_pos": "sealbox/stream.go:85"
             },
             {
               "op": "stream_init",
@@ -9314,7 +9314,7 @@
               "outputs": [
                 "t117"
               ],
-              "source_pos": "sealbox/stream.go:100"
+              "source_pos": "sealbox/stream.go:101"
             }
           ]
         },
@@ -9338,7 +9338,7 @@
               "outputs": [
                 "t44"
               ],
-              "source_pos": "sealbox/stream.go:247"
+              "source_pos": "sealbox/stream.go:249"
             },
             {
               "op": "stream_init",
@@ -9349,7 +9349,7 @@
               "outputs": [
                 "t65"
               ],
-              "source_pos": "sealbox/stream.go:253"
+              "source_pos": "sealbox/stream.go:255"
             }
           ]
         },
@@ -9374,7 +9374,7 @@
               "outputs": [
                 "t23"
               ],
-              "source_pos": "sealbox/stream.go:212"
+              "source_pos": "sealbox/stream.go:213"
             },
             {
               "op": "stream_init",
@@ -9383,9 +9383,9 @@
                 "or.State"
               ],
               "outputs": [
-                "t30"
+                "t3"
               ],
-              "source_pos": "sealbox/stream.go:221"
+              "source_pos": "sealbox/stream.go:224"
             }
           ]
         },
@@ -11242,7 +11242,7 @@
               "outputs": [
                 "t31"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:234"
+              "source_pos": "internal/boxaead/boxaead.go:239"
             },
             {
               "op": "aead_seal",
@@ -11253,7 +11253,7 @@
               "outputs": [
                 "t43"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:228"
+              "source_pos": "internal/boxaead/boxaead.go:233"
             },
             {
               "op": "aead_open",
@@ -11268,7 +11268,7 @@
               "outputs": [
                 "t46"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:229"
+              "source_pos": "internal/boxaead/boxaead.go:234"
             }
           ]
         },
@@ -11290,7 +11290,7 @@
               "outputs": [
                 "t9"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:273"
+              "source_pos": "internal/boxaead/boxaead.go:278"
             },
             {
               "op": "aead_seal",
@@ -11301,7 +11301,7 @@
               "outputs": [
                 "t16"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:279"
+              "source_pos": "internal/boxaead/boxaead.go:284"
             },
             {
               "op": "aead_seal",
@@ -11315,7 +11315,7 @@
               "outputs": [
                 "t28"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:277"
+              "source_pos": "internal/boxaead/boxaead.go:282"
             },
             {
               "op": "aead_seal",
@@ -11326,7 +11326,7 @@
               "outputs": [
                 "t39"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:288"
+              "source_pos": "internal/boxaead/boxaead.go:293"
             },
             {
               "op": "aead_seal",
@@ -11341,7 +11341,7 @@
               "outputs": [
                 "t42"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:289"
+              "source_pos": "internal/boxaead/boxaead.go:294"
             },
             {
               "op": "aead_seal",
@@ -11355,7 +11355,7 @@
               "outputs": [
                 "t56"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:284"
+              "source_pos": "internal/boxaead/boxaead.go:289"
             }
           ]
         },
@@ -11377,7 +11377,7 @@
               "outputs": [
                 "t9"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:300"
+              "source_pos": "internal/boxaead/boxaead.go:305"
             },
             {
               "op": "aead_seal",
@@ -11388,7 +11388,7 @@
               "outputs": [
                 "t16"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:306"
+              "source_pos": "internal/boxaead/boxaead.go:311"
             },
             {
               "op": "aead_open",
@@ -11402,7 +11402,7 @@
               "outputs": [
                 "t28"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:304"
+              "source_pos": "internal/boxaead/boxaead.go:309"
             },
             {
               "op": "aead_seal",
@@ -11413,7 +11413,7 @@
               "outputs": [
                 "t41"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:315"
+              "source_pos": "internal/boxaead/boxaead.go:320"
             },
             {
               "op": "aead_open",
@@ -11428,7 +11428,7 @@
               "outputs": [
                 "t44"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:316"
+              "source_pos": "internal/boxaead/boxaead.go:321"
             },
             {
               "op": "aead_open",
@@ -11442,7 +11442,7 @@
               "outputs": [
                 "t58"
               ],
-              "source_pos": "internal/boxaead/boxaead.go:311"
+              "source_pos": "internal/boxaead/boxaead.go:316"
             }
           ]
         }

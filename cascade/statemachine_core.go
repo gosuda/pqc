@@ -91,18 +91,6 @@ type pqsEpochOpenStep struct {
 	ErrCode                               uint8
 }
 
-type pqsStreamCoreState struct {
-	CurSeg, NextSeq                             uint64
-	LastWasRekey, Closed, PeerConfirmed, Failed bool
-}
-
-type pqsStreamStep struct {
-	Next                                                               pqsStreamCoreState
-	AssignedSeg, AssignedSeq                                           uint64
-	AdvanceSegChain, NoOp, PeerJustConfirmed, ZeroizeSecrets, Accepted bool
-	ErrCode                                                            uint8
-}
-
 /*@
 pure
 decreases
@@ -225,15 +213,6 @@ pure
 decreases
 @*/
 
-func isAllowedStreamFrameCore(frameType uint8) bool {
-	return frameType == frameCoreData || frameType == frameCoreRekey || frameType == frameCoreClose || frameType == frameCorePadding
-}
-
-/*@
-pure
-decreases
-@*/
-
 func isEpochReplayRejectedCore(ep pqsEpochRecvState, inp pqsEpochOpenInput) bool {
 	return ep.ReplayInitialized && inp.PktSeq <= ep.ReplayHighest && (inp.PktSeq == ep.ReplayHighest || ep.ReplayHighest-inp.PktSeq >= inp.ReplayWindow || inp.AlreadySeen)
 }
@@ -269,22 +248,28 @@ func initHandshakeCore(pattern uint8, initiator bool) (res pqsHandshakeStep) {
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && res.Next.Failed && !res.Next.Finished && !res.Next.SplitDone && res.Next.EphemeralSKConsumed == st.EphemeralSKConsumed && res.Next.Block3AAuthed == st.Block3AAuthed && res.Next.Block3AFailures == st.Block3AFailures && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && res.Next.Failed && !res.Next.Finished && !res.Next.SplitDone && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed && (validHandshakeCore(st) ==> (res.Next.EphemeralSKConsumed == st.EphemeralSKConsumed && res.Next.Block3AAuthed == st.Block3AAuthed && res.Next.Block3AFailures == st.Block3AFailures))
 @*/
 
 func failHandshakeCore(st pqsHandshakeState) (res pqsHandshakeStep) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSCryptoFailed}
+	}
 	failed := st
 	failed.Failed, failed.Finished, failed.SplitDone = true, false, false
 	return pqsHandshakeStep{Next: failed, ZeroizeSecrets: true, ErrCode: errPQSCryptoFailed}
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && (isHandshakeTerminal(st) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((!isHandshakeTerminal(st) && !isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, true)) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((!isHandshakeTerminal(st) && isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, true) && !cryptoOK) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((!isHandshakeTerminal(st) && isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, true) && cryptoOK) ==> (!res.Next.Failed && res.Next.Flight == st.Flight+uint8(1) && res.Next.Finished == isFinalFlight(st.Pattern, res.Next.Flight) && res.CanSplit == res.Next.Finished && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && (!validHandshakeCore(st) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && isHandshakeTerminal(st)) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, true)) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, true) && !cryptoOK) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && isExpectedFlightDirection(st.Pattern, st.Initiator, st.Flight, true) && cryptoOK) ==> (!res.Next.Failed && res.Next.Flight == st.Flight+uint8(1) && res.Next.Finished == isFinalFlight(st.Pattern, res.Next.Flight) && res.CanSplit == res.Next.Finished && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
 @*/
 
 func stepHandshakeWriteCore(st pqsHandshakeState, cryptoOK bool) (res pqsHandshakeStep) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
+	}
 	if isHandshakeTerminal(st) {
 		return pqsHandshakeStep{Next: st, ZeroizeSecrets: st.Failed, ErrCode: errPQSInvalidState}
 	}
@@ -303,11 +288,14 @@ func stepHandshakeWriteCore(st pqsHandshakeState, cryptoOK bool) (res pqsHandsha
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && (isHandshakeTerminal(st) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((!isHandshakeTerminal(st) && (st.Initiator || st.Flight != uint8(0))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((!isHandshakeTerminal(st) && !st.Initiator && st.Flight == uint8(0) && !cryptoOK) ==> (res.Next == st && !res.Next.Failed && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((!isHandshakeTerminal(st) && !st.Initiator && st.Flight == uint8(0) && cryptoOK) ==> (!res.Next.Failed && res.Next.Flight == uint8(1) && !res.Next.Finished && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSOK))
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && (!validHandshakeCore(st) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && isHandshakeTerminal(st)) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && (st.Initiator || st.Flight != uint8(0))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.Initiator && st.Flight == uint8(0) && !cryptoOK) ==> (res.Next == st && !res.Next.Failed && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.Initiator && st.Flight == uint8(0) && cryptoOK) ==> (!res.Next.Failed && res.Next.Flight == uint8(1) && !res.Next.Finished && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSOK))
 @*/
 
 func stepHandshakeReadF1Core(st pqsHandshakeState, cryptoOK bool) (res pqsHandshakeStep) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
+	}
 	if isHandshakeTerminal(st) {
 		return pqsHandshakeStep{Next: st, ZeroizeSecrets: st.Failed, ErrCode: errPQSInvalidState}
 	}
@@ -323,11 +311,14 @@ func stepHandshakeReadF1Core(st pqsHandshakeState, cryptoOK bool) (res pqsHandsh
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && ((isHandshakeTerminal(st) || st.EphemeralSKConsumed) ==> (res.Next.Failed == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((!isHandshakeTerminal(st) && !st.EphemeralSKConsumed && (!st.Initiator || st.Flight != uint8(1))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((!isHandshakeTerminal(st) && !st.EphemeralSKConsumed && st.Initiator && st.Flight == uint8(1) && !cryptoOK) ==> (res.Next.EphemeralSKConsumed && res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((!isHandshakeTerminal(st) && !st.EphemeralSKConsumed && st.Initiator && st.Flight == uint8(1) && cryptoOK) ==> (res.Next.EphemeralSKConsumed && !res.Next.Failed && res.Next.Flight == uint8(2) && res.Next.Finished == isFinalFlight(st.Pattern, uint8(2)) && res.CanSplit == res.Next.Finished && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && (!validHandshakeCore(st) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && (isHandshakeTerminal(st) || st.EphemeralSKConsumed)) ==> (res.Next.Failed == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.EphemeralSKConsumed && (!st.Initiator || st.Flight != uint8(1))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.EphemeralSKConsumed && st.Initiator && st.Flight == uint8(1) && !cryptoOK) ==> (res.Next.EphemeralSKConsumed && res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.EphemeralSKConsumed && st.Initiator && st.Flight == uint8(1) && cryptoOK) ==> (res.Next.EphemeralSKConsumed && !res.Next.Failed && res.Next.Flight == uint8(2) && res.Next.Finished == isFinalFlight(st.Pattern, uint8(2)) && res.CanSplit == res.Next.Finished && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
 @*/
 
 func stepHandshakeConsumeEphemeralF2Core(st pqsHandshakeState, cryptoOK bool) (res pqsHandshakeStep) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
+	}
 	if isHandshakeTerminal(st) || st.EphemeralSKConsumed {
 		return pqsHandshakeStep{Next: st, ZeroizeSecrets: st.Failed || st.EphemeralSKConsumed, ErrCode: errPQSInvalidState}
 	}
@@ -347,11 +338,14 @@ func stepHandshakeConsumeEphemeralF2Core(st pqsHandshakeState, cryptoOK bool) (r
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && ((isHandshakeTerminal(st) || st.Block3AAuthed) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((!isHandshakeTerminal(st) && !st.Block3AAuthed && (st.Pattern != patternCoreXX || st.Initiator || st.Flight != uint8(2))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((!isHandshakeTerminal(st) && !st.Block3AAuthed && st.Pattern == patternCoreXX && !st.Initiator && st.Flight == uint8(2) && !block3AOK && st.Block3AFailures+uint8(1) < maxBlock3AFailures) ==> (!res.Next.Failed && !res.Next.Block3AAuthed && res.Next.Block3AFailures == st.Block3AFailures+uint8(1) && res.Next.Flight == uint8(2) && !res.ZeroizeSecrets && res.ErrCode == errPQSCryptoFailed)) && ((!isHandshakeTerminal(st) && !st.Block3AAuthed && st.Pattern == patternCoreXX && !st.Initiator && st.Flight == uint8(2) && !block3AOK && st.Block3AFailures+uint8(1) >= maxBlock3AFailures) ==> (res.Next.Failed && !res.Next.Block3AAuthed && res.Next.Block3AFailures == maxBlock3AFailures && res.ZeroizeSecrets && res.ErrCode == errPQSCryptoFailed)) && ((!isHandshakeTerminal(st) && !st.Block3AAuthed && st.Pattern == patternCoreXX && !st.Initiator && st.Flight == uint8(2) && block3AOK) ==> (!res.Next.Failed && res.Next.Block3AAuthed && canDecapsXXStaticCore(res.Next) && res.Next.Flight == uint8(2) && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && (!validHandshakeCore(st) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && (isHandshakeTerminal(st) || st.Block3AAuthed)) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.Block3AAuthed && (st.Pattern != patternCoreXX || st.Initiator || st.Flight != uint8(2))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.Block3AAuthed && st.Pattern == patternCoreXX && !st.Initiator && st.Flight == uint8(2) && !block3AOK && st.Block3AFailures+uint8(1) < maxBlock3AFailures) ==> (!res.Next.Failed && !res.Next.Block3AAuthed && res.Next.Block3AFailures == st.Block3AFailures+uint8(1) && res.Next.Flight == uint8(2) && !res.ZeroizeSecrets && res.ErrCode == errPQSCryptoFailed)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.Block3AAuthed && st.Pattern == patternCoreXX && !st.Initiator && st.Flight == uint8(2) && !block3AOK && st.Block3AFailures+uint8(1) >= maxBlock3AFailures) ==> (res.Next.Failed && !res.Next.Block3AAuthed && res.Next.Block3AFailures == maxBlock3AFailures && res.ZeroizeSecrets && res.ErrCode == errPQSCryptoFailed)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && !st.Block3AAuthed && st.Pattern == patternCoreXX && !st.Initiator && st.Flight == uint8(2) && block3AOK) ==> (!res.Next.Failed && res.Next.Block3AAuthed && canDecapsXXStaticCore(res.Next) && res.Next.Flight == uint8(2) && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
 @*/
 
 func stepHandshakeXXF3ACore(st pqsHandshakeState, block3AOK bool) (res pqsHandshakeStep) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
+	}
 	if isHandshakeTerminal(st) || st.Block3AAuthed {
 		return pqsHandshakeStep{Next: st, ZeroizeSecrets: st.Failed, ErrCode: errPQSInvalidState}
 	}
@@ -372,11 +366,14 @@ func stepHandshakeXXF3ACore(st pqsHandshakeState, block3AOK bool) (res pqsHandsh
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && ((!canDecapsXXStaticCore(st)) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode != errPQSOK)) && ((canDecapsXXStaticCore(st) && !block3BOK) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((canDecapsXXStaticCore(st) && block3BOK) ==> (!res.Next.Failed && res.Next.Flight == uint8(3) && !res.Next.Finished && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSOK))
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && (!validHandshakeCore(st) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && !canDecapsXXStaticCore(st)) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode != errPQSOK)) && ((validHandshakeCore(st) && canDecapsXXStaticCore(st) && !block3BOK) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((validHandshakeCore(st) && canDecapsXXStaticCore(st) && block3BOK) ==> (!res.Next.Failed && res.Next.Flight == uint8(3) && !res.Next.Finished && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSOK))
 @*/
 
 func stepHandshakeXXF3BCore(st pqsHandshakeState, block3BOK bool) (res pqsHandshakeStep) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
+	}
 	if !canDecapsXXStaticCore(st) {
 		return pqsHandshakeStep{Next: st, ZeroizeSecrets: st.Failed, ErrCode: errPQSInvalidState}
 	}
@@ -389,11 +386,14 @@ func stepHandshakeXXF3BCore(st pqsHandshakeState, block3BOK bool) (res pqsHandsh
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && (isHandshakeTerminal(st) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((!isHandshakeTerminal(st) && (st.Pattern != patternCoreXX || !st.Initiator || st.Flight != uint8(3))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((!isHandshakeTerminal(st) && st.Pattern == patternCoreXX && st.Initiator && st.Flight == uint8(3) && !cryptoOK) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((!isHandshakeTerminal(st) && st.Pattern == patternCoreXX && st.Initiator && st.Flight == uint8(3) && cryptoOK) ==> (!res.Next.Failed && res.Next.Flight == uint8(4) && res.Next.Finished && res.CanSplit && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && (!validHandshakeCore(st) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && isHandshakeTerminal(st)) ==> (res.Next == st && res.ZeroizeSecrets == st.Failed && !res.CanSplit && res.ErrCode == errPQSInvalidState)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && (st.Pattern != patternCoreXX || !st.Initiator || st.Flight != uint8(3))) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSFlightOrder)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && st.Pattern == patternCoreXX && st.Initiator && st.Flight == uint8(3) && !cryptoOK) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSCryptoFailed)) && ((validHandshakeCore(st) && !isHandshakeTerminal(st) && st.Pattern == patternCoreXX && st.Initiator && st.Flight == uint8(3) && cryptoOK) ==> (!res.Next.Failed && res.Next.Flight == uint8(4) && res.Next.Finished && res.CanSplit && !res.ZeroizeSecrets && res.ErrCode == errPQSOK))
 @*/
 
 func stepHandshakeXXF4Core(st pqsHandshakeState, cryptoOK bool) (res pqsHandshakeStep) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
+	}
 	if isHandshakeTerminal(st) {
 		return pqsHandshakeStep{Next: st, ZeroizeSecrets: st.Failed, ErrCode: errPQSInvalidState}
 	}
@@ -409,11 +409,14 @@ func stepHandshakeXXF4Core(st pqsHandshakeState, cryptoOK bool) (res pqsHandshak
 }
 
 /*@
-requires validHandshakeCore(st) && 0 <= st.Flight && 0 <= st.Block3AFailures
-ensures  validHandshakeCore(res.Next) && ((st.Failed || st.SplitDone) ==> (res.Next == st && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState && sess.Failed)) && ((!st.Failed && !st.SplitDone && !st.Finished) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSNotFinished && sess.Failed)) && ((!st.Failed && st.Finished && !st.SplitDone) ==> (!res.Next.Failed && res.Next.Finished && res.Next.SplitDone && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSOK && !sess.Failed && validSessionModeCore(sess) && validSessionEpochSlotsCore(sess) && sess.Mode == modeCoreUnbound && sess.Initiator == st.Initiator && sess.PeerConfirmed == st.Initiator && canExportNextPSKCore(sess) == st.Initiator && sess.SendEpoch == uint32(0) && sess.SendSeq == uint64(0) && sess.CurEpoch == uint32(0) && !sess.HasPrevEpoch && !sess.HasPendingRecvEpoch && !sess.OutboundInitActive && !sess.InboundReqActive))
+requires 0 <= st.Flight && 0 <= st.Block3AFailures
+ensures  validHandshakeCore(res.Next) && (!validHandshakeCore(st) ==> (res.Next.Failed && !res.Next.Finished && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState && sess.Failed)) && ((validHandshakeCore(st) && (st.Failed || st.SplitDone)) ==> (res.Next == st && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSInvalidState && sess.Failed)) && ((validHandshakeCore(st) && !st.Failed && !st.SplitDone && !st.Finished) ==> (res.Next == st && !res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSNotFinished && sess.Failed)) && ((validHandshakeCore(st) && !st.Failed && st.Finished && !st.SplitDone) ==> (!res.Next.Failed && res.Next.Finished && res.Next.SplitDone && res.ZeroizeSecrets && !res.CanSplit && res.ErrCode == errPQSOK && !sess.Failed && validSessionModeCore(sess) && validSessionEpochSlotsCore(sess) && sess.Mode == modeCoreUnbound && sess.Initiator == st.Initiator && sess.PeerConfirmed == st.Initiator && canExportNextPSKCore(sess) == st.Initiator && sess.SendEpoch == uint32(0) && sess.SendSeq == uint64(0) && sess.CurEpoch == uint32(0) && !sess.HasPrevEpoch && !sess.HasPendingRecvEpoch && !sess.OutboundInitActive && !sess.InboundReqActive))
 @*/
 
 func stepHandshakeSplitCore(st pqsHandshakeState) (res pqsHandshakeStep, sess pqsSessionCoreState) {
+	if !validHandshakeCore(st) {
+		return pqsHandshakeStep{Next: pqsHandshakeState{Pattern: patternCoreXX, Failed: true}, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}, pqsSessionCoreState{Failed: true}
+	}
 	if st.Failed || st.SplitDone {
 		return pqsHandshakeStep{Next: st, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}, pqsSessionCoreState{Failed: true}
 	}
@@ -427,13 +430,25 @@ func stepHandshakeSplitCore(st pqsHandshakeState) (res pqsHandshakeStep, sess pq
 }
 
 /*@
-requires validSessionModeCore(st)
-ensures  validSessionModeCore(res.Next) && (st.Mode == modeCoreDatagram ==> res.Next.Mode == modeCoreDatagram) && (st.Mode == modeCoreStream ==> res.Next.Mode == modeCoreStream) && ((st.Failed || st.Mode == modeCoreStream) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode != modeCoreStream) ==> (res.Accepted && res.Next.Mode == modeCoreDatagram && res.ErrCode == errPQSOK))
+pure
+decreases
+@*/
+
+func canAcquireStreamRoleCore(st pqsSessionCoreState, isWriter bool) bool {
+	return st.Mode != modeCoreDatagram && !(isWriter && st.HasStreamWriter) && !(!isWriter && st.HasStreamReader)
+}
+
+/*@
+requires true
+ensures  ((validSessionModeCore(st) || res.Accepted) ==> validSessionModeCore(res.Next)) && (st.Mode == modeCoreDatagram ==> res.Next.Mode == modeCoreDatagram) && (st.Mode == modeCoreStream ==> res.Next.Mode == modeCoreStream) && ((st.Failed || !validSessionModeCore(st) || st.Mode == modeCoreStream) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && validSessionModeCore(st) && st.Mode != modeCoreStream) ==> (res.Accepted && res.Next.Mode == modeCoreDatagram && res.ErrCode == errPQSOK))
 @*/
 
 func stepAcquireDatagramModeCore(st pqsSessionCoreState) (res pqsSessionStep) {
 	if st.Failed {
 		return pqsSessionStep{Next: st, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
+	}
+	if !validSessionModeCore(st) {
+		return pqsSessionStep{Next: st, ErrCode: errPQSInvalidState}
 	}
 	if st.Mode == modeCoreStream {
 		return pqsSessionStep{Next: st, ErrCode: errPQSModeConflict}
@@ -444,15 +459,18 @@ func stepAcquireDatagramModeCore(st pqsSessionCoreState) (res pqsSessionStep) {
 }
 
 /*@
-requires validSessionModeCore(st)
-ensures  validSessionModeCore(res.Next) && (st.Mode == modeCoreDatagram ==> res.Next.Mode == modeCoreDatagram) && (st.Mode == modeCoreStream ==> res.Next.Mode == modeCoreStream) && ((st.Failed || st.Mode == modeCoreDatagram || (isWriter && st.HasStreamWriter) || (!isWriter && st.HasStreamReader)) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode != modeCoreDatagram && !(isWriter && st.HasStreamWriter) && !(!isWriter && st.HasStreamReader)) ==> (res.Accepted && res.Next.Mode == modeCoreStream && res.ErrCode == errPQSOK && (isWriter ==> (res.Next.HasStreamWriter && res.Next.HasStreamReader == st.HasStreamReader)) && (!isWriter ==> (res.Next.HasStreamReader && res.Next.HasStreamWriter == st.HasStreamWriter))))
+requires true
+ensures  ((validSessionModeCore(st) || res.Accepted) ==> validSessionModeCore(res.Next)) && (st.Mode == modeCoreDatagram ==> res.Next.Mode == modeCoreDatagram) && (st.Mode == modeCoreStream ==> res.Next.Mode == modeCoreStream) && ((st.Failed || !validSessionModeCore(st) || !canAcquireStreamRoleCore(st, isWriter)) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && validSessionModeCore(st) && canAcquireStreamRoleCore(st, isWriter)) ==> (res.Accepted && res.Next.Mode == modeCoreStream && res.ErrCode == errPQSOK && (isWriter ==> (res.Next.HasStreamWriter && res.Next.HasStreamReader == st.HasStreamReader)) && (!isWriter ==> (res.Next.HasStreamReader && res.Next.HasStreamWriter == st.HasStreamWriter))))
 @*/
 
 func stepAcquireStreamRoleCore(st pqsSessionCoreState, isWriter bool) (res pqsSessionStep) {
 	if st.Failed {
 		return pqsSessionStep{Next: st, ZeroizeSecrets: true, ErrCode: errPQSInvalidState}
 	}
-	if st.Mode == modeCoreDatagram || (isWriter && st.HasStreamWriter) || (!isWriter && st.HasStreamReader) {
+	if !validSessionModeCore(st) {
+		return pqsSessionStep{Next: st, ErrCode: errPQSInvalidState}
+	}
+	if !canAcquireStreamRoleCore(st, isWriter) {
 		return pqsSessionStep{Next: st, ErrCode: errPQSModeConflict}
 	}
 	next := st
@@ -492,13 +510,13 @@ func stepDatagramSealCore(st pqsSessionCoreState, aeadOK bool) (res pqsSessionSt
 }
 
 /*@
-requires 0 <= ep.Epoch && 0 <= ep.ReplayHighest && 0 <= ep.CurSeg && ep.CurSeg <= maxSegCore && 0 <= ep.PrevSegGraceLeft && 0 <= inp.PktSeq && uint64(1) <= inp.ReplayWindow && inp.ReplayWindow <= maxReplayWindowCore
-ensures  ((!ep.Active || !isValidCandidateSegCore(ep, inp.PktSeq/segSizeCore) || isEpochReplayRejectedCore(ep, inp) || !inp.AEADOK) ==> (!res.Accepted && res.Next == ep && !res.PromoteNextSeg && !res.WipePrevSeg && res.ErrCode != errPQSOK)) && ((!inp.AEADOK) ==> (res.Next == ep && !res.Accepted && !res.PromoteNextSeg && !res.WipePrevSeg)) && ((ep.Active && isValidCandidateSegCore(ep, inp.PktSeq/segSizeCore) && !isEpochReplayRejectedCore(ep, inp) && inp.AEADOK) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.ReplayInitialized && res.Next.CurSeg <= maxSegCore && (inp.PktSeq/segSizeCore == ep.CurSeg+uint64(1) ==> (res.PromoteNextSeg && res.Next.CurSeg == ep.CurSeg+uint64(1) && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == inp.ReplayWindow)) && (inp.PktSeq/segSizeCore == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft <= uint64(1) ==> (res.WipePrevSeg && !res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == uint64(0))) && (inp.PktSeq/segSizeCore == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft > uint64(1) ==> (!res.WipePrevSeg && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == ep.PrevSegGraceLeft-uint64(1)))))
+requires 0 <= ep.Epoch && 0 <= ep.ReplayHighest && 0 <= ep.CurSeg && 0 <= ep.PrevSegGraceLeft && 0 <= inp.PktSeq && 0 <= inp.ReplayWindow
+ensures  ((!ep.Active || ep.CurSeg > maxSegCore || inp.ReplayWindow < uint64(1) || inp.ReplayWindow > maxReplayWindowCore || !isValidCandidateSegCore(ep, inp.PktSeq/segSizeCore) || isEpochReplayRejectedCore(ep, inp) || !inp.AEADOK) ==> (!res.Accepted && res.Next == ep && !res.PromoteNextSeg && !res.WipePrevSeg && res.ErrCode != errPQSOK)) && ((!inp.AEADOK) ==> (res.Next == ep && !res.Accepted && !res.PromoteNextSeg && !res.WipePrevSeg)) && ((ep.Active && ep.CurSeg <= maxSegCore && uint64(1) <= inp.ReplayWindow && inp.ReplayWindow <= maxReplayWindowCore && isValidCandidateSegCore(ep, inp.PktSeq/segSizeCore) && !isEpochReplayRejectedCore(ep, inp) && inp.AEADOK) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.ReplayInitialized && res.Next.CurSeg <= maxSegCore && (ep.CurSeg < maxSegCore && inp.PktSeq/segSizeCore == ep.CurSeg+uint64(1) ==> (res.PromoteNextSeg && res.Next.CurSeg == ep.CurSeg+uint64(1) && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == inp.ReplayWindow)) && (inp.PktSeq/segSizeCore == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft <= uint64(1) ==> (res.WipePrevSeg && !res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == uint64(0))) && (inp.PktSeq/segSizeCore == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft > uint64(1) ==> (!res.WipePrevSeg && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == ep.PrevSegGraceLeft-uint64(1)))))
 @*/
 
 func stepEpochRecvOpenCore(ep pqsEpochRecvState, inp pqsEpochOpenInput) (res pqsEpochOpenStep) {
 	pktSeg := inp.PktSeq / segSizeCore
-	if !ep.Active {
+	if !ep.Active || ep.CurSeg > maxSegCore || inp.ReplayWindow < uint64(1) || inp.ReplayWindow > maxReplayWindowCore {
 		return pqsEpochOpenStep{Next: ep, PktSeg: pktSeg, ErrCode: errPQSInvalidState}
 	}
 	if !isValidCandidateSegCore(ep, pktSeg) || isEpochReplayRejectedCore(ep, inp) {
@@ -512,7 +530,7 @@ func stepEpochRecvOpenCore(ep pqsEpochRecvState, inp pqsEpochOpenInput) (res pqs
 
 /*@
 requires ep.Active && 0 <= ep.Epoch && 0 <= ep.ReplayHighest && 0 <= ep.CurSeg && ep.CurSeg <= maxSegCore && 0 <= ep.PrevSegGraceLeft && 0 <= inp.PktSeq && uint64(1) <= inp.ReplayWindow && inp.ReplayWindow <= maxReplayWindowCore && pktSeg == inp.PktSeq/segSizeCore && isValidCandidateSegCore(ep, pktSeg)
-ensures  res.Accepted && res.ErrCode == errPQSOK && res.Next.ReplayInitialized && res.Next.CurSeg <= maxSegCore && (pktSeg == ep.CurSeg+uint64(1) ==> (res.PromoteNextSeg && res.Next.CurSeg == ep.CurSeg+uint64(1) && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == inp.ReplayWindow)) && (pktSeg == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft <= uint64(1) ==> (res.WipePrevSeg && !res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == uint64(0))) && (pktSeg == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft > uint64(1) ==> (!res.WipePrevSeg && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == ep.PrevSegGraceLeft-uint64(1)))
+ensures  res.Accepted && res.ErrCode == errPQSOK && res.Next.ReplayInitialized && res.Next.CurSeg <= maxSegCore && (ep.CurSeg < maxSegCore && pktSeg == ep.CurSeg+uint64(1) ==> (res.PromoteNextSeg && res.Next.CurSeg == ep.CurSeg+uint64(1) && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == inp.ReplayWindow)) && (pktSeg == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft <= uint64(1) ==> (res.WipePrevSeg && !res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == uint64(0))) && (pktSeg == ep.CurSeg && ep.HasPrevSeg && ep.PrevSegGraceLeft > uint64(1) ==> (!res.WipePrevSeg && res.Next.HasPrevSeg && res.Next.PrevSegGraceLeft == ep.PrevSegGraceLeft-uint64(1)))
 @*/
 
 func commitEpochRecvOpenCore(ep pqsEpochRecvState, inp pqsEpochOpenInput, pktSeg uint64) (res pqsEpochOpenStep) {
@@ -535,8 +553,8 @@ func commitEpochRecvOpenCore(ep pqsEpochRecvState, inp pqsEpochOpenInput, pktSeg
 }
 
 /*@
-requires validSessionEpochSlotsCore(st) && 0 <= st.SendEpoch && 0 <= st.CurEpoch && 0 <= ratchetID
-ensures  validSessionEpochSlotsCore(res.Next) && ((st.Failed || st.Mode != modeCoreDatagram || st.HasPendingRecvEpoch || st.OutboundInitActive || st.InboundReqActive || ratchetID == uint32(0) || st.CurEpoch == maxTransportEpoch || st.SendEpoch == maxTransportEpoch) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && !st.HasPendingRecvEpoch && !st.OutboundInitActive && !st.InboundReqActive && ratchetID > uint32(0) && st.CurEpoch < maxTransportEpoch && st.SendEpoch < maxTransportEpoch) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.OutboundInitActive && res.Next.OutboundRatchetID == ratchetID))
+requires 0 <= st.SendEpoch && 0 <= st.CurEpoch && 0 <= ratchetID
+ensures  ((validSessionEpochSlotsCore(st) || res.Accepted) ==> validSessionEpochSlotsCore(res.Next)) && ((st.Failed || st.Mode != modeCoreDatagram || st.HasPendingRecvEpoch || st.OutboundInitActive || st.InboundReqActive || ratchetID == uint32(0) || st.CurEpoch == maxTransportEpoch || st.SendEpoch == maxTransportEpoch) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && !st.HasPendingRecvEpoch && !st.OutboundInitActive && !st.InboundReqActive && ratchetID > uint32(0) && st.CurEpoch < maxTransportEpoch && st.SendEpoch < maxTransportEpoch) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.OutboundInitActive && res.Next.OutboundRatchetID == ratchetID))
 @*/
 
 func stepKEMRatchetInitSendCore(st pqsSessionCoreState, ratchetID uint32) (res pqsSessionStep) {
@@ -558,8 +576,8 @@ func stepKEMRatchetInitSendCore(st pqsSessionCoreState, ratchetID uint32) (res p
 }
 
 /*@
-requires validSessionEpochSlotsCore(st) && 0 <= st.CurEpoch && 0 <= ratchetID
-ensures  validSessionEpochSlotsCore(res.Next) && ((st.Failed || st.Mode != modeCoreDatagram || !canAcceptRatchetInitRecv(st, ratchetID) || st.CurEpoch == maxTransportEpoch) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && canAcceptRatchetInitRecv(st, ratchetID) && st.CurEpoch < maxTransportEpoch && st.OutboundInitActive && localStaticLower) ==> (res.Accepted && res.IgnoreAsPadding && !res.DeliverRatchetInit && !res.ZeroizeOutboundInit && res.Next == st && res.ErrCode == errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && canAcceptRatchetInitRecv(st, ratchetID) && st.CurEpoch < maxTransportEpoch && st.OutboundInitActive && !localStaticLower) ==> (res.Accepted && !res.IgnoreAsPadding && res.DeliverRatchetInit && res.ZeroizeOutboundInit && !res.Next.OutboundInitActive && res.Next.OutboundRatchetID == uint32(0) && res.Next.InboundReqActive && res.Next.InboundRatchetID == ratchetID && res.ErrCode == errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && canAcceptRatchetInitRecv(st, ratchetID) && st.CurEpoch < maxTransportEpoch && !st.OutboundInitActive) ==> (res.Accepted && !res.IgnoreAsPadding && res.DeliverRatchetInit && !res.ZeroizeOutboundInit && res.Next.InboundReqActive && res.Next.InboundRatchetID == ratchetID && res.ErrCode == errPQSOK))
+requires 0 <= st.CurEpoch && 0 <= ratchetID
+ensures  ((validSessionEpochSlotsCore(st) || res.Accepted) ==> validSessionEpochSlotsCore(res.Next)) && ((st.Failed || st.Mode != modeCoreDatagram || !canAcceptRatchetInitRecv(st, ratchetID) || st.CurEpoch == maxTransportEpoch) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && canAcceptRatchetInitRecv(st, ratchetID) && st.CurEpoch < maxTransportEpoch && st.OutboundInitActive && localStaticLower) ==> (res.Accepted && res.IgnoreAsPadding && !res.DeliverRatchetInit && !res.ZeroizeOutboundInit && res.Next == st && res.ErrCode == errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && canAcceptRatchetInitRecv(st, ratchetID) && st.CurEpoch < maxTransportEpoch && st.OutboundInitActive && !localStaticLower) ==> (res.Accepted && !res.IgnoreAsPadding && res.DeliverRatchetInit && res.ZeroizeOutboundInit && !res.Next.OutboundInitActive && res.Next.OutboundRatchetID == uint32(0) && res.Next.InboundReqActive && res.Next.InboundRatchetID == ratchetID && res.ErrCode == errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && canAcceptRatchetInitRecv(st, ratchetID) && st.CurEpoch < maxTransportEpoch && !st.OutboundInitActive) ==> (res.Accepted && !res.IgnoreAsPadding && res.DeliverRatchetInit && !res.ZeroizeOutboundInit && res.Next.InboundReqActive && res.Next.InboundRatchetID == ratchetID && res.ErrCode == errPQSOK))
 @*/
 
 func stepKEMRatchetInitRecvCore(st pqsSessionCoreState, ratchetID uint32, localStaticLower bool) (res pqsSessionStep) {
@@ -588,8 +606,8 @@ func stepKEMRatchetInitRecvCore(st pqsSessionCoreState, ratchetID uint32, localS
 }
 
 /*@
-requires validSessionEpochSlotsCore(st) && 0 <= st.SendEpoch && 0 <= st.SendSeq && 0 <= st.CurEpoch && 0 <= ratchetID
-ensures  validSessionEpochSlotsCore(res.Next) && ((st.Failed || st.Mode != modeCoreDatagram || !st.InboundReqActive || st.HasPendingRecvEpoch || ratchetID != st.InboundRatchetID || st.CurEpoch == maxTransportEpoch) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && st.InboundReqActive && !st.HasPendingRecvEpoch && ratchetID == st.InboundRatchetID && st.CurEpoch < maxTransportEpoch) ==> (res.Accepted && res.ErrCode == errPQSOK && !res.Next.InboundReqActive && res.Next.InboundRatchetID == uint32(0) && !res.Next.HasPrevEpoch && res.EvictPrevEpoch == st.HasPrevEpoch && res.Next.HasPendingRecvEpoch && res.Next.PendingRecvEpoch == st.CurEpoch+uint32(1) && res.Next.PendingSwitchSend && res.AssignedEpoch == st.CurEpoch+uint32(1) && res.Next.SendEpoch == st.SendEpoch && res.Next.SendSeq == st.SendSeq && !res.SwitchSendEpoch))
+requires 0 <= st.SendEpoch && 0 <= st.SendSeq && 0 <= st.CurEpoch && 0 <= ratchetID
+ensures  ((validSessionEpochSlotsCore(st) || res.Accepted) ==> validSessionEpochSlotsCore(res.Next)) && ((st.Failed || st.Mode != modeCoreDatagram || !st.InboundReqActive || st.HasPendingRecvEpoch || ratchetID != st.InboundRatchetID || st.CurEpoch == maxTransportEpoch) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && st.InboundReqActive && !st.HasPendingRecvEpoch && ratchetID == st.InboundRatchetID && st.CurEpoch < maxTransportEpoch) ==> (res.Accepted && res.ErrCode == errPQSOK && !res.Next.InboundReqActive && res.Next.InboundRatchetID == uint32(0) && !res.Next.HasPrevEpoch && res.EvictPrevEpoch == st.HasPrevEpoch && res.Next.HasPendingRecvEpoch && res.Next.PendingRecvEpoch == st.CurEpoch+uint32(1) && res.Next.PendingSwitchSend && res.AssignedEpoch == st.CurEpoch+uint32(1) && res.Next.SendEpoch == st.SendEpoch && res.Next.SendSeq == st.SendSeq && !res.SwitchSendEpoch))
 @*/
 
 func stepKEMRatchetRespSendCore(st pqsSessionCoreState, ratchetID uint32) (res pqsSessionStep) {
@@ -614,8 +632,8 @@ func stepKEMRatchetRespSendCore(st pqsSessionCoreState, ratchetID uint32) (res p
 }
 
 /*@
-requires validSessionEpochSlotsCore(st) && 0 <= st.SendEpoch && 0 <= st.CurEpoch && 0 <= ratchetID && 0 <= newEpoch
-ensures  validSessionEpochSlotsCore(res.Next) && ((st.Failed || st.Mode != modeCoreDatagram || !st.OutboundInitActive || st.HasPendingRecvEpoch || st.CurEpoch == maxTransportEpoch || ratchetID != st.OutboundRatchetID || newEpoch != st.CurEpoch+uint32(1) || !confirmOK) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && st.OutboundInitActive && !st.HasPendingRecvEpoch && st.CurEpoch < maxTransportEpoch && ratchetID == st.OutboundRatchetID && newEpoch == st.CurEpoch+uint32(1) && confirmOK) ==> (res.Accepted && res.ErrCode == errPQSOK && res.ZeroizeOutboundInit && !res.Next.OutboundInitActive && res.Next.OutboundRatchetID == uint32(0) && res.SwitchSendEpoch && res.Next.SendEpoch == newEpoch && res.Next.SendSeq == uint64(0) && !res.Next.HasPrevEpoch && res.EvictPrevEpoch == st.HasPrevEpoch && res.Next.HasPendingRecvEpoch && res.Next.PendingRecvEpoch == newEpoch && !res.Next.PendingSwitchSend && res.Next.CurEpoch == st.CurEpoch))
+requires 0 <= st.SendEpoch && 0 <= st.CurEpoch && 0 <= ratchetID && 0 <= newEpoch
+ensures  ((validSessionEpochSlotsCore(st) || res.Accepted) ==> validSessionEpochSlotsCore(res.Next)) && ((st.Failed || st.Mode != modeCoreDatagram || !st.OutboundInitActive || st.HasPendingRecvEpoch || st.CurEpoch == maxTransportEpoch || ratchetID != st.OutboundRatchetID || newEpoch != st.CurEpoch+uint32(1) || !confirmOK) ==> (!res.Accepted && res.Next == st && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && st.OutboundInitActive && !st.HasPendingRecvEpoch && st.CurEpoch < maxTransportEpoch && ratchetID == st.OutboundRatchetID && newEpoch == st.CurEpoch+uint32(1) && confirmOK) ==> (res.Accepted && res.ErrCode == errPQSOK && res.ZeroizeOutboundInit && !res.Next.OutboundInitActive && res.Next.OutboundRatchetID == uint32(0) && res.SwitchSendEpoch && res.Next.SendEpoch == newEpoch && res.Next.SendSeq == uint64(0) && !res.Next.HasPrevEpoch && res.EvictPrevEpoch == st.HasPrevEpoch && res.Next.HasPendingRecvEpoch && res.Next.PendingRecvEpoch == newEpoch && !res.Next.PendingSwitchSend && res.Next.CurEpoch == st.CurEpoch))
 @*/
 
 func stepKEMRatchetRespRecvCore(st pqsSessionCoreState, ratchetID, newEpoch uint32, confirmOK bool) (res pqsSessionStep) {
@@ -640,9 +658,10 @@ func stepKEMRatchetRespRecvCore(st pqsSessionCoreState, ratchetID, newEpoch uint
 	return pqsSessionStep{Next: next, AssignedEpoch: newEpoch, SwitchSendEpoch: true, EvictPrevEpoch: evictPrev, ZeroizeOutboundInit: true, Accepted: true, ErrCode: errPQSOK}
 }
 
+// Total transition matching Spec.Refinement.CascadeHistory.epoch_commit_simulates_spec (window <= 128).
 /*@
-requires validSessionEpochSlotsCore(st) && 0 <= st.SendEpoch && 0 <= st.CurEpoch && 0 <= st.PendingRecvEpoch && uint64(1) <= replayWindow && replayWindow <= maxReplayWindowCore
-ensures  validSessionEpochSlotsCore(res.Next) && ((st.Failed || st.Mode != modeCoreDatagram || !st.HasPendingRecvEpoch) ==> (!res.Accepted && res.Next == st && !res.PeerJustConfirmed && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && st.HasPendingRecvEpoch) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.CurEpoch == st.PendingRecvEpoch && !res.Next.HasPendingRecvEpoch && res.Next.HasPrevEpoch && res.Next.PrevEpoch == st.CurEpoch && res.Next.PrevEpochGraceLeft == uint64(2)*replayWindow && res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed && canExportNextPSKCore(res.Next) && (st.PendingSwitchSend ==> (res.SwitchSendEpoch && res.Next.SendEpoch == st.PendingRecvEpoch && res.Next.SendSeq == uint64(0) && !res.Next.PendingSwitchSend)) && (!st.PendingSwitchSend ==> (!res.SwitchSendEpoch && res.Next.SendEpoch == st.SendEpoch && res.Next.SendSeq == st.SendSeq))))
+requires 0 <= st.SendEpoch && 0 <= st.CurEpoch && 0 <= st.PendingRecvEpoch && 0 <= replayWindow
+ensures  ((validSessionEpochSlotsCore(st) || res.Accepted) ==> validSessionEpochSlotsCore(res.Next)) && ((st.Failed || st.Mode != modeCoreDatagram || !st.HasPendingRecvEpoch || replayWindow > maxReplayWindowCore) ==> (!res.Accepted && res.Next == st && !res.PeerJustConfirmed && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && st.HasPendingRecvEpoch && replayWindow <= maxReplayWindowCore) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.CurEpoch == st.PendingRecvEpoch && !res.Next.HasPendingRecvEpoch && res.Next.HasPrevEpoch && res.Next.PrevEpoch == st.CurEpoch && res.Next.PrevEpochGraceLeft == uint64(2)*replayWindow && res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed && canExportNextPSKCore(res.Next) && (st.PendingSwitchSend ==> (res.SwitchSendEpoch && res.Next.SendEpoch == st.PendingRecvEpoch && res.Next.SendSeq == uint64(0) && !res.Next.PendingSwitchSend)) && (!st.PendingSwitchSend ==> (!res.SwitchSendEpoch && res.Next.SendEpoch == st.SendEpoch && res.Next.SendSeq == st.SendSeq))))
 @*/
 
 func stepDatagramPromotePendingCore(st pqsSessionCoreState, replayWindow uint64) (res pqsSessionStep) {
@@ -654,6 +673,9 @@ func stepDatagramPromotePendingCore(st pqsSessionCoreState, replayWindow uint64)
 	}
 	if !st.HasPendingRecvEpoch {
 		return pqsSessionStep{Next: st, ErrCode: errPQSEpochMismatch}
+	}
+	if replayWindow > maxReplayWindowCore {
+		return pqsSessionStep{Next: st, ErrCode: errPQSOverflow}
 	}
 	next := st
 	justConfirmed := !st.PeerConfirmed
@@ -667,9 +689,10 @@ func stepDatagramPromotePendingCore(st pqsSessionCoreState, replayWindow uint64)
 	return pqsSessionStep{Next: next, AssignedEpoch: next.CurEpoch, PeerJustConfirmed: justConfirmed, SwitchSendEpoch: switchSend, Accepted: true, ErrCode: errPQSOK}
 }
 
+// Total transition matching Spec.Refinement.CascadeHistory.epoch_commit_simulates_spec.
 /*@
-requires validSessionEpochSlotsCore(st) && 0 <= st.PrevEpochGraceLeft
-ensures  validSessionEpochSlotsCore(res.Next) && ((st.Failed || st.Mode != modeCoreDatagram || (isPrev && !st.HasPrevEpoch)) ==> (!res.Accepted && res.Next == st && !res.PeerJustConfirmed && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && (!isPrev || st.HasPrevEpoch)) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed && canExportNextPSKCore(res.Next) && (isPrev ==> res.Next.PrevEpochGraceLeft == st.PrevEpochGraceLeft) && (!isPrev && st.HasPrevEpoch && st.PrevEpochGraceLeft <= uint64(1) ==> (res.EvictPrevEpoch && !res.Next.HasPrevEpoch && res.Next.PrevEpochGraceLeft == uint64(0))) && (!isPrev && st.HasPrevEpoch && st.PrevEpochGraceLeft > uint64(1) ==> (!res.EvictPrevEpoch && res.Next.HasPrevEpoch && res.Next.PrevEpochGraceLeft == st.PrevEpochGraceLeft-uint64(1)))))
+requires 0 <= st.PrevEpochGraceLeft
+ensures  (validSessionEpochSlotsCore(st) ==> validSessionEpochSlotsCore(res.Next)) && ((st.Failed || st.Mode != modeCoreDatagram || (isPrev && !st.HasPrevEpoch)) ==> (!res.Accepted && res.Next == st && !res.PeerJustConfirmed && res.ErrCode != errPQSOK)) && ((!st.Failed && st.Mode == modeCoreDatagram && (!isPrev || st.HasPrevEpoch)) ==> (res.Accepted && res.ErrCode == errPQSOK && res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed && canExportNextPSKCore(res.Next) && (isPrev ==> res.Next.PrevEpochGraceLeft == st.PrevEpochGraceLeft) && (!isPrev && st.HasPrevEpoch && st.PrevEpochGraceLeft <= uint64(1) ==> (res.EvictPrevEpoch && !res.Next.HasPrevEpoch && res.Next.PrevEpochGraceLeft == uint64(0))) && (!isPrev && st.HasPrevEpoch && st.PrevEpochGraceLeft > uint64(1) ==> (!res.EvictPrevEpoch && res.Next.HasPrevEpoch && res.Next.PrevEpochGraceLeft == st.PrevEpochGraceLeft-uint64(1)))))
 @*/
 
 func stepDatagramEpochAuthCore(st pqsSessionCoreState, isPrev bool) (res pqsSessionStep) {
@@ -697,89 +720,4 @@ func stepDatagramEpochAuthCore(st pqsSessionCoreState, isPrev bool) (res pqsSess
 		}
 	}
 	return pqsSessionStep{Next: next, AssignedEpoch: st.CurEpoch, PeerJustConfirmed: justConfirmed, EvictPrevEpoch: evictPrev, Accepted: true, ErrCode: errPQSOK}
-}
-
-/*@
-requires uint8(0) < errCode
-ensures  !res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.Next.PeerConfirmed == st.PeerConfirmed && !res.PeerJustConfirmed && res.ErrCode == errCode
-@*/
-
-func failStreamCore(st pqsStreamCoreState, errCode uint8) (res pqsStreamStep) {
-	failed := st
-	failed.Failed = true
-	return pqsStreamStep{Next: failed, ZeroizeSecrets: true, ErrCode: errCode}
-}
-
-/*@
-requires 0 <= st.CurSeg && st.CurSeg <= maxSegCore && 0 <= st.NextSeq && st.NextSeq/segSizeCore == st.CurSeg
-ensures  ((st.Failed || st.Closed) ==> (!res.Accepted && !res.NoOp && res.Next == st && res.ErrCode == errPQSInvalidState)) && ((!st.Failed && !st.Closed && !isAllowedStreamFrameCore(frameType)) ==> (!res.Accepted && !res.NoOp && res.Next == st && res.ErrCode == errPQSBadFrameType)) && ((!st.Failed && !st.Closed && frameType == frameCoreRekey && st.LastWasRekey) ==> (res.Accepted && res.NoOp && !res.AdvanceSegChain && res.Next == st && res.ErrCode == errPQSOK)) && ((!st.Failed && !st.Closed && frameType == frameCoreRekey && !st.LastWasRekey && (!aeadOK || st.CurSeg == maxSegCore)) ==> (!res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.ErrCode != errPQSOK)) && ((!st.Failed && !st.Closed && frameType == frameCoreRekey && !st.LastWasRekey && aeadOK && st.CurSeg < maxSegCore) ==> (res.Accepted && !res.NoOp && res.AdvanceSegChain && res.AssignedSeg == st.CurSeg && res.AssignedSeq == st.NextSeq && res.Next.CurSeg == st.CurSeg+uint64(1) && res.Next.NextSeq == res.Next.CurSeg*segSizeCore && res.Next.NextSeq/segSizeCore == res.Next.CurSeg && res.Next.NextSeq%segSizeCore == uint64(0) && res.Next.LastWasRekey && res.ErrCode == errPQSOK)) && ((!st.Failed && !st.Closed && (frameType == frameCoreData || frameType == frameCorePadding) && aeadOK && st.NextSeq < maxTransportSeq) ==> (res.Accepted && !res.NoOp && !res.Next.LastWasRekey && res.Next.NextSeq == st.NextSeq+uint64(1) && res.Next.CurSeg == res.Next.NextSeq/segSizeCore && res.ErrCode == errPQSOK))
-@*/
-
-func stepStreamSendFrameCore(st pqsStreamCoreState, frameType uint8, aeadOK bool) (res pqsStreamStep) {
-	if st.Failed || st.Closed {
-		return pqsStreamStep{Next: st, ZeroizeSecrets: st.Failed, ErrCode: errPQSInvalidState}
-	}
-	if !isAllowedStreamFrameCore(frameType) {
-		return pqsStreamStep{Next: st, ErrCode: errPQSBadFrameType}
-	}
-	if frameType == frameCoreRekey && st.LastWasRekey {
-		return pqsStreamStep{Next: st, NoOp: true, Accepted: true, ErrCode: errPQSOK}
-	}
-	if !aeadOK {
-		return failStreamCore(st, errPQSCryptoFailed)
-	}
-	return commitStreamFrameCore(st, frameType, false)
-}
-
-/*@
-requires 0 <= st.CurSeg && st.CurSeg <= maxSegCore && 0 <= st.NextSeq && st.NextSeq/segSizeCore == st.CurSeg
-ensures  ((st.Failed || st.Closed) ==> (!res.Accepted && res.Next == st && !res.PeerJustConfirmed && res.ErrCode == errPQSInvalidState)) && ((!st.Failed && !st.Closed && !aeadOK) ==> (!res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.Next.PeerConfirmed == st.PeerConfirmed && !res.PeerJustConfirmed && res.ErrCode == errPQSCryptoFailed)) && ((!st.Failed && !st.Closed && aeadOK && !isAllowedStreamFrameCore(frameType)) ==> (!res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.ErrCode == errPQSBadFrameType)) && ((!st.Failed && !st.Closed && aeadOK && frameType == frameCoreRekey && st.LastWasRekey) ==> (!res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.ErrCode == errPQSConsecutiveRekey)) && ((!st.Failed && !st.Closed && aeadOK && frameType == frameCoreRekey && !st.LastWasRekey && st.CurSeg == maxSegCore) ==> (!res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.ErrCode == errPQSOverflow)) && ((!st.Failed && !st.Closed && aeadOK && frameType == frameCoreRekey && !st.LastWasRekey && st.CurSeg < maxSegCore) ==> (res.Accepted && res.AdvanceSegChain && res.AssignedSeg == st.CurSeg && res.AssignedSeq == st.NextSeq && res.Next.CurSeg == st.CurSeg+uint64(1) && res.Next.NextSeq == res.Next.CurSeg*segSizeCore && res.Next.NextSeq/segSizeCore == res.Next.CurSeg && res.Next.NextSeq%segSizeCore == uint64(0) && res.Next.LastWasRekey && res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed && res.ErrCode == errPQSOK)) && ((!st.Failed && !st.Closed && aeadOK && (frameType == frameCoreData || frameType == frameCorePadding) && st.NextSeq < maxTransportSeq) ==> (res.Accepted && !res.Next.LastWasRekey && res.Next.NextSeq == st.NextSeq+uint64(1) && res.Next.CurSeg == res.Next.NextSeq/segSizeCore && res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed && res.ErrCode == errPQSOK))
-@*/
-
-func stepStreamRecvFrameCore(st pqsStreamCoreState, frameType uint8, aeadOK bool) (res pqsStreamStep) {
-	if st.Failed || st.Closed {
-		return pqsStreamStep{Next: st, ZeroizeSecrets: st.Failed, ErrCode: errPQSInvalidState}
-	}
-	if !aeadOK {
-		return failStreamCore(st, errPQSCryptoFailed)
-	}
-	if !isAllowedStreamFrameCore(frameType) {
-		return failStreamCore(st, errPQSBadFrameType)
-	}
-	if frameType == frameCoreRekey && st.LastWasRekey {
-		return failStreamCore(st, errPQSConsecutiveRekey)
-	}
-	return commitStreamFrameCore(st, frameType, true)
-}
-
-/*@
-requires !st.Failed && !st.Closed && isAllowedStreamFrameCore(frameType) && !(frameType == frameCoreRekey && st.LastWasRekey) && 0 <= st.CurSeg && st.CurSeg <= maxSegCore && 0 <= st.NextSeq && st.NextSeq/segSizeCore == st.CurSeg
-ensures  ((frameType == frameCoreRekey && st.CurSeg == maxSegCore) ==> (!res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.ErrCode == errPQSOverflow)) && ((frameType == frameCoreClose) ==> (res.Accepted && res.Next.Closed && !res.Next.LastWasRekey && res.ZeroizeSecrets && res.ErrCode == errPQSOK && (markConfirm ==> (res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed)))) && ((frameType == frameCoreRekey && st.CurSeg < maxSegCore) ==> (res.Accepted && !res.NoOp && res.AdvanceSegChain && res.AssignedSeg == st.CurSeg && res.AssignedSeq == st.NextSeq && res.Next.CurSeg == st.CurSeg+uint64(1) && res.Next.NextSeq == res.Next.CurSeg*segSizeCore && res.Next.NextSeq/segSizeCore == res.Next.CurSeg && res.Next.NextSeq%segSizeCore == uint64(0) && res.Next.LastWasRekey && res.ErrCode == errPQSOK && (markConfirm ==> (res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed)))) && (((frameType == frameCoreData || frameType == frameCorePadding) && st.NextSeq == maxTransportSeq) ==> (!res.Accepted && res.Next.Failed && res.ZeroizeSecrets && res.ErrCode == errPQSOverflow)) && (((frameType == frameCoreData || frameType == frameCorePadding) && st.NextSeq < maxTransportSeq) ==> (res.Accepted && !res.NoOp && !res.Next.LastWasRekey && res.Next.NextSeq == st.NextSeq+uint64(1) && res.Next.CurSeg == res.Next.NextSeq/segSizeCore && res.ErrCode == errPQSOK && (markConfirm ==> (res.Next.PeerConfirmed && res.PeerJustConfirmed == !st.PeerConfirmed))))
-@*/
-
-func commitStreamFrameCore(st pqsStreamCoreState, frameType uint8, markConfirm bool) (res pqsStreamStep) {
-	next := st
-	justConfirmed := false
-	if markConfirm {
-		justConfirmed, next.PeerConfirmed = !st.PeerConfirmed, true
-	}
-	if frameType == frameCoreRekey {
-		if st.CurSeg >= maxSegCore {
-			return failStreamCore(st, errPQSOverflow)
-		}
-		next.CurSeg = st.CurSeg + uint64(1)
-		next.NextSeq, next.LastWasRekey = next.CurSeg*segSizeCore, true
-		return pqsStreamStep{Next: next, AssignedSeg: st.CurSeg, AssignedSeq: st.NextSeq, AdvanceSegChain: true, PeerJustConfirmed: justConfirmed, Accepted: true, ErrCode: errPQSOK}
-	}
-	if frameType == frameCoreClose {
-		next.Closed, next.LastWasRekey = true, false
-		return pqsStreamStep{Next: next, AssignedSeg: st.CurSeg, AssignedSeq: st.NextSeq, PeerJustConfirmed: justConfirmed, ZeroizeSecrets: true, Accepted: true, ErrCode: errPQSOK}
-	}
-	if st.NextSeq >= maxTransportSeq {
-		return failStreamCore(st, errPQSOverflow)
-	}
-	nextSeq := st.NextSeq + uint64(1)
-	nextSeg := nextSeq / segSizeCore
-	next.CurSeg, next.NextSeq, next.LastWasRekey = nextSeg, nextSeq, false
-	return pqsStreamStep{Next: next, AssignedSeg: st.CurSeg, AssignedSeq: st.NextSeq, AdvanceSegChain: nextSeg > st.CurSeg, PeerJustConfirmed: justConfirmed, Accepted: true, ErrCode: errPQSOK}
 }

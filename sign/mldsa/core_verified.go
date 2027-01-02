@@ -12,8 +12,9 @@ import (
 // core_verified_verify.go, and core_verified_sample.go.
 
 const (
-	maxK = 8
-	maxL = 7
+	maxK             = 8
+	maxL             = 7
+	mldsaRModQ int64 = 4193792 // 2^32 mod q; MLDSAMontgomeryReduce(int64(x)*mldsaRModQ) == x on [-4096, 4096]
 )
 
 type expandedSK struct {
@@ -66,6 +67,71 @@ func validSigSpec(spec paramSpec) bool {
 	return validDims(spec) && validSigBounds(spec) &&
 		spec.ctildeBytes >= 0 && spec.ctildeBytes <= 64 &&
 		spec.polyW1Bytes >= 0 && spec.polyW1Bytes <= 192
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validMLDSAKL(spec paramSpec) bool {
+	return (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validMLDSAEta(spec paramSpec) bool {
+	return (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validMLDSASKSpec(spec paramSpec) bool {
+	return validMLDSAKL(spec) && validMLDSAEta(spec) &&
+		spec.skSize == 128+(spec.l+spec.k)*spec.polyEtaBytes+spec.k*polyT0Bytes
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validMLDSAKeyGenInputs(spec paramSpec, pkLen, skLen int) bool {
+	return validMLDSASKSpec(spec) && spec.pkSize == 32+spec.k*polyT1Bytes && pkLen == spec.pkSize && skLen == spec.skSize
+}
+
+/*@
+pure
+decreases
+@*/
+
+func validMLDSADerivePKInputs(spec paramSpec, pkLen int) bool {
+	return validMLDSAKL(spec) && pkLen == 32+spec.k*polyT1Bytes
+}
+
+// copyReducePoly copies src into dst while reducing every coefficient modulo q into (-q, q)
+// using constant-time Montgomery reduction (identity on valid key coefficients in [-4096, 4096]).
+/*@
+requires acc(dst) && acc(src, 1/8)
+requires forall n int :: 0 <= n && n < 256 ==> -2147483648 <= src[n] && src[n] <= 2147483647
+ensures  acc(dst) && acc(src, 1/8)
+ensures  forall n int :: 0 <= n && n < 256 ==> -8380417 < dst[n] && dst[n] < 8380417
+@*/
+
+func copyReducePoly(dst, src *poly) {
+	//@ invariant 0 <= n && n <= 256 && acc(dst) && acc(src, 1/8)
+	//@ invariant forall m int :: 0 <= m && m < 256 ==> -2147483648 <= src[m] && src[m] <= 2147483647
+	//@ invariant forall m int :: 0 <= m && m < n ==> -8380417 < dst[m] && dst[m] < 8380417
+	for n := 0; n < 256; {
+		dst[n] = kernels.MLDSAMontgomeryReduce(int64(src[n]) * mldsaRModQ)
+		n++
+	}
 }
 
 /*@
@@ -260,10 +326,7 @@ func keyGenComputeT(spec paramSpec, sk *expandedSK, s1Hat *[maxL]poly, t1 *[maxK
 }
 
 /*@
-requires (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
-requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
-requires spec.pkSize == 32+spec.k*polyT1Bytes && spec.skSize == 128+(spec.l+spec.k)*spec.polyEtaBytes+spec.k*polyT0Bytes
-requires acc(xi, 1/2) && len(pkOut) == spec.pkSize && len(skOut) == spec.skSize
+requires acc(xi, 1/2)
 requires forall i int :: 0 <= i && i < len(pkOut) ==> acc(&pkOut[i])
 requires forall i int :: 0 <= i && i < len(skOut) ==> acc(&skOut[i])
 ensures  acc(xi, 1/2)
@@ -272,10 +335,10 @@ ensures  forall i int :: 0 <= i && i < len(skOut) ==> acc(&skOut[i])
 @*/
 
 func keyGenInternal(spec paramSpec, xi *[SeedSize]byte, pkOut, skOut []byte) {
-	k, l := spec.k, spec.l
-	if k > maxK || l > maxL {
+	if !validMLDSAKeyGenInputs(spec, len(pkOut), len(skOut)) {
 		return
 	}
+	k, l := spec.k, spec.l
 	var hIn /*@ @ @*/ [SeedSize + 2]byte
 	copy(hIn[:SeedSize], xi[:] /*@, perm(1/2) @*/)
 	hIn[SeedSize] = byte(k)   //nolint:gosec // k in {4,6,8}
@@ -482,18 +545,20 @@ func copySKHeaderFrom(out *expandedSK, sk []byte) {
 }
 
 /*@
-requires acc(out) && (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
-requires (spec.eta == 2 && spec.polyEtaBytes == 96) || (spec.eta == 4 && spec.polyEtaBytes == 128)
-requires spec.skSize == 128+(spec.l+spec.k)*spec.polyEtaBytes+spec.k*polyT0Bytes
+requires acc(out)
 requires forall i int :: 0 <= i && i < len(sk) ==> acc(&sk[i], 1/2)
 ensures  acc(out) && forall i int :: 0 <= i && i < len(sk) ==> acc(&sk[i], 1/2)
+ensures  ok ==> validMLDSASKSpec(spec)
 ensures  ok ==> forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -spec.eta <= out.s1[j][n] && out.s1[j][n] <= spec.eta
 ensures  ok ==> forall i int, n int :: 0 <= i && i < spec.k && 0 <= n && n < 256 ==> -spec.eta <= out.s2[i][n] && out.s2[i][n] <= spec.eta && -4096 < out.t0[i][n] && out.t0[i][n] <= 4096
 @*/
 
 func decodeSK(spec paramSpec, sk []byte, out *expandedSK) (ok bool) {
+	if !validMLDSASKSpec(spec) || len(sk) != spec.skSize {
+		return false
+	}
 	k, l, etaB := spec.k, spec.l, spec.polyEtaBytes
-	if k < 0 || k > maxK || l < 0 || l > maxL || len(sk) != spec.skSize {
+	if k > maxK { // BCE guard for fixed-size out.t0
 		return false
 	}
 	copySKHeaderFrom(out, sk)
@@ -516,26 +581,28 @@ func decodeSK(spec paramSpec, sk []byte, out *expandedSK) (ok bool) {
 
 // derivePKFromExpandedSK recomputes pkOut and verifies that sk.t0 matches Power2Round(A*s1 + s2) in constant time.
 /*@
-requires acc(sk, 1/2) && (spec.k == 4 || spec.k == 6 || spec.k == 8) && (spec.l == 4 || spec.l == 5 || spec.l == 7)
-requires len(pkOut) == 32+spec.k*polyT1Bytes
-requires forall j int, n int :: 0 <= j && j < spec.l && 0 <= n && n < 256 ==> -8380416 <= sk.s1[j][n] && sk.s1[j][n] <= 8380416
-requires forall i int, n int :: 0 <= i && i < spec.k && 0 <= n && n < 256 ==> -8380416 <= sk.s2[i][n] && sk.s2[i][n] <= 8380416
+requires acc(sk, 1/2)
+requires forall j int, n int :: 0 <= j && j < maxL && 0 <= n && n < 256 ==> -2147483648 <= sk.s1[j][n] && sk.s1[j][n] <= 2147483647
+requires forall i int, n int :: 0 <= i && i < maxK && 0 <= n && n < 256 ==> -2147483648 <= sk.s2[i][n] && sk.s2[i][n] <= 2147483647
 requires forall idx int :: 0 <= idx && idx < len(pkOut) ==> acc(&pkOut[idx])
 ensures  acc(sk, 1/2) && forall idx int :: 0 <= idx && idx < len(pkOut) ==> acc(&pkOut[idx])
 @*/
 
 func derivePKFromExpandedSK(spec paramSpec, sk *expandedSK, pkOut []byte) bool {
+	if !validMLDSADerivePKInputs(spec, len(pkOut)) {
+		return false
+	}
 	k, l := spec.k, spec.l
-	if k > maxK || l > maxL {
+	if k > maxK || l > maxL { // BCE guard for fixed-size poly vectors
 		return false
 	}
 	var s1Hat /*@ @ @*/ [maxL]poly
 	//@ invariant 0 <= j && j <= l && acc(sk, 1/2) && acc(&s1Hat)
-	//@ invariant forall c int, n int :: 0 <= c && c < l && 0 <= n && n < 256 ==> -8380416 <= sk.s1[c][n] && sk.s1[c][n] <= 8380416
-	//@ invariant forall r int, n int :: 0 <= r && r < k && 0 <= n && n < 256 ==> -8380416 <= sk.s2[r][n] && sk.s2[r][n] <= 8380416
+	//@ invariant forall c int, n int :: 0 <= c && c < maxL && 0 <= n && n < 256 ==> -2147483648 <= sk.s1[c][n] && sk.s1[c][n] <= 2147483647
+	//@ invariant forall r int, n int :: 0 <= r && r < maxK && 0 <= n && n < 256 ==> -2147483648 <= sk.s2[r][n] && sk.s2[r][n] <= 2147483647
 	//@ invariant forall r int, n int :: 0 <= r && r < j && 0 <= n && n < 256 ==> -75423753 <= s1Hat[r][n] && s1Hat[r][n] <= 75423753
 	for j := 0; j < l; {
-		s1Hat[j] = sk.s1[j]
+		copyReducePoly(&s1Hat[j], &sk.s1[j])
 		kernels.MLDSANTT((*[256]int32)(&s1Hat[j]))
 		j++
 	}
@@ -544,14 +611,15 @@ func derivePKFromExpandedSK(spec paramSpec, sk *expandedSK, pkOut []byte) bool {
 	var t0Diff int32
 	//@ invariant 0 <= i && i <= k && acc(sk, 1/2) && acc(&s1Hat) && acc(&t1) && acc(&sum)
 	//@ invariant forall j int, m int :: 0 <= j && j < l && 0 <= m && m < 256 ==> -75423753 <= s1Hat[j][m] && s1Hat[j][m] <= 75423753
-	//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -8380416 <= sk.s2[r][m] && sk.s2[r][m] <= 8380416
+	//@ invariant forall r int, m int :: 0 <= r && r < maxK && 0 <= m && m < 256 ==> -2147483648 <= sk.s2[r][m] && sk.s2[r][m] <= 2147483647
 	for i := 0; i < k; {
 		spec.computeRowAS1(&sk.rho, uint8(i), &s1Hat, &sum)
 		//@ invariant 0 <= n && n <= 256 && acc(sk, 1/2) && acc(&t1) && acc(&sum)
 		//@ invariant forall m int :: 0 <= m && m < 256 ==> -8380416 <= sum[m] && sum[m] <= 8380416
-		//@ invariant forall r int, m int :: 0 <= r && r < k && 0 <= m && m < 256 ==> -8380416 <= sk.s2[r][m] && sk.s2[r][m] <= 8380416
+		//@ invariant forall r int, m int :: 0 <= r && r < maxK && 0 <= m && m < 256 ==> -2147483648 <= sk.s2[r][m] && sk.s2[r][m] <= 2147483647
 		for n := 0; n < 256; {
-			c := kernels.MLDSAFreeze(sum[n] + sk.s2[i][n])
+			s2Red := kernels.MLDSAMontgomeryReduce(int64(sk.s2[i][n]) * mldsaRModQ)
+			c := kernels.MLDSAFreeze(sum[n] + s2Red)
 			a1, a0 := kernels.MLDSAPower2Round(c)
 			t1[i][n] = int32(a1) //nolint:gosec // 10-bit t1
 			t0Diff |= a0 ^ sk.t0[i][n]

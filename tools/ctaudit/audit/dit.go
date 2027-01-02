@@ -27,7 +27,8 @@ const (
 
 // CheckDIT locks the two internal/secretmem implementations to their build matrix and
 // rejects runtime-secret build tags elsewhere. Each required package must have a
-// secretmem.Do call with a non-stub callback in every zeroize build context.
+// secretmem.Do call with a non-stub callback in every zeroize build context, and
+// critical entrypoints listed in ditRequiredEntrypoints must invoke secretmem.Do directly.
 // The existing Gobra core and //ct:strict restrictions also apply. These are source
 // checks, not proofs of callback reachability, data flow, or hardware DIT.
 func CheckDIT(ctx context.Context, repoRoot string) error {

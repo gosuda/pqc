@@ -32,11 +32,12 @@ func LeaseMatches(st RangeState, reqLo, reqHi uint64) bool {
 }
 
 /*@
-requires startIndex <= maxIndex
-ensures  ok
+requires 0 <= startIndex && 0 <= maxIndex
+ensures  ok == (startIndex <= maxIndex)
 ensures  ValidRangeState(st)
-ensures  st.Initialized && st.NextIndex == startIndex && st.MaxIndex == maxIndex
-ensures  !st.HasLease && st.LeaseEpoch == 0
+ensures  ok ==> (st.Initialized && st.NextIndex == startIndex && st.MaxIndex == maxIndex)
+ensures  ok ==> (!st.HasLease && st.LeaseEpoch == 0)
+ensures  !ok ==> (!st.Initialized && !st.HasLease && st.NextIndex == 0 && st.MaxIndex == 0 && st.LeaseEpoch == 0)
 @*/
 
 func InitRangeState(startIndex, maxIndex uint64) (st RangeState, ok bool) {
@@ -52,9 +53,10 @@ func InitRangeState(startIndex, maxIndex uint64) (st RangeState, ok bool) {
 	}, true
 }
 
+// Total transition matching Spec.Refinement.Conservative.statecore_rangeState_init_lease_refines.
 /*@
-requires ValidRangeState(st) && 0 <= st.LeaseEpoch && st.LeaseEpoch <= 18446744073709551615
-ensures  ValidRangeState(next)
+requires 0 <= st.LeaseEpoch && st.LeaseEpoch <= 18446744073709551615
+ensures  ValidRangeState(st) ==> ValidRangeState(next)
 ensures  ok ==> st.Initialized && st.LeaseEpoch < 18446744073709551615
 ensures  ok ==> next.Initialized && next.HasLease
 ensures  ok ==> next.LeaseEpoch == st.LeaseEpoch + 1 && epoch == next.LeaseEpoch
@@ -84,8 +86,9 @@ func AcquireLeaseState(st RangeState, newLo, newHi uint64) (next RangeState, epo
 }
 
 /*@
-requires ValidRangeState(st) && 0 <= count
-ensures  ValidRangeState(next)
+requires 0 <= count
+ensures  ValidRangeState(st) ==> ValidRangeState(next)
+ensures  ok ==> ValidRangeState(next)
 ensures  ok ==> LeaseMatches(st, reqLo, reqHi)
 ensures  ok ==> count > 0 && count <= st.MaxIndex - st.NextIndex
 ensures  ok ==> start == st.NextIndex && next.NextIndex == st.NextIndex + count
@@ -116,8 +119,9 @@ func ReserveRangeState(st RangeState, reqLo, reqHi, count uint64) (next RangeSta
 }
 
 /*@
-requires ValidRangeState(parent) && 0 <= splitCount
-ensures  ValidRangeState(newParent)
+requires 0 <= splitCount
+ensures  ValidRangeState(parent) ==> ValidRangeState(newParent)
+ensures  ok ==> ValidRangeState(newParent)
 ensures  ValidRangeState(child)
 ensures  ok ==> LeaseMatches(parent, reqLo, reqHi)
 ensures  ok ==> splitCount > 0 && splitCount <= parent.MaxIndex - parent.NextIndex
@@ -156,10 +160,12 @@ func SplitRangeState(parent RangeState, reqLo, reqHi, splitCount uint64) (newPar
 	return newParent, child, true
 }
 
+// Total query matching Spec.Refinement.Conservative.statecore_rangeState_init_lease_refines.
 /*@
-requires ValidRangeState(st)
+requires true
 ensures  ok == st.Initialized
-ensures  ok ==> nextIdx == st.NextIndex && maxIdx == st.MaxIndex && nextIdx <= maxIdx
+ensures  ok ==> nextIdx == st.NextIndex && maxIdx == st.MaxIndex
+ensures  (ValidRangeState(st) && ok) ==> nextIdx <= maxIdx
 ensures  !ok ==> nextIdx == 0 && maxIdx == 0
 @*/
 

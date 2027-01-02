@@ -4,13 +4,13 @@
      authbox/domains_gen.go 97492fcc57570be2d077b65819a6b3e59fa6b67266e246bc663344653f368da9
      authbox/stream.go bbd8661774b9c7ddf8d41329f40b03dc8f73c6cbb5ade09743b2e888fd7518f0
      authbox/stream_reader.go 5c42524f037f6ea929c6a016798336824b1a3eac97c52705d8556b559704d6e2
-     internal/boxaead/boxaead.go d5f5d0ea7b36e420485f54b0c31a97cadf5c71e677cacb6ffe1e3e405e548f59
+     internal/boxaead/boxaead.go b0136430a9cbcdc91069ed4c8a15baa5f588487acaf63320fc55ab2b9417093c
      internal/boxaead/domains_gen.go 8d190787524007b80943414f41d6a9e8a9964dedfcb59083e64d2c6f1138a33e
      internal/boxaead/stream.go 1b122ed60ab13b24c522dd5424d69a0ae2eb0a028665307548e70e58e4d2b89e
      internal/cascade/cascade_gen.go 96acd9fd4427dc0765d5ac058fae65a3cc5f015065a5ccfcdad767f428ca98ed
      internal/cascade/header.go 6f04e7bad7bab18c9a201ded9db010c519a007b3c5765e0e74402d5fb7fdef57
-     sealbox/sealbox.go adb427a87140eae12f7be980d7c2241357e0b127c147842a1996c08ec1ac4651
-     sealbox/stream.go 66dfc1519a6cb88be18282dffa4a31cb7b4fd279bae4270a5f486eb0cd84653e
+     sealbox/sealbox.go 87965c7dcfa6e4b898be29e12f2e49be1c8fca2908dbadb86f90b71f323332d5
+     sealbox/stream.go 5e9d406cdcb9020999ad97866a40221e0920bba9ffda16872b58fc11b0669df9
 *)
 
 (* Bounded AuthBox stream after authenticated setup: Data, symmetric Rekey, Final.

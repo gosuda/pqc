@@ -10,7 +10,8 @@
       "id": "cascade",
       "pkg": "gosuda.org/pqc/cascade",
       "files": [
-        "cascade/statemachine_core.go"
+        "cascade/statemachine_core.go",
+        "cascade/statemachine_stream_core.go"
       ],
       "stubs": [],
       "mirrors": [],

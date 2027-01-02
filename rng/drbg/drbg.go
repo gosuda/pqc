@@ -20,6 +20,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/policy"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/rng"
 )
 
@@ -94,9 +95,23 @@ func newGenerator(profile Profile, source entropySource) (*Generator, error) {
 	owner := new(ownedGenerator)
 	s := &owner.state
 	s.profile, s.source = profile, source
+	var initErr error
+	secretmem.Do(func() {
+		initErr = s.instantiate(profile, material)
+	})
+	if initErr != nil {
+		return nil, initErr
+	}
+	s.counter = 1
+	owner.handle.state = s
+	return &owner.handle, nil
+}
+
+func (s *generatorState) instantiate(profile Profile, material []byte) error {
 	switch {
 	case profile <= HashSHA512:
 		s.hashInstantiate(material)
+		return nil
 	case profile <= HMACSHA512:
 		size := profile.hash().size()
 		for i := range s.v {
@@ -106,14 +121,10 @@ func newGenerator(profile Profile, source entropySource) (*Generator, error) {
 			s.v[i] = 1
 		}
 		s.hmacReseed(material)
+		return nil
 	default:
-		if err := s.ctrReseed(material); err != nil {
-			return nil, err
-		}
+		return s.ctrReseed(material)
 	}
-	s.counter = 1
-	owner.handle.state = s
-	return &owner.handle, nil
 }
 
 // Support reports whether op is currently available. The supported
@@ -150,7 +161,11 @@ func (g *Generator) GenerateRandom(dst []byte) error {
 	if len(dst) > maxRequestSize {
 		return pqc.ErrMessageTooLarge
 	}
-	return s.generate(dst)
+	var err error
+	secretmem.Do(func() {
+		err = s.generate(dst)
+	})
+	return err
 }
 
 func (s *generatorState) generate(dst []byte) error {
@@ -186,7 +201,11 @@ func (g *Generator) Reseed() error {
 	if err := s.checkLive(); err != nil {
 		return err
 	}
-	return s.reseed()
+	var err error
+	secretmem.Do(func() {
+		err = s.reseed()
+	})
+	return err
 }
 
 func (s *generatorState) checkLive() error {

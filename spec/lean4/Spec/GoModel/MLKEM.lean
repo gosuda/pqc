@@ -4,7 +4,7 @@
 -- Source: kem/mlkem/bitpack_leaves.go sha256=ad7cac3c750dda9c7afcaa96dd194c3ea356196b19c29f5d8f17fb08b357614f
 -- Source: kem/mlkem/bitpack.go sha256=5a110f0f41739b30ecca48f0b78dcae0bf386d3a46be00c325a5313bdbfdb29c
 -- Source: kem/mlkem/core_verified_codec.go sha256=5bd8d317ffb8661054d062eae840dd990be34626b087040079c455c6b88c04c0
--- Source: kem/mlkem/core_verified.go sha256=2cf7cbec5fc7a68b3ecd92539344c0845df399b9355c73f7382d2345dbc5b8cb
+-- Source: kem/mlkem/core_verified.go sha256=b2b974e1858345bc7f2b85acabe86cde13eb975f7ebfc6c5e103bdcc0e66a1c5
 
 import Spec.GoModel.Runtime
 import Spec.GoModel.Kernels

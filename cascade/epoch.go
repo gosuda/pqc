@@ -325,7 +325,7 @@ func (st *recvState) destroy() {
 	subtleext.Clear32(&st.pendingSendHPKey)
 	st.pendingSendActive = false
 	st.outbound.destroy()
-	st.inbound.reset()
+	st.inbound.destroy()
 	st.core.Failed = true
 	st.streamCore.Failed = true
 }

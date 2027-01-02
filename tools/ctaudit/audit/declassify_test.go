@@ -261,7 +261,7 @@ func f(v bool) bool {
 			dir := t.TempDir()
 			writeFixtureFile(t, dir, probabilisticCTRelPath, tc.leanSrc)
 			writeFixtureFile(t, dir, "pkg/sample.go", tc.goSrc)
-			err := CheckDeclassify(context.Background(), dir)
+			err := checkDeclassify(context.Background(), dir, nil)
 			if err == nil {
 				t.Fatalf("expected CheckDeclassify failure containing %q, got nil", tc.wantContains)
 			}
@@ -289,7 +289,154 @@ func f(a, b bool) bool {
 	return false
 }
 `)
-	if err := CheckDeclassify(context.Background(), dir); err != nil {
+	if err := checkDeclassify(context.Background(), dir, nil); err != nil {
 		t.Fatalf("expected valid fixture to pass, got: %v", err)
+	}
+}
+
+func buildFullDeclassifyBindingFixture(t *testing.T, skip *declassifyBinding) string {
+	t.Helper()
+	dir := t.TempDir()
+	leanPath := filepath.Join(testRepoRoot(t), filepath.FromSlash(probabilisticCTRelPath))
+	rawLean, err := os.ReadFile(leanPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", leanPath, err)
+	}
+	writeFixtureFile(t, dir, probabilisticCTRelPath, string(rawLean))
+
+	byPkg := groupBindingsByPkg(skip)
+	for relPkg, bs := range byPkg {
+		writeFixtureFile(t, dir, relPkg+"/fixture.go", renderDeclassifyFixturePkg(filepath.Base(relPkg), bs))
+	}
+	return dir
+}
+
+func groupBindingsByPkg(skip *declassifyBinding) map[string][]declassifyBinding {
+	byPkg := map[string][]declassifyBinding{}
+	for b := range expectedDeclassifyBindings {
+		if skip != nil && b == *skip {
+			continue
+		}
+		byPkg[b.relPkg] = append(byPkg[b.relPkg], b)
+	}
+	return byPkg
+}
+
+func renderDeclassifyFixturePkg(pkgName string, bs []declassifyBinding) string {
+	var sb strings.Builder
+	sb.WriteString("package " + pkgName + "\n\nimport \"gosuda.org/pqc/internal/subtleext\"\n\n")
+	byFunc := map[string][]string{}
+	recvTypes := map[string]bool{}
+	for _, b := range bs {
+		byFunc[b.funcName] = append(byFunc[b.funcName], b.theorem)
+		if rt, _, ok := splitPtrMethodName(b.funcName); ok {
+			recvTypes[rt] = true
+		}
+	}
+	for rt := range recvTypes {
+		sb.WriteString("type " + rt + " struct{}\n")
+	}
+	for fn, thms := range byFunc {
+		writeDeclassifyFixtureFunc(&sb, fn, thms)
+	}
+	return sb.String()
+}
+
+func splitPtrMethodName(fn string) (recvType, method string, ok bool) {
+	if !strings.HasPrefix(fn, "(*") {
+		return "", "", false
+	}
+	end := strings.Index(fn, ").")
+	if end < 0 {
+		return "", "", false
+	}
+	return fn[2:end], fn[end+2:], true
+}
+
+func writeDeclassifyFixtureFunc(sb *strings.Builder, fn string, thms []string) {
+	if rt, mname, ok := splitPtrMethodName(fn); ok {
+		sb.WriteString("func (x *" + rt + ") " + mname + "(v bool) {\n")
+	} else {
+		sb.WriteString("func " + fn + "(v bool) {\n")
+	}
+	for _, thm := range thms {
+		sb.WriteString("\t_ = subtleext.DeclassifyBool(v, \"ok\") // pqc:declassify=" + thm + "\n")
+	}
+	sb.WriteString("}\n")
+}
+
+func TestDeclassifyBindingEnforcement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Baseline: all approved bindings in expected functions must pass public CheckDeclassify.
+	baseDir := buildFullDeclassifyBindingFixture(t, nil)
+	if err := CheckDeclassify(ctx, baseDir); err != nil {
+		t.Fatalf("CheckDeclassify failed on valid %d-binding fixture: %v", len(expectedDeclassifyBindings), err)
+	}
+
+	cases := []struct {
+		name      string
+		extraPath string
+		extraSrc  string
+		drop      *declassifyBinding
+		wantSub   string
+	}{
+		{
+			name:      "moved_callsite_to_unapproved_function_rejected",
+			extraPath: "kem/hqc/rogue.go",
+			extraSrc: `package hqc
+import "gosuda.org/pqc/internal/subtleext"
+func rogueUnverifiedFunc(v bool) bool {
+	return subtleext.DeclassifyBool(v, "moved") // pqc:declassify=hqc_uniform_rejection_independent
+}
+`,
+			wantSub: "not in approved binding table",
+		},
+		{
+			name:      "wrong_theorem_for_approved_function_rejected",
+			extraPath: "sign/mldsa/wrong.go",
+			extraSrc: `package mldsa
+import "gosuda.org/pqc/internal/subtleext"
+func (x *signScratch) finishAttempt(v bool) bool {
+	return subtleext.DeclassifyBool(v, "wrong") // pqc:declassify=mldsa_z_rejection_independent
+}
+`,
+			wantSub: "not in approved binding table",
+		},
+		{
+			name:      "duplicate_callsite_in_approved_function_rejected",
+			extraPath: "kem/hqc/extra.go",
+			extraSrc: `package hqc
+import "gosuda.org/pqc/internal/subtleext"
+func sampleUniformIndex24(v bool) bool {
+	return subtleext.DeclassifyBool(v, "dup") // pqc:declassify=hqc_uniform_rejection_independent
+}
+`,
+			wantSub: "got 2, want 1",
+		},
+		{
+			name: "missing_approved_binding_rejected",
+			drop: &declassifyBinding{
+				relPkg:   "kem/mceliece",
+				funcName: "readSortedPerm",
+				theorem:  "mceliece_keygen_singular_retry_independent",
+			},
+			wantSub: "got 0, want 1",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := buildFullDeclassifyBindingFixture(t, tc.drop)
+			if tc.extraPath != "" {
+				writeFixtureFile(t, dir, tc.extraPath, tc.extraSrc)
+			}
+			err := CheckDeclassify(ctx, dir)
+			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("CheckDeclassify err = %v, want substring %q", err, tc.wantSub)
+			}
+		})
 	}
 }

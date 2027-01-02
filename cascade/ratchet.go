@@ -53,10 +53,15 @@ type inboundRatchet struct {
 	ekrStages [][]byte // zeroize:public
 }
 
-func (r *inboundRatchet) reset() {
+//go:noinline
+func (r *inboundRatchet) destroy() {
 	if r == nil {
 		return
 	}
+	subtleext.ClearBytes(r.raw)
+	subtleext.ClearBytes(r.erBytes)
+	subtleext.ClearBytes(r.ekrBytes)
+	clearByteSlices(r.ekrStages)
 	r.active = false
 	r.ratchetID = 0
 	r.raw = nil
@@ -331,7 +336,7 @@ func (s *Session) installResponderPendingEpochLocked(step pqsSessionStep, newEpo
 	if step.EvictPrevEpoch {
 		s.recv.prevSlot.destroy()
 	}
-	s.recv.inbound.reset()
+	s.recv.inbound.destroy()
 	s.recv.rRoot = keys.rRootNext
 	s.recv.pendingSendActive = true
 	s.recv.pendingSendEpoch = newEpoch
@@ -397,6 +402,7 @@ func (s *Session) commitRatchetInitLocked(dst []byte, m matchedPacket, parsed in
 	}
 	ev := Event{Epoch: m.epoch, Seq: m.pktSeq, PeerJustConfirmed: justConfirmed}
 	if step.IgnoreAsPadding {
+		parsed.destroy()
 		ev.Kind = EventPadding
 		return ev, dst, nil
 	}

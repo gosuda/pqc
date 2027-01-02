@@ -128,17 +128,25 @@ func initCascadeStageState(hasStage2 bool, hasPSK bool) (st cascadeStageState) {
 }
 
 /*@
-requires validCascadeState(st) && 0 <= st.StageIndex
+requires 0 <= st.StageIndex
 ensures  validCascadeState(res.Next)
-ensures  (st.Failed || st.Sealed || st.StageIndex != cascadeStage0 || !classicalOK || !aeadOK) ==>
+ensures  (!validCascadeState(st) || st.Failed || st.Sealed || st.StageIndex != cascadeStage0 || !classicalOK || !aeadOK) ==>
 	(res.Next.Failed && !res.Next.Sealed && res.ZeroizeSecrets && !res.ReadyForDEM && res.ErrCode != errCascadeOK)
-ensures  (!st.Failed && !st.Sealed && st.StageIndex == cascadeStage0 && classicalOK && aeadOK) ==>
+ensures  (validCascadeState(st) && !st.Failed && !st.Sealed && st.StageIndex == cascadeStage0 && classicalOK && aeadOK) ==>
 	(!res.Next.Failed && !res.Next.Sealed && res.Next.StageIndex == cascadeStage1 &&
 		res.Next.Stage0Done && !res.Next.Stage1Done && !res.Next.Stage2Done &&
 		!res.ZeroizeSecrets && !res.ReadyForDEM && res.ErrCode == errCascadeOK)
 @*/
 
 func stepCascadeStage0(st cascadeStageState, classicalOK bool, aeadOK bool) (res cascadeTransition) {
+	if !validCascadeState(st) {
+		return cascadeTransition{
+			Next:           cascadeStageState{TotalStages: cascadeTotalTwoStages, Failed: true},
+			ZeroizeSecrets: true,
+			ReadyForDEM:    false,
+			ErrCode:        errCascadeOrder,
+		}
+	}
 	if st.Failed || st.Sealed {
 		return failCascadeTransition(st, errCascadeAlreadyDone)
 	}
@@ -163,17 +171,25 @@ func stepCascadeStage0(st cascadeStageState, classicalOK bool, aeadOK bool) (res
 }
 
 /*@
-requires validCascadeState(st) && 0 <= st.StageIndex
+requires 0 <= st.StageIndex
 ensures  validCascadeState(res.Next)
-ensures  (st.Failed || st.Sealed || !st.Stage0Done || st.StageIndex != cascadeStage1 || !kemOK || !aeadOK) ==>
+ensures  (!validCascadeState(st) || st.Failed || st.Sealed || !st.Stage0Done || st.StageIndex != cascadeStage1 || !kemOK || !aeadOK) ==>
 	(res.Next.Failed && !res.Next.Sealed && res.ZeroizeSecrets && !res.ReadyForDEM && res.ErrCode != errCascadeOK)
-ensures  (!st.Failed && !st.Sealed && st.Stage0Done && st.StageIndex == cascadeStage1 && kemOK && aeadOK) ==>
+ensures  (validCascadeState(st) && !st.Failed && !st.Sealed && st.Stage0Done && st.StageIndex == cascadeStage1 && kemOK && aeadOK) ==>
 	(!res.Next.Failed && !res.Next.Sealed && res.Next.StageIndex == cascadeStage2 &&
 		res.Next.Stage0Done && res.Next.Stage1Done && !res.Next.Stage2Done &&
 		!res.ZeroizeSecrets && !res.ReadyForDEM && res.ErrCode == errCascadeOK)
 @*/
 
 func stepCascadeStage1(st cascadeStageState, kemOK bool, aeadOK bool) (res cascadeTransition) {
+	if !validCascadeState(st) {
+		return cascadeTransition{
+			Next:           cascadeStageState{TotalStages: cascadeTotalTwoStages, Failed: true},
+			ZeroizeSecrets: true,
+			ReadyForDEM:    false,
+			ErrCode:        errCascadeOrder,
+		}
+	}
 	if st.Failed || st.Sealed {
 		return failCascadeTransition(st, errCascadeAlreadyDone)
 	}
@@ -198,21 +214,38 @@ func stepCascadeStage1(st cascadeStageState, kemOK bool, aeadOK bool) (res casca
 }
 
 /*@
-requires validCascadeState(st) && 0 <= st.StageIndex
+pure
+decreases
+@*/
+
+func readyForCascadeStage2(st cascadeStageState) bool {
+	return st.TotalStages == cascadeTotalThreeStages && st.Stage0Done && st.Stage1Done && st.StageIndex == cascadeStage2
+}
+
+/*@
+requires 0 <= st.StageIndex
 ensures  validCascadeState(res.Next)
-ensures  (st.Failed || st.Sealed || st.TotalStages != cascadeTotalThreeStages || !st.Stage0Done || !st.Stage1Done || st.StageIndex != cascadeStage2 || !kemOK || !aeadOK) ==>
+ensures  (!validCascadeState(st) || st.Failed || st.Sealed || st.TotalStages != cascadeTotalThreeStages || !st.Stage0Done || !st.Stage1Done || st.StageIndex != cascadeStage2 || !kemOK || !aeadOK) ==>
 	(res.Next.Failed && !res.Next.Sealed && res.ZeroizeSecrets && !res.ReadyForDEM && res.ErrCode != errCascadeOK)
-ensures  (!st.Failed && !st.Sealed && st.TotalStages == cascadeTotalThreeStages && st.Stage0Done && st.Stage1Done && st.StageIndex == cascadeStage2 && kemOK && aeadOK) ==>
+ensures  (validCascadeState(st) && !st.Failed && !st.Sealed && st.TotalStages == cascadeTotalThreeStages && st.Stage0Done && st.Stage1Done && st.StageIndex == cascadeStage2 && kemOK && aeadOK) ==>
 	(!res.Next.Failed && !res.Next.Sealed && res.Next.StageIndex == cascadeStage3 &&
 		res.Next.Stage0Done && res.Next.Stage1Done && res.Next.Stage2Done &&
 		!res.ZeroizeSecrets && !res.ReadyForDEM && res.ErrCode == errCascadeOK)
 @*/
 
 func stepCascadeStage2(st cascadeStageState, kemOK bool, aeadOK bool) (res cascadeTransition) {
+	if !validCascadeState(st) {
+		return cascadeTransition{
+			Next:           cascadeStageState{TotalStages: cascadeTotalTwoStages, Failed: true},
+			ZeroizeSecrets: true,
+			ReadyForDEM:    false,
+			ErrCode:        errCascadeOrder,
+		}
+	}
 	if st.Failed || st.Sealed {
 		return failCascadeTransition(st, errCascadeAlreadyDone)
 	}
-	if st.TotalStages != cascadeTotalThreeStages || !st.Stage0Done || !st.Stage1Done || st.StageIndex != cascadeStage2 {
+	if !readyForCascadeStage2(st) {
 		return failCascadeTransition(st, errCascadeOrder)
 	}
 	if !kemOK {
@@ -233,16 +266,24 @@ func stepCascadeStage2(st cascadeStageState, kemOK bool, aeadOK bool) (res casca
 }
 
 /*@
-requires validCascadeState(st) && 0 <= st.StageIndex
+requires 0 <= st.StageIndex
 ensures  validCascadeState(res.Next)
-ensures  (st.Failed || st.Sealed || st.StageIndex != st.TotalStages || (st.HasPSK && !pskMixOK)) ==>
+ensures  (!validCascadeState(st) || st.Failed || st.Sealed || st.StageIndex != st.TotalStages || (st.HasPSK && !pskMixOK)) ==>
 	(res.Next.Failed && !res.Next.Sealed && res.ZeroizeSecrets && !res.ReadyForDEM && res.ErrCode != errCascadeOK)
-ensures  (!st.Failed && !st.Sealed && st.StageIndex == st.TotalStages && (!st.HasPSK || pskMixOK)) ==>
+ensures  (validCascadeState(st) && !st.Failed && !st.Sealed && st.StageIndex == st.TotalStages && (!st.HasPSK || pskMixOK)) ==>
 	(!res.Next.Failed && res.Next.Sealed && cascadeAllStagesComplete(res.Next) &&
 		!res.ZeroizeSecrets && res.ReadyForDEM && res.ErrCode == errCascadeOK)
 @*/
 
 func stepCascadeFinalize(st cascadeStageState, pskMixOK bool) (res cascadeTransition) {
+	if !validCascadeState(st) {
+		return cascadeTransition{
+			Next:           cascadeStageState{TotalStages: cascadeTotalTwoStages, Failed: true},
+			ZeroizeSecrets: true,
+			ReadyForDEM:    false,
+			ErrCode:        errCascadeOrder,
+		}
+	}
 	if st.Failed || st.Sealed {
 		return failCascadeTransition(st, errCascadeAlreadyDone)
 	}
@@ -263,8 +304,9 @@ func stepCascadeFinalize(st cascadeStageState, pskMixOK bool) (res cascadeTransi
 	}
 }
 
+// Total predicate matching Spec.Refinement.RootProtocols.boxcascade_statePredicates_refines_spec.
 /*@
-requires validCascadeState(st) && 0 <= st.StageIndex
+requires true
 ensures  allow == (!st.Failed && st.Sealed && cascadeAllStagesComplete(st))
 @*/
 
