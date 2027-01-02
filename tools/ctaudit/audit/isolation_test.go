@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const isolationWorkspaceFixture = `go 1.26.0
+const isolationWorkspaceFixture = `go 1.27.0
 
 use (
 	.
@@ -31,8 +31,8 @@ func TestWorkspaceIsolation(t *testing.T) {
 		{name: "duplicate use", work: isolationWorkspaceFixture + "use .\n", want: "duplicate go.work use"},
 		{name: "normalized duplicate use", work: strings.Replace(isolationWorkspaceFixture, "./test/diffuzz", "./", 1), want: "duplicate go.work use"},
 		{name: "replace", work: isolationWorkspaceFixture + "replace example.org/module => ./test/diffuzz\n", want: "replace directives"},
-		{name: "godebug", work: isolationWorkspaceFixture + "godebug default=go1.26\n", want: "godebug directives"},
-		{name: "godebug block", work: isolationWorkspaceFixture + "godebug (\n\tdefault=go1.26\n\tfips140=on\n)\n", want: "godebug directives"},
+		{name: "godebug", work: isolationWorkspaceFixture + "godebug default=go1.27\n", want: "godebug directives"},
+		{name: "godebug block", work: isolationWorkspaceFixture + "godebug (\n\tdefault=go1.27\n\tfips140=on\n)\n", want: "godebug directives"},
 		{name: "circl checksum", work: isolationWorkspaceFixture, sum: "github.com/cloudflare/circl v1.0.0 h1:unused\n", want: "go.work.sum contains isolated dependency github.com/cloudflare/circl"},
 		{name: "wycheproof checksum", work: isolationWorkspaceFixture, sum: "github.com/c2sp/wycheproof\tv0.0.0/go.mod h1:unused\n", want: "go.work.sum contains isolated dependency github.com/c2sp/wycheproof"},
 		{name: "external provider harness", work: isolationWorkspaceFixture, sum: "gosuda.org/pqc/test/interop40 v0.0.0 h1:unused\n", want: "go.work.sum contains isolated dependency gosuda.org/pqc/test/interop40"},
@@ -72,11 +72,11 @@ func TestWorkspaceIsolation(t *testing.T) {
 		root := newIsolationWorkspaceFixture(t)
 		writeIsolationFile(t, root, "tools/pqcgen/go.mod", `module example.org/tools/pqcgen
 
-go 1.26.0
+go 1.27.0
 require github.com/c2sp/wycheproof v0.0.0
 replace github.com/c2sp/wycheproof => ../../test/wycheproof
 `)
-		writeIsolationFile(t, root, "test/wycheproof/go.mod", "module github.com/c2sp/wycheproof\n\ngo 1.26.0\n")
+		writeIsolationFile(t, root, "test/wycheproof/go.mod", "module github.com/c2sp/wycheproof\n\ngo 1.27.0\n")
 		wantIsolationError(t, checkWorkspaceIsolation(t.Context(), root), "workspace depends on isolated module github.com/c2sp/wycheproof")
 	})
 	t.Run("empty external module", func(t *testing.T) {
@@ -153,7 +153,7 @@ func TestKATIsolationRejectsLinks(t *testing.T) {
 			root := t.TempDir()
 			target := t.TempDir()
 			if rel != "linked-dir" {
-				writeIsolationFile(t, target, "file", "module example.org/untrusted\n\ngo 1.26.0\n")
+				writeIsolationFile(t, target, "file", "module example.org/untrusted\n\ngo 1.27.0\n")
 				target = filepath.Join(target, "file")
 			}
 			path := filepath.Join(root, rel)
@@ -168,7 +168,7 @@ func TestKATIsolationRejectsLinks(t *testing.T) {
 	t.Run("regular nested module excluded", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		writeIsolationFile(t, root, "nested/go.mod", "module example.org/nested\n\ngo 1.26.0\n")
+		writeIsolationFile(t, root, "nested/go.mod", "module example.org/nested\n\ngo 1.27.0\n")
 		writeIsolationFile(t, root, "nested/payload.go", "package nested\nfunc NewForKAT() {}\n")
 		wantIsolationError(t, checkKATIsolation(t.Context(), root), "")
 	})
@@ -214,10 +214,10 @@ func TestTaggedPackageIsolation(t *testing.T) {
 
 func writeTaggedPackageFixture(t *testing.T, root, imp string) {
 	t.Helper()
-	mod := "module gosuda.org/pqc\n\ngo 1.26.0\n"
+	mod := "module gosuda.org/pqc\n\ngo 1.27.0\n"
 	if imp == "golang.org/x/crypto/other" {
 		mod += "\nrequire golang.org/x/crypto v0.0.0\nreplace golang.org/x/crypto => ./fixtures/crypto\n"
-		writeIsolationFile(t, root, "fixtures/crypto/go.mod", "module golang.org/x/crypto\n\ngo 1.26.0\n")
+		writeIsolationFile(t, root, "fixtures/crypto/go.mod", "module golang.org/x/crypto\n\ngo 1.27.0\n")
 		writeIsolationFile(t, root, "fixtures/crypto/other/other.go", "package other\n")
 	}
 	writeIsolationFile(t, root, "go.mod", mod)
@@ -236,7 +236,7 @@ func TestTaggedRuntimeModuleIsolation(t *testing.T) {
 	root := t.TempDir()
 	writeIsolationFile(t, root, "go.mod", `module gosuda.org/pqc
 
-go 1.26.0
+go 1.27.0
 
 require (
 	golang.org/x/sys v0.0.0
@@ -247,9 +247,9 @@ replace example.org/thirdparty => ./fixtures/thirdparty
 `)
 	writeIsolationFile(t, root, "pqc.go", "package pqc\n")
 	writeIsolationFile(t, root, "seed_pqckat.go", "//go:build pqckat\n\npackage pqc\nimport _ \"golang.org/x/sys\"\n")
-	writeIsolationFile(t, root, "fixtures/sys/go.mod", "module golang.org/x/sys\n\ngo 1.26.0\n\nrequire example.org/thirdparty v0.0.0\n")
+	writeIsolationFile(t, root, "fixtures/sys/go.mod", "module golang.org/x/sys\n\ngo 1.27.0\n\nrequire example.org/thirdparty v0.0.0\n")
 	writeIsolationFile(t, root, "fixtures/sys/sys.go", "package sys\nimport _ \"example.org/thirdparty\"\n")
-	writeIsolationFile(t, root, "fixtures/thirdparty/go.mod", "module example.org/thirdparty\n\ngo 1.26.0\n")
+	writeIsolationFile(t, root, "fixtures/thirdparty/go.mod", "module example.org/thirdparty\n\ngo 1.27.0\n")
 	writeIsolationFile(t, root, "fixtures/thirdparty/thirdparty.go", "package thirdparty\n")
 	wantIsolationError(t, checkRootRuntimeDepModules(t.Context(), root, ""), "")
 	wantIsolationError(t, checkRootRuntimeModules(t.Context(), root), "unexpected root runtime dep module \"example.org/thirdparty\"")
@@ -262,7 +262,7 @@ func newIsolationWorkspaceFixture(t *testing.T) string {
 	writeIsolationFile(t, root, "go.work.sum", "")
 	for _, dir := range workspaceModules {
 		name := filepath.ToSlash(filepath.Join("example.org/pqc", dir))
-		writeIsolationFile(t, root, filepath.Join(dir, "go.mod"), "module "+name+"\n\ngo 1.26.0\n")
+		writeIsolationFile(t, root, filepath.Join(dir, "go.mod"), "module "+name+"\n\ngo 1.27.0\n")
 	}
 	writeIsolationFile(t, root, "test/circlinterop/circl_test.go", "package circlinterop\n")
 	writeIsolationFile(t, root, "test/wycheproof/vectors_test.go", "package wycheproof\n")

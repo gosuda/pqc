@@ -137,8 +137,7 @@ func hasEvidence(lists ...[]string) bool {
 func validateOperations(family string, groups []string, ops []operationDef) error {
 	seenNames, seenGroups := make(map[string]bool), make(map[string]bool)
 	for _, op := range ops {
-		if op.Name == "" || seenNames[op.Name] || !slices.Contains(groups, op.Group) ||
-			!hasEvidence(op.Anchors, op.Theorems, op.Assumptions) || op.Execution == "" {
+		if !validOperation(op, groups, seenNames) {
 			return fmt.Errorf("invalid %s operation %q", family, op.Name)
 		}
 		seenNames[op.Name], seenGroups[op.Group] = true, true
@@ -149,6 +148,14 @@ func validateOperations(family string, groups []string, ops []operationDef) erro
 	return nil
 }
 
+func validOperation(op operationDef, groups []string, seenNames map[string]bool) bool {
+	if op.Name == "" || seenNames[op.Name] || op.Execution == "" || !slices.Contains(groups, op.Group) {
+		return false
+	}
+	theoremsOK := !slices.Contains(op.Theorems, "") && (len(op.Theorems) > 0 || op.Group == "key_generate")
+	return theoremsOK && hasEvidence(op.Anchors, op.Assumptions)
+}
+
 func (m *policy) validateSuites() error {
 	seen := make(map[string]bool, len(m.Suites))
 	for _, s := range m.Suites {
@@ -157,14 +164,33 @@ func (m *policy) validateSuites() error {
 			return fmt.Errorf("invalid suite policy %q", s.ID)
 		}
 		seen[s.ID] = true
+		opsByGroup := make(map[string]operationDef, len(m.Families[s.Family]))
+		for _, op := range m.Families[s.Family] {
+			opsByGroup[op.Group] = op
+		}
 		for _, group := range groups {
 			routes := s.Routes[group]
 			if got := m.classify(routes); got == "" || got != s.Backends[group] {
 				return fmt.Errorf("suite %s group %s: backend %q does not match approved component set (%q)", s.ID, group, s.Backends[group], got)
 			}
+			if !m.hasFunctionalEvidence(opsByGroup[group], routes) {
+				return fmt.Errorf("suite %s group %s: missing functional evidence across operation theorems and routed components", s.ID, group)
+			}
 		}
 	}
 	return nil
+}
+
+func (m *policy) hasFunctionalEvidence(op operationDef, routes []string) bool {
+	if len(op.Theorems) > 0 {
+		return true
+	}
+	for _, name := range routes {
+		if len(m.Components[name].Functional) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s suitePolicy) valid(groups []string) bool {

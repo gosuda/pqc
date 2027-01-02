@@ -423,6 +423,7 @@ units:
       - stepDelegateFrame
       - stepDataOrFinalFrame
       - stepRekeyFrame
+      - closeAuthStream
       - checkStreamEOF
 
   - name: BoxCascade

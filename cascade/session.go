@@ -84,6 +84,8 @@ type Session struct {
 	// +checklocks:metaMu
 	peerConfirmed bool
 	// +checklocks:metaMu
+	metaCore pqsSessionCoreState
+	// +checklocks:metaMu
 	nextPSK [32]byte
 	// +checklocks:metaMu
 	nextPSKID [8]byte
@@ -111,6 +113,7 @@ func newSession(p sessionInitParams) (*Session, error) {
 		sendHP, recvHP = &p.keys.kHPR2I, &p.keys.kHPI2R
 	}
 	var sSend sendState
+	sSend.core = p.core
 	if err := sSend.initEpoch(sendEpochInit{
 		suite: p.suite, epoch: 0, chain0: sendChain, hpKey: sendHP, headerMask: p.headerMask,
 	}); err != nil {
@@ -143,6 +146,7 @@ func newSession(p sessionInitParams) (*Session, error) {
 		send:             sSend,
 		mode:             modeCoreUnbound,
 		peerConfirmed:    p.core.PeerConfirmed,
+		metaCore:         p.core,
 		nextPSK:          p.keys.nextPSK,
 		nextPSKID:        p.keys.nextPSKID,
 	}, nil
@@ -167,9 +171,9 @@ func (s *Session) NextPSK() (psk [32]byte, id [8]byte, err error) {
 		return psk, id, pqc.ErrInvalidKey
 	}
 	s.metaMu.RLock()
-	destroyed := s.destroyed
-	confirmed := s.peerConfirmed
-	if !destroyed && confirmed {
+	destroyed := s.destroyed || s.metaCore.Failed
+	canExport := !destroyed && canExportNextPSKCore(s.metaCore)
+	if canExport {
 		psk = s.nextPSK
 		id = s.nextPSKID
 	}
@@ -177,7 +181,7 @@ func (s *Session) NextPSK() (psk [32]byte, id [8]byte, err error) {
 	if destroyed {
 		return psk, id, pqc.ErrKeyDestroyed
 	}
-	if !confirmed {
+	if !canExport {
 		return psk, id, ErrNotConfirmed
 	}
 	return psk, id, nil
@@ -232,6 +236,7 @@ func (s *Session) destroyAllLocked() {
 	}
 	s.destroyedAtomic.Store(true)
 	s.destroyed = true
+	s.metaCore.Failed = true
 	subtleext.Clear32(&s.nextPSK)
 	subtleext.ClearBytes(s.nextPSKID[:])
 	s.send.destroy()
@@ -279,6 +284,10 @@ func (s *Session) acquireDatagramMode() error {
 		return pqc.ErrInvalidInput
 	}
 	s.recv.core = step.Next
+	s.send.core.Mode = modeCoreDatagram
+	s.metaCore.Mode = step.Next.Mode
+	s.metaCore.HasStreamWriter = step.Next.HasStreamWriter
+	s.metaCore.HasStreamReader = step.Next.HasStreamReader
 	s.mode = modeCoreDatagram
 	s.modeAtomic.Store(uint32(modeCoreDatagram))
 	return nil
@@ -288,6 +297,7 @@ func (s *Session) markPeerConfirmed() {
 	s.metaMu.Lock()
 	if !s.destroyed {
 		s.peerConfirmed = true
+		s.metaCore.PeerConfirmed = true
 	}
 	s.metaMu.Unlock()
 }
@@ -361,25 +371,32 @@ func (s *Session) sealDatagramLocked(dst []byte, frameType uint8, payload, userA
 
 // +checklocks:s.sendMu
 func (s *Session) sealValidatedDatagramLocked(dst []byte, frameType uint8, payload, userAAD []byte) ([]byte, error) {
-	if s.destroyedAtomic.Load() || s.send.failed {
+	if s.destroyedAtomic.Load() || s.send.failed || s.send.core.Failed {
 		return nil, pqc.ErrKeyDestroyed
 	}
-	if s.send.seq >= maxTransportSeq {
+	if s.send.core.SendSeq >= maxTransportSeq {
+		step := stepDatagramSealCore(s.send.core, false)
+		s.send.core = step.Next
 		s.send.destroy()
 		return nil, pqc.ErrMessageTooLarge
 	}
-	totalOut := datagramHeaderSize + 1 + len(payload) + s.suite.trTagSize()
-	pktSeq := s.send.seq
-	pktSeg := pktSeq / segSizeCore
-	if err := s.send.ensureSegment(s.suite, pktSeg); err != nil {
+	if err := s.send.ensureSegment(s.suite, s.send.core.SendSeq/segSizeCore); err != nil {
+		step := stepDatagramSealCore(s.send.core, false)
+		s.send.core = step.Next
 		s.send.destroy()
 		return nil, err
 	}
+	return s.sealDatagramPacketLocked(dst, frameType, payload, userAAD)
+}
 
+// +checklocks:s.sendMu
+func (s *Session) sealDatagramPacketLocked(dst []byte, frameType uint8, payload, userAAD []byte) ([]byte, error) {
+	pktEpoch := s.send.core.SendEpoch
+	pktSeq := s.send.core.SendSeq
 	var plainHdr [datagramHeaderSize]byte
-	plainHdr[0] = byte(s.send.epoch&0x03) << 6
+	plainHdr[0] = byte(pktEpoch&0x03) << 6
 	binary.BigEndian.PutUint64(plainHdr[1:datagramHeaderSize], pktSeq)
-	aad := buildDatagramAAD(s.send.epoch, &plainHdr, userAAD)
+	aad := buildDatagramAAD(pktEpoch, &plainHdr, userAAD)
 
 	inner := make([]byte, 1+len(payload))
 	inner[0] = frameType
@@ -387,20 +404,30 @@ func (s *Session) sealValidatedDatagramLocked(dst []byte, frameType uint8, paylo
 	defer subtleext.ClearBytes(inner)
 
 	origLen := len(dst)
+	totalOut := datagramHeaderSize + 1 + len(payload) + s.suite.trTagSize()
 	dst = growAppendBuf(dst, totalOut)
 	dst = append(dst, plainHdr[:]...)
 	ctStart := len(dst)
 	out, err := s.send.seg.seal(dst, inner, aad, pktSeq%segSizeCore)
-	if err != nil {
+	step := stepDatagramSealCore(s.send.core, err == nil)
+	s.send.core = step.Next
+	if !step.Accepted {
+		if err == nil && len(out) > origLen {
+			dst = out
+		}
 		subtleext.ClearBytes(dst[origLen:])
 		s.send.destroy()
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		return nil, pqc.ErrInvalidInput
 	}
 	if s.headerMask {
 		ctAndTag := out[ctStart:]
 		maskDatagramHeader(out[origLen:origLen+datagramHeaderSize], ctAndTag[len(ctAndTag)-16:], s.send.hpBlock)
 	}
-	s.send.seq = pktSeq + 1
+	s.send.epoch = s.send.core.SendEpoch
+	s.send.seq = s.send.core.SendSeq
 	return out, nil
 }
 
@@ -522,19 +549,26 @@ func isValidDatagramFrame(frameType uint8, payload []byte) bool {
 
 // +checklocks:s.recvMu
 func (s *Session) commitSlotMatchLocked(m matchedPacket) (bool, error) {
-	m.slot.commitAuthenticated(m.pktSeq, s.replayWindow)
-	if m.kind == slotKindPending {
-		return s.promotePendingRecvLocked()
+	slotStep := m.slot.planAuthenticatedStep(m.pktSeq, s.replayWindow)
+	if !slotStep.Accepted {
+		return false, pqc.ErrOpenFailed
 	}
-	step := stepDatagramEpochAuthCore(s.recv.core, m.kind == slotKindPrev)
-	s.recv.core = step.Next
-	if step.EvictPrevEpoch {
+	if m.kind == slotKindPending {
+		return s.promotePendingRecvLocked(m, slotStep)
+	}
+	epochStep := stepDatagramEpochAuthCore(s.recv.core, m.kind == slotKindPrev)
+	if !epochStep.Accepted {
+		return false, pqc.ErrOpenFailed
+	}
+	m.slot.applyAuthenticatedStep(slotStep, m.pktSeq)
+	s.recv.core = epochStep.Next
+	if epochStep.EvictPrevEpoch {
 		s.recv.prevSlot.destroy()
 	}
-	if step.PeerJustConfirmed {
+	if epochStep.PeerJustConfirmed {
 		s.markPeerConfirmed()
 	}
-	return step.PeerJustConfirmed, nil
+	return epochStep.PeerJustConfirmed, nil
 }
 
 // +checklocks:s.recvMu

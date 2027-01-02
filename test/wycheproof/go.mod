@@ -1,6 +1,6 @@
 module gosuda.org/pqc/test/wycheproof
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/c2sp/wycheproof v0.0.0-20261214140904-cb2308fa39a7

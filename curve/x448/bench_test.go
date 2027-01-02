@@ -32,7 +32,7 @@ func BenchmarkX448ImportSeed(b *testing.B) {
 	}
 }
 
-func BenchmarkX448ECDHTo(b *testing.B) {
+func BenchmarkX448ECDH(b *testing.B) {
 	skA, _ := x448.GenerateKey()
 	skB, _ := x448.GenerateKey()
 	defer skA.Destroy()
@@ -42,9 +42,12 @@ func BenchmarkX448ECDHTo(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if err := skA.ECDHTo(ss[:], pkB); err != nil {
+		out, err := skA.ECDH(pkB)
+		if err != nil {
 			b.Fatal(err)
 		}
+		copy(ss[:], out)
+		pqc.ClearBytes(out)
 	}
 }
 
@@ -80,11 +83,14 @@ func TestZeroAllocHotPath(t *testing.T) {
 	var ss [x448.SharedKeySize]byte
 	var seed [x448.SeedSize]byte
 	if allocs := testing.AllocsPerRun(50, func() {
-		if err := skA.ECDHTo(ss[:], pkB); err != nil {
+		out, err := skA.ECDH(pkB)
+		if err != nil {
 			t.Fatal(err)
 		}
+		copy(ss[:], out)
+		pqc.ClearBytes(out)
 	}); allocs != 0 {
-		t.Fatalf("ECDHTo allocs = %v, want 0", allocs)
+		t.Fatalf("ECDH allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(50, func() {
 		exported, err := skA.ExportSeed()

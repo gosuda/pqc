@@ -43,6 +43,7 @@ check-bce:
 
 ctaudit:
 	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . all ../..
+	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) ./cmd/productionpaths -manifest ../../verify/production.yml -check-reachability
 
 edgegen:
 	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . edgegen ../..

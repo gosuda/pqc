@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/version"
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"gosuda.org/pqc"
@@ -90,10 +88,6 @@ func wireSpec(t *testing.T, want pqc.SuiteSpec, id pqc.SuiteID) pqc.SuiteSpec {
 		want.Security.Status = pqc.StatusExperimental
 	default:
 		t.Fatalf("suite %02x: unknown archive status %d", id, want.Security.Status)
-	}
-	// v0.3.0 advertised standard-library ML-DSA only on Go 1.27+.
-	if version.Lang(runtime.Version()) == "go1.26" && (id == 0x42 || id == 0x46) {
-		want.Security.FIPS = pqc.FIPSNone
 	}
 	got, ok := pqc.LookupSuiteSpec(id)
 	if !ok || got != want {

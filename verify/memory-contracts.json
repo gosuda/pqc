@@ -354,9 +354,9 @@
     "authbox/stream_reader.go": {
       "contract": "authbox/stream",
       "fingerprint": {
-        "count": 11,
-        "obligations": "f9685f570da5441c6ddacb78199ae68fa62fc9aea9a17db0c6dac7d7c0a3f29e",
-        "source": "9cb5ff4fbb75faa43e77e59b3114711a77d62e6e4b1809fc76c158df18aaedea"
+        "count": 6,
+        "obligations": "881ca35ba3886672fa6558131c6a5680a5edb775b0ecd278cacd71012b94335b",
+        "source": "5c42524f037f6ea929c6a016798336824b1a3eac97c52705d8556b559704d6e2"
       }
     },
     "cascade/cookie/cookie.go": {
@@ -379,8 +379,8 @@
       "contract": "cascade/epoch",
       "fingerprint": {
         "count": 1,
-        "obligations": "b875b49a6bb8ed73a2edd83829648083c32fb9a4fd1cc1b0744afc720349f259",
-        "source": "f6d23af2d7750b0fdcd6c745bac12c8698dc0bb0fbc8bfe3444f78221b1c34af"
+        "obligations": "d3c0a7629146919908608dc6616a65457832e0ebe654c5dc05fe13d354b3a97f",
+        "source": "5ae0c51d85d0b0f1a4b9f9019df477c10ecb2ff0e85feaf2d67f68e23959c298"
       }
     },
     "cascade/handshake.go": {
@@ -451,16 +451,16 @@
       "contract": "cascade/ratchet",
       "fingerprint": {
         "count": 29,
-        "obligations": "60b248f83f81e6979ab046a70eecaf5dc66ee30e4f589c45100653f7a5491541",
-        "source": "fea87b180e37107e18d036738bad0dc771d2f984a5832613146cddcb9652d29c"
+        "obligations": "d1805259fc2b31279c1fbd2f1cc6e9845e67e7db85afe4172df3c6a77d5729a4",
+        "source": "47fd2fc26096bfb2436a8c1cc547b1aeae0d9b90607be84eabf57b66923aa14b"
       }
     },
     "cascade/session.go": {
       "contract": "cascade/session",
       "fingerprint": {
         "count": 5,
-        "obligations": "a7ab4110b5444f90933fabdd85398f2a82532b1a93575f7f10b37b4523d07a6f",
-        "source": "2a2994f7cff1339cdaaf0e7b2644ae6b43251f89a9af208474b33d4eec869b66"
+        "obligations": "40acf5bdbec5c9b7009dd75b6e1670e23d2cbde15af54662ab666712550d1fc3",
+        "source": "5a90b7793407d74711fc490e63a079753b5eb8aa3607442c6ef0d885f3fb02db"
       }
     },
     "cascade/spec.go": {
@@ -475,8 +475,8 @@
       "contract": "cascade/stream",
       "fingerprint": {
         "count": 3,
-        "obligations": "77a871d105a4649738b6a2a53a5c11e34baf69ee2e2201ab4b09cca364d6fb3f",
-        "source": "638842cd727ce07b877950c147b773f67187dec8271aab8692d8c857a0743b29"
+        "obligations": "1b40f7b11c695f7129d1d1d8472bb5d8f8e4e21aab30e654e75ed97753551f19",
+        "source": "59c11203f5618556c0e1adbde4bdc5b69dfdf6e920c96b037e3666ff60835217"
       }
     },
     "curve/decaf448/decaf448.go": {
@@ -555,8 +555,8 @@
       "contract": "internal/cascade",
       "fingerprint": {
         "count": 27,
-        "obligations": "c60422e2b4c2a02ccdf0a916f3f27cc2f8c2d85643d55b31fc83e8a10ac4007c",
-        "source": "ae29ad32b044599361e0fb73822b99abc98396387a01052872c3b7d36a492ec5"
+        "obligations": "314cd3b803add8cf28091281af5e7bb2ccd54ce2c5469e55ed3436d779d0303d",
+        "source": "6f04e7bad7bab18c9a201ded9db010c519a007b3c5765e0e74402d5fb7fdef57"
       }
     },
     "internal/ctxaead/ctxaead.go": {
@@ -643,8 +643,8 @@
       "contract": "internal/wire",
       "fingerprint": {
         "count": 2,
-        "obligations": "b0db5729a7976732df0d8dd4171160ba26861a1f37612acfff1b71e323754e4f",
-        "source": "6e9934e8e6971317a324dac224ef67aedafb0efdc976496338f1a0d5e367147c"
+        "obligations": "50824c4f465dc87fba113a47206991d0194ed7bed436cb41dad8c834702bfbd3",
+        "source": "d1ae37ab142d4b6245e0d7e3eaf0010102f9cff4326fa331721555a2c2c745fe"
       }
     },
     "kem/frodo/frodo.go": {
@@ -947,8 +947,8 @@
       "contract": "sign/stateful",
       "fingerprint": {
         "count": 20,
-        "obligations": "a3ce50d5dd9892e2f2fee2d826845d395c71094ee1479e0f6c6d5036c001a6df",
-        "source": "ef7828aabe8ce04fb48284f78f794c624018894549f418b7886b817e0c03fa22"
+        "obligations": "d859258de125c9792590bea7c08a7ddb256a5a03172ca0c417a481fedc07e7e5",
+        "source": "b759be89b3a4c1f172a2d7297f0059e989f2e1ab496bde56b24fae0751b9c445"
       }
     },
     "sign/stateful/internal/statecore/blob.go": {
@@ -963,8 +963,8 @@
       "contract": "sign/stateful",
       "fingerprint": {
         "count": 2,
-        "obligations": "2f40a0cc7ebdda95c8707103898736e9bad7dcbc58b1ac79b9527048831af944",
-        "source": "103eae9b3727f0f7d6c321ce06eb65d236cfc37bdc42c1a1635fb9e312a081b5"
+        "obligations": "ebcee89402052118845d2a89b5a87ce434db4f9cbc89b069be7c3dba4dc25673",
+        "source": "39cfa3cd7368f2ed355d0a9f864dfb3525cf69e08a10524ab68bab75d991fb7e"
       }
     },
     "sign/stateful/xmss/wots.go": {
@@ -979,8 +979,8 @@
       "contract": "sign/stateful",
       "fingerprint": {
         "count": 1,
-        "obligations": "50907e5448069e527bce4c6610065737d7a375ae5f4433011f7dec1d76cb9137",
-        "source": "61a6453addd10dceb1f3ad1747d3a834c7b79d2cc41d44aa31c6087fdc95c5d3"
+        "obligations": "033fd0ac49d98c538e571104005023d78f42fdeb435b2f250e9dc8cc3020d1e6",
+        "source": "984bd978eb2986f262604b2fecdfea665855acf683e287e5dd8b91701aee00d0"
       }
     },
     "x509key/der.go": {
@@ -988,7 +988,7 @@
       "fingerprint": {
         "count": 4,
         "obligations": "5c78721e92438d5701fea118c0bd73fc5c35b9884295ec35ae2385caf90ebe0d",
-        "source": "2c42306c2b65c08b4fa5ac47f2175382b8a84c52096b1eb127dbd1401aadb40d"
+        "source": "f246d1d20e2f05cb3b516d18273ec257c495d34ace09dbe913d9d99bfd6f3b06"
       }
     },
     "x509key/inspect.go": {
@@ -996,7 +996,7 @@
       "fingerprint": {
         "count": 5,
         "obligations": "2692d2fa9953ce9eeb761e60c407130f2e33e5821ca822635a4182428e724297",
-        "source": "315071e2e2d8444aab862c3988507c2190d3937ba561dff77243cda53c9709bd"
+        "source": "4fb5cef7aa253490bbef989c52adf0eb52e03a72d801b919df1f9386ffebb718"
       }
     },
     "x509key/material.go": {
@@ -1004,7 +1004,7 @@
       "fingerprint": {
         "count": 2,
         "obligations": "b910010c51fe31b676ea30c130577d3e932c87fb90fc9d36e4c3c174453b78e2",
-        "source": "24b11c7c76e65f9d387e3c1d33f7a20684e290ce663b5186024f391567d715a3"
+        "source": "67fe9b6303fe9da41ed9dbbcc55a350cb3071bc936e6648e1d57a78da10dd60d"
       }
     }
   }

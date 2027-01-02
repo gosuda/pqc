@@ -232,7 +232,7 @@ func (sr *StreamReader) Close() error {
 	defer sr.mu.Unlock()
 	if !sr.closed {
 		sr.closed = true
-		sr.sm.Closed = true
+		sr.sm = closeAuthStream(sr.sm)
 		sr.cleanupLocked()
 	}
 	return sr.resultLocked()
@@ -249,7 +249,7 @@ func (sr *StreamReader) resultLocked() error {
 	if sr.err != nil {
 		return sr.err
 	}
-	if !sr.sm.FinalSeen {
+	if checkStreamEOF(sr.sm, false) == errCodeTruncated {
 		return pqc.ErrStreamIncomplete
 	}
 	return nil
@@ -258,7 +258,7 @@ func (sr *StreamReader) resultLocked() error {
 // +checklocks:sr.mu
 func (sr *StreamReader) failLocked(err error) {
 	sr.err = err
-	sr.sm.Closed = true
+	sr.sm = closeAuthStream(sr.sm)
 	sr.cleanupLocked()
 }
 
@@ -363,19 +363,27 @@ func (sr *StreamReader) handleDelegateLocked(inner []byte) error {
 }
 
 func parseDelegatePayload(inner []byte, wantAlgID pqc.SigAlgID, wantPKSize, wantSigSize int) (ephPK, sigDeleg []byte, ok bool) {
-	if len(inner) != 2+4+wantPKSize+4+wantSigSize {
+	if wantPKSize < 0 || wantSigSize < 0 || len(inner) < 10 {
 		return nil, nil, false
 	}
-	if pqc.SigAlgID(binary.BigEndian.Uint16(inner[0:2])) != wantAlgID {
+	off := 6 + wantPKSize
+	if off < 6 || off > len(inner)-4 || len(inner)-off-4 != wantSigSize {
+		return nil, nil, false
+	}
+	ephAlgID, algOK := wire.DecodeU16BE(inner)
+	if !algOK || pqc.SigAlgID(ephAlgID) != wantAlgID {
+		return nil, nil, false
+	}
+	return splitDelegateBody(inner, off, wantPKSize, wantSigSize)
+}
+
+func splitDelegateBody(inner []byte, off, wantPKSize, wantSigSize int) (ephPK, sigDeleg []byte, ok bool) {
+	if len(inner) < 10 || off < 6 || off > len(inner)-4 {
 		return nil, nil, false
 	}
 	pkLen := int(binary.BigEndian.Uint32(inner[2:6]))
-	if pkLen != wantPKSize {
-		return nil, nil, false
-	}
-	off := 6 + pkLen
 	sigLen := int(binary.BigEndian.Uint32(inner[off : off+4]))
-	if sigLen != wantSigSize {
+	if pkLen != wantPKSize || sigLen != wantSigSize {
 		return nil, nil, false
 	}
 	return inner[6:off], inner[off+4:], true

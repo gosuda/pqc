@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bench_public import budgets, validate_budget
+from bench_public import budgets, source as bench_source, validate_budget
+from check_api_surface import API_BASE, verify as verify_api_surface
 from check_revision import BASE, fingerprint
-from check_release import EXCHANGE_FIELDS, external_contract, JOBS, PLATFORMS, check_jobs, check_review, check_target_inputs, check_targets, verify_costs, verify_external
+from check_release import EXCHANGE_FIELDS, external_contract, JOBS, PLATFORMS, check_jobs, check_review, check_target_inputs, check_targets, verify_api, verify_costs, verify_external
 
 
 class ReleaseTests(unittest.TestCase):
@@ -140,3 +141,47 @@ class ReleaseTests(unittest.TestCase):
                 (approval / 'review-source.txt').write_text(f'{repo}@{sha}\n')
                 with self.subTest(source=repo), self.assertRaises(ValueError):
                     check_review(root, env)
+
+    def test_api_surface_v040_baseline_and_single_go127_toolchain(self):
+        self.assertEqual(API_BASE, 'bab0946310123654cb3a02791d4d686a4b97c5b0')
+        self.assertNotEqual(API_BASE, BASE)
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad_api in ({}, {'1.26': 'a' * 64}, {'1.26': 'a' * 64, '1.27': 'a' * 64}):
+                with self.assertRaisesRegex(ValueError, 'missing public API toolchain'):
+                    verify_api(Path(tmp), bad_api)
+        before = {
+            'gosuda.org/pqc/curve/x448.PrivateKey.ECDH': 'func(*PublicKey) ([]byte, error)',
+            'gosuda.org/pqc/curve/x448.PrivateKey.ECDHTo': 'func([]byte, *PublicKey) error',
+            'gosuda.org/pqc/curve/ed448.PrivateKey.Sign': 'func([]byte) ([]byte, error)',
+            'gosuda.org/pqc/curve/ed448.PrivateKey.SignWithOptions': 'func([]byte, Options) ([]byte, error)',
+            'gosuda.org/pqc/curve/ed448.PrivateKey.SignWithContextTo': 'func([]byte, []byte, []byte) error',
+            'gosuda.org/pqc/curve/ed448.PrivateKey.SignPreHash': 'func([]byte, []byte) ([]byte, error)',
+            'gosuda.org/pqc/curve/ed448.PrivateKey.SignPreHashTo': 'func([]byte, []byte, []byte) error',
+            'gosuda.org/pqc/sign/exp/faest.PrivateKey.SeedTo': 'func([]byte) error',
+        }
+        after = {k: v for k, v in before.items() if not k.endswith(('ECDHTo', 'SignWithContextTo', 'SignPreHashTo'))}
+        approved = {
+            'gosuda.org/pqc/curve/x448.PrivateKey.ECDHTo': ['gosuda.org/pqc/curve/x448.PrivateKey.ECDH'],
+            'gosuda.org/pqc/curve/ed448.PrivateKey.SignWithContextTo': [
+                'gosuda.org/pqc/curve/ed448.PrivateKey.Sign',
+                'gosuda.org/pqc/curve/ed448.PrivateKey.SignWithOptions',
+            ],
+            'gosuda.org/pqc/curve/ed448.PrivateKey.SignPreHashTo': ['gosuda.org/pqc/curve/ed448.PrivateKey.SignPreHash'],
+        }
+        record = {'before_sha256': fingerprint(before), 'after_sha256': fingerprint(after)}
+        self.assertEqual(verify_api_surface(before, after, record, approved), 3)
+        after_extra_removal = {k: v for k, v in after.items() if not k.endswith('.Sign')}
+        with self.assertRaisesRegex(ValueError, 'unmapped API changes'):
+            verify_api_surface(before, after_extra_removal,
+                               {'before_sha256': fingerprint(before), 'after_sha256': fingerprint(after_extra_removal)},
+                               approved)
+        _, _, direct = budgets()
+        v040_src = bench_source(False, direct, baseline_v040=True)
+        v100_src = bench_source(False, direct, baseline_v040=False)
+        self.assertIn('sk.ECDHTo(out,pk)', v040_src)
+        self.assertIn('sk.SignWithContextTo(out,msg,ctx)', v040_src)
+        self.assertIn('sk.SignPreHashTo(out,msg,ctx)', v040_src)
+        self.assertIn('ctx:=[]byte("pqc-bench-ctx")', v040_src)
+        self.assertIn('sk.ECDH(pk)', v100_src)
+        self.assertIn('sk.SignWithOptions(msg,ed448.Options{Context:"pqc-bench-ctx"})', v100_src)
+        self.assertIn('sk.SignPreHash(msg,ctx)', v100_src)

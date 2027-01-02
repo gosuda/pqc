@@ -5,14 +5,14 @@
 -- Source: internal/kernels/mvp_fallback_gen.go sha256=51f7e60053b5d689dc14911c419f54a4a801abc0fe18e9691cba7f9f8518f724
 -- Source: internal/kernels/phase2_purego_gen.go sha256=5eafc51370fb344b59c6845f9313a134ceac58b53883f38b2787625299a33306
 -- Source: internal/kernels/phase2_ops.go sha256=f7053276b28bdf93c90d587837c2f759b27f676a02f1633a7d40fb0f7f0f1c5e
--- Source: internal/kernels/phase2_dispatch_generic.go sha256=e2c8e38c4425dc1f6f7206eaa075a237e99dd3032bace382b9a30f93b1ecfc50
+-- Source: internal/kernels/phase2_dispatch_generic.go sha256=c8eb766bcae6795c3541f1d333e7ad8cb55989137ebe1c2a760e90249aa20d3c
 -- Source: internal/kernels/phase3_gen.go sha256=63dd9fb508f4a3a6cb4fa410569f7e1238b22a4769751e65ca17a6cb90be6320
 -- Source: internal/kernels/x448_purego_gen.go sha256=67812f8c06020d17faf132952e062fcd42daca2c06148243c5f507f4bcddf856
 -- Source: internal/kernels/x448_ops.go sha256=e5881c9cecbfa0b5b8d3c0c976a5952ef96d9f5f57dd71c9cdd5af6359855b8a
--- Source: internal/kernels/x448_dispatch_generic.go sha256=05d9d939b367d8a3e9f7abfa8f0df0ed707bb74ea9f80ae6ae77e63eb6ff1211
+-- Source: internal/kernels/x448_dispatch_generic.go sha256=3a798c7bc5de9b318c97c4cd7e1bf308e74c95933ce8d279fa25749a952bfbe6
 -- Source: internal/kernels/mlkem_ntt.go sha256=a0c84846191a226ce84e53c22a957d4ebaa4785ee5ebc191c8a012e7d93edf30
 -- Source: internal/kernels/mldsa_ntt.go sha256=1f0c8aa2f07766ed9c62daf21241bbf1d59e49786ec0455455cc7e667a6e2e86
--- Source: internal/kernels/ntt_dispatch_generic.go sha256=37da2538329144bcdb53b7170f7226a4a5b78aafe7c5a34b56826426d0ff7cbd
+-- Source: internal/kernels/ntt_dispatch_generic.go sha256=4d02d34526cadcad6db1c5504aecba5f812317585deb72d8454a562625a169e2
 
 import Spec.GoModel.Runtime
 

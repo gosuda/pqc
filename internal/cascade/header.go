@@ -404,18 +404,14 @@ func stage0Encap(pub *PublicKey) (epk0, ss0 []byte, err error) {
 			return nil, nil, err
 		}
 		defer eph.Destroy()
-		var ss [x448.SharedKeySize]byte
+		var outSS []byte
 		var ecdhErr error
 		secretmem.Do(func() {
-			ecdhErr = eph.ECDHTo(ss[:], pub.x448PK)
+			outSS, ecdhErr = eph.ECDH(pub.x448PK)
 		})
 		if ecdhErr != nil {
-			subtleext.Clear56(&ss)
 			return nil, nil, ecdhErr
 		}
-		outSS := make([]byte, x448.SharedKeySize)
-		copy(outSS, ss[:])
-		subtleext.Clear56(&ss)
 		epk0, err = eph.PublicKey().ExportRaw()
 		if err != nil {
 			subtleext.ClearBytes(outSS)
@@ -448,18 +444,14 @@ func stage0Decap(sk *PrivateKey, epk0 []byte) ([]byte, error) {
 		if err != nil {
 			return nil, pqc.ErrOpenFailed
 		}
-		var ss [x448.SharedKeySize]byte
+		var outSS []byte
 		var ecdhErr error
 		secretmem.Do(func() {
-			ecdhErr = sk.x448SK.ECDHTo(ss[:], peer)
+			outSS, ecdhErr = sk.x448SK.ECDH(peer)
 		})
 		if ecdhErr != nil {
-			subtleext.Clear56(&ss)
 			return nil, pqc.ErrOpenFailed
 		}
-		outSS := make([]byte, x448.SharedKeySize)
-		copy(outSS, ss[:])
-		subtleext.Clear56(&ss)
 		return outSS, nil
 	case pqc.ClassicalKEMP521:
 		peer, err := ecdh.P521().NewPublicKey(epk0)

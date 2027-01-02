@@ -381,7 +381,7 @@ write_pqc_repro_harness() {
 	cat > "$harness_dir/go.mod" <<EOF
 module reproharness
 
-go 1.26.0
+go 1.27.0
 
 require gosuda.org/pqc v0.0.0
 

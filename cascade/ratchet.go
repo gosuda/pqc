@@ -81,7 +81,7 @@ func (s *Session) AppendKEMRatchetInit(dst, aad []byte) ([]byte, error) {
 // +checklocks:s.recvMu
 // +checklocks:s.sendMu
 func (s *Session) appendKEMRatchetInitLocked(dst, aad []byte) ([]byte, error) {
-	if s.destroyedAtomic.Load() || s.recv.core.Failed || s.send.failed {
+	if s.destroyedAtomic.Load() || s.recv.core.Failed || s.send.failed || s.send.core.Failed {
 		return nil, pqc.ErrKeyDestroyed
 	}
 	ratchetID, step, err := s.prepareRatchetInitStepLocked()
@@ -197,7 +197,7 @@ func (s *Session) AppendKEMRatchetResp(dst, ratchetInit, aad []byte) ([]byte, er
 // +checklocks:s.recvMu
 // +checklocks:s.sendMu
 func (s *Session) appendKEMRatchetRespLocked(dst, ratchetInit, aad []byte) ([]byte, error) {
-	if s.destroyedAtomic.Load() || s.recv.core.Failed || s.send.failed {
+	if s.destroyedAtomic.Load() || s.recv.core.Failed || s.send.failed || s.send.core.Failed {
 		return nil, pqc.ErrKeyDestroyed
 	}
 	step, err := s.validateRatchetRespStepLocked(ratchetInit)
@@ -311,6 +311,7 @@ func (s *Session) encapsRatchetPQ(pks [][]byte) (ct []byte, ss [][]byte, err err
 }
 
 // +checklocks:s.recvMu
+// +checklocks:s.sendMu
 func (s *Session) installResponderPendingEpochLocked(step pqsSessionStep, newEpoch uint32, keys *ratchetStepKeys) error {
 	sendChain, recvChain := &keys.cI2R, &keys.cR2I
 	sendHP, recvHP := &keys.kHPI2R, &keys.kHPR2I
@@ -322,6 +323,9 @@ func (s *Session) installResponderPendingEpochLocked(step pqsSessionStep, newEpo
 		suite: s.suite, epoch: newEpoch, chain0: recvChain, hpKey: recvHP,
 		headerMask: s.headerMask, replayWin: s.replayWindow,
 	}); err != nil {
+		s.metaMu.Lock()
+		s.destroyAllLocked()
+		s.metaMu.Unlock()
 		return err
 	}
 	if step.EvictPrevEpoch {
@@ -599,17 +603,21 @@ func (s *Session) applyInitiatorRatchetCommitLocked(step pqsSessionStep, newEpoc
 		suite: s.suite, epoch: newEpoch, chain0: recvChain, hpKey: recvHP,
 		headerMask: s.headerMask, replayWin: s.replayWindow,
 	}); err != nil {
+		s.destroyFromRecvLocked()
 		return err
 	}
 	s.sendMu.Lock()
 	err := s.send.initEpoch(sendEpochInit{
 		suite: s.suite, epoch: newEpoch, chain0: sendChain, hpKey: sendHP, headerMask: s.headerMask,
 	})
-	s.sendMu.Unlock()
 	if err != nil {
-		s.recv.pendingSlot.destroy()
+		s.metaMu.Lock()
+		s.destroyAllLocked()
+		s.metaMu.Unlock()
+		s.sendMu.Unlock()
 		return err
 	}
+	s.sendMu.Unlock()
 	if step.EvictPrevEpoch {
 		s.recv.prevSlot.destroy()
 	}
@@ -620,32 +628,54 @@ func (s *Session) applyInitiatorRatchetCommitLocked(step pqsSessionStep, newEpoc
 }
 
 // +checklocks:s.recvMu
-func (s *Session) promotePendingRecvLocked() (bool, error) {
-	step := stepDatagramPromotePendingCore(s.recv.core, s.replayWindow)
-	if !step.Accepted {
+func (s *Session) destroyFromRecvLocked() {
+	s.sendMu.Lock()
+	s.metaMu.Lock()
+	s.destroyAllLocked()
+	s.metaMu.Unlock()
+	s.sendMu.Unlock()
+}
+
+// +checklocks:s.recvMu
+func (s *Session) promotePendingRecvLocked(m matchedPacket, slotStep pqsEpochOpenStep) (bool, error) {
+	promStep := stepDatagramPromotePendingCore(s.recv.core, s.replayWindow)
+	if !promStep.Accepted {
 		return false, pqc.ErrOpenFailed
 	}
-	if step.SwitchSendEpoch && s.recv.pendingSendActive {
-		s.sendMu.Lock()
-		err := s.send.initEpoch(sendEpochInit{
-			suite: s.suite, epoch: s.recv.pendingSendEpoch,
-			chain0: &s.recv.pendingSendChain, hpKey: &s.recv.pendingSendHPKey, headerMask: s.headerMask,
-		})
-		s.sendMu.Unlock()
-		subtleext.ClearBytes(s.recv.pendingSendChain[:])
-		subtleext.Clear32(&s.recv.pendingSendHPKey)
-		s.recv.pendingSendActive = false
-		if err != nil {
+	if promStep.SwitchSendEpoch && s.recv.pendingSendActive {
+		if err := s.activatePendingSendEpochLocked(); err != nil {
 			return false, err
 		}
 	}
+	m.slot.applyAuthenticatedStep(slotStep, m.pktSeq)
 	s.recv.prevSlot.destroy()
 	s.recv.prevSlot = s.recv.curSlot
 	s.recv.curSlot = s.recv.pendingSlot
 	s.recv.pendingSlot = epochSlot{}
-	s.recv.core = step.Next
-	if step.PeerJustConfirmed {
+	s.recv.core = promStep.Next
+	if promStep.PeerJustConfirmed {
 		s.markPeerConfirmed()
 	}
-	return step.PeerJustConfirmed, nil
+	return promStep.PeerJustConfirmed, nil
+}
+
+// +checklocks:s.recvMu
+func (s *Session) activatePendingSendEpochLocked() error {
+	s.sendMu.Lock()
+	err := s.send.initEpoch(sendEpochInit{
+		suite: s.suite, epoch: s.recv.pendingSendEpoch,
+		chain0: &s.recv.pendingSendChain, hpKey: &s.recv.pendingSendHPKey, headerMask: s.headerMask,
+	})
+	subtleext.ClearBytes(s.recv.pendingSendChain[:])
+	subtleext.Clear32(&s.recv.pendingSendHPKey)
+	s.recv.pendingSendActive = false
+	if err != nil {
+		s.metaMu.Lock()
+		s.destroyAllLocked()
+		s.metaMu.Unlock()
+		s.sendMu.Unlock()
+		return err
+	}
+	s.sendMu.Unlock()
+	return nil
 }

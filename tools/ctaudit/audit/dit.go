@@ -373,9 +373,8 @@ func inspectImport(file *ast.File, targetPath string) (alias string, isDot, anyI
 		}
 		anyImport = true
 		if imp.Name == nil {
-			idx := strings.LastIndexByte(pathVal, '/')
-			if idx >= 0 {
-				return pathVal[idx+1:], false, true
+			if _, after, ok := strings.CutLast(pathVal, "/"); ok {
+				return after, false, true
 			}
 			return pathVal, false, true
 		}

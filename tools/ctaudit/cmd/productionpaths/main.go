@@ -1,4 +1,5 @@
-// Command productionpaths inventories consumer builds and checks linked backend anchors.
+// Command productionpaths inventories consumer builds, checks linked backend anchors,
+// and verifies VTA SSA reachability from production entrypoints to Lean-verified cores.
 package main
 
 import (
@@ -56,7 +57,7 @@ func main() {
 
 type options struct {
 	policy, output, box, cascade, target, tags string
-	inventory                                  bool
+	inventory, checkReachability               bool
 }
 
 func parseOptions(args []string) (options, error) {
@@ -67,6 +68,7 @@ func parseOptions(args []string) (options, error) {
 	f.StringVar(&o.box, "box", "", "unmodified native Box probe executable")
 	f.StringVar(&o.cascade, "cascade", "", "unmodified native Cascade probe executable")
 	f.BoolVar(&o.inventory, "inventory", false, "collect compiled packages and dispatch SSA")
+	f.BoolVar(&o.checkReachability, "check-reachability", false, "verify VTA SSA call-graph reachability from manifest anchors to Lean refinement symbols")
 	f.StringVar(&o.target, "target", "", "inventory only the specified GOOS/GOARCH")
 	f.StringVar(&o.tags, "tags", "", "inventory build tags (empty or purego)")
 	if err := f.Parse(args); err != nil {
@@ -108,16 +110,30 @@ func run(args []string, stdout io.Writer) error {
 }
 
 func (o options) collect(m *policy) (any, error) {
+	if o.checkReachability {
+		if o.hasOtherModeFlags() {
+			return nil, errors.New("check-reachability is mutually exclusive with -inventory, -box, -cascade, -target, and -tags")
+		}
+		return checkReachability(m, o.policy)
+	}
 	if o.inventory {
 		if o.box != "" || o.cascade != "" {
 			return nil, errors.New("inventory does not accept linked binary inputs")
 		}
 		return collectInventory(m, o.target, o.tags)
 	}
-	if o.box == "" || o.cascade == "" || o.tags != "" || o.target != "" {
+	if o.hasInvalidNativeFlags() {
 		return nil, errors.New("native mode requires -box and -cascade; -target and -tags are inventory-only")
 	}
 	return collectNative(m, o.box, o.cascade)
+}
+
+func (o options) hasOtherModeFlags() bool {
+	return o.inventory || o.box != "" || o.cascade != "" || o.target != "" || o.tags != ""
+}
+
+func (o options) hasInvalidNativeFlags() bool {
+	return o.box == "" || o.cascade == "" || o.tags != "" || o.target != ""
 }
 
 // The caller chooses the input; constrain its leaf to the declared directory.
@@ -140,5 +156,5 @@ func writeReport(path string, data []byte) error {
 }
 
 func supportedVersion(version string) bool {
-	return strings.HasPrefix(version, "go1.26.") || strings.HasPrefix(version, "go1.27.")
+	return strings.HasPrefix(version, "go1.27.")
 }

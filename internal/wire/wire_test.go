@@ -118,6 +118,30 @@ func TestLPHelpers(t *testing.T) {
 	}
 }
 
+func TestDecodeU16BE(t *testing.T) {
+	for _, short := range [][]byte{nil, {}, {0xAB}} {
+		if v, ok := DecodeU16BE(short); ok || v != 0 {
+			t.Fatalf("DecodeU16BE(%x) = (%#x, %v), want (0, false)", short, v, ok)
+		}
+	}
+	cases := []struct {
+		in   []byte
+		want uint16
+	}{
+		{[]byte{0x00, 0x00}, 0x0000},
+		{[]byte{0x00, 0xFF}, 0x00FF},
+		{[]byte{0x01, 0x00}, 0x0100},
+		{[]byte{0x12, 0x34, 0x56}, 0x1234},
+		{[]byte{0xFF, 0xFF}, 0xFFFF},
+	}
+	for _, tc := range cases {
+		got, ok := DecodeU16BE(tc.in)
+		if !ok || got != tc.want {
+			t.Fatalf("DecodeU16BE(%x) = (%#x, %v), want (%#x, true)", tc.in, got, ok, tc.want)
+		}
+	}
+}
+
 type streamHdrInput struct {
 	mode      pqc.Mode
 	suite     pqc.SuiteID

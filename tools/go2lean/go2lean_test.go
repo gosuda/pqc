@@ -591,7 +591,7 @@ func TestStaleLeanFilePruningPreservesHandwritten(t *testing.T) {
 func TestCrossFileFuelMapIsolation(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeFileOrFail(t, filepath.Join(root, "go.mod"), "module example.com/testmod\n\ngo 1.26.0\n")
+	writeFileOrFail(t, filepath.Join(root, "go.mod"), "module example.com/testmod\n\ngo 1.27.0\n")
 	pkgDir := filepath.Join(root, "sample")
 	if err := os.MkdirAll(pkgDir, 0o750); err != nil {
 		t.Fatalf("mkdir sample: %v", err)
@@ -617,7 +617,7 @@ func TestCrossFileFuelMapIsolation(t *testing.T) {
 func TestManifestRejectsInvalidStdCryptoBoolAndExcludedPull(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	writeFileOrFail(t, filepath.Join(root, "go.mod"), "module example.com/testmod\n\ngo 1.26.0\n")
+	writeFileOrFail(t, filepath.Join(root, "go.mod"), "module example.com/testmod\n\ngo 1.27.0\n")
 	pkgDir := filepath.Join(root, "sample")
 	if err := os.MkdirAll(pkgDir, 0o750); err != nil {
 		t.Fatalf("mkdir sample: %v", err)
@@ -824,7 +824,7 @@ func generateSingleUnitLean(t *testing.T, goSrc, reqSym string) string {
 func writeTempGoModule(t *testing.T, goSrc, reqSym string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
-	writeFileOrFail(t, filepath.Join(root, "go.mod"), "module example.com/testmod\n\ngo 1.26.0\n")
+	writeFileOrFail(t, filepath.Join(root, "go.mod"), "module example.com/testmod\n\ngo 1.27.0\n")
 	pkgDir := filepath.Join(root, "sample")
 	if err := os.MkdirAll(pkgDir, 0o750); err != nil {
 		t.Fatalf("mkdir sample: %v", err)

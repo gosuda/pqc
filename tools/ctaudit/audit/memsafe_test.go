@@ -18,7 +18,7 @@ func TestMemSafeRepo(t *testing.T) {
 func makeMemSafeRepo(t *testing.T, manifestJSON string, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
-	writeMemSafeFile(t, root, "go.mod", "module example.com/msneg\n\ngo 1.26.0\n")
+	writeMemSafeFile(t, root, "go.mod", "module example.com/msneg\n\ngo 1.27.0\n")
 	if manifestJSON == "" {
 		manifestJSON = `{"schema_version": 1, "targets": []}`
 	}

@@ -41,27 +41,18 @@ func readSmallNonNegInt(src []byte) (val int, rest []byte, err error) {
 	return v, src[nextOff:], nil
 }
 
-// appendDERLength appends a minimal canonical DER length for n >= 0.
-func appendDERLength(dst []byte, n int) []byte {
-	var buf [5]byte
-	written, ok := encodeDERLengthCore(&buf, n)
-	if !ok {
-		return dst
-	}
-	return append(dst, buf[:written]...)
+// marshalTLV encodes a canonical DER TLV with tag and body.
+func marshalTLV(tag byte, body []byte) ([]byte, error) {
+	return marshalTLVWithLen(tag, body, len(body))
 }
 
-// marshalTLV encodes a canonical DER TLV with tag and body.
-func marshalTLV(tag byte, body []byte) []byte {
+func marshalTLVWithLen(tag byte, body []byte, bodyLen int) ([]byte, error) {
 	var hdr [6]byte
-	hdrLen, totalLen, ok := encodeDERTLVHeaderCore(&hdr, tag, len(body))
-	if !ok {
-		out := make([]byte, 0, 5+len(body))
-		out = append(out, tag)
-		out = appendDERLength(out, len(body))
-		return append(out, body...)
+	hdrLen, totalLen, ok := encodeDERTLVHeaderCore(&hdr, tag, bodyLen)
+	if !ok || bodyLen != len(body) {
+		return nil, pqc.ErrInvalidKey
 	}
 	out := make([]byte, 0, totalLen)
 	out = append(out, hdr[:hdrLen]...)
-	return append(out, body...)
+	return append(out, body...), nil
 }

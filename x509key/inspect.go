@@ -182,14 +182,14 @@ func fixedFormatFromOID(oid asn1.ObjectIdentifier) (keyFormat, error) {
 
 func x448Format(oid asn1.ObjectIdentifier) keyFormat {
 	return keyFormat{
-		KeyInfo:    KeyInfo{OID: oid, Algorithm: "X448"},
+		OID: oid, Algorithm: "X448",
 		publicSize: x448.PublicKeySize, privateSize: x448.SeedSize, layout: layoutSeedOctetString,
 	}
 }
 
 func ed448Format(oid asn1.ObjectIdentifier) keyFormat {
 	return keyFormat{
-		KeyInfo:    KeyInfo{OID: oid, Algorithm: "Ed448"},
+		OID: oid, Algorithm: "Ed448",
 		publicSize: ed448.PublicKeySize, privateSize: ed448.SeedSize, layout: layoutSeedOctetString,
 	}
 }

@@ -14,7 +14,7 @@ TESTS = {
     'internal/entropy': ('TestPartialFailure', 'TestReaderPolicy'),
     'rng/drbg': ('TestNewCTRStrictPolicy', 'TestGeneratorLimits'),
     'curve/x448': ('TestGenerateKeyWithRNG',),
-    'curve/ed448': ('TestGenerateKeyWithRNG', 'TestBorrowedSignerReaderAndLifetime', 'TestSignToOverlap',
+    'curve/ed448': ('TestGenerateKeyWithRNG', 'TestBorrowedSignerReaderAndLifetime', 'TestEd448SignZeroAllocs',
                     'TestEd448ContextModes'),
     'curve/decaf448': ('TestGenerateScalarWithRNGRejectsZero',),
     **{p: ('TestFIPS140OnlyContract',) for p in (

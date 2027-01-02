@@ -29,8 +29,14 @@ const (
 )
 
 // FileStateStore is a local single-host crash-safe StateStore backed by exclusive file
-// locking (flock/LockFileEx), alternating CRC32C+SHA-256 authenticated dual slots, and
-// durable file + parent directory fsync (F_FULLFSYNC on Apple platforms).
+// locking (flock/LockFileEx), alternating CRC32C+SHA-256 authenticated dual slots
+// (GPST v0x01 fixed 264-byte layout: two 132-byte slots), and durable file + parent
+// directory fsync (F_FULLFSYNC on Apple platforms).
+//
+// Lease TTL behavior: the GPST v0x01 dual-slot format persists only the fencing
+// lease identifier and monotonic lease epoch. AcquireLease validates ttl >= 0 and
+// RenewLease validates ttl > 0, but ttl is neither enforced in memory nor persisted
+// on disk; exclusivity relies solely on monotonic fencing epochs.
 //
 // Operational boundary: FileStateStore is strictly for a single local host filesystem.
 // VM snapshot rollback, volume backup restoration, or shared NFS/SMB mounts can rewind
@@ -249,6 +255,7 @@ func (s *FileStateStore) Init(ctx context.Context, keyID [32]byte, startIndex, m
 }
 
 // AcquireLease persists a new monotonic fencing lease epoch for keyID.
+// It rejects negative ttl values; see FileStateStore for lease TTL semantics.
 func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl time.Duration) (leaseID [16]byte, epoch uint64, err error) {
 	if err := s.validateCtx(ctx); err != nil {
 		return leaseID, 0, err
@@ -283,6 +290,8 @@ func (s *FileStateStore) AcquireLease(ctx context.Context, keyID [32]byte, ttl t
 }
 
 // RenewLease verifies leaseID matches the active fencing lease without fencing peer epochs.
+// It requires ttl > 0 and returns the active monotonic epoch; see FileStateStore
+// for lease TTL semantics.
 func (s *FileStateStore) RenewLease(ctx context.Context, keyID [32]byte, leaseID [16]byte, ttl time.Duration) (epoch uint64, err error) {
 	if err := s.validateCtx(ctx); err != nil {
 		return 0, err

@@ -49,6 +49,10 @@ func (s *Session) acquireStreamRole(isWriter bool) error {
 		return pqc.ErrInvalidInput
 	}
 	s.recv.core = step.Next
+	s.send.core.Mode = modeCoreStream
+	s.metaCore.Mode = step.Next.Mode
+	s.metaCore.HasStreamWriter = step.Next.HasStreamWriter
+	s.metaCore.HasStreamReader = step.Next.HasStreamReader
 	s.mode = modeCoreStream
 	s.modeAtomic.Store(uint32(modeCoreStream))
 	return nil
@@ -105,7 +109,7 @@ func (sw *StreamWriter) Write(p []byte) (int, error) {
 	if sw.s.send.streamCore.Closed {
 		return 0, pqc.ErrClosed
 	}
-	if sw.s.send.failed || sw.s.send.streamCore.Failed {
+	if sw.s.send.isStreamFailed() {
 		return 0, pqc.ErrKeyDestroyed
 	}
 	written := 0
@@ -134,7 +138,7 @@ func (sw *StreamWriter) Rekey() error {
 	if sw.s.send.streamCore.Closed {
 		return pqc.ErrClosed
 	}
-	if sw.s.send.failed || sw.s.send.streamCore.Failed {
+	if sw.s.send.isStreamFailed() {
 		return pqc.ErrKeyDestroyed
 	}
 	if sw.s.send.streamCore.LastWasRekey {
@@ -157,7 +161,7 @@ func (sw *StreamWriter) Close() error {
 	if sw.s.send.streamCore.Closed {
 		return nil
 	}
-	if sw.s.send.failed || sw.s.send.streamCore.Failed {
+	if sw.s.send.isStreamFailed() {
 		return pqc.ErrKeyDestroyed
 	}
 	err := sw.writeFrameLocked(frameCoreClose, nil)

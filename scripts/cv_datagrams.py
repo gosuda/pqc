@@ -49,14 +49,14 @@ HOOKS = {
     },
     SESSION: {
         'sRecv.rRoot = p.keys.rRoot': '"initial_bind", p.initiator, p.headerMask' + direction_bindings('p.keys'),
-        'aad := buildDatagramAAD(s.send.epoch, &plainHdr, userAAD)': '"aad", s.send.epoch, len(plainHdr)',
-        'out, err := s.send.seg.seal(dst, inner, aad, pktSeq%segSizeCore)': '"seal", s.send.epoch, pktSeq, frameType',
+        'aad := buildDatagramAAD(pktEpoch, &plainHdr, userAAD)': '"aad", pktEpoch, len(plainHdr)',
+        'out, err := s.send.seg.seal(dst, inner, aad, pktSeq%segSizeCore)': '"seal", pktEpoch, pktSeq, frameType',
         'maskDatagramHeader(out[origLen:origLen+datagramHeaderSize], ctAndTag[len(ctAndTag)-16:], s.send.hpBlock)':
-            '"mask", s.send.epoch, pktSeq',
+            '"mask", pktEpoch, pktSeq',
         'cipher.NewCTR(hpBlock, sample).XORKeyStream(mask[:], zero[:])': '"mask_shape", len(hdr), len(sample)',
         'return s.dispatchAuthenticatedFrameLocked(dst, m, frameType, payload)':
             '"frame", m.epoch, m.pktSeq, frameType, m.kind',
-        'm.slot.commitAuthenticated(m.pktSeq, s.replayWindow)': '"commit", m.epoch, m.pktSeq, m.kind',
+        'm.slot.applyAuthenticatedStep(slotStep, m.pktSeq)': '"commit", m.epoch, m.pktSeq, m.kind',
         's.recv.prevSlot.destroy()': '"evict", s.recv.prevSlot.core.Epoch',
     },
     EPOCH: {
@@ -79,6 +79,7 @@ HOOKS = {
         'shared, err := sks[i].Decapsulate(ctR[off:end])': '"decaps", i',
         'func (s *Session) applyInitiatorRatchetCommitLocked(step pqsSessionStep, newEpoch uint32, keys *ratchetStepKeys) error {':
             '"apply", newEpoch, s.initiator',
+        'm.slot.applyAuthenticatedStep(slotStep, m.pktSeq)': '"commit", m.epoch, m.pktSeq, m.kind',
     },
 }
 
@@ -100,7 +101,7 @@ RATCHET_TRANSITIONS = {
     '\ts.recv.prevSlot = s.recv.curSlot\n'
     '\ts.recv.curSlot = s.recv.pendingSlot\n'
     '\ts.recv.pendingSlot = epochSlot{}\n'
-    '\ts.recv.core = step.Next\n':
+    '\ts.recv.core = promStep.Next\n':
         '"promote", s.recv.curSlot.core.Epoch, s.recv.prevSlot.core.Epoch, s.initiator, '
         's.recv.core.CurEpoch, s.recv.core.HasPendingRecvEpoch',
 }
@@ -146,8 +147,9 @@ BINDINGS = {
             sendHP, recvHP = &p.keys.kHPR2I, &p.keys.kHPI2R''',
         'suite: p.suite, epoch: 0, chain0: sendChain, hpKey: sendHP, headerMask: p.headerMask,',
         'suite: p.suite, epoch: 0, chain0: recvChain, hpKey: recvHP,',
-        'pktSeq := s.send.seq',
-        '''plainHdr[0] = byte(s.send.epoch&0x03) << 6
+        '''pktEpoch := s.send.core.SendEpoch
+            pktSeq := s.send.core.SendSeq''',
+        '''plainHdr[0] = byte(pktEpoch&0x03) << 6
             binary.BigEndian.PutUint64(plainHdr[1:datagramHeaderSize], pktSeq)''',
         'inner[0] = frameType',
         '''dst = append(dst, plainHdr[:]...)
@@ -348,15 +350,16 @@ def expected_stages() -> list[Stage]:
             (direction, 'seal1', sealed(1, 0)),
             (direction, 'bad_aad1', [*attempted(1), Miss(0)]),
         ])
-        promoted = [f'promote 1 0 {receiver} 1 false']
+        open1 = authenticated(1, 0, 1)
         if direction == 'i2r':
             stages.extend([
                 ('r2i', 'still_seal0', sealed(0, 4)),
                 ('r2i', 'still_open0', [Miss(1), *opened(0, 4, 2)]),
             ])
-            promoted.insert(0, 'send_ready 1 0 true')
+            open1 = open1 + ['send_ready 1 0 true']
+        open1 = open1 + committed(1, 0, 1) + [f'promote 1 0 {receiver} 1 false']
         stages.extend([
-            (direction, 'open1', opened(1, 0, 1) + promoted),
+            (direction, 'open1', open1),
             (direction, 'duplicate1', [*unmasked(1), 'replay_check', Miss(0)]),
         ])
     grace = [op for seq in range(1, 11) for op in sealed(1, seq) + opened(1, seq, 2)] + ['evict 0']

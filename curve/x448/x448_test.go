@@ -139,11 +139,14 @@ func TestLowOrderRejectionAndZeroAllocs(t *testing.T) {
 	var ssBuf [x448.SharedKeySize]byte
 	var seedBuf [x448.SeedSize]byte
 	if allocs := testing.AllocsPerRun(20, func() {
-		if err := sk.ECDHTo(ssBuf[:], peer.PublicKey()); err != nil {
+		out, err := sk.ECDH(peer.PublicKey())
+		if err != nil {
 			t.Fatal(err)
 		}
+		copy(ssBuf[:], out)
+		pqc.ClearBytes(out)
 	}); allocs != 0 {
-		t.Fatalf("ECDHTo allocs = %v, want 0", allocs)
+		t.Fatalf("ECDH allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
 		seed, err := sk.ExportSeed()

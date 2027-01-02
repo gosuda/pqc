@@ -12,7 +12,7 @@ from check_revision import digest, fingerprint, load
 
 BOX = {'0x11', '0x12', '0x13', '0x31', '0x32', '0x41', '0x42'}
 CASCADE = {hex(i) for i in range(0x21, 0x27)}
-CONFIGS = tuple(itertools.product(('amd64', 'arm64'), ('1.26', '1.27')))
+CONFIGS = (('amd64', '1.27'), ('arm64', '1.27'))
 BASIC = set(itertools.product(CASCADE, ('xx', 'ik'), ('stream', 'datagram')))
 PAIRS = ('native-native', 'native-purego', 'purego-native')
 
@@ -79,10 +79,9 @@ def checked_paths(data):
 
 def native_config(directory, arch, version, sha):
     native = load(directory / 'native.json')
-    other = '1.26' if version == '1.27' else '1.27'
-    if ((native['sha'], native['os'], native['arch']) != (sha, 'linux', arch)
-            or not native['go'].startswith('go' + version + '.')
-            or not native['alternate'].startswith('go' + other + '.')):
+    if (set(native) != {'os', 'arch', 'go', 'sha'}
+            or (native['sha'], native['os'], native['arch']) != (sha, 'linux', arch)
+            or not native['go'].startswith('go' + version + '.')):
         raise ValueError('wrong commit, architecture or toolchain')
     names = [line.split('  ', 1) for line in (directory / 'binaries.sha256').read_text().splitlines()]
     if (len(names) != 4 or {name for _, name in names} != {n + '-' + m for n in ('boxmatrix', 'peermatrix')
@@ -94,7 +93,7 @@ def native_config(directory, arch, version, sha):
 
 
 def check_peers(data: dict, pair: str, native: dict) -> None:
-    expected = [{'go': native['go'] if mode == 'native' else native['alternate'],
+    expected = [{'go': native['go'],
                  'os': native['os'], 'arch': native['arch'], 'purego': mode == 'purego', 'fips': False}
                 for mode in pair.split('-')]
     if not same_result(expected, data['peers']):
@@ -192,7 +191,7 @@ def main():
         with (args.out / f'{name}.json').open('w', encoding='utf-8') as out:
             json.dump(data, out, sort_keys=True, separators=(',', ':'))
             out.write('\n')
-    print('52 native profiles, 96 native Cascade sessions and both cross-build directions passed')
+    print('26 native profiles, 48 native Cascade sessions and both cross-build directions passed')
 
 
 if __name__ == '__main__':

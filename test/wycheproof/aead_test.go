@@ -90,9 +90,9 @@ func checkAESGCMSIVInvalidNonce(t *testing.T, cipher pqc.AEAD, tc *aeadCase, ope
 func TestAESGCMSIVInvalidNonceSize(t *testing.T) {
 	// Wycheproof has no nonce-length negatives at the pinned revision.
 	checkAESGCMSIV(t, &aeadCase{
-		testCase: testCase{Result: "invalid"},
-		Key:      make(hexBytes, aesgcmsiv.KeySize),
-		IV:       make(hexBytes, aesgcmsiv.NonceSize-1),
+		Result: "invalid",
+		Key:    make(hexBytes, aesgcmsiv.KeySize),
+		IV:     make(hexBytes, aesgcmsiv.NonceSize-1),
 	})
 }
 
@@ -258,12 +258,12 @@ func TestAEGIS256RawTagAndInvalidSizes(t *testing.T) {
 		return b
 	}
 	valid := aeadCase{
-		testCase: testCase{Result: "valid"},
-		Key:      decode(t, "1001000000000000000000000000000000000000000000000000000000000000"),
-		IV:       decode(t, "1000020000000000000000000000000000000000000000000000000000000000"),
-		Msg:      make(hexBytes, 16),
-		CT:       decode(t, "754fc3d8c973246dcc6d741412a4b236"),
-		Tag:      decode(t, "1181a1d18091082bf0266f66297d167d2e68b845f61a3b0527d31fc7b7b89f13"),
+		Result: "valid",
+		Key:    decode(t, "1001000000000000000000000000000000000000000000000000000000000000"),
+		IV:     decode(t, "1000020000000000000000000000000000000000000000000000000000000000"),
+		Msg:    make(hexBytes, 16),
+		CT:     decode(t, "754fc3d8c973246dcc6d741412a4b236"),
+		Tag:    decode(t, "1181a1d18091082bf0266f66297d167d2e68b845f61a3b0527d31fc7b7b89f13"),
 	}
 	t.Run("raw tag", func(t *testing.T) { checkAEGIS256(t, 256, &valid) })
 

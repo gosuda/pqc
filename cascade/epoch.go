@@ -5,10 +5,12 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 
+	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
 type sendState struct {
+	core       pqsSessionCoreState
 	epoch      uint32
 	seq        uint64
 	curSeg     uint64
@@ -29,6 +31,9 @@ type sendEpochInit struct {
 }
 
 func (st *sendState) initEpoch(in sendEpochInit) error {
+	if st.failed || st.core.Failed {
+		return pqc.ErrKeyDestroyed
+	}
 	segKey, baseIV, nextChain, err := deriveSegmentMaterial(in.chain0, 0, in.suite.ivLen())
 	if err != nil {
 		return err
@@ -49,6 +54,8 @@ func (st *sendState) initEpoch(in sendEpochInit) error {
 	}
 	st.epoch = in.epoch
 	st.seq = 0
+	st.core.SendEpoch = in.epoch
+	st.core.SendSeq = 0
 	st.curSeg = 0
 	st.chain = nextChain
 	st.hpKey = *in.hpKey
@@ -78,6 +85,10 @@ func (st *sendState) ensureSegment(s Suite, targetSeg uint64) error {
 	return nil
 }
 
+func (st *sendState) isStreamFailed() bool {
+	return st.failed || st.core.Failed || st.streamCore.Failed
+}
+
 //go:noinline
 func (st *sendState) destroy() {
 	if st == nil {
@@ -88,6 +99,7 @@ func (st *sendState) destroy() {
 	subtleext.Clear32(&st.hpKey)
 	st.hpBlock = nil
 	st.failed = true
+	st.core.Failed = true
 	st.streamCore.Failed = true
 }
 
@@ -257,13 +269,16 @@ func (sl *epochSlot) tryOpenPacket(s Suite, packet, userAAD []byte, headerMask b
 	return pt, pktSeq, true
 }
 
-func (sl *epochSlot) commitAuthenticated(pktSeq, replayWin uint64) {
-	step := stepEpochRecvOpenCore(sl.core, pqsEpochOpenInput{
+func (sl *epochSlot) planAuthenticatedStep(pktSeq, replayWin uint64) pqsEpochOpenStep {
+	return stepEpochRecvOpenCore(sl.core, pqsEpochOpenInput{
 		PktSeq:       pktSeq,
 		ReplayWindow: replayWin,
 		AlreadySeen:  false,
 		AEADOK:       true,
 	})
+}
+
+func (sl *epochSlot) applyAuthenticatedStep(step pqsEpochOpenStep, pktSeq uint64) {
 	sl.core = step.Next
 	sl.replay.mark(pktSeq)
 	if step.PromoteNextSeg {
