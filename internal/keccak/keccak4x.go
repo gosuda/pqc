@@ -43,14 +43,14 @@ func (st *State4x) Zeroize() {
 func (st *State4x) checkRate() int {
 	r := st.rate
 	if r <= 0 || r > RateSHAKE128 || r%8 != 0 {
-		panic("keccak: uninitialized or invalid 4x state rate")
+		panic("keccak: uninitialized or invalid 4x state rate") // nopanic:allow-internal-keccak-invariant
 	}
 	return r
 }
 
 func (st *State4x) xorLaneBlock(k int, blk []byte, lanes int) {
 	if k < 0 || k >= 4 || lanes <= 0 || lanes > 21 {
-		panic("keccak: invalid 4x lane bounds")
+		panic("keccak: invalid 4x lane bounds") // nopanic:allow-internal-keccak-invariant
 	}
 	for i := 0; i < lanes && len(blk) >= 8; i++ {
 		st.s[k][i] ^= binary.LittleEndian.Uint64(blk)
@@ -60,7 +60,7 @@ func (st *State4x) xorLaneBlock(k int, blk []byte, lanes int) {
 
 func (st *State4x) extractAll(lanes int) {
 	if lanes <= 0 || lanes > 21 {
-		panic("keccak: invalid 4x extract lanes")
+		panic("keccak: invalid 4x extract lanes") // nopanic:allow-internal-keccak-invariant
 	}
 	for k := range 4 {
 		dst := st.buf[k][:]
@@ -75,11 +75,11 @@ func (st *State4x) extractAll(lanes int) {
 func (st *State4x) AbsorbOnce(inputs [4][]byte) {
 	rate := st.checkRate()
 	if st.absorbed {
-		panic("keccak: 4x AbsorbOnce called more than once")
+		panic("keccak: 4x AbsorbOnce called more than once") // nopanic:allow-internal-keccak-invariant
 	}
 	inLen := len(inputs[0])
 	if len(inputs[1]) != inLen || len(inputs[2]) != inLen || len(inputs[3]) != inLen {
-		panic("keccak: 4x absorb requires equal-length inputs")
+		panic("keccak: 4x absorb requires equal-length inputs") // nopanic:allow-internal-keccak-invariant
 	}
 	lanes := rate / 8
 	cur := inputs
@@ -87,7 +87,7 @@ func (st *State4x) AbsorbOnce(inputs [4][]byte) {
 		for k := range 4 {
 			in := cur[k]
 			if len(in) < rate {
-				panic("keccak: 4x length mismatch")
+				panic("keccak: 4x length mismatch") // nopanic:allow-internal-keccak-invariant
 			}
 			st.xorLaneBlock(k, in[:rate], lanes)
 			cur[k] = in[rate:]
@@ -102,7 +102,7 @@ func (st *State4x) AbsorbOnce(inputs [4][]byte) {
 func (st *State4x) absorbTail(cur [4][]byte, rate, lanes int) {
 	rem := len(cur[0])
 	if rem < 0 || rem >= rate || rate > RateSHAKE128 {
-		panic("keccak: invalid 4x tail")
+		panic("keccak: invalid 4x tail") // nopanic:allow-internal-keccak-invariant
 	}
 	var padBuf [RateSHAKE128]byte
 	pad := padBuf[:rate]
@@ -119,19 +119,19 @@ func (st *State4x) absorbTail(cur [4][]byte, rate, lanes int) {
 func (st *State4x) checkSqueezeBlocksPrecond(outs [4][]byte, nBlocks int) int {
 	rate := st.checkRate()
 	if !st.absorbed {
-		panic("keccak: 4x squeeze before absorb")
+		panic("keccak: 4x squeeze before absorb") // nopanic:allow-internal-keccak-invariant
 	}
 	if st.squeezing && st.pos != rate {
-		panic("keccak: 4x SqueezeBlocks cannot follow unaligned SqueezeBytes")
+		panic("keccak: 4x SqueezeBlocks cannot follow unaligned SqueezeBytes") // nopanic:allow-internal-keccak-invariant
 	}
 	const maxBlocks4x = math.MaxInt / RateSHAKE128
 	if nBlocks < 0 || nBlocks > maxBlocks4x {
-		panic("keccak: invalid 4x nBlocks")
+		panic("keccak: invalid 4x nBlocks") // nopanic:allow-internal-keccak-invariant
 	}
 	need := nBlocks * rate
 	for k := range 4 {
 		if len(outs[k]) < need {
-			panic("keccak: 4x squeeze buffer too short")
+			panic("keccak: 4x squeeze buffer too short") // nopanic:allow-internal-keccak-invariant
 		}
 	}
 	return rate
@@ -151,7 +151,7 @@ func (st *State4x) SqueezeBlocks(outs [4][]byte, nBlocks int) {
 		for k := range 4 {
 			dst := cur[k]
 			if len(dst) < rate {
-				panic("keccak: 4x squeeze output short")
+				panic("keccak: 4x squeeze output short") // nopanic:allow-internal-keccak-invariant
 			}
 			copy(dst[:rate], st.buf[k][:rate])
 			cur[k] = dst[rate:]
@@ -164,14 +164,14 @@ func (st *State4x) SqueezeBlocks(outs [4][]byte, nBlocks int) {
 func (st *State4x) checkSqueezeBytesPrecond(outs [4][]byte) int {
 	rate := st.checkRate()
 	if !st.absorbed {
-		panic("keccak: 4x squeeze before absorb")
+		panic("keccak: 4x squeeze before absorb") // nopanic:allow-internal-keccak-invariant
 	}
 	outLen := len(outs[0])
 	if len(outs[1]) != outLen || len(outs[2]) != outLen || len(outs[3]) != outLen {
-		panic("keccak: 4x squeeze requires equal-length outputs")
+		panic("keccak: 4x squeeze requires equal-length outputs") // nopanic:allow-internal-keccak-invariant
 	}
 	if st.pos < 0 || st.pos > rate {
-		panic("keccak: invalid 4x squeeze cursor")
+		panic("keccak: invalid 4x squeeze cursor") // nopanic:allow-internal-keccak-invariant
 	}
 	return rate
 }

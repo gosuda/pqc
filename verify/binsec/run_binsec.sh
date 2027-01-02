@@ -325,6 +325,7 @@ div_calls = {
 
 known_declass_targets = {
     "gosuda.org/pqc/sign/mldsa.binsecSignZCheck",
+    "gosuda.org/pqc/sign/mldsa.binsecSignZCheck524288",
     "gosuda.org/pqc/sign/mldsa.binsecSignR0Check",
     "gosuda.org/pqc/sign/mldsa.binsecSignR0Check261888",
     "gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck",

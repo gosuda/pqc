@@ -6,6 +6,7 @@ import (
 	"encoding/asn1"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -132,11 +133,17 @@ func (c Codec[P, S]) MarshalPKCS8WithOptions(sk S, opts PrivateOptions) ([]byte,
 	if err := c.checkPublic(sk.PublicKey()); err != nil {
 		return nil, err
 	}
-	inner, err := c.marshalPrivateMaterial(sk, opts.Material)
-	if err != nil {
-		return nil, err
-	}
-	return marshalPrivateEnvelope(c.format.OID, inner)
+	var out []byte
+	var err error
+	secretmem.Do(func() {
+		var inner []byte
+		inner, err = c.marshalPrivateMaterial(sk, opts.Material)
+		if err != nil {
+			return
+		}
+		out, err = marshalPrivateEnvelope(c.format.OID, inner)
+	})
+	return out, err
 }
 
 //go:noinline
@@ -155,6 +162,16 @@ func (c Codec[P, S]) ParsePKCS8(der []byte) (S, error) {
 	if err := c.ready(); err != nil {
 		return zero, err
 	}
+	var sk S
+	var err error
+	secretmem.Do(func() {
+		sk, err = c.parsePKCS8Secret(der)
+	})
+	return sk, err
+}
+
+func (c Codec[P, S]) parsePKCS8Secret(der []byte) (S, error) {
+	var zero S
 	enc, err := parsePKCS8Envelope(der)
 	if err != nil {
 		return zero, err

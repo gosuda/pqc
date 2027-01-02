@@ -48,11 +48,17 @@ purego|./internal/keccak|ptr|gosuda.org/pqc/internal/keccak.binsecKeccakPermute1
 # ML-KEM decapsulation CT leaves
 purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecEncodeMsg|P:32,S:512
 purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMDecryptCore|P:32,S:2048,P:2048,P:512
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMDecryptCore768|P:32,S:2048,P:2048,P:512
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMDecryptCore1024|P:32,S:2048,P:2048,P:512
 purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMFOSelect|P:32,S:832,P:768
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMFOSelect768|P:32,S:1152,P:1088
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMFOSelect1024|P:32,S:1632,P:1568
 purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMCompressV4|P:128,S:512
+purego|./kem/mlkem|ptr|gosuda.org/pqc/kem/mlkem.binsecMLKEMCompressV5|P:160,S:512
 
 # ML-DSA signing rejection-check CT leaves (with relational DeclassifyBool verification)
 purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignZCheck|S:1024,S:1024
+purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignZCheck524288|S:1024,S:1024
 purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignR0Check|S:1024,S:1024,P:1024
 purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignR0Check261888|S:1024,S:1024,P:1024
 purego|./sign/mldsa|ptr|gosuda.org/pqc/sign/mldsa.binsecSignHintsCheck|S:1024,S:1024,P:256

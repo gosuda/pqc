@@ -170,9 +170,13 @@ theorem epoch_commit_simulates_spec (s : Spec.GoModel.CascadeV3.pqsSessionCoreSt
     cases hp : s.HasPrevEpoch <;> simp [epochAuth, Kind.spec, stepDatagramEpochAuthCore,
       live, mode, modeCoreDatagram, receiveModel, cascadeReceiveCommit, hp]
   | pending =>
+    have hwin : ¬ ((128 : UInt64) < window) := fun h => by
+      have hlt : (128 : UInt64).toNat < window.toNat := UInt64.lt_iff_toNat_lt.mp h
+      change 128 < window.toNat at hlt
+      omega
     cases hp : s.HasPendingRecvEpoch <;> cases hs : s.PendingSwitchSend <;>
       simp [epochAuth, Kind.spec, stepDatagramPromotePendingCore, live, mode, modeCoreDatagram,
-        receiveModel, cascadeReceiveCommit, hp, hs, h2]
+        receiveModel, cascadeReceiveCommit, hp, hs, h2, hwin]
 
 #print axioms Spec.Refinement.CascadeHistory.epoch_commit_simulates_spec
 
@@ -330,9 +334,11 @@ private theorem mark_shape (w : replayWindow) (seq : UInt64) (h : Shape w) :
 
 private theorem open_requires_auth (slot : Slot) (epoch : UInt32) (seq : UInt64) :
     (stepEpochRecvOpenCore (slot.core epoch) (slot.input seq false)).Accepted = false := by
-  simp only [stepEpochRecvOpenCore, Slot.core, Slot.input, Bool.not_true, Bool.false_eq_true,
-    ↓reduceIte]
-  split <;> rfl
+  simp only [stepEpochRecvOpenCore, Slot.core, Slot.input, Bool.not_true, Bool.not_false,
+    Bool.false_eq_true, ↓reduceIte]
+  split
+  · rfl
+  · split <;> rfl
 
 private def Epochs (s : pqsSessionCoreState) : Prop :=
   (s.HasPrevEpoch = true → s.PrevEpoch.toNat < s.CurEpoch.toNat) ∧
@@ -451,10 +457,12 @@ private theorem epoch_auth (s : pqsSessionCoreState) (kind : Kind) (epoch : UInt
   | pending =>
     obtain ⟨hp, rfl⟩ := route_pending routed
     have lt := valid.2.1 hp
-    simp only [epochAuth, stepDatagramPromotePendingCore, hf, hm, modeCoreDatagram, hp,
-      bne_self_eq_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    cases hs : s.PendingSwitchSend <;> simp only [hs, Bool.false_eq_true, ↓reduceIte] <;>
-      exact ⟨⟨hm.symm, rfl, rfl, Nat.le_of_lt lt, fun _ => ⟨fun _ => lt, by simp, rfl⟩⟩, Nat.le_refl _⟩
+    by_cases hrw : (128 : UInt64) < window
+    · simp [epochAuth, stepDatagramPromotePendingCore, hf, hm, modeCoreDatagram, hp, hrw] at acc
+    · simp only [epochAuth, stepDatagramPromotePendingCore, hf, hm, modeCoreDatagram, hp, hrw,
+        decide_false, bne_self_eq_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases hs : s.PendingSwitchSend <;> simp only [hs, Bool.false_eq_true, ↓reduceIte] <;>
+        exact ⟨⟨hm.symm, rfl, rfl, Nat.le_of_lt lt, fun _ => ⟨fun _ => lt, by simp, rfl⟩⟩, Nat.le_refl _⟩
   | previous =>
     obtain ⟨hp, rfl⟩ := route_previous routed
     simp only [epochAuth, stepDatagramEpochAuthCore, hf, hm, modeCoreDatagram, hp,
@@ -556,7 +564,7 @@ private theorem packet_progress (window : UInt64) (s : State) (epoch : UInt32) (
 
 private theorem mode_datagram (s : pqsSessionCoreState) (h : validSessionModeCore s = true) :
     validSessionModeCore (stepAcquireDatagramModeCore s).Next = true := by
-  unfold stepAcquireDatagramModeCore
+  simp only [stepAcquireDatagramModeCore, h, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
   · exact h
   · split
@@ -571,7 +579,7 @@ private theorem mode_datagram (s : pqsSessionCoreState) (h : validSessionModeCor
 
 private theorem mode_stream (s : pqsSessionCoreState) (w : Bool) (h : validSessionModeCore s = true) :
     validSessionModeCore (stepAcquireStreamRoleCore s w).Next = true := by
-  unfold stepAcquireStreamRoleCore
+  simp only [stepAcquireStreamRoleCore, h, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
   · exact h
   · split
@@ -589,16 +597,15 @@ private theorem step_progress (window : UInt64) (s : State) (i : Input) (hv : Va
     case recvResponse => exact packet_progress _ _ _ _ _ _ _ hv
     case datagramMode =>
       have hmod := mode_datagram s.session hv.2.1
-      simp only [stepAcquireDatagramModeCore] at hmod ⊢
+      simp only [stepAcquireDatagramModeCore, hv.2.1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hmod ⊢
       by_cases f : s.session.Failed = true <;> by_cases m : (s.session.Mode == 2) = true <;>
         simp only [f, m, ↓reduceIte] at hmod ⊢ <;>
         exact no_packet hv hv.1 hmod (Nat.le_refl _) rfl (fun _ _ h => by cases h)
     case streamRole w =>
       have hmod := mode_stream s.session w hv.2.1
-      simp only [stepAcquireStreamRoleCore] at hmod ⊢
+      simp only [stepAcquireStreamRoleCore, hv.2.1, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hmod ⊢
       by_cases f : s.session.Failed = true <;>
-        by_cases m : ((s.session.Mode == 1) || (w && s.session.HasStreamWriter) ||
-          (!w && s.session.HasStreamReader)) = true <;> cases w <;>
+        by_cases m : (!canAcquireStreamRoleCore s.session w) = true <;> cases w <;>
         simp only [f, m, ↓reduceIte, Bool.false_eq_true] at hmod ⊢ <;>
         exact no_packet hv hv.1 hmod (Nat.le_refl _) rfl (fun _ _ h => by cases h)
     case nextPSK =>
@@ -634,7 +641,7 @@ private theorem step_progress (window : UInt64) (s : State) (i : Input) (hv : Va
 
 private theorem valid_initial (hs : pqsHandshakeState) (window : UInt64) : Valid window (initial hs window) := by
   unfold initial stepHandshakeSplitCore
-  split <;> (try split) <;> refine ⟨⟨by simp, by simp, rfl⟩, rfl, fun _ => new_shape _, fun _ _ => rfl⟩
+  split <;> (try split) <;> (try split) <;> refine ⟨⟨by simp, by simp, rfl⟩, rfl, fun _ => new_shape _, fun _ _ => rfl⟩
 
 def deliveries : List Output → List (UInt32 × UInt64)
   | [] => []
@@ -728,16 +735,18 @@ private theorem stream_confirmation_accepted (s : pqsStreamCoreState) (frame : U
     (stepStreamRecvFrameCore s frame auth).Accepted = true := by
   by_cases closed : (s.Failed || s.Closed) = true
   · simp [stepStreamRecvFrameCore, closed] at hc
+  by_cases hv : (!validStreamCoreState s) = true
+  · simp only [stepStreamRecvFrameCore, closed, hv, Bool.false_eq_true, ↓reduceIte] at hc
   by_cases truth : (!auth) = true
-  · simp only [stepStreamRecvFrameCore, closed, truth, Bool.false_eq_true, ↓reduceIte,
+  · simp only [stepStreamRecvFrameCore, closed, hv, truth, Bool.false_eq_true, ↓reduceIte,
       failStreamCore] at hc
   by_cases allowed : (!isAllowedStreamFrameCore frame) = true
-  · simp only [stepStreamRecvFrameCore, closed, truth, allowed, Bool.false_eq_true, ↓reduceIte,
+  · simp only [stepStreamRecvFrameCore, closed, hv, truth, allowed, Bool.false_eq_true, ↓reduceIte,
       failStreamCore] at hc
   by_cases repeatRekey : ((frame == 3) && s.LastWasRekey) = true
-  · simp only [stepStreamRecvFrameCore, closed, truth, allowed, repeatRekey, Bool.false_eq_true,
+  · simp only [stepStreamRecvFrameCore, closed, hv, truth, allowed, repeatRekey, Bool.false_eq_true,
       ↓reduceIte, failStreamCore] at hc
-  simp only [stepStreamRecvFrameCore, closed, truth, allowed, repeatRekey, Bool.false_eq_true,
+  simp only [stepStreamRecvFrameCore, closed, hv, truth, allowed, repeatRekey, Bool.false_eq_true,
     ↓reduceIte, commitStreamFrameCore] at hc ⊢
   by_cases rekey : (frame == 3) = true
   · by_cases overflow : decide ((70368744177663 : UInt64) ≤ s.CurSeg) = true
@@ -786,10 +795,10 @@ private theorem quiet_step (s : State) (i : Input) (quiet : ¬ confirming s i) :
   cases i with
   | datagramMode =>
     simp only [step, hf, ↓reduceIte, stepAcquireDatagramModeCore]
-    split <;> (try split) <;> rfl
+    split <;> (try split) <;> (try split) <;> rfl
   | streamRole w =>
     simp only [step, hf, ↓reduceIte, stepAcquireStreamRoleCore]
-    split <;> (try split) <;> cases w <;> rfl
+    split <;> (try split) <;> (try split) <;> cases w <;> rfl
   | nextPSK => simp [step, hf]
   | openPacket e q a p =>
     simp only [confirming, step, hf, Bool.false_eq_true, ↓reduceIte] at quiet ⊢
@@ -846,7 +855,7 @@ private theorem confirmation_origin (s : State) (actions : List Input) :
 private theorem responder_initial (hs : pqsHandshakeState) (window : UInt64)
     (responder : hs.Initiator = false) : (initial hs window).session.PeerConfirmed = false := by
   unfold initial stepHandshakeSplitCore
-  split <;> (try split) <;> first | rfl | exact responder
+  split <;> (try split) <;> (try split) <;> first | rfl | exact responder
 
 /-- Export is an observation of live confirmation, never of mere split or
     successful acquisition of a transport role. -/
@@ -885,7 +894,8 @@ private theorem rejected_epoch_core (ep : pqsEpochRecvState) (inp : pqsEpochOpen
     (rejected : (stepEpochRecvOpenCore ep inp).Accepted = false) :
     (stepEpochRecvOpenCore ep inp).Next = ep ∧
     (stepEpochRecvOpenCore ep inp).PromoteNextSeg = false := by
-  by_cases ha : (!ep.Active) = true
+  by_cases ha : (((!ep.Active || decide ((70368744177663 : UInt64) < ep.CurSeg)) ||
+      decide (inp.ReplayWindow < (1 : UInt64))) || decide ((128 : UInt64) < inp.ReplayWindow)) = true
   · simp [stepEpochRecvOpenCore, ha]
   by_cases hr : (!isValidCandidateSegCore ep (Spec.GoModel.Runtime.divU64 inp.PktSeq 262144) ||
       isEpochReplayRejectedCore ep inp) = true
@@ -995,13 +1005,22 @@ private theorem step_mode_locked (s : State) (i : Input) (valid : Epochs s.sessi
   · simp [step, hf]
   cases i with
   | datagramMode =>
-    rcases bound with hm | hm <;> simp [step, hf, stepAcquireDatagramModeCore,
-      hm, modeCoreDatagram, modeCoreStream]
+    rcases bound with hm | hm <;>
+      simp only [step, hf, Bool.false_eq_true, ↓reduceIte, stepAcquireDatagramModeCore,
+        hm, modeCoreDatagram, modeCoreStream] <;>
+      split <;> simp [hm, modeCoreDatagram, modeCoreStream]
   | streamRole w =>
     rcases bound with hm | hm
-    · simp [step, hf, stepAcquireStreamRoleCore, hm, modeCoreDatagram]
-    · cases w <;> simp [step, hf, stepAcquireStreamRoleCore, hm, modeCoreStream] <;>
-        split <;> first | rfl | exact hm
+    · simp only [step, hf, Bool.false_eq_true, ↓reduceIte, stepAcquireStreamRoleCore,
+        canAcquireStreamRoleCore, hm, modeCoreDatagram]
+      split <;> simp [hm, modeCoreDatagram]
+    · simp only [step, hf, Bool.false_eq_true, ↓reduceIte, stepAcquireStreamRoleCore,
+        hm, modeCoreStream]
+      split
+      · exact hm
+      · split
+        · exact hm
+        · cases w <;> rfl
   | nextPSK => simp [step, hf]
   | openPacket e q a p =>
     simpa [step, hf] using packet_keeps_mode s e q a p .ordinary valid
@@ -1050,10 +1069,10 @@ theorem mode_exclusion_and_termination (hs : Spec.GoModel.CascadeV3.pqsHandshake
     terminated_stream _ _ _ _⟩
   · intro hm
     by_cases hf : (run (initial hs window) before).1.session.Failed = true <;>
-      simp [step, stepAcquireStreamRoleCore, hm, hf, modeCoreDatagram]
+      simp [step, stepAcquireStreamRoleCore, canAcquireStreamRoleCore, h.1.2.1, hm, hf, modeCoreDatagram]
   · intro hm
     by_cases hf : (run (initial hs window) before).1.session.Failed = true <;>
-      simp [step, stepAcquireDatagramModeCore, hm, hf, modeCoreStream]
+      simp [step, stepAcquireDatagramModeCore, h.1.2.1, hm, hf, modeCoreStream]
   · apply congrArg Prod.snd (destroyed_run _ ?_ suffix)
     simp only [step]
     split
@@ -1105,10 +1124,13 @@ theorem pending_promotion_keeps_replay (hs : Spec.GoModel.CascadeV3.pqsHandshake
   · simp [hf] at accepted
   by_cases hm : (s.session.Mode != 1) = true
   · simp [hf, hm] at accepted
+  by_cases hrw : (128 : UInt64) < (s.slots epoch).replay.size
+  · simp [hf, hm, hrw] at accepted
+  simp only [hf, hm, hrw, decide_false, Bool.false_eq_true, ↓reduceIte]
   have hw := new_shape window
   have ref := cascadev3_replayWindow_refines_spec (newReplayWindow window) hw.1 hw.2 window seq
   cases switch : s.session.PendingSwitchSend <;>
-    simp [hf, hm, switch, put, oldNe, fresh, blank, ref.1, ref.2.2.1] <;> exact ⟨rfl, rfl⟩
+    simp [switch, put, oldNe, fresh, blank, ref.1, ref.2.2.1] <;> exact ⟨rfl, rfl⟩
 
 /-- Composes the extracted ordinary datagram step with the independent epoch
     and replay transitions. The epoch-open guard abstracts the segment/tag

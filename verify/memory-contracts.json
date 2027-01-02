@@ -378,9 +378,9 @@
     "cascade/epoch.go": {
       "contract": "cascade/epoch",
       "fingerprint": {
-        "count": 1,
+        "source": "e7763ab5b2b4b544b294f03edfeb6844bba16b3573717628bd189ff6fa1f83a8",
         "obligations": "d3c0a7629146919908608dc6616a65457832e0ebe654c5dc05fe13d354b3a97f",
-        "source": "5ae0c51d85d0b0f1a4b9f9019df477c10ecb2ff0e85feaf2d67f68e23959c298"
+        "count": 1
       }
     },
     "cascade/handshake.go": {
@@ -450,9 +450,9 @@
     "cascade/ratchet.go": {
       "contract": "cascade/ratchet",
       "fingerprint": {
-        "count": 29,
-        "obligations": "d1805259fc2b31279c1fbd2f1cc6e9845e67e7db85afe4172df3c6a77d5729a4",
-        "source": "47fd2fc26096bfb2436a8c1cc547b1aeae0d9b90607be84eabf57b66923aa14b"
+        "source": "15d676a22dcd72d0ec42ed173f7857aca93cf6caa65e5d5e92fa5f79c5e12d85",
+        "obligations": "258aad9dc103eade5fd5daa6de359a742a2d4e3f0bc48cad31f0b2ec9c09f8e2",
+        "count": 29
       }
     },
     "cascade/session.go": {
@@ -522,9 +522,9 @@
     "internal/boxaead/boxaead.go": {
       "contract": "internal/boxaead",
       "fingerprint": {
-        "count": 4,
-        "obligations": "f67007d8da8b9c48d93b91b09820a19db656fe70aff0109ade8cb27112bd923e",
-        "source": "d5f5d0ea7b36e420485f54b0c31a97cadf5c71e677cacb6ffe1e3e405e548f59"
+        "source": "b0136430a9cbcdc91069ed4c8a15baa5f588487acaf63320fc55ab2b9417093c",
+        "obligations": "76e66cb582e5a114b3a003d4258b0734dd4c646dc0083e30c141737bae08e3cc",
+        "count": 3
       }
     },
     "internal/boxaead/stream.go": {
@@ -602,17 +602,17 @@
     "internal/keccak/keccak4x.go": {
       "contract": "internal/keccak",
       "fingerprint": {
-        "count": 41,
+        "source": "efc416aaffdd495a9ff0ed2530e6da14368f187e1bad87c1c502e01f5a888ddd",
         "obligations": "fc1e056dbbbfa617fb5f09545c35cd0fada2b60d5014bdc8efbc3aa8e287fba8",
-        "source": "f585b88e2a4032bc459700b6c5c4fc69324851256a3c8bfd0b9ba09d18f374ad"
+        "count": 41
       }
     },
     "internal/keccak/shake4x.go": {
       "contract": "internal/keccak",
       "fingerprint": {
-        "count": 4,
+        "source": "c7aa8f63b17451fbfe7d608d908fd8b1393ecf091d8c8819ca6f4ab358d8a1ac",
         "obligations": "c56dc127b4ad9032e3c8f5d731f707bbf7325bd820170a141670c2dfdbe63c6c",
-        "source": "d402877ef835d3faf1b902c625c7a24e9601c2e64b076d67ebd0137ab0843aab"
+        "count": 4
       }
     },
     "internal/kemtest/meta.go": {
@@ -786,25 +786,25 @@
     "sealbox/sealbox.go": {
       "contract": "sealbox",
       "fingerprint": {
-        "count": 6,
-        "obligations": "526fb8bcabbae5b5856fbe871122b16f76a8856157b2efa97408eacebc3302b4",
-        "source": "adb427a87140eae12f7be980d7c2241357e0b127c147842a1996c08ec1ac4651"
+        "source": "87986e3cf29fe9462085201cdc0cb4c79ad72ac9cb27c1702269666403045ca2",
+        "obligations": "59e2bc3393219637d90d0491edf2a93084999554020c65822d80832defdb5e7b",
+        "count": 6
       }
     },
     "sealbox/stream.go": {
       "contract": "sealbox",
       "fingerprint": {
-        "count": 2,
-        "obligations": "2fe4aabedb16d566d6520e5e7ea87aac8073337111e5cea708731b2a41da6297",
-        "source": "66dfc1519a6cb88be18282dffa4a31cb7b4fd279bae4270a5f486eb0cd84653e"
+        "source": "58a0755f3e05474899afeee8fda64349f2b29f26643627facea2c8761d06de30",
+        "obligations": "dfda2c91079d9891a7be834625d53936c1b2f72fc4b90accb35fc40d9f241451",
+        "count": 2
       }
     },
     "secretbox/secretbox.go": {
       "contract": "secretbox",
       "fingerprint": {
-        "count": 7,
-        "obligations": "018c75637fcc2fca3387285bf871d1f5d68344401a682ead1d4f83f8116d6bde",
-        "source": "42aff344071cd529d6242891b8d94f8cc31eec87dddfe8b1c8ebdf783ab11522"
+        "source": "85d1ff9cb26b3442d62033ae5ff19a36d86c30cbfabdc6fdbbac082f54068b58",
+        "obligations": "4d6ec09c2b586ad65bc9f8a9a16eb7aeade29ec3a921136390acf3db2d7d4567",
+        "count": 5
       }
     },
     "sign/exp/faest/circuit.go": {

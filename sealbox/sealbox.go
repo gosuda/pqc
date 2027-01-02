@@ -14,6 +14,7 @@ import (
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/policy"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -600,23 +601,18 @@ func (sk *PrivateKey) checkAlive() error {
 }
 
 // openEnvelope checks the key's lifetime before accessing key material,
-// since a stream header read can call user code.
+// since a stream header read can call user code. Native suites execute
+// decapsulation under secretmem.Do; user-injected pqc.KEM stages execute
+// outside secretmem.Do because runtime/secret.Do forbids spawning goroutines.
 func (sk *PrivateKey) openEnvelope(enc []byte, params cascade.HeaderParams) (cascade.OpenResult, error) {
 	if sk == nil {
 		return cascade.OpenResult{}, pqc.ErrInvalidKey
 	}
-	sk.mu.RLock()
-	if sk.destroyed {
-		sk.mu.RUnlock()
-		return cascade.OpenResult{}, pqc.ErrKeyDestroyed
-	}
-	if sk.injectedSeed == nil {
-		res, err := cascade.OpenHeader(sk.raw, enc, params)
-		sk.mu.RUnlock()
+	res, seed, injected, err := sk.openEnvelopeNativeOrSeed(enc, params)
+	if err != nil || !injected {
 		return res, err
 	}
-	seed := *sk.injectedSeed
-	sk.mu.RUnlock()
+	defer subtleext.Clear32(&seed)
 	raw, err := cascade.ExpandPrivateKey(sk.suite.prof, seed[:])
 	subtleext.Clear32(&seed)
 	if err != nil {
@@ -624,6 +620,26 @@ func (sk *PrivateKey) openEnvelope(enc []byte, params cascade.HeaderParams) (cas
 	}
 	defer raw.Destroy()
 	return cascade.OpenHeader(raw, enc, params)
+}
+
+func (sk *PrivateKey) openEnvelopeNativeOrSeed(enc []byte, params cascade.HeaderParams) (cascade.OpenResult, [32]byte, bool, error) {
+	if sk == nil {
+		return cascade.OpenResult{}, [32]byte{}, false, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return cascade.OpenResult{}, [32]byte{}, false, pqc.ErrKeyDestroyed
+	}
+	if seedPtr := sk.injectedSeed; seedPtr != nil {
+		return cascade.OpenResult{}, *seedPtr, true, nil
+	}
+	var res cascade.OpenResult
+	var err error
+	secretmem.Do(func() {
+		res, err = cascade.OpenHeader(sk.raw, enc, params)
+	})
+	return res, [32]byte{}, false, err
 }
 
 type openOpArgs struct {
@@ -648,27 +664,32 @@ func (sk *PrivateKey) appendOpen(dst []byte, args openOpArgs) ([]byte, error) {
 	header := args.ciphertext[:headerLen]
 	enc := header[wire.StartHeaderSize:]
 	body := args.ciphertext[headerLen:]
-
-	or, err := sk.openEnvelope(enc, cascade.HeaderParams{
+	params := cascade.HeaderParams{
 		Header2: header[:wire.StartHeaderSize],
 		UserAAD: args.aad,
 		PSK:     args.pskRaw,
-	})
-	if err != nil {
-		return nil, err
+	}
+
+	or, envErr := sk.openEnvelope(enc, params)
+	if envErr != nil {
+		return nil, envErr
 	}
 	defer or.Destroy()
 
 	origLen := len(dst)
-	out, err := boxaead.OpenSingle(boxaead.Op{
-		AEADID: spec.AEAD,
-		Key:    &or.DEMKey,
-		Nonce:  or.DEMNonce,
-		AAD:    or.TranscriptHash[:],
-	}, dst, body)
-	if err != nil {
+	var out []byte
+	var aeadErr error
+	secretmem.Do(func() {
+		out, aeadErr = boxaead.OpenSingle(boxaead.Op{
+			AEADID: spec.AEAD,
+			Key:    &or.DEMKey,
+			Nonce:  or.DEMNonce,
+			AAD:    or.TranscriptHash[:],
+		}, dst, body)
+	})
+	if aeadErr != nil {
 		wipeFailedAppend(dst, origLen, ptLen)
-		return nil, err
+		return nil, aeadErr
 	}
 	return out, nil
 }

@@ -74,9 +74,123 @@ func Do(fn func()) {
 func RuntimeSecretActive() bool { return true }
 `)
 	for _, relPkg := range ditRequiredPkgs {
-		writeDITFixtureFile(t, dir, relPkg+"/op.go", ditFixtureCallSource(filepath.Base(relPkg)))
+		writeDITFixtureFile(t, dir, relPkg+"/op.go", ditFixturePkgSource(relPkg))
 	}
 	return dir
+}
+
+func ditFixturePkgSource(relPkg string) string {
+	switch relPkg {
+	case "secretbox":
+		return `package secretbox
+
+import (
+	"crypto/sha256"
+	"example.com/ditfixture/internal/secretmem"
+)
+
+type Key struct{}
+type DeterministicKey struct{}
+
+func (k *Key) AppendSeal(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+
+func (k *Key) AppendOpen(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+
+func (k *DeterministicKey) AppendSeal(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+
+func (k *DeterministicKey) AppendOpen(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+`
+	case "sealbox":
+		return `package sealbox
+
+import (
+	"crypto/sha256"
+	"example.com/ditfixture/internal/secretmem"
+)
+
+type PrivateKey struct{}
+
+func (sk *PrivateKey) appendOpen(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+
+func (sk *PrivateKey) openStreamHeader(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+`
+	case "rng/drbg":
+		return `package drbg
+
+import (
+	"crypto/sha256"
+	"example.com/ditfixture/internal/secretmem"
+)
+
+type Generator struct{}
+
+func newGenerator(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+
+func (g *Generator) GenerateRandom(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+
+func (g *Generator) Reseed(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+`
+	case "x509key":
+		return `package x509key
+
+import (
+	"crypto/sha256"
+	"example.com/ditfixture/internal/secretmem"
+)
+
+type Codec[P comparable, S comparable] struct{}
+
+func (c Codec[P, S]) MarshalPKCS8WithOptions(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+
+func (c Codec[P, S]) ParsePKCS8(key []byte) [32]byte {
+	var out [32]byte
+	secretmem.Do(func() { out = sha256.Sum256(key) })
+	return out
+}
+`
+	default:
+		return ditFixtureCallSource(filepath.Base(relPkg))
+	}
 }
 
 func ditFixtureCallSource(pkg string) string {
@@ -534,4 +648,44 @@ func BadDotStrict(key []byte) {
 	if err := CheckDIT(ctx, dirDotStrict); err == nil || !strings.Contains(err.Error(), "forbidden dot-import") {
 		t.Fatalf("dot-import in //ct:strict file err = %v, want forbidden dot-import error", err)
 	}
+}
+
+func TestDITNegativeMissingRequiredEntrypoint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	for relPkg, eps := range ditRequiredEntrypoints {
+		baseSrc := ditFixturePkgSource(relPkg)
+		for _, ep := range eps {
+			t.Run(relPkg+"_"+ep, func(t *testing.T) {
+				t.Parallel()
+				dir := createValidDITFixture(t)
+				mutated := stripDITFromFixtureMethod(t, baseSrc, ep)
+				writeDITFixtureFile(t, dir, relPkg+"/op.go", mutated)
+				err := CheckDIT(ctx, dir)
+				want := relPkg + "." + ep
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("CheckDIT err = %v, want missing entrypoint %q", err, want)
+				}
+			})
+		}
+	}
+}
+
+func stripDITFromFixtureMethod(t *testing.T, src, ep string) string {
+	t.Helper()
+	prefix := "func " + ep
+	if recv, name, ok := strings.Cut(ep, "."); ok {
+		recvType := strings.TrimSuffix(strings.TrimPrefix(recv, "("), ")")
+		if recvType == "Codec" {
+			recvType = "Codec[P, S]"
+		}
+		prefix = " " + recvType + ") " + name
+	}
+	marker := prefix + "(key []byte) [32]byte {\n\tvar out [32]byte\n\tsecretmem.Do(func() { out = sha256.Sum256(key) })\n\treturn out\n}"
+	repl := prefix + "(key []byte) [32]byte { return sha256.Sum256(key) }"
+	if !strings.Contains(src, marker) {
+		t.Fatalf("fixture source for %s missing expected method body %q", ep, prefix)
+	}
+	return strings.Replace(src, marker, repl, 1)
 }

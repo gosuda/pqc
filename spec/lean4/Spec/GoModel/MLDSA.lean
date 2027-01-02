@@ -5,7 +5,7 @@
 -- Source: sign/mldsa/pack.go sha256=21d91b1c7ae5ac5445ab306deda234a01c84878f4806de1a4ab355975265c6ed
 -- Source: sign/mldsa/sample_leaves.go sha256=4ebb4423364e7e072a39e95f33a0bccf80ae6c8217bbbf6a5bb6f663dc308415
 -- Source: sign/mldsa/sample.go sha256=be79dac002a4c413721a28e1c6bb1b3897714ee4cd318597561dbb12ef0a6e26
--- Source: sign/mldsa/core_verified.go sha256=c8a3b6dcfdda65f92fa26334e3909abd04dcdb23d57a4573587dbc255760b698
+-- Source: sign/mldsa/core_verified.go sha256=c24bbbead0c39168ad9a50059cb2a368b0dba2c07a36b0c2d9b7f407e62b3113
 
 import Spec.GoModel.Runtime
 

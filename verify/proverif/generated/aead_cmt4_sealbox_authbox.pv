@@ -8,7 +8,7 @@
      aead/xaes256gcm/domains_gen.go 7ae82bb1f8283d6391fefbdaf82204ba3e8ae630cd7743a2ea9c8f47b1017821
      aead/xaes256gcm/xaes256gcm.go 273d79b454d18443b83bffe1ecf6262357baa0e9c38db41c8e03a775c56acef7
      authbox/authbox.go 8cea711e0f7a59c7da66f790f1d2998528559e7201d7ae95285394b7faebb5bc
-     internal/boxaead/boxaead.go d5f5d0ea7b36e420485f54b0c31a97cadf5c71e677cacb6ffe1e3e405e548f59
+     internal/boxaead/boxaead.go b0136430a9cbcdc91069ed4c8a15baa5f588487acaf63320fc55ab2b9417093c
      internal/boxaead/domains_gen.go 8d190787524007b80943414f41d6a9e8a9964dedfcb59083e64d2c6f1138a33e
      internal/ctxaead/ctxaead.go d2b7be19ef385250b1a76be8a1360e924770f7951e99b37ae2ab7b7297055ced
 *)

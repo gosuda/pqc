@@ -13,6 +13,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/policy"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -464,27 +465,35 @@ func (k *Key) AppendSeal(dst, plaintext, aad []byte) ([]byte, error) {
 		SuiteID: spec.ID,
 	})
 	copy(header[:wire.StartHeaderSize], sh[:])
-	_, _ = rand.Read(header[wire.StartHeaderSize:])
+	nonce := header[wire.StartHeaderSize:]
+	_, _ = rand.Read(nonce)
 	dst = append(growAppendBuf(dst, needed), header...)
 
 	var sealed []byte
+	var opErr error
+	secretmem.Do(func() {
+		sealed, opErr = sealSecretBoxBody(spec, &raw, header, nonce, aad, dst, plaintext)
+	})
+	if opErr != nil {
+		wipeFailedAppend(dst, origLen, needed)
+		return nil, opErr
+	}
+	return sealed, nil
+}
+
+func sealSecretBoxBody(spec pqc.SuiteSpec, raw *[KeySize]byte, header, nonce, aad, dst, plaintext []byte) ([]byte, error) {
 	if spec.AEAD == pqc.AEADAEGIS256CMT {
 		var aadStack [256]byte
 		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
 		var nonceArr [boxaead.SaltSize]byte
-		copy(nonceArr[:], header[wire.StartHeaderSize:])
-		sealed, err = boxaead.SealAEGIS256CMT(boxaead.AEGIS256CMTOp{
-			Key: &raw, Nonce: &nonceArr, AAD: aadIn,
+		copy(nonceArr[:], nonce)
+		sealed, err := boxaead.SealAEGIS256CMT(boxaead.AEGIS256CMTOp{
+			Key: raw, Nonce: &nonceArr, AAD: aadIn,
 		}, dst, plaintext)
 		subtleext.Clear32(&nonceArr)
-	} else {
-		sealed, err = sealSecretBoxCTX(ctxBoxParams{spec: spec, raw: &raw, header: header, aad: aad}, dst, plaintext)
+		return sealed, err
 	}
-	if err != nil {
-		subtleext.ClearBytes(dst[origLen:])
-		return nil, err
-	}
-	return sealed, nil
+	return sealSecretBoxCTX(ctxBoxParams{spec: spec, raw: raw, header: header, aad: aad}, dst, plaintext)
 }
 
 func (k *Key) snapshotForOperation(raw *[KeySize]byte) (pqc.SuiteSpec, error) {
@@ -523,26 +532,34 @@ func (k *Key) AppendOpen(dst, ciphertext, aad []byte) ([]byte, error) {
 
 	origLen := len(dst)
 	header := ciphertext[:headerLen]
+	nonce := header[wire.StartHeaderSize:]
 	body := ciphertext[headerLen:]
 
 	var out []byte
+	var opErr error
+	secretmem.Do(func() {
+		out, opErr = openSecretBoxBody(spec, &raw, header, nonce, aad, dst, body)
+	})
+	if opErr != nil {
+		wipeFailedAppend(dst, origLen, ptLen)
+		return nil, opErr
+	}
+	return out, nil
+}
+
+func openSecretBoxBody(spec pqc.SuiteSpec, raw *[KeySize]byte, header, nonce, aad, dst, body []byte) ([]byte, error) {
 	if spec.AEAD == pqc.AEADAEGIS256CMT {
 		var aadStack [256]byte
 		aadIn := boxaead.AppendSingleAAD(aadStack[:0], header, aad)
 		var nonceArr [boxaead.SaltSize]byte
-		copy(nonceArr[:], header[wire.StartHeaderSize:])
-		out, err = boxaead.OpenAEGIS256CMT(boxaead.AEGIS256CMTOp{
-			Key: &raw, Nonce: &nonceArr, AAD: aadIn,
+		copy(nonceArr[:], nonce)
+		out, err := boxaead.OpenAEGIS256CMT(boxaead.AEGIS256CMTOp{
+			Key: raw, Nonce: &nonceArr, AAD: aadIn,
 		}, dst, body)
 		subtleext.Clear32(&nonceArr)
-	} else {
-		out, err = openSecretBoxCTX(ctxBoxParams{spec: spec, raw: &raw, header: header, aad: aad}, dst, body)
+		return out, err
 	}
-	if err != nil {
-		wipeFailedAppend(dst, origLen, ptLen)
-		return nil, err
-	}
-	return out, nil
+	return openSecretBoxCTX(ctxBoxParams{spec: spec, raw: raw, header: header, aad: aad}, dst, body)
 }
 
 // DeterministicKey is a dedicated 256-bit key for deterministic AES-256-GCM-SIV-CTX (suite 0x1A).
@@ -723,11 +740,15 @@ func (k *DeterministicKey) AppendSeal(dst, plaintext, aad []byte) ([]byte, error
 	dst = append(growAppendBuf(dst, needed), sh[:]...)
 
 	var zeroNonce [12]byte
-	sealed, err := boxaead.SealSingle(boxaead.Op{
-		AEADID: pqc.AEADAES256GCMSIVDetCTX, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn,
-	}, dst, plaintext)
+	var sealed []byte
+	var err error
+	secretmem.Do(func() {
+		sealed, err = boxaead.SealSingle(boxaead.Op{
+			AEADID: pqc.AEADAES256GCMSIVDetCTX, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn,
+		}, dst, plaintext)
+	})
 	if err != nil {
-		subtleext.ClearBytes(dst[origLen:])
+		wipeFailedAppend(dst, origLen, needed)
 		return nil, err
 	}
 	return sealed, nil
@@ -759,10 +780,15 @@ func (k *DeterministicKey) AppendOpen(dst, ciphertext, aad []byte) ([]byte, erro
 	origLen := len(dst)
 	var aadStack [256]byte
 	aadIn := boxaead.AppendSingleAAD(aadStack[:0], ciphertext[:wire.StartHeaderSize], aad)
+	body := ciphertext[wire.StartHeaderSize:]
 	var zeroNonce [12]byte
-	out, err := boxaead.OpenSingle(boxaead.Op{
-		AEADID: pqc.AEADAES256GCMSIVDetCTX, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn,
-	}, dst, ciphertext[wire.StartHeaderSize:])
+	var out []byte
+	var err error
+	secretmem.Do(func() {
+		out, err = boxaead.OpenSingle(boxaead.Op{
+			AEADID: pqc.AEADAES256GCMSIVDetCTX, Key: &raw, Nonce: zeroNonce[:], AAD: aadIn,
+		}, dst, body)
+	})
 	if err != nil {
 		wipeFailedAppend(dst, origLen, ptLen)
 		return nil, err

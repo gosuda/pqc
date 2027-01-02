@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -55,7 +56,11 @@ func (c Codec[P, S]) MarshalPrivatePEMWithOptions(sk S, opts PrivateOptions) ([]
 //go:noinline
 func encodePrivatePEM(der []byte) []byte {
 	defer subtleext.ClearBytes(der)
-	return encodeKeyPEM(der, pemTypePrivateKey)
+	var out []byte
+	secretmem.Do(func() {
+		out = encodeKeyPEM(der, pemTypePrivateKey)
+	})
+	return out
 }
 
 // ParsePrivatePEM parses one PEM PRIVATE KEY block with no headers or extra
@@ -65,7 +70,11 @@ func (c Codec[P, S]) ParsePrivatePEM(text []byte) (S, error) {
 	if err := c.ready(); err != nil {
 		return zero, err
 	}
-	der, err := decodeKeyPEM(text, pemTypePrivateKey, maxPKCS8DER)
+	var der []byte
+	var err error
+	secretmem.Do(func() {
+		der, err = decodeKeyPEM(text, pemTypePrivateKey, maxPKCS8DER)
+	})
 	if err != nil {
 		return zero, err
 	}

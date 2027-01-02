@@ -310,3 +310,18 @@ func binsecCoreAdd(a, b uint32) uint32 {
 		})
 	}
 }
+
+func TestBinsecHarnessDualBuildModeSameSymbolAllowed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	files := replaceFixtureFile(
+		validBinsecFixtureFiles(),
+		"verify/binsec/shards/core.txt",
+		"purego|./pkg/core|scalar|gosuda.org/pqc/pkg/core.binsecCoreAdd|S,S\n"+
+			"default|./pkg/core|scalar|gosuda.org/pqc/pkg/core.binsecCoreAdd|S,S\n",
+	)
+	root := writeBinsecFixture(t, files)
+	if err := audit.CheckBinsecHarnesses(ctx, root); err != nil {
+		t.Fatalf("expected same harness symbol in purego and default modes to pass, got: %v", err)
+	}
+}

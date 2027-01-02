@@ -407,7 +407,7 @@
       "entrypoints": [
         {
           "symbol": "gosuda.org/pqc/kem/mlkem.keyGenInternal",
-          "self_validates_scalars": false,
+          "self_validates_scalars": true,
           "caller_preconds": [
             {
               "param": 0,
@@ -457,7 +457,7 @@
         },
         {
           "symbol": "gosuda.org/pqc/kem/mlkem.decapsInternal",
-          "self_validates_scalars": false,
+          "self_validates_scalars": true,
           "caller_preconds": [
             {
               "param": 0,
@@ -500,7 +500,7 @@
         },
         {
           "symbol": "gosuda.org/pqc/kem/mlkem.(paramSpec).encapsInternal",
-          "self_validates_scalars": false,
+          "self_validates_scalars": true,
           "caller_preconds": [
             {
               "param": 0,
@@ -624,7 +624,7 @@
       "entrypoints": [
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.keyGenInternal",
-          "self_validates_scalars": false,
+          "self_validates_scalars": true,
           "caller_preconds": [
             {
               "param": 0,
@@ -675,7 +675,7 @@
         },
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.(*expandedSK).signMu",
-          "self_validates_scalars": false,
+          "self_validates_scalars": true,
           "caller_preconds": [
             {
               "param": 0,
@@ -727,7 +727,7 @@
         },
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.decodeSK",
-          "self_validates_scalars": false,
+          "self_validates_scalars": true,
           "caller_preconds": [
             {
               "param": 0,
@@ -757,7 +757,7 @@
         },
         {
           "symbol": "gosuda.org/pqc/sign/mldsa.derivePKFromExpandedSK",
-          "self_validates_scalars": false,
+          "self_validates_scalars": true,
           "caller_preconds": [
             {
               "param": 0,

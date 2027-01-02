@@ -8,6 +8,7 @@ import (
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
 	"gosuda.org/pqc/internal/policy"
+	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -218,7 +219,11 @@ func (sk *PrivateKey) openStreamHeader(hdr []byte, res wire.StreamHeaderResult, 
 	if err != nil {
 		return [48]byte{}, err
 	}
-	rootKey, noncePrefix := or.State.DeriveStreamRoot()
+	var rootKey [32]byte
+	var noncePrefix [16]byte
+	secretmem.Do(func() {
+		rootKey, noncePrefix = or.State.DeriveStreamRoot()
+	})
 	or.Destroy()
 
 	var streamKey [48]byte

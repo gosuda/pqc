@@ -51,7 +51,7 @@ func NewTurboSHAKE256(ds uint8) Sponge {
 func validateTurboDS(ds uint8) uint8 {
 	resolved, ok := resolveTurboDS(ds)
 	if !ok {
-		panic("keccak: TurboSHAKE domain separation byte must be in [0x01, 0x7F]")
+		panic("keccak: TurboSHAKE domain separation byte must be in [0x01, 0x7F]") // nopanic:allow-internal-keccak-invariant
 	}
 	return resolved
 }
@@ -69,7 +69,7 @@ func (s *Sponge) Zeroize() {
 func (s *Sponge) checkRate() int {
 	r := s.rate
 	if !validSpongeRate(r) {
-		panic("keccak: uninitialized or invalid sponge rate")
+		panic("keccak: uninitialized or invalid sponge rate") // nopanic:allow-internal-keccak-invariant
 	}
 	return r
 }
@@ -85,7 +85,7 @@ func (s *Sponge) permute() {
 func (s *Sponge) xorBlock(blk []byte) {
 	lanes, ok := spongeRateLanes(s.rate)
 	if !ok {
-		panic("keccak: uninitialized or invalid sponge rate")
+		panic("keccak: uninitialized or invalid sponge rate") // nopanic:allow-internal-keccak-invariant
 	}
 	for i := 0; i < lanes && len(blk) >= 8; i++ {
 		s.a[i] ^= binary.LittleEndian.Uint64(blk)
@@ -96,7 +96,7 @@ func (s *Sponge) xorBlock(blk []byte) {
 func (s *Sponge) extractBlock() {
 	lanes, ok := spongeRateLanes(s.rate)
 	if !ok {
-		panic("keccak: uninitialized or invalid sponge rate")
+		panic("keccak: uninitialized or invalid sponge rate") // nopanic:allow-internal-keccak-invariant
 	}
 	dst := s.buf[:]
 	for i := 0; i < lanes && len(dst) >= 8; i++ {
@@ -109,10 +109,10 @@ func (s *Sponge) extractBlock() {
 func (s *Sponge) Write(p []byte) {
 	rate := s.checkRate()
 	if s.squeezing {
-		panic("keccak: write after read")
+		panic("keccak: write after read") // nopanic:allow-internal-keccak-invariant
 	}
 	if !validSpongeState(rate, s.pos, false) {
-		panic("keccak: invalid sponge write position")
+		panic("keccak: invalid sponge write position") // nopanic:allow-internal-keccak-invariant
 	}
 	buf := s.buf[:rate]
 	pos := s.pos
@@ -125,7 +125,7 @@ func (s *Sponge) Write(p []byte) {
 func (s *Sponge) writeStep(buf []byte, rate, pos int, p []byte) (int, []byte) {
 	take, doPermute, nextPos, ok := spongeAbsorbPlan(rate, pos, len(p))
 	if !ok || pos < 0 || pos >= len(buf) || take <= 0 || take > len(p) {
-		panic("keccak: invalid sponge absorb plan")
+		panic("keccak: invalid sponge absorb plan") // nopanic:allow-internal-keccak-invariant
 	}
 	if pos == 0 && doPermute {
 		s.xorBlock(p[:take])
@@ -143,7 +143,7 @@ func (s *Sponge) writeStep(buf []byte, rate, pos int, p []byte) (int, []byte) {
 func (s *Sponge) pad() {
 	rate := s.checkRate()
 	if !spongePadBlock(&s.buf, rate, s.pos, s.ds) {
-		panic("keccak: invalid sponge pad position")
+		panic("keccak: invalid sponge pad position") // nopanic:allow-internal-keccak-invariant
 	}
 	s.xorBlock(s.buf[:rate])
 	s.permute()
@@ -159,7 +159,7 @@ func (s *Sponge) Read(out []byte) {
 		s.pad()
 	}
 	if !validSpongeState(rate, s.pos, true) {
-		panic("keccak: invalid sponge read position")
+		panic("keccak: invalid sponge read position") // nopanic:allow-internal-keccak-invariant
 	}
 	buf := s.buf[:rate]
 	pos := s.pos
@@ -172,7 +172,7 @@ func (s *Sponge) Read(out []byte) {
 func (s *Sponge) readStep(buf []byte, rate, pos int, out []byte) (int, []byte) {
 	needPermute, startPos, take, nextPos, ok := spongeSqueezePlan(rate, pos, len(out))
 	if !ok || take <= 0 || take > len(out) || startPos < 0 || startPos >= len(buf) {
-		panic("keccak: invalid sponge squeeze plan")
+		panic("keccak: invalid sponge squeeze plan") // nopanic:allow-internal-keccak-invariant
 	}
 	if needPermute {
 		s.permute()

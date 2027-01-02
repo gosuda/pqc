@@ -184,20 +184,25 @@ func sealCTX(op Op, dst, plaintext []byte) ([]byte, error) {
 		return nil, pqc.ErrInvalidInput
 	}
 	baseLen := len(dst)
-	var out []byte
+	var rawOut []byte
 	var sealErr error
 	secretmem.Do(func() {
-		out, sealErr = rawSeal(op, dst, plaintext)
+		rawOut, sealErr = rawSeal(op, dst, plaintext)
 	})
 	if sealErr != nil {
 		return nil, sealErr
 	}
+	out := rawOut
 	if len(out) < baseLen+OrigTagSize {
+		if baseLen < len(out) {
+			subtleext.ClearBytes(out[baseLen:])
+		}
 		return nil, pqc.ErrInvalidInput
 	}
 	origTag := out[len(out)-OrigTagSize:]
 	ctxTag, err := op.computeCTXTag(origTag)
 	if err != nil {
+		subtleext.ClearBytes(out[baseLen:])
 		return nil, err
 	}
 	out = append(out, ctxTag[:]...)
