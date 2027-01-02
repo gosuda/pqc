@@ -45,6 +45,9 @@ var (
 		"./suites",
 		"./x509key",
 		"./registry",
+		"./pqcfile",
+		"./rng",
+		"./rng/drbg",
 	}
 	headerOnlyDocPkgs = []string{
 		"./sign/exp/fndsa",

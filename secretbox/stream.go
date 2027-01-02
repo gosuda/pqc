@@ -7,6 +7,8 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/policy"
+	"gosuda.org/pqc/internal/streamio"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -16,50 +18,28 @@ type noCopy struct{}
 func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
-type streamConfig struct {
-	chunkSize    int
-	hasChunkSize bool
+// WriterConfig configures an OAE2 STREAM writer.
+type WriterConfig struct {
+	// ChunkSize is the plaintext chunk size in bytes (1 KiB to 1 MiB).
+	// Zero selects DefaultChunkSize.
+	ChunkSize int
 }
 
-type resolvedStreamConfig struct {
-	chunkSize    uint32
-	hasChunkSize bool
+// ReaderConfig configures an OAE2 STREAM reader.
+type ReaderConfig struct {
+	// MaxChunkSize is the largest accepted plaintext chunk size in bytes.
+	// Zero accepts up to the suite limit.
+	MaxChunkSize int
 }
 
-// StreamOption configures optional parameters for secretbox OAE2 STREAM writers and readers.
-type StreamOption func(*streamConfig) error
-
-// WithChunkSize sets the plaintext chunk length in bytes (1 KiB..1 MiB, default 64 KiB)
-// for writers. When passed to NewReader, it enforces an upper cap on the stream header's
-// chunk size and rejects headers exceeding n with pqc.ErrInvalidInput.
-func WithChunkSize(n int) StreamOption {
-	return func(cfg *streamConfig) error {
-		if n < wire.MinChunkSize || n > wire.MaxChunkSize {
-			return pqc.ErrInvalidInput
-		}
-		cfg.chunkSize = n
-		cfg.hasChunkSize = true
-		return nil
+func resolveChunkSize(size, zeroDefault int) (uint32, error) {
+	if size == 0 {
+		size = zeroDefault
 	}
-}
-
-func resolveStreamConfig(opts ...StreamOption) (resolvedStreamConfig, error) {
-	cfg := streamConfig{chunkSize: DefaultChunkSize}
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		if err := opt(&cfg); err != nil {
-			return resolvedStreamConfig{}, err
-		}
+	if size < wire.MinChunkSize || size > wire.MaxChunkSize {
+		return 0, pqc.ErrInvalidInput
 	}
-	if cfg.chunkSize < wire.MinChunkSize || cfg.chunkSize > wire.MaxChunkSize {
-		return resolvedStreamConfig{}, pqc.ErrInvalidInput
-	}
-	return resolvedStreamConfig{
-		chunkSize:    uint32(cfg.chunkSize),
-		hasChunkSize: cfg.hasChunkSize,
-	}, nil
+	return uint32(size), nil
 }
 
 // StreamWriter encrypts an arbitrarily long byte stream into authenticated CMT-4 OAE2 STREAM frames.
@@ -68,23 +48,27 @@ type StreamWriter struct {
 	cw     *boxaead.ChunkWriter
 }
 
-// NewWriter writes the v3 stream header to w and returns a streaming writer bound to k.
-func (k *Key) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
-	if w == nil {
+// NewWriter writes the v3 stream header to w and returns a writer using DefaultChunkSize.
+func (k *Key) NewWriter(w io.Writer, aad []byte) (*StreamWriter, error) {
+	return k.NewWriterWithConfig(w, aad, WriterConfig{})
+}
+
+// NewWriterWithConfig writes the v3 stream header to w and returns a streaming writer.
+func (k *Key) NewWriterWithConfig(w io.Writer, aad []byte, cfg WriterConfig) (*StreamWriter, error) {
+	if policy.IsNil(w) {
 		return nil, pqc.ErrInvalidInput
 	}
-	cfg, err := resolveStreamConfig(opts...)
+	chunkSize, err := resolveChunkSize(cfg.ChunkSize, DefaultChunkSize)
 	if err != nil {
 		return nil, err
 	}
-	chunkSize := cfg.chunkSize
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
-	spec, err := k.snapshot(&raw)
+	spec, err := k.snapshotStreamKey(&raw)
 	if err != nil {
 		return nil, err
 	}
-	if !spec.SupportsMode(pqc.ModeStream) || spec.EncOrSaltSize <= 0 || spec.EncOrSaltSize > boxaead.SaltSize {
+	if spec.EncOrSaltSize <= 0 || spec.EncOrSaltSize > boxaead.SaltSize {
 		return nil, pqc.ErrUnsupportedSuite
 	}
 
@@ -135,12 +119,12 @@ func (sw *StreamWriter) Close() error {
 	return sw.cw.Close()
 }
 
-// Destroy aborts the stream without emitting FrameFinal and wipes all buffered plaintext and key material.
-func (sw *StreamWriter) Destroy() {
+// Abort wipes buffered plaintext and key material without writing a final frame.
+func (sw *StreamWriter) Abort() error {
 	if sw == nil || sw.cw == nil {
-		return
+		return nil
 	}
-	sw.cw.Destroy()
+	return sw.cw.Abort()
 }
 
 // StreamReader authenticates and decrypts an OAE2 stream produced by NewWriter.
@@ -149,19 +133,23 @@ type StreamReader struct {
 	cr     *boxaead.ChunkReader
 }
 
-// NewReader reads and validates the v3 stream header from r and returns a streaming reader bound to k.
-// If WithChunkSize(n) is supplied, headers advertising a chunk size above n are rejected with pqc.ErrInvalidInput.
-func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamReader, error) {
-	if r == nil {
+// NewReader reads and validates a v3 stream header and accepts chunks up to the suite limit.
+func (k *Key) NewReader(r io.Reader, aad []byte) (*StreamReader, error) {
+	return k.NewReaderWithConfig(r, aad, ReaderConfig{})
+}
+
+// NewReaderWithConfig reads and validates a v3 stream header, rejecting a chunk size above cfg.MaxChunkSize.
+func (k *Key) NewReaderWithConfig(r io.Reader, aad []byte, cfg ReaderConfig) (*StreamReader, error) {
+	if policy.IsNil(r) {
 		return nil, pqc.ErrInvalidInput
 	}
-	cfg, err := resolveStreamConfig(opts...)
+	maxChunkSize, err := resolveChunkSize(cfg.MaxChunkSize, wire.MaxChunkSize)
 	if err != nil {
 		return nil, err
 	}
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
-	spec, err := k.snapshotStreamOpenKey(&raw)
+	spec, err := k.snapshotStreamKey(&raw)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +157,7 @@ func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamR
 	if err != nil {
 		return nil, err
 	}
-	if cfg.hasChunkSize && res.ChunkSize > cfg.chunkSize {
+	if res.ChunkSize > maxChunkSize {
 		return nil, pqc.ErrInvalidInput
 	}
 	st, err := boxaead.InitStreamState(boxaead.StreamConfig{
@@ -181,7 +169,7 @@ func (k *Key) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamR
 	return &StreamReader{cr: boxaead.NewChunkReader(r, st)}, nil
 }
 
-func (k *Key) snapshotStreamOpenKey(raw *[KeySize]byte) (pqc.SuiteSpec, error) {
+func (k *Key) snapshotStreamKey(raw *[KeySize]byte) (pqc.SuiteSpec, error) {
 	spec, err := k.snapshot(raw)
 	if err != nil {
 		return pqc.SuiteSpec{}, err
@@ -200,15 +188,73 @@ func (sr *StreamReader) Read(p []byte) (int, error) {
 	return sr.cr.Read(p)
 }
 
-// Close wipes buffered plaintext and destroys stream key state early. Repeated calls are idempotent.
+// Close wipes buffered plaintext and key state without reading or closing the source.
+// It reports pqc.ErrStreamIncomplete if verification stopped early.
 func (sr *StreamReader) Close() error {
 	if sr == nil || sr.cr == nil {
-		return nil
+		return pqc.ErrInvalidInput
 	}
 	return sr.cr.Close()
 }
 
-// Destroy wipes buffered plaintext and destroys stream key state early. Repeated calls are idempotent.
-func (sr *StreamReader) Destroy() {
-	_ = sr.Close()
+// Abort discards buffered plaintext and wipes key state without verifying the remaining input.
+func (sr *StreamReader) Abort() error {
+	if sr == nil || sr.cr == nil {
+		return nil
+	}
+	return sr.cr.Abort()
+}
+
+// VerifyEnd discards remaining plaintext and verifies the authenticated end and input boundary.
+func (sr *StreamReader) VerifyEnd() error {
+	if sr == nil || sr.cr == nil {
+		return pqc.ErrInvalidInput
+	}
+	return sr.cr.VerifyEnd()
+}
+
+// Complete reports whether the authenticated end and input boundary were verified.
+func (sr *StreamReader) Complete() bool {
+	return sr != nil && sr.cr != nil && sr.cr.Complete()
+}
+
+// EncryptTo copies src into an encrypted stream at dst without closing either.
+func (k *Key) EncryptTo(dst io.Writer, src io.Reader, aad []byte) error {
+	return k.EncryptToWithConfig(dst, src, aad, WriterConfig{})
+}
+
+// EncryptToWithConfig encrypts src and writes the final frame only when copying succeeds.
+func (k *Key) EncryptToWithConfig(dst io.Writer, src io.Reader, aad []byte, cfg WriterConfig) error {
+	if policy.IsNil(src) {
+		return pqc.ErrInvalidInput
+	}
+	w, err := k.NewWriterWithConfig(dst, aad, cfg)
+	return streamio.Encrypt(w, err, src)
+}
+
+// DecryptTo copies verified plaintext to dst without closing either input or output.
+// On failure, dst may contain a prefix; use DecryptAndCommit to avoid publishing it.
+func (k *Key) DecryptTo(dst io.Writer, src io.Reader, aad []byte) error {
+	return k.DecryptToWithConfig(dst, src, aad, ReaderConfig{})
+}
+
+// DecryptToWithConfig decrypts src and verifies the authenticated end and input boundary.
+func (k *Key) DecryptToWithConfig(dst io.Writer, src io.Reader, aad []byte, cfg ReaderConfig) error {
+	if policy.IsNil(dst) {
+		return pqc.ErrInvalidInput
+	}
+	r, err := k.NewReaderWithConfig(src, aad, cfg)
+	return streamio.Decrypt(dst, r, err)
+}
+
+// DecryptAndCommit commits dst only after the entire input has been verified.
+func (k *Key) DecryptAndCommit(dst pqc.CommitWriter, src io.Reader, aad []byte) error {
+	return k.DecryptAndCommitWithConfig(dst, src, aad, ReaderConfig{})
+}
+
+// DecryptAndCommitWithConfig commits dst after verification and aborts it on failure.
+func (k *Key) DecryptAndCommitWithConfig(dst pqc.CommitWriter, src io.Reader, aad []byte, cfg ReaderConfig) error {
+	return streamio.Commit(dst, func() (io.ReadCloser, error) {
+		return k.NewReaderWithConfig(src, aad, cfg)
+	})
 }

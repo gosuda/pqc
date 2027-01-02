@@ -12,7 +12,11 @@ import (
 
 func TestSNTRUPMetaDigest(t *testing.T) {
 	got, err := kemtest.ComputeKEMTestVectorsSHA256("sntrup761", func(seed []byte) (crypto.Decapsulator, error) {
-		return sntrup.NewPrivateKey(sntrup.SNTRUP761(), seed)
+		sk, err := sntrup.SNTRUP761().ImportSeed(seed)
+		if err != nil {
+			return nil, err
+		}
+		return sk.AsDecapsulator(), nil
 	}, sntrup.SeedSize, sntrup.EncapsSeedSize)
 	if err != nil {
 		t.Fatalf("ComputeKEMTestVectorsSHA256: %v", err)

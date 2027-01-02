@@ -193,8 +193,8 @@ func (p Parameters) SeedSize() int {
 	return SeedSize
 }
 
-// PrivateKeySize returns the expanded private key size in bytes.
-func (p Parameters) PrivateKeySize() int { return p.skBytes }
+// ExpandedPrivateKeySize returns the expanded private key size in bytes.
+func (p Parameters) ExpandedPrivateKeySize() int { return p.skBytes }
 
 // CiphertextSize returns the ciphertext size in bytes.
 func (p Parameters) CiphertextSize() int { return p.ctBytes }

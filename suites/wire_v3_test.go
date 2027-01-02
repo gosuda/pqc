@@ -57,11 +57,12 @@ func loadWireFixtures(t testing.TB, name string) []wireFixture {
 	return decodeWireFixture[[]wireFixture](t, name)
 }
 
-func wireRegistry(t *testing.T) *registry.Registry {
+func wireRegistry(t testing.TB) *registry.Registry {
 	t.Helper()
-	r := registry.NewDefault()
-	wireNoError(t, r.Add(suites.All()...))
-	return r
+	b := registry.NewBuilder()
+	wireNoError(t, b.AddBaseline())
+	wireNoError(t, b.Add(suites.All()...))
+	return b.Build()
 }
 
 func TestWireV3ArchivedBoxes(t *testing.T) {
@@ -79,6 +80,17 @@ func TestWireV3ArchivedBoxes(t *testing.T) {
 
 func wireSpec(t *testing.T, want pqc.SuiteSpec, id pqc.SuiteID) pqc.SuiteSpec {
 	t.Helper()
+	// The archive predates StatusUnknown. Only translate its three recorded codes.
+	switch want.Security.Status {
+	case 0:
+		want.Security.Status = pqc.StatusFinal
+	case 1:
+		want.Security.Status = pqc.StatusProvisional
+	case 2:
+		want.Security.Status = pqc.StatusExperimental
+	default:
+		t.Fatalf("suite %02x: unknown archive status %d", id, want.Security.Status)
+	}
 	// v0.3.0 advertised standard-library ML-DSA only on Go 1.27+.
 	if version.Lang(runtime.Version()) == "go1.26" && (id == 0x42 || id == 0x46) {
 		want.Security.FIPS = pqc.FIPSNone
@@ -123,7 +135,7 @@ func wireEqual(t *testing.T, what string, got, want []byte) {
 	t.Fatalf("%s: length %d, want %d", what, len(got), len(want))
 }
 
-func wireKey[T encoding.BinaryMarshaler](t *testing.T, f wireFixture, kind pqc.KeyKind, parse func([]byte) (T, error)) T {
+func wireKey[T any](t *testing.T, f wireFixture, kind pqc.KeyKind, parse func([]byte) (T, error)) T {
 	t.Helper()
 	b := f.Keys[kind]
 	info := wireOK(pqc.InspectKey(b)).must(t)
@@ -131,10 +143,30 @@ func wireKey[T encoding.BinaryMarshaler](t *testing.T, f wireFixture, kind pqc.K
 		t.Fatalf("key %d: %+v", kind, info)
 	}
 	a := wireOK(parse(b)).must(t)
-	if key, ok := any(a).(interface{ Destroy() }); ok {
+	switch key := any(a).(type) {
+	case interface {
+		Destroy()
+		ExportBinary() ([]byte, error)
+	}:
 		t.Cleanup(key.Destroy)
+		if _, auto := any(a).(encoding.BinaryMarshaler); auto {
+			t.Fatal("automatic export of secret key")
+		}
+		if _, auto := any(a).(encoding.BinaryAppender); auto {
+			t.Fatal("automatic append of secret key")
+		}
+		raw := wireOK(key.ExportBinary()).must(t)
+		defer pqc.ClearBytes(raw)
+		wireEqual(t, "re-exported private key", raw, b)
+	case interface {
+		encoding.BinaryMarshaler
+		encoding.BinaryAppender
+	}:
+		wireEqual(t, "re-encoded public key", wireOK(key.MarshalBinary()).must(t), b)
+		wireEqual(t, "appended public key", wireOK(key.AppendBinary([]byte{1})).must(t), append([]byte{1}, b...))
+	default:
+		t.Fatalf("unsupported archived key type %T", a)
 	}
-	wireEqual(t, "re-encoded key", wireOK(a.MarshalBinary()).must(t), b)
 	wireRejectKey(t, parse, b[:len(b)-1])
 	wireRejectKey(t, parse, wireV2(b))
 	return a

@@ -10,11 +10,13 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/kem/mlkem"
+	"gosuda.org/pqc/rng"
 )
 
 // Sizes in bytes for draft-ietf-hpke-pq ML-KEM + NIST ECDH hybrid keys and ciphertexts.
@@ -101,14 +103,6 @@ func (p Parameters) String() string {
 // PublicKeySize returns the encoded public key length in bytes.
 func (p Parameters) PublicKeySize() int { s, _ := p.spec(); return s.pkSize }
 
-// PrivateKeySize returns the 32-byte master seed length.
-func (p Parameters) PrivateKeySize() int {
-	if _, err := p.spec(); err != nil {
-		return 0
-	}
-	return SeedSize
-}
-
 // CiphertextSize returns the ciphertext length in bytes.
 func (p Parameters) CiphertextSize() int { s, _ := p.spec(); return s.ctSize }
 
@@ -178,7 +172,7 @@ func (s paramSpec) combineSharedSecret(id paramID, args hybridCombinerArgs) ([Sh
 	return out, true
 }
 
-// PublicKey is an immutable ML-KEM + NIST ECDH hybrid public key implementing crypto.Encapsulator.
+// PublicKey is an immutable ML-KEM + NIST ECDH hybrid public key.
 type PublicKey struct {
 	params Parameters
 	pq     *mlkem.PublicKey
@@ -187,8 +181,8 @@ type PublicKey struct {
 	rawLen int
 }
 
-// NewPublicKey parses and validates an MLKEM768-P256 or MLKEM1024-P384 public key.
-func NewPublicKey(params Parameters, b []byte) (*PublicKey, error) {
+// ImportPublicKey validates and copies a hybrid public key for params.
+func (params Parameters) ImportPublicKey(b []byte) (*PublicKey, error) {
 	if _, err := params.spec(); err != nil {
 		return nil, err
 	}
@@ -196,7 +190,7 @@ func NewPublicKey(params Parameters, b []byte) (*PublicKey, error) {
 	if !ok || pqPKSize < 0 || pqPKSize > len(b) || pkSize > MLKEM1024P384PublicKeySize {
 		return nil, pqc.ErrInvalidKey
 	}
-	pq, err := parsePQPublicKey(params.id, b[:pqPKSize])
+	pq, err := params.pqParameters().ImportPublicKey(b[:pqPKSize])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -209,11 +203,11 @@ func NewPublicKey(params Parameters, b []byte) (*PublicKey, error) {
 	return pk, nil
 }
 
-func parsePQPublicKey(id paramID, b []byte) (*mlkem.PublicKey, error) {
-	if id == param1024P384 {
-		return mlkem.NewPublicKey(mlkem.MLKEM1024(), b)
+func (p Parameters) pqParameters() mlkem.Parameters {
+	if p.id == param1024P384 {
+		return mlkem.MLKEM1024()
 	}
-	return mlkem.NewPublicKey(mlkem.MLKEM768(), b)
+	return mlkem.MLKEM768()
 }
 
 // Parameters returns the hybrid parameter set of pk.
@@ -235,15 +229,13 @@ func (pk *PublicKey) rawBytes() []byte {
 	return pk.raw[:n]
 }
 
-// Bytes returns a fresh copy of the encoded public key.
-func (pk *PublicKey) Bytes() []byte {
+// ExportRaw returns a fresh copy of the encoded public key.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	raw := pk.rawBytes()
 	if raw == nil {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
-	out := make([]byte, len(raw))
-	copy(out, raw)
-	return out
+	return append([]byte(nil), raw...), nil
 }
 
 // Equal reports whether pk and x represent the same public key.
@@ -259,23 +251,69 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(a, b) == 1
 }
 
-// Encapsulate generates a combined shared secret and ciphertext, implementing crypto.Encapsulator.
-//
-// nopanic:allow-stdlib-encapsulator
-func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte) {
-	if pk == nil || pk.rawLen == 0 {
-		panic("pqc: uninitialized public key")
-	}
-	spec, err := pk.params.spec()
+// Encapsulate generates a combined shared secret and ciphertext.
+func (pk *PublicKey) Encapsulate() (sharedKey, ciphertext []byte, err error) {
+	target, err := pk.encapsulationTarget()
 	if err != nil {
-		panic("pqc: uninitialized public key")
+		return nil, nil, err
 	}
-	sharedKey = make([]byte, SharedKeySize)
-	ciphertext = make([]byte, spec.ctSize)
-	if err := pk.EncapsulateTo(sharedKey, ciphertext); err != nil {
-		panic("pqc: mlkemecdh encapsulation failed: " + err.Error())
+	ss := make([]byte, SharedKeySize)
+	ct := make([]byte, target.spec.ctSize)
+	if err := target.encapsulateDefault(encapResult{ss, ct}); err != nil {
+		return nil, nil, err
 	}
-	return sharedKey, ciphertext
+	return ss, ct, nil
+}
+
+// EncapsulateWithRNG uses only provider for both encapsulation components.
+// It cannot supply explicit randomness to the standard ML-KEM backend.
+func (pk *PublicKey) EncapsulateWithRNG(provider rng.Provider) (sharedKey, ciphertext []byte, err error) {
+	if err := entropy.Validate(provider); err != nil {
+		return nil, nil, err
+	}
+	target, err := pk.encapsulationTarget()
+	if err != nil {
+		return nil, nil, err
+	}
+	if target.pq.Support(pqc.OpEncapsulate).Backend != pqc.BackendLocal {
+		return nil, nil, pqc.ErrUnsupportedSuite
+	}
+	eph, err := target.generateEphemeral(provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	ssPQ, ctPQ, err := target.pq.EncapsulateWithRNG(provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer subtleext.ClearBytes(ssPQ)
+	ss := make([]byte, SharedKeySize)
+	ct := make([]byte, target.spec.ctSize)
+	if err := target.finishEncapsulation(encapResult{ss, ct}, encapResult{ssPQ, ctPQ}, eph); err != nil {
+		return nil, nil, err
+	}
+	return ss, ct, nil
+}
+
+func (target encapTarget) generateEphemeral(provider rng.Provider) (*ecdh.PrivateKey, error) {
+	curve := target.t.Curve()
+	if curve == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	var candidate [48]byte
+	defer subtleext.ClearBytes(candidate[:])
+	raw := candidate[:32]
+	if target.id == param1024P384 {
+		raw = candidate[:]
+	}
+	for {
+		if err := entropy.Fill(provider, raw); err != nil {
+			return nil, err
+		}
+		if eph, err := curve.NewPrivateKey(raw); err == nil {
+			return eph, nil
+		}
+	}
 }
 
 func (pk *PublicKey) rawTail(pqPKSize, pkSize int) ([]byte, bool) {
@@ -285,61 +323,46 @@ func (pk *PublicKey) rawTail(pqPKSize, pkSize int) ([]byte, bool) {
 	return pk.raw[pqPKSize:pkSize], true
 }
 
-func (s paramSpec) validCTBounds() bool {
-	return s.pqCTSize >= 0 && s.pqCTSize <= s.ctSize && s.ctSize <= MLKEM1024P384CiphertextSize
+type encapTarget struct {
+	spec paramSpec
+	id   paramID
+	pq   *mlkem.PublicKey
+	t    *ecdh.PublicKey
+	raw  []byte
 }
 
-func writeHybridCT(dst, ctPQ, ctT []byte, id paramID) bool {
-	_, ok := packHybridCiphertextCore(dst, uint8(id), ctPQ, ctT)
-	return ok
-}
-
-func (pk *PublicKey) validateEncapBuffers(sharedKey, ciphertext []byte) (paramSpec, []byte, error) {
+func (pk *PublicKey) encapsulationTarget() (encapTarget, error) {
 	if pk == nil || pk.rawLen == 0 {
-		return paramSpec{}, nil, pqc.ErrInvalidKey
+		return encapTarget{}, pqc.ErrInvalidKey
 	}
 	spec, err := pk.params.spec()
 	if err != nil {
-		return paramSpec{}, nil, err
+		return encapTarget{}, err
 	}
-	if _, _, ok := validateHybridEncapOutLensCore(uint8(pk.params.id), len(sharedKey), len(ciphertext)); !ok {
-		return paramSpec{}, nil, pqc.ErrShortBuffer
+	raw, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
+	if !ok {
+		return encapTarget{}, pqc.ErrInvalidKey
+	}
+	return encapTarget{spec: spec, id: pk.params.id, pq: pk.pq, t: pk.t, raw: raw}, nil
+}
+
+func validateEncapBuffers(id paramID, sharedKey, ciphertext []byte) error {
+	if _, _, ok := validateHybridEncapOutLensCore(uint8(id), len(sharedKey), len(ciphertext)); !ok {
+		return pqc.ErrShortBuffer
 	}
 	if slicealias.AnyOverlap(sharedKey, ciphertext) {
-		return paramSpec{}, nil, pqc.ErrInvalidInput
+		return pqc.ErrInvalidInput
 	}
-	pkT, ok := pk.rawTail(spec.pqPKSize, spec.pkSize)
-	if !ok || !spec.validCTBounds() {
-		return paramSpec{}, nil, pqc.ErrInvalidKey
-	}
-	return spec, pkT, nil
+	return nil
 }
 
-func encapECDH(t *ecdh.PublicKey) (ssT, ctT []byte, err error) {
-	if t == nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	curve := t.Curve()
-	if curve == nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	ephT, err := curve.GenerateKey(rand.Reader)
-	if err != nil || ephT == nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	ssT, err = ephT.ECDH(t)
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	return ssT, ephT.PublicKey().Bytes(), nil
-}
-
-func (pk *PublicKey) encapPQ(ssPQ *[mlkem.SharedKeySize]byte, ctPQBuf *[mlkem.MLKEM1024CiphertextSize]byte, pqCTSize int) ([]byte, error) {
+func (target encapTarget) encapPQ(ssPQ *[mlkem.SharedKeySize]byte, ctPQBuf *[mlkem.MLKEM1024CiphertextSize]byte) ([]byte, error) {
+	pqCTSize := target.spec.pqCTSize
 	if pqCTSize <= 0 || pqCTSize > mlkem.MLKEM1024CiphertextSize {
 		return nil, pqc.ErrInvalidKey
 	}
 	ctPQ := ctPQBuf[:pqCTSize]
-	if err := pk.pq.EncapsulateTo(ssPQ[:], ctPQ); err != nil {
+	if err := target.pq.EncapsulateTo(ssPQ[:], ctPQ); err != nil {
 		return nil, err
 	}
 	return ctPQ, nil
@@ -347,44 +370,71 @@ func (pk *PublicKey) encapPQ(ssPQ *[mlkem.SharedKeySize]byte, ctPQBuf *[mlkem.ML
 
 // EncapsulateTo writes the shared secret and ciphertext into caller-supplied exact-length buffers.
 func (pk *PublicKey) EncapsulateTo(sharedKey, ciphertext []byte) error {
-	if pk == nil || pk.pq == nil {
+	target, err := pk.encapsulationTarget()
+	if err != nil {
+		return err
+	}
+	if err := validateEncapBuffers(target.id, sharedKey, ciphertext); err != nil {
+		return err
+	}
+	return target.encapsulateDefault(encapResult{sharedKey, ciphertext})
+}
+
+func (target encapTarget) encapsulateDefault(out encapResult) error {
+	curve := target.t.Curve()
+	if curve == nil {
 		return pqc.ErrInvalidKey
 	}
-	spec, pkT, err := pk.validateEncapBuffers(sharedKey, ciphertext)
+	eph, err := curve.GenerateKey(rand.Reader)
 	if err != nil {
-		return err
-	}
-	ssT, ctT, err := encapECDH(pk.t)
-	if err != nil {
-		return err
+		return pqc.ErrInvalidKey
 	}
 	var ssPQ [mlkem.SharedKeySize]byte
+	defer subtleext.Clear32(&ssPQ)
 	var ctPQBuf [mlkem.MLKEM1024CiphertextSize]byte
-	ctPQ, err := pk.encapPQ(&ssPQ, &ctPQBuf, spec.pqCTSize)
+	ctPQ, err := target.encapPQ(&ssPQ, &ctPQBuf)
 	if err != nil {
-		subtleext.ClearBytes(ssT)
 		return err
 	}
+	return target.finishEncapsulation(out, encapResult{ssPQ[:], ctPQ}, eph)
+}
 
-	var ss [SharedKeySize]byte
-	var ctBuf [MLKEM1024P384CiphertextSize]byte
-	var combineOK bool
-	secretmem.Do(func() {
-		ss, combineOK = spec.combineSharedSecret(pk.params.id, hybridCombinerArgs{SSPQ: ssPQ[:], SST: ssT, CTT: ctT, PKT: pkT})
-		subtleext.Clear32(&ssPQ)
-		subtleext.ClearBytes(ssT)
-	})
-	if !combineOK || !writeHybridCT(ctBuf[:], ctPQ, ctT, pk.params.id) {
-		subtleext.Clear32(&ss)
+type encapResult struct{ ss, ct []byte }
+
+func (target encapTarget) finishEncapsulation(out, pq encapResult, eph *ecdh.PrivateKey) error {
+	ssT, err := eph.ECDH(target.t)
+	if err != nil {
 		return pqc.ErrInvalidKey
 	}
-	copy(sharedKey, ss[:])
-	copy(ciphertext, ctBuf[:])
-	subtleext.Clear32(&ss)
+	defer subtleext.ClearBytes(ssT)
+	if !target.combineAndPack(out, pq, encapResult{ssT, eph.PublicKey().Bytes()}) {
+		return pqc.ErrInvalidKey
+	}
 	return nil
 }
 
-// PrivateKey is an ML-KEM + NIST ECDH hybrid decapsulation key implementing crypto.Decapsulator.
+func (target encapTarget) combineAndPack(out, pq, t encapResult) bool {
+	var ss [SharedKeySize]byte
+	defer subtleext.Clear32(&ss)
+	var combineOK bool
+	args := hybridCombinerArgs{SSPQ: pq.ss, SST: t.ss, CTT: t.ct, PKT: target.raw}
+	secretmem.Do(func() {
+		ss, combineOK = target.spec.combineSharedSecret(target.id, args)
+	})
+	if !combineOK {
+		return false
+	}
+	var packed [MLKEM1024P384CiphertextSize]byte
+	if _, ok := packHybridCiphertextCore(packed[:], uint8(target.id), pq.ct, t.ct); !ok {
+		return false
+	}
+	// The destination has the exact ciphertext size, so copy only its prefix.
+	copy(out.ct, packed[:])
+	copy(out.ss, ss[:])
+	return true
+}
+
+// PrivateKey is an ML-KEM + NIST ECDH hybrid decapsulation key.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -406,13 +456,25 @@ func GenerateKey(params Parameters) (*PrivateKey, error) {
 	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
-	sk, err := NewPrivateKey(params, seed[:])
-	subtleext.Clear32(&seed)
-	return sk, err
+	defer subtleext.Clear32(&seed)
+	return params.ImportSeed(seed[:])
 }
 
-// NewPrivateKey derives a hybrid private key from a 32-byte seed matching Go stdlib crypto/hpke.
-func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
+// GenerateKeyWithRNG generates a fresh hybrid private key using provider.
+func GenerateKeyWithRNG(params Parameters, provider rng.Provider) (*PrivateKey, error) {
+	if _, err := params.spec(); err != nil {
+		return nil, err
+	}
+	var seed [SeedSize]byte
+	defer subtleext.Clear32(&seed)
+	if err := entropy.Fill(provider, seed[:]); err != nil {
+		return nil, err
+	}
+	return params.ImportSeed(seed[:])
+}
+
+// ImportSeed derives a hybrid private key from a 32-byte master seed matching Go's crypto/hpke.
+func (params Parameters) ImportSeed(seed []byte) (*PrivateKey, error) {
 	spec, err := params.spec()
 	if err != nil {
 		return nil, err
@@ -440,13 +502,18 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	pq, err := newPQPrivateKey(params.id, pqSeed[:])
+	pq, err := params.pqParameters().ImportSeed(pqSeed[:])
 	if err != nil {
 		return nil, pqc.ErrInvalidKey
 	}
 
+	pqRaw, err := pq.PublicKey().ExportRaw()
+	if err != nil {
+		pq.Destroy()
+		return nil, err
+	}
 	var rawPK [MLKEM1024P384PublicKeySize]byte
-	pkSize, ok := packHybridPublicKeyCore(&rawPK, uint8(params.id), pq.PublicKey().Bytes(), tPriv.PublicKey().Bytes())
+	pkSize, ok := packHybridPublicKeyCore(&rawPK, uint8(params.id), pqRaw, tPriv.PublicKey().Bytes())
 	if !ok {
 		pq.Destroy()
 		return nil, pqc.ErrInvalidKey
@@ -458,13 +525,6 @@ func NewPrivateKey(params Parameters, seed []byte) (*PrivateKey, error) {
 	sk := &PrivateKey{params: params, seed: seedBuf, pq: pq, t: tPriv, pub: pub}
 	subtleext.Clear32(&seedBuf)
 	return sk, nil
-}
-
-func newPQPrivateKey(id paramID, seed []byte) (*mlkem.PrivateKey, error) {
-	if id == param1024P384 {
-		return mlkem.NewPrivateKey(mlkem.MLKEM1024(), seed)
-	}
-	return mlkem.NewPrivateKey(mlkem.MLKEM768(), seed)
 }
 
 func sampleECDHPrivateKeyReader(curve ecdh.Curve, xof *sha3.SHAKE, seedSize int) (*ecdh.PrivateKey, error) {
@@ -514,31 +574,21 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Encapsulator implements crypto.Decapsulator.
-func (sk *PrivateKey) Encapsulator() crypto.Encapsulator {
-	pk := sk.PublicKey()
-	if pk == nil {
-		return nil
-	}
-	return pk
-}
-
 // +checklocksread:sk.mu
 func (sk *PrivateKey) isInitLocked() bool {
 	return sk.pq != nil && sk.t != nil && sk.pub != nil
 }
 
-// Seed returns a fresh copy of the 32-byte master seed.
-func (sk *PrivateKey) Seed() ([]byte, error) {
+// ExportSeed returns a fresh copy of the 32-byte master seed.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
 	out := make([]byte, SeedSize)
-	if err := sk.SeedTo(out); err != nil {
+	if err := sk.seedTo(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// SeedTo writes the 32-byte master seed into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
+func (sk *PrivateKey) seedTo(dst []byte) error {
 	if sk == nil {
 		return pqc.ErrInvalidKey
 	}
@@ -549,9 +599,6 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 	}
 	if !sk.isInitLocked() {
 		return pqc.ErrInvalidKey
-	}
-	if len(dst) != SeedSize {
-		return pqc.ErrShortBuffer
 	}
 	copy(dst, sk.seed[:])
 	return nil

@@ -5,7 +5,6 @@ package diffuzz_test
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha3"
 	"testing"
 
@@ -31,14 +30,17 @@ func TestPhase2SuiteMetamorphicRoundTrip(t *testing.T) {
 
 type kemRoundTripSpec struct {
 	name      string
-	encap     func() ([]byte, []byte)
+	encap     func() ([]byte, []byte, error)
 	decap     func([]byte) ([]byte, error)
 	tamperIdx int
 }
 
 func assertKEMRoundTrip(t *testing.T, spec kemRoundTripSpec) {
 	t.Helper()
-	ss, ct := spec.encap()
+	ss, ct, err := spec.encap()
+	if err != nil {
+		t.Fatal(err)
+	}
 	ss2, err := spec.decap(ct)
 	if err != nil || !bytes.Equal(ss, ss2) {
 		t.Fatalf("%s round-trip mismatch", spec.name)
@@ -134,8 +136,8 @@ func checkPhase2Signatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cSK.Destroy()
-	cSig, err := cSK.Sign(rand.Reader, msg, nil)
-	if err != nil || mldsaed448.Verify(cSK.PublicKey(), msg, cSig, nil) != nil {
+	cSig, err := cSK.Sign(msg)
+	if err != nil || cSK.PublicKey().Verify(msg, cSig) != nil {
 		t.Fatal("mldsa87+ed448 sign/verify failed")
 	}
 
@@ -154,7 +156,7 @@ func checkLMSRoundTrip(t *testing.T, sc statefulSigCtx) {
 	}
 	defer lSK.Destroy()
 	lSig, err := lSK.SignContext(sc.ctx, sc.msg)
-	if err != nil || lms.Verify(lSK.PublicKey(), sc.msg, lSig) != nil {
+	if err != nil || lSK.PublicKey().Verify(sc.msg, lSig) != nil {
 		t.Fatal("lms sign/verify failed")
 	}
 }
@@ -167,7 +169,7 @@ func checkXMSSRoundTrip(t *testing.T, sc statefulSigCtx) {
 	}
 	defer xSK.Destroy()
 	xSig, err := xSK.SignContext(sc.ctx, sc.msg)
-	if err != nil || xmss.Verify(xSK.PublicKey(), sc.msg, xSig) != nil {
+	if err != nil || xSK.PublicKey().Verify(sc.msg, xSig) != nil {
 		t.Fatal("xmss sign/verify failed")
 	}
 }
@@ -188,11 +190,17 @@ func TestPhase2DudectWelchT(t *testing.T) {
 		domain:  "gosuda.pqc.dudect.sntrup761",
 		seedLen: sntrup.SeedSize,
 		initKEM: func(seed []byte) (func() []byte, func([]byte, []byte) error, func(), error) {
-			sk, err := sntrup.NewPrivateKey(sntrup.SNTRUP761(), seed)
+			sk, err := sntrup.SNTRUP761().ImportSeed(seed)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			enc := func() []byte { _, ct := sk.PublicKey().Encapsulate(); return ct }
+			enc := func() []byte {
+				_, ct, err := sk.PublicKey().Encapsulate()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return ct
+			}
 			return enc, sk.DecapsulateTo, sk.Destroy, nil
 		},
 	})
@@ -201,11 +209,17 @@ func TestPhase2DudectWelchT(t *testing.T) {
 		domain:  "gosuda.pqc.dudect.hqc1",
 		seedLen: hqc.SeedSize,
 		initKEM: func(seed []byte) (func() []byte, func([]byte, []byte) error, func(), error) {
-			sk, err := hqc.NewPrivateKey(hqc.HQC1(), seed)
+			sk, err := hqc.HQC1().ImportSeed(seed)
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			enc := func() []byte { _, ct := sk.PublicKey().Encapsulate(); return ct }
+			enc := func() []byte {
+				_, ct, err := sk.PublicKey().Encapsulate()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return ct
+			}
 			return enc, sk.DecapsulateTo, sk.Destroy, nil
 		},
 	})

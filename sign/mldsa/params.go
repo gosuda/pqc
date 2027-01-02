@@ -104,8 +104,8 @@ func (p Parameters) String() string {
 // PublicKeySize returns the encoded public key length in bytes.
 func (p Parameters) PublicKeySize() int { s, _ := p.spec(); return s.pkSize }
 
-// PrivateKeySize returns the 32-byte FIPS 204 seed length.
-func (p Parameters) PrivateKeySize() int {
+// SeedSize returns the FIPS 204 seed length for p, or zero for invalid parameters.
+func (p Parameters) SeedSize() int {
 	if _, err := p.spec(); err != nil {
 		return 0
 	}

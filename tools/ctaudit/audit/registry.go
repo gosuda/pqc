@@ -37,6 +37,7 @@ var (
 	}
 	defaultZeroizePkgs = []string{
 		".",
+		"./rng/drbg",
 		"./internal/subtleext", "./internal/keccak", "./internal/ed448",
 		"./internal/cascade", "./internal/boxaead", "./internal/ctxaead",
 		"./aead/aegis256", "./aead/aesgcmsiv", "./aead/xaes256gcm",
@@ -51,6 +52,7 @@ var (
 	}
 	defaultAllPkgs = []string{
 		".",
+		"./rng", "./rng/drbg", "./internal/entropy", "./internal/policy", "./internal/signadapter", "./internal/streamio", "./pqcfile", "./kem/hybrid/internal/xkem",
 		"./internal/kernels", "./internal/subtleext", "./internal/keccak",
 		"./internal/boxaead", "./internal/cascade", "./internal/ctxaead", "./internal/ed448",
 		"./internal/cpu", "./internal/wire", "./internal/secretmem", "./internal/slicealias", "./internal/prehash",
@@ -60,7 +62,7 @@ var (
 		"./kem/sntrup", "./kem/hqc", "./kem/frodo", "./kem/mceliece",
 		"./sign/mldsa", "./sign/slhdsa", "./sign/hybrid/mldsaed25519", "./sign/hybrid/mldsaed448",
 		"./sign/stateful", "./sign/stateful/internal/statecore", "./sign/stateful/lms", "./sign/stateful/xmss", "./sign/stateful/statefultest",
-		"./sign/exp/internal/fndsaint", "./sign/exp/internal/voleith", "./sign/exp/internal/sigtest",
+		"./sign/exp/internal/fndsaint", "./sign/exp/internal/voleith", "./sign/exp/internal/sigapi", "./sign/exp/internal/sigtest",
 		"./sign/exp/fndsa", "./sign/exp/faest", "./sign/exp/mayo", "./sign/exp/sdith", "./sign/exp/uov",
 		"./hpke", "./secretbox", "./sealbox", "./authbox", "./cascade", "./cascade/cookie", "./cascade/netconn", "./suites", "./x509key", "./registry",
 	}

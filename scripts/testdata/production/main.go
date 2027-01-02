@@ -40,7 +40,11 @@ func main() {
 }
 
 func checkRegistry() {
-	r := registry.NewDefault()
+	b := registry.NewBuilder()
+	if err := b.AddBaseline(); err != nil {
+		log.Fatal(err)
+	}
+	r := b.Build()
 	ids := [...]pqc.SuiteID{0x11, 0x12, 0x13, 0x21, 0x22, 0x31, 0x32, 0x41, 0x42}
 	if len(r.List()) != len(ids) {
 		log.Fatal("unexpected baseline suite count")
@@ -58,7 +62,10 @@ func checkKEM(p mlkem.Parameters) {
 		log.Fatal(err)
 	}
 	defer sk.Destroy()
-	ss, ct := sk.PublicKey().Encapsulate()
+	ss, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer clear(ss)
 	got, err := sk.Decapsulate(ct)
 	defer clear(got)

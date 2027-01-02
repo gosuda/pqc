@@ -26,14 +26,14 @@ type rfc7748Vec struct {
 
 func verifyRFC7748Vector(t *testing.T, idx int, tc rfc7748Vec) {
 	t.Helper()
-	sk, err := x448.NewPrivateKey(mustHex56(t, tc.sk))
+	sk, err := x448.ImportSeed(mustHex56(t, tc.sk))
 	if err != nil {
-		t.Fatalf("vec %d NewPrivateKey: %v", idx, err)
+		t.Fatalf("vec %d ImportSeed: %v", idx, err)
 	}
 	defer sk.Destroy()
-	pk, err := x448.NewPublicKey(mustHex56(t, tc.u))
+	pk, err := x448.ImportPublicKey(mustHex56(t, tc.u))
 	if err != nil {
-		t.Fatalf("vec %d NewPublicKey: %v", idx, err)
+		t.Fatalf("vec %d ImportPublicKey: %v", idx, err)
 	}
 	got, err := sk.ECDH(pk)
 	if err != nil {
@@ -55,7 +55,7 @@ func verifyRFC7748SharedSecret(t *testing.T, aliceSK, bobSK *x448.PrivateKey, al
 	if err != nil || !bytes.Equal(ssB, ssWant) {
 		t.Fatalf("Bob ECDH mismatch: err=%v ss=%x", err, ssB)
 	}
-	gotSeed, err := aliceSK.Seed()
+	gotSeed, err := aliceSK.ExportSeed()
 	if err != nil || !bytes.Equal(gotSeed, mustHex56(t, aliceSeedHex)) {
 		t.Fatalf("unclamped seed mismatch: err=%v", err)
 	}
@@ -64,20 +64,22 @@ func verifyRFC7748SharedSecret(t *testing.T, aliceSK, bobSK *x448.PrivateKey, al
 func verifyRFC7748KeyExchange(t *testing.T) {
 	t.Helper()
 	aliceSeedHex := "9a8f4925d1519f5775cf46b04b5800d4ee9ee8bae8bc5565d498c28dd9c9baf574a9419744897391006382a6f127ab1d9ac2d8c0a598726b"
-	aliceSK, err := x448.NewPrivateKey(mustHex56(t, aliceSeedHex))
+	aliceSK, err := x448.ImportSeed(mustHex56(t, aliceSeedHex))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer aliceSK.Destroy()
-	bobSK, err := x448.NewPrivateKey(mustHex56(t, "1c306a7ac2a0e2e0990b294470cba339e6453772b075811d8fad0d1d6927c120bb5ee8972b0d3e21374c9c921b09d1b0366f10b65173992d"))
+	bobSK, err := x448.ImportSeed(mustHex56(t, "1c306a7ac2a0e2e0990b294470cba339e6453772b075811d8fad0d1d6927c120bb5ee8972b0d3e21374c9c921b09d1b0366f10b65173992d"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bobSK.Destroy()
-	if !bytes.Equal(aliceSK.PublicKey().Bytes(), mustHex56(t, "9b08f7cc31b7e3e67d22d5aea121074a273bd2b83de09c63faa73d2c22c5d9bbc836647241d953d40c5b12da88120d53177f80e532c41fa0")) {
+	aliceRaw, err := aliceSK.PublicKey().ExportRaw()
+	if err != nil || !bytes.Equal(aliceRaw, mustHex56(t, "9b08f7cc31b7e3e67d22d5aea121074a273bd2b83de09c63faa73d2c22c5d9bbc836647241d953d40c5b12da88120d53177f80e532c41fa0")) {
 		t.Fatal("Alice PK mismatch")
 	}
-	if !bytes.Equal(bobSK.PublicKey().Bytes(), mustHex56(t, "3eb7a829b0cd20f5bcfc0b599b6feccf6da4627107bdb0d4f345b43027d8b972fc3e34fb4232a13ca706dcb57aec3dae07bdc1c67bf33609")) {
+	bobRaw, err := bobSK.PublicKey().ExportRaw()
+	if err != nil || !bytes.Equal(bobRaw, mustHex56(t, "3eb7a829b0cd20f5bcfc0b599b6feccf6da4627107bdb0d4f345b43027d8b972fc3e34fb4232a13ca706dcb57aec3dae07bdc1c67bf33609")) {
 		t.Fatal("Bob PK mismatch")
 	}
 	verifyRFC7748SharedSecret(t, aliceSK, bobSK, aliceSeedHex)
@@ -119,7 +121,7 @@ func TestLowOrderRejectionAndZeroAllocs(t *testing.T) {
 		"00000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
 	}
 	for i, h := range lowOrderHex {
-		pk, err := x448.NewPublicKey(mustHex56(t, h))
+		pk, err := x448.ImportPublicKey(mustHex56(t, h))
 		if err != nil {
 			t.Fatalf("low-order %d parse: %v", i, err)
 		}
@@ -144,11 +146,14 @@ func TestLowOrderRejectionAndZeroAllocs(t *testing.T) {
 		t.Fatalf("ECDHTo allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(20, func() {
-		if err := sk.SeedTo(seedBuf[:]); err != nil {
+		seed, err := sk.ExportSeed()
+		if err != nil {
 			t.Fatal(err)
 		}
+		copy(seedBuf[:], seed)
+		pqc.ClearBytes(seed)
 	}); allocs != 0 {
-		t.Fatalf("SeedTo allocs = %v, want 0", allocs)
+		t.Fatalf("ExportSeed immediate allocs = %v, want 0", allocs)
 	}
 }
 
@@ -156,8 +161,10 @@ func verifyUninitX448PublicKey(t *testing.T) {
 	t.Helper()
 	var zeroPK x448.PublicKey
 	var nilPK *x448.PublicKey
-	if zeroPK.Bytes() != nil || nilPK.Bytes() != nil {
-		t.Fatal("uninit PublicKey.Bytes should be nil")
+	for _, pk := range []*x448.PublicKey{&zeroPK, nilPK} {
+		if raw, err := pk.ExportRaw(); raw != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatalf("uninitialized ExportRaw = (%x, %v)", raw, err)
+		}
 	}
 	if zeroPK.Equal(&zeroPK) || nilPK.Equal(nilPK) {
 		t.Fatal("uninit PublicKey.Equal should be false")
@@ -215,7 +222,7 @@ func verifyDestroyedX448Safety(t *testing.T) {
 	}
 	sk.Destroy()
 	sk.Destroy()
-	if _, err := sk.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk.ExportSeed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Seed err = %v, want ErrKeyDestroyed", err)
 	}
 	if _, err := sk.ECDH(sk.PublicKey()); !errors.Is(err, pqc.ErrKeyDestroyed) {
@@ -233,10 +240,10 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	var nilSK *x448.PrivateKey
 	var zeroPK x448.PublicKey
 	var nilPK *x448.PublicKey
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.Seed err = %v, want ErrInvalidKey", err)
 	}
-	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := nilSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("nilSK.Seed err = %v, want ErrInvalidKey", err)
 	}
 	if _, err := zeroSK.ECDH(&zeroPK); !errors.Is(err, pqc.ErrInvalidKey) {

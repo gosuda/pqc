@@ -14,6 +14,13 @@ import (
 	"gosuda.org/pqc/curve/x448"
 )
 
+func mustX448Raw(t *testing.T, pk *x448.PublicKey) []byte {
+	t.Helper()
+	raw, err := pk.ExportRaw()
+	mustOK(t, err, "X448 ExportRaw")
+	return raw
+}
+
 func deterministicBytes(label string, index uint64, size int) []byte {
 	xof := sha3.NewSHAKE256()
 	_, _ = xof.Write([]byte(label))
@@ -43,16 +50,16 @@ func mustHex56(t *testing.T, s string) []byte {
 
 func assertX448KeyGenParity(t *testing.T, label string, seed []byte) {
 	t.Helper()
-	sk, err := x448.NewPrivateKey(seed)
-	mustOK(t, err, label+" pqc NewPrivateKey")
+	sk, err := x448.ImportSeed(seed)
+	mustOK(t, err, label+" pqc ImportSeed")
 	defer sk.Destroy()
 
 	var cPriv, cPub circlx448.Key
 	copy(cPriv[:], seed)
 	circlx448.KeyGen(&cPub, &cPriv)
 
-	if !bytes.Equal(sk.PublicKey().Bytes(), cPub[:]) {
-		t.Fatalf("%s: public key mismatch\npqc:   %x\ncircl: %x", label, sk.PublicKey().Bytes(), cPub[:])
+	if !bytes.Equal(mustX448Raw(t, sk.PublicKey()), cPub[:]) {
+		t.Fatalf("%s: public key mismatch\npqc:   %x\ncircl: %x", label, mustX448Raw(t, sk.PublicKey()), cPub[:])
 	}
 }
 
@@ -81,12 +88,12 @@ func verifyX448Vector(t *testing.T, scalarHex, pointHex, wantHex string) {
 	point := mustHex56(t, pointHex)
 	want := mustHex56(t, wantHex)
 
-	sk, err := x448.NewPrivateKey(scalar)
-	mustOK(t, err, "pqc NewPrivateKey")
+	sk, err := x448.ImportSeed(scalar)
+	mustOK(t, err, "pqc ImportSeed")
 	defer sk.Destroy()
 
-	pk, err := x448.NewPublicKey(point)
-	mustOK(t, err, "pqc NewPublicKey")
+	pk, err := x448.ImportPublicKey(point)
+	mustOK(t, err, "pqc ImportPublicKey")
 
 	gotPQC, err := sk.ECDH(pk)
 	mustOK(t, err, "pqc ECDH")
@@ -144,15 +151,15 @@ func verifyX448RFC7748Exchange(t *testing.T) {
 	assertX448KeyGenParity(t, "rfc7748-alice", aliceSeed)
 	assertX448KeyGenParity(t, "rfc7748-bob", bobSeed)
 
-	aliceSK, err := x448.NewPrivateKey(aliceSeed)
-	mustOK(t, err, "alice NewPrivateKey")
+	aliceSK, err := x448.ImportSeed(aliceSeed)
+	mustOK(t, err, "alice ImportSeed")
 	defer aliceSK.Destroy()
-	bobSK, err := x448.NewPrivateKey(bobSeed)
-	mustOK(t, err, "bob NewPrivateKey")
+	bobSK, err := x448.ImportSeed(bobSeed)
+	mustOK(t, err, "bob ImportSeed")
 	defer bobSK.Destroy()
 
-	alicePK := aliceSK.PublicKey().Bytes()
-	bobPK := bobSK.PublicKey().Bytes()
+	alicePK := mustX448Raw(t, aliceSK.PublicKey())
+	bobPK := mustX448Raw(t, bobSK.PublicKey())
 	if !bytes.Equal(alicePK, wantAlicePK) || !bytes.Equal(bobPK, wantBobPK) {
 		t.Fatal("RFC 7748 Alice/Bob public key mismatch")
 	}
@@ -168,15 +175,15 @@ func verifyX448RFC7748Exchange(t *testing.T) {
 
 func makeX448DualParty(t *testing.T, seed []byte) (*x448.PrivateKey, *x448.PublicKey) {
 	t.Helper()
-	pqcSK, err := x448.NewPrivateKey(seed)
-	mustOK(t, err, "pqc NewPrivateKey")
+	pqcSK, err := x448.ImportSeed(seed)
+	mustOK(t, err, "pqc ImportSeed")
 
 	var cPriv, cPub circlx448.Key
 	copy(cPriv[:], seed)
 	circlx448.KeyGen(&cPub, &cPriv)
 
-	pqcPKFromCircl, err := x448.NewPublicKey(cPub[:])
-	mustOK(t, err, "pqc NewPublicKey from circl")
+	pqcPKFromCircl, err := x448.ImportPublicKey(cPub[:])
+	mustOK(t, err, "pqc ImportPublicKey from circl")
 	return pqcSK, pqcPKFromCircl
 }
 
@@ -194,8 +201,8 @@ func verifyX448PairECDH(t *testing.T, idx uint64) {
 	mustOK(t, err, "pqc skA+circl pkB")
 	ssPqcBCirclA, err := pqcSKB.ECDH(circlPKA)
 	mustOK(t, err, "pqc skB+circl pkA")
-	ssCirclBPqcA := circlX448Shared(t, seedB, pqcSKA.PublicKey().Bytes())
-	ssCirclAPqcB := circlX448Shared(t, seedA, pqcSKB.PublicKey().Bytes())
+	ssCirclBPqcA := circlX448Shared(t, seedB, mustX448Raw(t, pqcSKA.PublicKey()))
+	ssCirclAPqcB := circlX448Shared(t, seedA, mustX448Raw(t, pqcSKB.PublicKey()))
 
 	if !bytes.Equal(ssPqcACirclB, ssCirclBPqcA) ||
 		!bytes.Equal(ssPqcACirclB, ssPqcBCirclA) ||
@@ -215,8 +222,8 @@ func TestX448LowOrderRejectionParity(t *testing.T) {
 	t.Parallel()
 
 	seed := deterministicBytes("x448-loworder-sk", 0, x448.SeedSize)
-	sk, err := x448.NewPrivateKey(seed)
-	mustOK(t, err, "pqc NewPrivateKey")
+	sk, err := x448.ImportSeed(seed)
+	mustOK(t, err, "pqc ImportSeed")
 	defer sk.Destroy()
 
 	var cPriv circlx448.Key
@@ -235,8 +242,8 @@ func TestX448LowOrderRejectionParity(t *testing.T) {
 
 	for _, tc := range lowOrderHexes {
 		raw := mustHex56(t, tc.hex)
-		pk, err := x448.NewPublicKey(raw)
-		mustOK(t, err, tc.name+" pqc NewPublicKey")
+		pk, err := x448.ImportPublicKey(raw)
+		mustOK(t, err, tc.name+" pqc ImportPublicKey")
 		if _, err := sk.ECDH(pk); !errors.Is(err, pqc.ErrInvalidKey) {
 			t.Fatalf("%s: pqc ECDH err = %v, want ErrInvalidKey", tc.name, err)
 		}
@@ -256,17 +263,17 @@ func TestX448NonCanonicalAndEdgeScalarParity(t *testing.T) {
 	// p = 2^448 - 2^224 - 1, so p + 5 = 4 + (2^224 - 1)*2^224.
 	uFivePlusP := mustHex56(t,
 		"04000000000000000000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
-	pkNonCanon, err := x448.NewPublicKey(uFivePlusP)
-	mustOK(t, err, "NewPublicKey(5+p)")
+	pkNonCanon, err := x448.ImportPublicKey(uFivePlusP)
+	mustOK(t, err, "ImportPublicKey(5+p)")
 
 	for i := range uint64(8) {
 		seed := deterministicBytes("x448-noncanon-5p", i, x448.SeedSize)
-		sk, err := x448.NewPrivateKey(seed)
-		mustOK(t, err, "NewPrivateKey")
+		sk, err := x448.ImportSeed(seed)
+		mustOK(t, err, "ImportSeed")
 		ssPQC, err := sk.ECDH(pkNonCanon)
 		mustOK(t, err, "pqc ECDH(5+p)")
 		ssCircl := circlX448Shared(t, seed, uFivePlusP)
-		if !bytes.Equal(ssPQC, ssCircl) || !bytes.Equal(ssPQC, sk.PublicKey().Bytes()) {
+		if !bytes.Equal(ssPQC, ssCircl) || !bytes.Equal(ssPQC, mustX448Raw(t, sk.PublicKey())) {
 			sk.Destroy()
 			t.Fatalf("seed %d: u=5+p parity mismatch", i)
 		}
@@ -279,13 +286,13 @@ func TestX448NonCanonicalAndEdgeScalarParity(t *testing.T) {
 		"cc1361ad4a0ae38d543d1637ca09b38540da58bb266d3b11a78f28f3fdffffffffffffffffffffffffffffffffffffffffffffffffffffff")
 	assertX448KeyGenParity(t, "edge-4L", fourL)
 
-	sk4L, err := x448.NewPrivateKey(fourL)
-	mustOK(t, err, "NewPrivateKey(4L)")
+	sk4L, err := x448.ImportSeed(fourL)
+	mustOK(t, err, "ImportSeed(4L)")
 	defer sk4L.Destroy()
 
 	peerSeed := deterministicBytes("x448-4l-peer", 0, x448.SeedSize)
-	peerSK, err := x448.NewPrivateKey(peerSeed)
-	mustOK(t, err, "peer NewPrivateKey")
+	peerSK, err := x448.ImportSeed(peerSeed)
+	mustOK(t, err, "peer ImportSeed")
 	defer peerSK.Destroy()
 
 	if _, err := sk4L.ECDH(peerSK.PublicKey()); !errors.Is(err, pqc.ErrInvalidKey) {
@@ -295,7 +302,7 @@ func TestX448NonCanonicalAndEdgeScalarParity(t *testing.T) {
 	// so verify raw ladder parity (all-zero shared secret) while pqc rejects all-zero output per RFC 7748.
 	var cPriv4L, cPeerPK, cSS, zeroKey circlx448.Key
 	copy(cPriv4L[:], fourL)
-	copy(cPeerPK[:], peerSK.PublicKey().Bytes())
+	copy(cPeerPK[:], mustX448Raw(t, peerSK.PublicKey()))
 	_ = circlx448.Shared(&cSS, &cPriv4L, &cPeerPK)
 	if cSS != zeroKey {
 		t.Fatalf("circl Shared(k=4L, validPeer) = %x, want all-zero output", cSS[:])

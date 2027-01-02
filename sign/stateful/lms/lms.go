@@ -1,14 +1,10 @@
-// Package lms implements NIST SP 800-208 / RFC 8554 LMS and HSS stateful hash-based
-// signatures bound strictly to an atomic StateStore and authenticated sealed key blobs.
-//
-// By design, PrivateKey never exposes raw secret bytes (no Bytes(), no NewPrivateKey(seed),
-// no SignDeterministic) and aborts signing on fork() PID mismatch.
+// Package lms implements RFC 8554 LMS and HSS stateful signatures (NIST SP 800-208).
+// Private keys are bound to an atomic StateStore and use authenticated sealed key blobs.
 package lms
 
 import (
 	"context"
 	"crypto"
-	"crypto/fips140"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/binary"
@@ -18,9 +14,13 @@ import (
 	"time"
 
 	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/signadapter"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 	"gosuda.org/pqc/sign/stateful"
 	"gosuda.org/pqc/sign/stateful/internal/statecore"
 )
@@ -34,8 +34,8 @@ type PublicKey struct {
 	ok     bool
 }
 
-// NewPublicKey parses an RFC 8554 LMS/HSS public key.
-func NewPublicKey(params Parameters, encoding []byte) (*PublicKey, error) {
+// ImportPublicKey parses an RFC 8554 LMS/HSS public key.
+func (params Parameters) ImportPublicKey(encoding []byte) (*PublicKey, error) {
 	if !params.valid() {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -67,14 +67,12 @@ func (pk *PublicKey) Parameters() Parameters {
 	return pk.params
 }
 
-// Bytes returns a fresh copy of the RFC 8554 public key encoding.
-func (pk *PublicKey) Bytes() []byte {
+// ExportRaw returns a fresh copy of the RFC 8554 public key encoding.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	if pk == nil || !pk.ok {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
-	out := make([]byte, len(pk.raw))
-	copy(out, pk.raw)
-	return out
+	return append([]byte(nil), pk.raw...), nil
 }
 
 // Equal reports whether pk and x represent the same public key.
@@ -86,18 +84,16 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw, other.raw) == 1
 }
 
-// PrivateKey is an atomic-StateStore-bound LMS/HSS signer implementing crypto.Signer.
-// Raw private key export and deterministic un-persisted key instantiation are deliberately omitted.
+// PrivateKey is an LMS/HSS signer bound to an atomic StateStore. It must not be copied.
 type PrivateKey struct {
-	mu sync.Mutex
+	mu sync.RWMutex
 	// +checklocks:mu
 	destroyed bool
 	params    Parameters
 	keyID     [32]byte // zeroize:public
 	// +checklocks:mu
 	createdPID int64
-	// +checklocks:mu
-	store stateful.StateStore
+	store      stateful.StateStore
 	// +checklocks:mu
 	leaseID [16]byte
 	// +checklocks:mu
@@ -194,140 +190,120 @@ func buildRootTreeAndPub(params Parameters, rootI, rootSeed []byte) ([]byte, *Pu
 	return rootTree, pub, true
 }
 
-func validGenerateInputs(params Parameters, store stateful.StateStore, wrapKey []byte) bool {
-	return params.valid() && params.m > 0 && params.m <= 32 && store != nil && len(wrapKey) == stateful.WrapKeySize
+type keygenRequest struct {
+	params  Parameters
+	store   stateful.StateStore
+	wrapKey []byte
 }
 
-// GenerateKey generates a new LMS/HSS keypair, atomically initializes store over [0, MaxSignatures),
-// seals the secret material under wrapKey, and returns (sealedBlob, *PrivateKey, error).
+// GenerateKey generates an LMS/HSS key with crypto/rand and initializes its
+// index range in store. It returns the GPQS blob and a live signer.
 func GenerateKey(ctx context.Context, params Parameters, store stateful.StateStore, wrapKey []byte) ([]byte, *PrivateKey, error) {
-	m := params.m
-	if m <= 0 || m > 32 || !validGenerateInputs(params, store, wrapKey) {
+	req := keygenRequest{params: params, store: store, wrapKey: wrapKey}
+	return req.generate(ctx, nil, false)
+}
+
+// GenerateKeyWithRNG is GenerateKey with a required provider for key material.
+// The store lease and GPQS nonce still use their usual randomness sources.
+func (params Parameters) GenerateKeyWithRNG(ctx context.Context, store stateful.StateStore, wrapKey []byte, provider rng.Provider) ([]byte, *PrivateKey, error) {
+	req := keygenRequest{params: params, store: store, wrapKey: wrapKey}
+	return req.generate(ctx, provider, true)
+}
+
+func (r keygenRequest) generate(ctx context.Context, provider rng.Provider, external bool) ([]byte, *PrivateKey, error) {
+	store := r.store
+	if store == nil || policy.IsNil(store) {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	if fips140.Enforced() {
-		return nil, nil, pqc.ErrUnsupportedSuite
+	var plain [idSize + 32]byte
+	defer subtleext.ClearBytes(plain[:])
+	if err := r.fill(ctx, provider, external, &plain); err != nil {
+		return nil, nil, err
 	}
-	var rootSeed [32]byte
-	var rootI [idSize]byte
-	_, _ = rand.Read(rootSeed[:m])
-	_, _ = rand.Read(rootI[:])
-	defer subtleext.Clear32(&rootSeed)
+	prepared, err := r.seal(&plain)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := store.Init(ctx, prepared.keyID, 0, r.params.MaxSignatures()); err != nil {
+		subtleext.ClearBytes(prepared.tree)
+		return nil, nil, err
+	}
+	lease, _, err := store.AcquireLease(ctx, prepared.keyID, time.Hour)
+	if err != nil {
+		subtleext.ClearBytes(prepared.tree)
+		return nil, nil, err
+	}
+	return prepared.blob, &PrivateKey{
+		params: r.params, keyID: prepared.keyID, createdPID: int64(os.Getpid()),
+		store: store, leaseID: lease, pub: prepared.pub, rootTree: prepared.tree,
+		rootI: [idSize]byte(plain[:idSize]), rootSeed: [32]byte(plain[idSize:]),
+	}, nil
+}
 
-	seedSlice := rootSeed[:m]
+func (r keygenRequest) fill(ctx context.Context, provider rng.Provider, external bool, plain *[idSize + 32]byte) error {
+	if !r.params.valid() || len(r.wrapKey) != stateful.WrapKeySize || ctx == nil {
+		return pqc.ErrInvalidInput
+	}
+	if err := statecore.PrivateOperation(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	material := r.params.keyMaterial(plain)
+	if external {
+		return entropy.Fill(provider, material)
+	}
+	_, _ = rand.Read(material)
+	return nil
+}
+
+// Validated parameter sets use either 24 or 32 bytes per hash output.
+func (p Parameters) keyMaterial(plain *[idSize + 32]byte) []byte {
+	if p.m == 24 {
+		return plain[:idSize+24]
+	}
+	return plain[:]
+}
+
+func (p Parameters) challengeBytes(challenge *[32]byte) []byte {
+	if p.m == 24 {
+		return challenge[:24]
+	}
+	return challenge[:]
+}
+
+type sealedKey struct {
+	blob  []byte
+	tree  []byte
+	pub   *PublicKey
+	keyID [32]byte
+}
+
+func (r keygenRequest) seal(plain *[idSize + 32]byte) (sealedKey, error) {
+	params := r.params
 	var rootTree []byte
 	var pub *PublicKey
 	var okTree bool
 	secretmem.Do(func() {
-		rootTree, pub, okTree = buildRootTreeAndPub(params, rootI[:], seedSlice)
+		rootTree, pub, okTree = buildRootTreeAndPub(params, plain[:idSize], plain[idSize:])
 	})
 	if !okTree {
-		return nil, nil, pqc.ErrInvalidInput
+		return sealedKey{}, pqc.ErrInvalidInput
 	}
 	keyID := computeKeyID(params, pub.raw)
-
-	var plain [idSize + 32]byte
-	copy(plain[:idSize], rootI[:])
-	copy(plain[idSize:idSize+m], seedSlice)
-	defer subtleext.ClearBytes(plain[:])
-	plainSlice := plain[:idSize+m]
 
 	hdr := statecore.BlobHeader{SchemeID: statecore.SchemeLMS, ParamID: params.paramID(), KeyID: keyID}
 	var blob []byte
 	var sealErr error
 	secretmem.Do(func() {
-		blob, sealErr = statecore.SealKeyBlob(wrapKey, hdr, plainSlice)
+		blob, sealErr = statecore.SealKeyBlob(r.wrapKey, hdr, params.keyMaterial(plain))
 	})
 	if sealErr != nil {
 		subtleext.ClearBytes(rootTree)
-		return nil, nil, sealErr
+		return sealedKey{}, sealErr
 	}
-	if err := store.Init(ctx, keyID, 0, params.MaxSignatures()); err != nil {
-		subtleext.ClearBytes(rootTree)
-		return nil, nil, err
-	}
-	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
-	if err != nil {
-		subtleext.ClearBytes(rootTree)
-		return nil, nil, err
-	}
-
-	sk := &PrivateKey{
-		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
-		store: store, leaseID: leaseID, rootSeed: rootSeed, rootI: rootI, rootTree: rootTree, pub: pub,
-	}
-	return blob, sk, nil
-}
-
-func lookupOpenParams(paramID uint32, plainLen int) (Parameters, bool) {
-	params, ok := lookupParamsByID(paramID)
-	m := params.m
-	if !ok || m <= 0 || m > 32 || plainLen != idSize+m {
-		return Parameters{}, false
-	}
-	return params, true
-}
-
-func unpackLMSKeyMaterial(plain []byte, rootI *[idSize]byte, rootSeed *[32]byte, m int) bool {
-	id, seed, ok := takeBytes(plain, idSize)
-	if !ok || m <= 0 || m > 32 || len(seed) != m {
-		return false
-	}
-	copy(rootI[:], id)
-	copy(rootSeed[:m], seed)
-	return true
-}
-
-// OpenPrivateKey decrypts sealedBlob, verifies keyID already exists in store (failing with
-// pqc.ErrStateNotFound if absent rather than resetting to 0), and acquires a fresh fencing lease.
-func OpenPrivateKey(ctx context.Context, sealedBlob []byte, store stateful.StateStore, wrapKey []byte) (*PrivateKey, error) {
-	if store == nil {
-		return nil, pqc.ErrInvalidInput
-	}
-	var paramID uint32
-	var keyID [32]byte
-	var plain []byte
-	var err error
-	secretmem.Do(func() {
-		paramID, keyID, plain, err = statecore.OpenKeyBlob(sealedBlob, wrapKey, statecore.SchemeLMS)
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer subtleext.ClearBytes(plain)
-
-	params, ok := lookupOpenParams(paramID, len(plain))
-	if !ok {
-		return nil, pqc.ErrInvalidKey
-	}
-	if _, _, err := store.Current(ctx, keyID); err != nil {
-		return nil, err
-	}
-	leaseID, _, err := store.AcquireLease(ctx, keyID, time.Hour)
-	if err != nil {
-		return nil, err
-	}
-
-	var rootI [idSize]byte
-	var rootSeed [32]byte
-	defer subtleext.Clear32(&rootSeed)
-	var rootTree []byte
-	var pub *PublicKey
-	var okTree bool
-	secretmem.Do(func() {
-		if !unpackLMSKeyMaterial(plain, &rootI, &rootSeed, params.m) {
-			return
-		}
-		rootTree, pub, okTree = buildRootTreeAndPub(params, rootI[:], rootSeed[:])
-	})
-	if !okTree {
-		return nil, pqc.ErrInvalidKey
-	}
-
-	return &PrivateKey{
-		params: params, keyID: keyID, createdPID: int64(os.Getpid()),
-		store: store, leaseID: leaseID, rootSeed: rootSeed, rootI: rootI, rootTree: rootTree, pub: pub,
-	}, nil
+	return sealedKey{blob: blob, tree: rootTree, pub: pub, keyID: keyID}, nil
 }
 
 // Parameters returns the parameter set of sk.
@@ -346,7 +322,7 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Public implements crypto.Signer.
+// Public returns the verification key as a crypto.PublicKey.
 func (sk *PrivateKey) Public() crypto.PublicKey {
 	if sk == nil || sk.pub == nil {
 		return nil
@@ -367,11 +343,11 @@ func (sk *PrivateKey) Remaining(ctx context.Context) (uint64, error) {
 	if sk == nil {
 		return 0, pqc.ErrInvalidKey
 	}
-	sk.mu.Lock()
+	sk.mu.RLock()
 	destroyed := sk.destroyed
 	store := sk.store
 	keyID := sk.keyID
-	sk.mu.Unlock()
+	sk.mu.RUnlock()
 	if destroyed {
 		return 0, pqc.ErrKeyDestroyed
 	}
@@ -390,25 +366,15 @@ func (sk *PrivateKey) Remaining(ctx context.Context) (uint64, error) {
 
 // RenewLease extends the active fencing lease via stateful.LeaseRenewer when supported by store.
 func (sk *PrivateKey) RenewLease(ctx context.Context, ttl time.Duration) (uint64, error) {
-	if sk == nil {
-		return 0, pqc.ErrInvalidKey
-	}
-	sk.mu.Lock()
-	defer sk.mu.Unlock()
-	if sk.destroyed {
-		return 0, pqc.ErrKeyDestroyed
-	}
-	if sk.store == nil || sk.pub == nil {
-		return 0, pqc.ErrInvalidKey
-	}
-	if statecore.ForkDetected(sk.createdPID) {
-		return 0, stateful.ErrForkDetected
+	lease, err := sk.activeLease()
+	if err != nil {
+		return 0, err
 	}
 	renewer, ok := sk.store.(stateful.LeaseRenewer)
 	if !ok {
 		return 0, stateful.ErrLeaseRenewalUnsupported
 	}
-	return renewer.RenewLease(ctx, sk.keyID, sk.leaseID, ttl)
+	return renewer.RenewLease(ctx, sk.keyID, lease, ttl)
 }
 
 type lmsEqualSnap struct {
@@ -425,8 +391,8 @@ func equalLMSSnaps(a, b *lmsEqualSnap) bool {
 }
 
 func (sk *PrivateKey) isAlive() bool {
-	sk.mu.Lock()
-	defer sk.mu.Unlock()
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
 	return !sk.destroyed && sk.pub != nil
 }
 
@@ -448,8 +414,8 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 }
 
 func (sk *PrivateKey) snapshotEqual() lmsEqualSnap {
-	sk.mu.Lock()
-	defer sk.mu.Unlock()
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
 	if sk.destroyed || sk.pub == nil {
 		return lmsEqualSnap{}
 	}
@@ -486,61 +452,100 @@ func validatePQCSignOptions(o *pqc.SignOptions) error {
 	return nil
 }
 
-// Sign implements crypto.Signer using a bounded default context timeout.
-func (sk *PrivateKey) Sign(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+// AsSigner returns a borrowed standard signer for raw messages. It supports
+// neither prehash options nor a caller-supplied random reader.
+func (sk *PrivateKey) AsSigner() crypto.MessageSigner {
+	return signadapter.New(sk.Public, sk.signAdapter, sk.signAdapter)
+}
+
+func (sk *PrivateKey) signAdapter(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if err := validateSignerOpts(opts); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultSignTimeout)
-	defer cancel()
-	return sk.SignContext(ctx, msg)
+	return sk.Sign(msg)
 }
 
-// SignMessage implements crypto.MessageSigner using a bounded default context timeout.
-func (sk *PrivateKey) SignMessage(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if err := validateSignerOpts(opts); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultSignTimeout)
-	defer cancel()
-	return sk.SignContext(ctx, msg)
+// Options configures LMS signing. A nil RNG uses crypto/rand.
+type Options struct {
+	RNG rng.Provider
 }
 
-// SignContext checks zero-value & fork PID safety, atomically reserves 1 OTS index in StateStore, and signs msg.
+// Sign reserves an OTS index and signs msg using a bounded default timeout.
+func (sk *PrivateKey) Sign(msg []byte) ([]byte, error) {
+	return sk.SignWithOptions(msg, Options{})
+}
+
+// SignWithOptions signs msg with opts and a bounded default timeout.
+func (sk *PrivateKey) SignWithOptions(msg []byte, opts Options) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultSignTimeout)
+	defer cancel()
+	return sk.SignContextWithOptions(ctx, msg, opts)
+}
+
+// SignContext passes ctx to the store when reserving an OTS index for msg.
+// Once reserved, the index is spent even if signing cannot complete.
 func (sk *PrivateKey) SignContext(ctx context.Context, msg []byte) ([]byte, error) {
-	if sk == nil {
-		return nil, pqc.ErrInvalidKey
+	return sk.SignContextWithOptions(ctx, msg, Options{})
+}
+
+// SignContextWithOptions signs msg with opts, passing ctx to the store. A
+// provider error is returned before any index is reserved.
+func (sk *PrivateKey) SignContextWithOptions(ctx context.Context, msg []byte, opts Options) ([]byte, error) {
+	if ctx == nil {
+		return nil, pqc.ErrInvalidInput
 	}
-	sk.mu.Lock()
-	defer sk.mu.Unlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
+	var challenge [32]byte
+	defer subtleext.Clear32(&challenge)
+	if opts.RNG != nil {
+		if _, err := sk.activeLease(); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := entropy.Fill(opts.RNG, sk.params.challengeBytes(&challenge)); err != nil {
+			return nil, err
+		}
 	}
-	if sk.store == nil || sk.pub == nil {
-		return nil, pqc.ErrInvalidKey
+	return sk.reserveAndSign(ctx, &challenge, msg, opts.RNG == nil)
+}
+
+func (sk *PrivateKey) reserveAndSign(ctx context.Context, challenge *[32]byte, msg []byte, needsRandom bool) ([]byte, error) {
+	lease, err := sk.activeLease()
+	if err != nil {
+		return nil, err
 	}
-	if statecore.ForkDetected(sk.createdPID) {
-		return nil, stateful.ErrForkDetected
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	res, err := sk.store.Reserve(ctx, sk.keyID, sk.leaseID, 1)
+	res, err := sk.store.Reserve(ctx, sk.keyID, lease, 1)
 	if err != nil {
 		return nil, err
 	}
 	if res.Count != 1 || res.Start >= sk.params.MaxSignatures() {
 		return nil, pqc.ErrStateExhausted
 	}
-	params := sk.params
-	rootSeed := sk.rootSeed
-	rootI := sk.rootI
-	defer subtleext.Clear32(&rootSeed)
-	rootMat := treeMat{id: rootI[:], seed: rootSeed[:], tree: sk.rootTree}
+	c := sk.params.challengeBytes(challenge)
+	if needsRandom {
+		_, _ = rand.Read(c)
+	}
+	return sk.signReserved(res.Start, [2][]byte{c, msg})
+}
 
+func (sk *PrivateKey) signReserved(index uint64, input [2][]byte) ([]byte, error) {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if sk.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
+	rootMat := treeMat{id: sk.rootI[:], seed: sk.rootSeed[:], tree: sk.rootTree}
+	params := sk.params
 	var sig []byte
-	var signErr error
+	var err error
 	secretmem.Do(func() {
-		sig, signErr = signAtIndex(params, rootMat, res.Start, msg)
+		sig, err = signAtIndex(params, rootMat, index, input)
 	})
-	return sig, signErr
+	return sig, err
 }
 
 func clearTreeMat(mat treeMat, owned bool) {
@@ -571,24 +576,20 @@ func buildChildSubtree(p Parameters, rootMat treeMat, lv int, childTreeIdx uint6
 	return treeMat{id: childI[:], seed: childSeedCopy, tree: childTree}, childPK, true
 }
 
-func signAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, msg []byte) ([]byte, error) {
+func signAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, input [2][]byte) ([]byte, error) {
 	m := p.m
 	if m <= 0 || m > 32 || len(rootMat.seed) < m {
 		return nil, pqc.ErrInvalidKey
 	}
 	rootMat.seed = rootMat.seed[:m]
-	var cRand [32]byte
-	_, _ = rand.Read(cRand[:m])
-	defer subtleext.Clear32(&cRand)
-
 	if p.levels == 1 {
-		sig, ok := signSingleTree(p, rootMat, uint32(globalIdx&0xFFFFFFFF), [2][]byte{cRand[:m], msg})
+		sig, ok := signSingleTree(p, rootMat, uint32(globalIdx&0xFFFFFFFF), input)
 		if !ok {
 			return nil, pqc.ErrInvalidKey
 		}
 		return sig, nil
 	}
-	return signHSSAtIndex(p, rootMat, globalIdx, [2][]byte{cRand[:m], msg})
+	return signHSSAtIndex(p, rootMat, globalIdx, input)
 }
 
 func signHSSAtIndex(p Parameters, rootMat treeMat, globalIdx uint64, cRandMsg [2][]byte) ([]byte, error) {
@@ -706,7 +707,7 @@ func verifyHSSChain(p Parameters, pkRaw, msg, sig []byte) error {
 }
 
 // Verify checks an RFC 8554 LMS or HSS signature against pk.
-func Verify(pk *PublicKey, msg, sig []byte) error {
+func (pk *PublicKey) Verify(msg, sig []byte) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}

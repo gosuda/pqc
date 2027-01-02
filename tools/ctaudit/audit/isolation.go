@@ -135,17 +135,22 @@ func checkForbiddenDep(pkg, deps, forbidden string) error {
 
 func checkRootPackageDeps(pkg, deps, imports string) error {
 	const sigtest = "gosuda.org/pqc/sign/exp/internal/sigtest"
+	const statefultest = "gosuda.org/pqc/sign/stateful/statefultest"
 	for _, rule := range [...]struct{ forbidden, skip string }{
 		{"gosuda.org/pqc/internal/kemtest", "gosuda.org/pqc/internal/kemtest"},
 		{"gosuda.org/pqc/internal/acvptest", "gosuda.org/pqc/internal/acvptest"},
-		{"gosuda.org/pqc/sign/stateful/statefultest", "gosuda.org/pqc/sign/stateful/statefultest"},
+		{statefultest, statefultest},
 		{sigtest, sigtest},
-		{"testing", sigtest},
 	} {
 		if !matchesPkgPrefix(pkg, rule.skip) {
 			if err := checkForbiddenDep(pkg, deps, rule.forbidden); err != nil {
 				return err
 			}
+		}
+	}
+	if pkg != sigtest && pkg != statefultest {
+		if err := checkForbiddenDep(pkg, deps, "testing"); err != nil {
+			return err
 		}
 	}
 	if err := checkBaselinePackageDeps(pkg, deps); err != nil {
@@ -484,7 +489,8 @@ import (
 func main() {
 	dk, err := xwing.GenerateKey()
 	if err != nil { panic(err) }
-	ss, ct := dk.PublicKey().Encapsulate()
+	ss, ct, err := dk.PublicKey().Encapsulate()
+	if err != nil { panic(err) }
 	fmt.Println(len(ct), len(ss))
 }
 `
@@ -549,17 +555,10 @@ func main() {
 	srvID, err := s.GenerateIdentity()
 	if err != nil { panic(err) }
 	defer srvID.Destroy()
-	cli, err := cascade.NewClient(&cascade.Config{
-		Suite:         s,
-		LocalIdentity: cliID,
-		RemoteStatic:  srvID.PublicKey(),
-	})
+	cli, err := cascade.NewClient(cascade.ClientConfig{Identity:cliID, Peer:cascade.PinnedPeer(srvID.PublicKey())})
 	if err != nil { panic(err) }
 	defer cli.Destroy()
-	srv, err := cascade.NewServer(&cascade.Config{
-		Suite:         s,
-		LocalIdentity: srvID,
-	})
+	srv, err := cascade.NewServer(cascade.ServerConfig{Identity:srvID, Peer:cascade.PinnedPeer(cliID.PublicKey())})
 	if err != nil { panic(err) }
 	defer srv.Destroy()
 	f1, err := cli.WriteFlight(nil, nil)
@@ -589,7 +588,9 @@ import (
 	"gosuda.org/pqc/registry"
 )
 func main() {
-	reg := registry.NewDefault()
+	b := registry.NewBuilder()
+	if err := b.AddBaseline(); err != nil { panic(err) }
+	reg := b.Build()
 	e, ok := reg.Lookup(pqc.SuiteID(len(os.Args)))
 	fmt.Println(len(reg.List()), ok, e.Name)
 }

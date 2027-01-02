@@ -32,8 +32,8 @@ type hpkeSuitePair struct {
 }
 
 type hpkeKeyBundle struct {
-	pqcSK   *hpke.PrivateKey
-	pqcPK   *hpke.PublicKey
+	pqcSK   hpke.PrivateKey
+	pqcPK   hpke.PublicKey
 	circlSK kem.PrivateKey
 	circlPK kem.PublicKey
 }

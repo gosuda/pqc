@@ -90,22 +90,24 @@ func TestMLKEMECDHInteropWithStdlibHPKE(t *testing.T) {
 
 func verifyMLKEMECDHInteropRound(t *testing.T, tc mlkemecdhInteropCase, seed, encSeed []byte) {
 	t.Helper()
-	sk, err := mlkemecdh.NewPrivateKey(tc.params, seed)
+	sk, err := tc.params.ImportSeed(seed)
 	if err != nil {
-		t.Fatalf("NewPrivateKey: %v", err)
+		t.Fatalf("ImportSeed: %v", err)
 	}
 	defer sk.Destroy()
-	var _ crypto.Decapsulator = sk
-	var _ crypto.Encapsulator = sk.PublicKey()
+	enc, err := sk.PublicKey().AsEncapsulator()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	stdPriv, err := tc.stdKEM.NewPrivateKey(seed)
 	if err != nil {
 		t.Fatalf("stdlib NewPrivateKey: %v", err)
 	}
-	if !bytes.Equal(sk.PublicKey().Bytes(), stdPriv.PublicKey().Bytes()) {
+	if !bytes.Equal(enc.Bytes(), stdPriv.PublicKey().Bytes()) {
 		t.Fatalf("%s PK mismatch vs stdlib crypto/hpke", tc.params)
 	}
-	ss1, ct, err := kemtest.EncapsulateDeterministic(sk.PublicKey(), encSeed)
+	ss1, ct, err := kemtest.EncapsulateDeterministic(enc, encSeed)
 	if err != nil {
 		t.Fatalf("EncapsulateDeterministic: %v", err)
 	}
@@ -164,7 +166,7 @@ func verifyMLKEMECDHBidirectional(t *testing.T, p ecdhParityCtx) {
 
 func TestMLKEMECDHMetaDigest(t *testing.T) {
 	got768, err := kemtest.ComputeKEMTestVectorsSHA256("MLKEM768-P256", func(seed []byte) (crypto.Decapsulator, error) {
-		return mlkemecdh.NewPrivateKey(mlkemecdh.MLKEM768P256(), seed)
+		return importTestDecapsulator(mlkemecdh.MLKEM768P256(), seed)
 	}, mlkemecdh.SeedSize, mlkemecdh.MLKEM768P256().EncapsulationSeedSize())
 	if err != nil {
 		t.Fatalf("ComputeKEMTestVectorsSHA256(768): %v", err)
@@ -174,7 +176,7 @@ func TestMLKEMECDHMetaDigest(t *testing.T) {
 	}
 	for _, p := range []mlkemecdh.Parameters{mlkemecdh.MLKEM768P256(), mlkemecdh.MLKEM1024P384()} {
 		got, err := kemtest.ComputeKEMTestVectorsSHA256(p.String(), func(seed []byte) (crypto.Decapsulator, error) {
-			return mlkemecdh.NewPrivateKey(p, seed)
+			return importTestDecapsulator(p, seed)
 		}, mlkemecdh.SeedSize, p.EncapsulationSeedSize())
 		if err != nil {
 			t.Fatalf("ComputeKEMTestVectorsSHA256(%s): %v", p, err)
@@ -183,4 +185,12 @@ func TestMLKEMECDHMetaDigest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func importTestDecapsulator(p mlkemecdh.Parameters, seed []byte) (crypto.Decapsulator, error) {
+	sk, err := p.ImportSeed(seed)
+	if err != nil {
+		return nil, err
+	}
+	return sk.AsDecapsulator(), nil
 }

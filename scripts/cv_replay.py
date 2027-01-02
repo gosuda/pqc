@@ -52,7 +52,7 @@ def bracket_exchange(src: str) -> str:
     return got, r''')
 
 
-def capture() -> dict[str, list[list[str]]]:
+def observed_handshake_sources() -> dict[str, str]:
     shared = ('crypto', 'protocol_gen', 'handshake_ik', 'handshake_ik_f2', 'handshake')
     sources = {}
     for stem in shared:
@@ -71,14 +71,25 @@ def capture() -> dict[str, list[list[str]]]:
     }, 'PQC32:op')
     harness = 'suites/wire_cascade_test.go'
     sources[harness] = bracket_exchange((ROOT / harness).read_text())
+    return sources
+
+
+def capture() -> dict[str, list[list[str]]]:
+    sources = observed_handshake_sources()
     lines = run_overlay(sources, 'scripts/testdata/protocol/cv_handshake_test.go', 'TestCVHandshakeTrace')
     return read_traces(lines)
 
 
-def schedule(pattern: str, cpace: bool) -> list[str]:
+def schedule(pattern: str, cpace: bool, *, kem_stages: tuple[str, ...] = ()) -> list[str]:
     """Full concrete schedule, including operations absent from the model."""
     initial = ['init cascade.v3.h0 ' + str(pattern == 'ik').lower(), 'ck0 cascade.v3.ck0']
     events = initial.copy()
+    second_pq = len(kem_stages) == 2
+
+    def kem(op: str, only: int | None = None) -> None:
+        for index, name in enumerate(kem_stages):
+            if only is None or index == only:
+                events.append(f'kem {op} {index} {name}')
 
     def digest(label: str) -> None:
         events.append(f'hash {label} cascade.v3.h')
@@ -95,12 +106,17 @@ def schedule(pattern: str, cpace: bool) -> list[str]:
     def pq(kind: str) -> None:
         events.append(kind + ' PQ')
         mix('PQ 0')
+        if second_pq:
+            mix('PQ 1')
 
     def xx(step: int, send: bool) -> None:
         op = 'seal' if send else 'open'
         if step == 0:
+            if send:
+                kem('ephemeral-key')
             digest('xx.f1')
         elif step == 1:
+            kem('seal' if send else 'open-ephemeral')
             digest('xx.f2a')
             digest('mode')
             mix('isk' if cpace else 'ee')
@@ -114,8 +130,12 @@ def schedule(pattern: str, cpace: bool) -> list[str]:
             digest('xx.f2c')
         elif step == 2:
             derive('f3a')
+            if send:
+                kem('seal')
             events.append(op)
             digest('xx.f3a')
+            if not send:
+                kem('open-static')
             mix('es')
             if cpace:
                 mix('ee')
@@ -130,28 +150,53 @@ def schedule(pattern: str, cpace: bool) -> list[str]:
                 events.append('verify i1')
             digest('xx.f3b')
         else:
+            if send:
+                kem('seal')
             confirm('r2')
             derive('f4')
             events.append(op)
             if not send:
                 events.append('verify r2')
             digest('xx.f4')
+            if not send:
+                kem('open-static')
             mix('se')
             pq('initiator')
 
     def ik(step: int, send: bool) -> None:
         if step == 0:
+            if send:
+                kem('ephemeral-key')
             digest('ik.f1a')
             mix('es')
             derive('f1o')
-            if not send:
+            if send:
+                kem('seal', 0)
+            else:
                 events.append('open')
             digest('ik.f1b')
+            if not send:
+                kem('open-static', 0)
             mix('static 0')
+            if second_pq:
+                derive('f1s1')
+                if send:
+                    kem('seal', 1)
+                else:
+                    events.append('open')
+                digest('ik.f1b2')
+                if not send:
+                    kem('open-static', 1)
+                mix('static 1')
             derive('f1i')
-            events.extend(['seal', 'seal'] if send else ['open'])
+            events.extend(['seal'] * (3 if second_pq else 2) if send else ['open'])
             digest('ik.f1c')
         else:
+            if send:
+                kem('seal')
+                kem('seal')
+            else:
+                kem('open-ephemeral')
             digest('ik.f2a')
             digest('mode')
             if cpace:
@@ -163,6 +208,7 @@ def schedule(pattern: str, cpace: bool) -> list[str]:
             derive('f2pre')
             if not send:
                 events.append('open')
+                kem('open-static')
             pq('static')
             digest('ik.f2s')
             confirm('r1')

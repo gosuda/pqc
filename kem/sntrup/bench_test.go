@@ -70,7 +70,6 @@ func TestZeroAllocHotPath(t *testing.T) {
 	pk := sk.PublicKey()
 	ss := make([]byte, sntrup.SharedKeySize)
 	ct := make([]byte, params.CiphertextSize())
-	var seed [sntrup.SeedSize]byte
 	if allocs := testing.AllocsPerRun(20, func() {
 		if err := pk.EncapsulateTo(ss, ct); err != nil {
 			t.Fatal(err)
@@ -86,10 +85,12 @@ func TestZeroAllocHotPath(t *testing.T) {
 		t.Fatalf("DecapsulateTo allocs = %v, want 0", allocs)
 	}
 	if allocs := testing.AllocsPerRun(50, func() {
-		if err := sk.SeedTo(seed[:]); err != nil {
-			t.Fatal(err)
+		seed, err := sk.ExportSeed()
+		if err != nil || len(seed) != params.SeedSize() {
+			t.Fatalf("ExportSeed: len = %d, err = %v", len(seed), err)
 		}
+		clear(seed)
 	}); allocs != 0 {
-		t.Fatalf("SeedTo allocs = %v, want 0", allocs)
+		t.Fatalf("ExportSeed allocs = %v, want 0", allocs)
 	}
 }

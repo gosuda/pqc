@@ -85,8 +85,11 @@ func testMcElieceOfficialVector(t *testing.T, p mceliece.Parameters, ws *mceliec
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	pkBytes := sk.PublicKey().Bytes()
-	skBytes, err := sk.ExpandedBytes()
+	pkBytes, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	skBytes, err := sk.ExportExpanded()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +99,7 @@ func testMcElieceOfficialVector(t *testing.T, p mceliece.Parameters, ws *mceliec
 	if got := sha256.Sum256(skBytes); !bytes.Equal(got[:], v.SK) {
 		t.Fatalf("expanded private key SHA-256 = %x, want %x", got, v.SK)
 	}
-	imported, err := mceliece.NewPrivateKeyFromExpanded(p, skBytes, pkBytes)
+	imported, err := p.ImportExpandedKey(skBytes, pkBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,18 +122,21 @@ func TestMcElieceSystematicPivotCompatibility(t *testing.T) {
 	t.Parallel()
 	p := mceliece.McEliece348864()
 	v := loadMcElieceOfficialVectors(t, p)[0]
-	canonical, err := mceliece.NewPrivateKey(p, v.Delta)
+	canonical, err := p.ImportSeed(v.Delta)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer canonical.Destroy()
-	pk := canonical.PublicKey().Bytes()
-	raw, err := canonical.ExpandedBytes()
+	pk, err := canonical.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := canonical.ExportExpanded()
 	if err != nil {
 		t.Fatal(err)
 	}
 	binary.LittleEndian.PutUint64(raw[32:40], ^uint64(0))
-	legacy, err := mceliece.NewPrivateKeyFromExpanded(p, raw, pk)
+	legacy, err := p.ImportExpandedKey(raw, pk)
 	if err != nil {
 		t.Fatalf("import v0.3.0 expanded key: %v", err)
 	}
@@ -139,7 +145,7 @@ func TestMcElieceSystematicPivotCompatibility(t *testing.T) {
 		t.Fatal("pivot encoding changed the key identity")
 	}
 	checkMcElieceOfficialDecap(t, legacy, v)
-	expanded, err := legacy.ExpandedBytes()
+	expanded, err := legacy.ExportExpanded()
 	if err != nil || !bytes.Equal(expanded, raw) {
 		t.Fatalf("v0.3.0 expanded key did not round-trip: %v", err)
 	}
@@ -153,22 +159,26 @@ func TestMcElieceRejectsShortPivotMask(t *testing.T) {
 	t.Parallel()
 	p := mceliece.McEliece348864f()
 	v := loadMcElieceOfficialVectors(t, p)[0]
-	sk, err := mceliece.NewPrivateKey(p, v.Delta)
+	sk, err := p.ImportSeed(v.Delta)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	raw, err := sk.ExpandedBytes()
+	raw, err := sk.ExportExpanded()
 	if err != nil {
 		t.Fatal(err)
 	}
 	binary.LittleEndian.PutUint64(raw[32:40], 0x7fffffff)
-	rejectPivotMask(t, p, raw, sk.PublicKey().Bytes())
+	pk, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejectPivotMask(t, p, raw, pk)
 }
 
 func rejectPivotMask(t *testing.T, p mceliece.Parameters, raw, pk []byte) {
 	t.Helper()
-	if key, err := mceliece.NewPrivateKeyFromExpanded(p, raw, pk); !errors.Is(err, pqc.ErrInvalidKey) {
+	if key, err := p.ImportExpandedKey(raw, pk); !errors.Is(err, pqc.ErrInvalidKey) {
 		if key != nil {
 			key.Destroy()
 		}

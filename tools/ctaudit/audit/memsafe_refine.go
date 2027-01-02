@@ -439,10 +439,34 @@ func (st *blockState) assumeCallBool(call *ssa.Call, truth bool) {
 		st.disjointPairs[makeValPair(call.Call.Args[0], call.Call.Args[1])] = true
 		return
 	}
-	if truth {
-		st.okIsTrue[call] = true
-		if st.env != nil && st.env.summaries != nil {
-			st.env.summaries.applyCallOkTrueFacts(call, callee, st)
+	if !truth {
+		st.assumeFalseCall(call, callee)
+		return
+	}
+	st.okIsTrue[call] = true
+	if st.env != nil && st.env.summaries != nil {
+		st.env.summaries.applyCallOkTrueFacts(call, callee, st)
+	}
+}
+
+func (st *blockState) assumeFalseCall(call *ssa.Call, callee *ssa.Function) {
+	if st.env == nil {
+		return
+	}
+	sum := st.env.summaries.get(callee)
+	if sum == nil {
+		return
+	}
+	for _, i := range sum.nonNilOnFalse {
+		if i >= len(call.Call.Args) {
+			continue
+		}
+		v := call.Call.Args[i]
+		st.nonNil[v] = true
+		// An interface conversion preserves nil. A MakeInterface wrapping a
+		// typed nil pointer does not, so don't follow it to the pointer.
+		if c, ok := v.(*ssa.ChangeInterface); ok {
+			st.nonNil[c.X] = true
 		}
 	}
 }

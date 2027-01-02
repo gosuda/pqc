@@ -255,7 +255,7 @@ func isClearingCallName(name string) bool {
 		}
 	}
 	switch name {
-	case "Close", "cleanup", "release", "Free":
+	case "Close", "Abort", "cleanup", "release", "Free":
 		return true
 	}
 	return false
@@ -565,7 +565,7 @@ func resolveSelectorHelper(pkgAST *parsedPkgAST, recvType, recvName string, fun 
 	if id, ok := fun.X.(*ast.Ident); ok && id.Name == recvName {
 		return lookupMethodSym(pkgAST, recvType, fun.Sel.Name)
 	}
-	// Deterministic method lookup on a same-package field (e.g., s.ctx.destroy(), sw.cw.Destroy()).
+	// Deterministic method lookup on a same-package field (e.g., s.ctx.destroy(), sw.cw.Abort()).
 	innerSel, ok := fun.X.(*ast.SelectorExpr)
 	if !ok {
 		return ""
@@ -676,21 +676,22 @@ func auditStructSecretFields(pkgAST *parsedPkgAST, structName, sym string, scan 
 	return hasSecret, nil
 }
 
+var stdlibOpaqueInterfaces = map[string]bool{
+	"cipher.AEAD": true, "cipher.Block": true, "stdhpke.PrivateKey": true,
+}
+
 var stdlibOpaquePtrTypes = map[string]bool{
 	"ecdh.PrivateKey": true, "stdmlkem.DecapsulationKey768": true, "stdmlkem.DecapsulationKey1024": true,
 	"stdmldsa.PrivateKey": true, "stdhpke.Sender": true, "stdhpke.Recipient": true,
 }
 
 func isStdlibOpaqueKeyField(expr ast.Expr) bool {
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		pkgID, ok := sel.X.(*ast.Ident)
-		return ok && pkgID.Name == "cipher" && (sel.Sel.Name == "AEAD" || sel.Sel.Name == "Block")
+	known := stdlibOpaqueInterfaces
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+		known = stdlibOpaquePtrTypes
 	}
-	star, ok := expr.(*ast.StarExpr)
-	if !ok {
-		return false
-	}
-	sel, ok := star.X.(*ast.SelectorExpr)
+	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok {
 		return false
 	}
@@ -698,7 +699,7 @@ func isStdlibOpaqueKeyField(expr ast.Expr) bool {
 	if !ok {
 		return false
 	}
-	return stdlibOpaquePtrTypes[pkgID.Name+"."+sel.Sel.Name]
+	return known[pkgID.Name+"."+sel.Sel.Name]
 }
 
 func fieldHasZeroizeExemption(field *ast.Field, fset *token.FileSet, lines []string) bool {
@@ -725,74 +726,4 @@ func isZeroizeTag(text string) bool {
 	return strings.Contains(text, "zeroize:public") ||
 		strings.Contains(text, "zeroize:borrowed") ||
 		strings.Contains(text, "zeroize:callback-destroy")
-}
-
-func isSecretFieldType(expr ast.Expr) bool {
-	if isStdlibOpaqueKeyField(expr) {
-		return true
-	}
-	switch t := expr.(type) {
-	case *ast.ArrayType:
-		return isSecretElemType(t.Elt)
-	case *ast.StarExpr:
-		return isSecretPtrTarget(t.X)
-	case *ast.Ident:
-		switch t.Name {
-		case "expandedSK", "benesScratch", "State", "StreamState", "Cipher", "stdPrivateBackend",
-			"basisFFT", "pendingRatchet", "transcriptState", "classicalEph", "PSK":
-			return true
-		}
-	case *ast.SelectorExpr:
-		switch t.Sel.Name {
-		case "PrivateKey", "SigningKey", "RecipientPrivateKey", "Key", "DeterministicKey",
-			"Scalar", "State", "StreamState", "Cipher", "ChunkWriter", "ChunkReader", "PSK",
-			"Decapsulator", "KEMDecapsulator", "Signer", "AEAD", "Sponge", "State4x", "Sponge4x":
-			return true
-		}
-	}
-	return false
-}
-
-func isSecretElemType(elt ast.Expr) bool {
-	switch e := elt.(type) {
-	case *ast.Ident:
-		switch e.Name {
-		case "byte", "uint8", "int8", "uint16", "int16", "uint32", "int32", "uint64", "int64":
-			return true
-		}
-	case *ast.ArrayType:
-		return isSecretElemType(e.Elt)
-	case *ast.SelectorExpr:
-		return e.Sel.Name == "KEMDecapsulator" || e.Sel.Name == "AEAD"
-	}
-	return false
-}
-
-var (
-	secretLocalPtrTypes = map[string]bool{
-		"hpkeCtx": true, "PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true,
-		"Key": true, "DeterministicKey": true, "PSK": true,
-		"Identity": true, "Handshake": true, "Session": true, "CookieGuard": true,
-		"StreamState": true, "Cipher": true, "ChunkWriter": true, "ChunkReader": true,
-		"stdPrivateBackend": true, "ldlTree": true, "basisFFT": true,
-		"pendingRatchet": true, "transcriptState": true, "classicalEph": true, "Scalar": true,
-	}
-	secretSelectorPtrTypes = map[string]bool{
-		"PrivateKey": true, "SigningKey": true, "RecipientPrivateKey": true, "DeterministicKey": true,
-		"Identity": true, "Handshake": true, "Session": true, "CookieGuard": true,
-		"DecapsulationKey768": true, "DecapsulationKey1024": true,
-		"StreamState": true, "ChunkWriter": true, "ChunkReader": true,
-		"Cipher": true, "State": true, "PSK": true, "Sponge": true, "State4x": true, "Sponge4x": true,
-		"Scalar": true,
-	}
-)
-
-func isSecretPtrTarget(x ast.Expr) bool {
-	switch t := x.(type) {
-	case *ast.Ident:
-		return secretLocalPtrTypes[t.Name]
-	case *ast.SelectorExpr:
-		return secretSelectorPtrTypes[t.Sel.Name]
-	}
-	return false
 }

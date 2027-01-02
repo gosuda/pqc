@@ -33,10 +33,10 @@ func mustOpenEvent(t *testing.T, sess *cascade.Session, pkt, aad []byte) (cascad
 
 func verifyInitialConfirmationState(t *testing.T, sp sessionPair) {
 	t.Helper()
-	if !sp.iInfo.PeerConfirmed || !sp.iSess.PeerConfirmed() {
+	if !sp.iSess.PeerConfirmed() {
 		t.Fatal("initiator PeerConfirmed must start true")
 	}
-	if sp.rInfo.PeerConfirmed || sp.rSess.PeerConfirmed() {
+	if sp.rSess.PeerConfirmed() {
 		t.Fatal("responder PeerConfirmed must start false")
 	}
 	if _, _, err := sp.rSess.NextPSK(); !errors.Is(err, cascade.ErrNotConfirmed) {
@@ -93,6 +93,57 @@ func verifyDatagramAndConfirmation(t *testing.T, sp sessionPair, wantHeaderMask 
 	verifyNextPSKMatch(t, sp, wantHeaderMask)
 }
 
+func TestNextPSKDuringDestroy(t *testing.T) {
+	s := cascade.Default()
+	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
+	sp := runIKHandshake(t,
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.PinnedPeer(alice.PublicKey())},
+	)
+	verifyInitialConfirmationState(t, sp)
+	pkt := mustSeal(t, sp.iSess, []byte("confirm"), nil)
+	mustOpenEvent(t, sp.rSess, pkt, nil)
+	want, id, err := sp.iSess.NextPSK()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(want[:])
+	check := func() {
+		key, gotID, err := sp.rSess.NextPSK()
+		defer clear(key[:])
+		switch {
+		case err == nil:
+			if key != want || gotID != id {
+				t.Error("resumption copy overlaps key destruction")
+			}
+		case errors.Is(err, pqc.ErrKeyDestroyed):
+			if key != [32]byte{} || gotID != [8]byte{} {
+				t.Error("destroyed session returned resumption material")
+			}
+		default:
+			t.Errorf("unexpected NextPSK error: %v", err)
+		}
+	}
+	check()
+	start := make(chan struct{})
+	var group sync.WaitGroup
+	reader := func() {
+		<-start
+		for range 8 {
+			check()
+		}
+	}
+	group.Go(reader)
+	group.Go(reader)
+	group.Go(func() { <-start; sp.rSess.Destroy() })
+	close(start)
+	group.Wait()
+	check()
+	if _, _, err := sp.rSess.NextPSK(); !errors.Is(err, pqc.ErrKeyDestroyed) || sp.rSess.PeerConfirmed() {
+		t.Fatal("session remained confirmed after destruction")
+	}
+}
+
 func verifyPostRatchetExchange(t *testing.T, initSess, respSess *cascade.Session, aad []byte) {
 	t.Helper()
 	newI := mustSeal(t, initSess, []byte("post-ratchet-i"), aad)
@@ -146,8 +197,8 @@ func TestCascadeBilateralKEMRatchetAndSimultaneousTieBreak(t *testing.T) {
 		alice := mustIdentity(t, s)
 		bob := mustIdentity(t, s)
 		sp := runIKHandshake(t,
-			&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: mask},
-			&cascade.Config{Suite: s, LocalIdentity: bob, HeaderMask: mask},
+			cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()), Datagram: cascade.DatagramConfig{HeaderMask: mask}},
+			cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: mask}},
 		)
 		aad := []byte("ratchet-aad")
 		runSingleKEMRatchet(t, sp.iSess, sp.rSess, aad)
@@ -255,8 +306,8 @@ func TestSimultaneousRatchetDelayedLoserInitDoesNotDeadlock(t *testing.T) {
 		alice := mustIdentity(t, s)
 		bob := mustIdentity(t, s)
 		sp := runIKHandshake(t,
-			&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: mask},
-			&cascade.Config{Suite: s, LocalIdentity: bob, HeaderMask: mask},
+			cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()), Datagram: cascade.DatagramConfig{HeaderMask: mask}},
+			cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: mask}},
 		)
 		aad := []byte("delayed-loser-aad")
 		winner, loser := orderTieBreakSessions(t, alice, bob, sp)
@@ -290,36 +341,38 @@ func applyReaderAbortAction(t *testing.T, sr *cascade.StreamReader, rSess *casca
 	t.Helper()
 	switch action {
 	case "close":
-		if err := sr.Close(); err != nil {
-			t.Fatalf("sr.Close 1: %v", err)
+		if err := sr.Close(); !errors.Is(err, pqc.ErrStreamIncomplete) {
+			t.Fatalf("sr.Close 1 = %v, want ErrStreamIncomplete", err)
 		}
-		if err := sr.Close(); err != nil {
-			t.Fatalf("sr.Close 2 (idempotent): %v", err)
+		if err := sr.Close(); !errors.Is(err, pqc.ErrStreamIncomplete) {
+			t.Fatalf("sr.Close 2 = %v, want ErrStreamIncomplete", err)
 		}
-	case "destroy":
-		sr.Destroy()
+	case "abort":
+		if err := sr.Abort(); err != nil {
+			t.Fatalf("sr.Abort: %v", err)
+		}
 	case "session-destroy":
 		rSess.Destroy()
 	}
 }
 
-func TestStreamReaderCloseDestroyNoSilentEOF(t *testing.T) {
+func TestStreamReaderCloseAbortNoSilentEOF(t *testing.T) {
 	s := cascade.Default()
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 
-	for _, action := range []string{"close", "destroy", "session-destroy"} {
+	for _, action := range []string{"close", "abort", "session-destroy"} {
 		t.Run(action, func(t *testing.T) {
 			sp := runIKHandshake(t,
-				&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()},
-				&cascade.Config{Suite: s, LocalIdentity: bob},
+				cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+				cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},
 			)
 			var wireBuf bytes.Buffer
 			sw, err := sp.iSess.NewWriter(&wireBuf, nil)
 			if err != nil {
 				t.Fatalf("NewWriter: %v", err)
 			}
-			defer sw.Destroy()
+			defer sw.Abort()
 			if _, err := sw.Write([]byte("partial-data")); err != nil {
 				t.Fatalf("Write: %v", err)
 			}
@@ -327,14 +380,23 @@ func TestStreamReaderCloseDestroyNoSilentEOF(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewReader: %v", err)
 			}
-			defer sr.Destroy()
+			defer sr.Abort()
 
-			applyReaderAbortAction(t, sr, sp.rSess, action)
-			n, err := sr.Read(make([]byte, 32))
-			if n != 0 || !errors.Is(err, pqc.ErrKeyDestroyed) {
-				t.Fatalf("Read after %s = (%d, %v), want (0, ErrKeyDestroyed)", action, n, err)
-			}
+			verifyReaderAfterAbortAction(t, sr, sp.rSess, action)
 		})
+	}
+}
+
+func verifyReaderAfterAbortAction(t *testing.T, sr *cascade.StreamReader, sess *cascade.Session, action string) {
+	t.Helper()
+	applyReaderAbortAction(t, sr, sess, action)
+	want := pqc.ErrClosed
+	if action == "session-destroy" {
+		want = pqc.ErrKeyDestroyed
+	}
+	n, err := sr.Read(make([]byte, 32))
+	if n != 0 || !errors.Is(err, want) {
+		t.Fatalf("Read after %s = (%d, %v), want (0, %v)", action, n, err, want)
 	}
 }
 
@@ -346,11 +408,11 @@ func verifyStreamWriterIdempotentClose(t *testing.T, sw *cascade.StreamWriter) {
 	if err := sw.Close(); err != nil {
 		t.Fatalf("Close 2 (idempotent): %v", err)
 	}
-	if _, err := sw.Write([]byte("after-close")); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("Write after Close = %v, want ErrInvalidInput", err)
+	if _, err := sw.Write([]byte("after-close")); !errors.Is(err, pqc.ErrClosed) {
+		t.Fatalf("Write after Close = %v, want ErrClosed", err)
 	}
-	if err := sw.Rekey(); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("Rekey after Close = %v, want ErrInvalidInput", err)
+	if err := sw.Rekey(); !errors.Is(err, pqc.ErrClosed) {
+		t.Fatalf("Rekey after Close = %v, want ErrClosed", err)
 	}
 }
 
@@ -364,9 +426,11 @@ func verifyStreamReaderEOFAndLocalClose(t *testing.T, sr *cascade.StreamReader, 
 	if n, err := sr.Read(make([]byte, 8)); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("Read after FrameClose = (%d, %v), want (0, io.EOF)", n, err)
 	}
-	_ = sr.Close()
-	if n, err := sr.Read(make([]byte, 8)); n != 0 || !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("Read after FrameClose+Close = (%d, %v), want (0, ErrKeyDestroyed)", n, err)
+	if err := sr.Close(); err != nil {
+		t.Fatalf("Close after FrameClose: %v", err)
+	}
+	if n, err := sr.Read(make([]byte, 8)); n != 0 || !errors.Is(err, pqc.ErrClosed) {
+		t.Fatalf("Read after FrameClose+Close = (%d, %v), want (0, ErrClosed)", n, err)
 	}
 }
 
@@ -375,8 +439,8 @@ func TestStreamWriterIdempotentCloseAndPostCloseErrors(t *testing.T) {
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 	sp := runIKHandshake(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()},
-		&cascade.Config{Suite: s, LocalIdentity: bob},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},
 	)
 	var wireBuf bytes.Buffer
 	sw, err := sp.iSess.NewWriter(&wireBuf, nil)
@@ -438,28 +502,28 @@ func TestCascadeStreamModeRekeyLimitsAndModeLock(t *testing.T) {
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 	sp := runIKHandshake(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: true},
-		&cascade.Config{Suite: s, LocalIdentity: bob, HeaderMask: true},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()), Datagram: cascade.DatagramConfig{HeaderMask: true}},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: true}},
 	)
 
 	var i2rBuf, r2iBuf bytes.Buffer
 	aad := []byte("stream-aad")
-	swI, err := sp.iSess.NewWriter(&i2rBuf, aad, cascade.WithChunkSize(2048))
+	swI, err := sp.iSess.NewWriterWithConfig(&i2rBuf, aad, cascade.WriterConfig{ChunkSize: 2048})
 	if err != nil {
 		t.Fatalf("I.NewWriter: %v", err)
 	}
-	defer swI.Destroy()
+	defer swI.Abort()
 	verifyStreamLockAndSecurity(t, sp.iSess, &i2rBuf, aad)
 
 	msg1 := bytes.Repeat([]byte("A"), 5000)
 	msg2 := []byte("after-rekey")
 	writeStreamPayloadWithRekey(t, swI, msg1, msg2)
 
-	srR, err := sp.rSess.NewReader(&i2rBuf, aad, cascade.WithMaxFrameSize(4096))
+	srR, err := sp.rSess.NewReaderWithConfig(&i2rBuf, aad, cascade.ReaderConfig{MaxFrameSize: 4096})
 	if err != nil {
 		t.Fatalf("R.NewReader: %v", err)
 	}
-	defer srR.Destroy()
+	defer srR.Abort()
 	if _, err := sp.rSess.NewReader(&i2rBuf, aad); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("2nd reader err = %v, want ErrInvalidInput", err)
 	}
@@ -467,7 +531,7 @@ func TestCascadeStreamModeRekeyLimitsAndModeLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("R.NewWriter full-duplex: %v", err)
 	}
-	defer swR.Destroy()
+	defer swR.Abort()
 
 	gotAll, err := io.ReadAll(srR)
 	if err != nil {
@@ -490,28 +554,28 @@ func TestCascadeStreamMaxFrameSizeAndFIPS64KiBCap(t *testing.T) {
 	alice := mustIdentity(t, sFIPS)
 	bob := mustIdentity(t, sFIPS)
 	sp := runIKHandshake(t,
-		&cascade.Config{Suite: sFIPS, LocalIdentity: alice, RemoteStatic: bob.PublicKey()},
-		&cascade.Config{Suite: sFIPS, LocalIdentity: bob},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},
 	)
 	if _, err := sp.iSess.Seal(make([]byte, 65537), nil); !errors.Is(err, pqc.ErrMessageTooLarge) {
 		t.Fatalf("FIPS datagram >64KiB err = %v, want ErrMessageTooLarge", err)
 	}
 	var buf bytes.Buffer
-	if _, err := sp.rSess.NewReader(&buf, nil, cascade.WithMaxFrameSize(65537)); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := sp.rSess.NewReaderWithConfig(&buf, nil, cascade.ReaderConfig{MaxFrameSize: 65537}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("FIPS WithMaxFrameSize(65537) = %v, want ErrInvalidInput", err)
 	}
-	if _, err := sp.rSess.NewWriter(&buf, nil, cascade.WithChunkSize(65537)); !errors.Is(err, pqc.ErrInvalidInput) {
+	if _, err := sp.rSess.NewWriterWithConfig(&buf, nil, cascade.WriterConfig{ChunkSize: 65537}); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("FIPS WithChunkSize(65537) = %v, want ErrInvalidInput", err)
 	}
 
 	sp2 := runIKHandshake(t,
-		&cascade.Config{Suite: sFIPS, LocalIdentity: alice, RemoteStatic: bob.PublicKey()},
-		&cascade.Config{Suite: sFIPS, LocalIdentity: bob},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},
 	)
-	sw, _ := sp2.iSess.NewWriter(&buf, nil, cascade.WithChunkSize(4096))
+	sw, _ := sp2.iSess.NewWriterWithConfig(&buf, nil, cascade.WriterConfig{ChunkSize: 4096})
 	_, _ = sw.Write(make([]byte, 4096))
 	_ = sw.Close()
-	sr, _ := sp2.rSess.NewReader(&buf, nil, cascade.WithMaxFrameSize(2048))
+	sr, _ := sp2.rSess.NewReaderWithConfig(&buf, nil, cascade.ReaderConfig{MaxFrameSize: 2048})
 	if _, err := io.ReadAll(sr); !errors.Is(err, pqc.ErrOpenFailed) {
 		t.Fatalf("oversized peer frame = %v, want ErrOpenFailed", err)
 	}
@@ -521,27 +585,9 @@ func TestCascadeConfigValidationAndBYOB(t *testing.T) {
 	s := cascade.Default()
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
-	psk := mustPSK(t, []byte("secret"))
-
-	if _, err := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob, RequirePSK: true}); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("RequirePSK without PSK/Resolver = %v, want ErrInvalidInput", err)
-	}
-	if _, err := cascade.NewServer(&cascade.Config{
-		Suite: s, LocalIdentity: bob, PSK: psk,
-		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) { return nil, nil },
-	}); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("PSK + PSKResolver = %v, want ErrInvalidInput", err)
-	}
-	if _, err := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice, Context: make([]byte, 256)}); !errors.Is(err, pqc.ErrContextTooLong) {
-		t.Fatalf("long Context = %v, want ErrContextTooLong", err)
-	}
-	if _, err := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice, PSKHint: make([]byte, 1025)}); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("long PSKHint = %v, want ErrInvalidInput", err)
-	}
-
 	sp := runIKHandshake(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()},
-		&cascade.Config{Suite: s, LocalIdentity: bob},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()},
 	)
 	buf := make([]byte, 256)
 	copy(buf, "overlap-test")
@@ -603,8 +649,8 @@ func TestConcurrentRaceFuzz(t *testing.T) {
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 	sp := runIKHandshake(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: true},
-		&cascade.Config{Suite: s, LocalIdentity: bob, HeaderMask: true},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()), Datagram: cascade.DatagramConfig{HeaderMask: true}},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: true}},
 	)
 
 	total := 256

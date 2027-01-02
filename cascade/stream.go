@@ -11,63 +11,24 @@ import (
 
 const maxConsecutiveControlFrames = 64
 
-type streamConfig struct {
-	chunkSize       int
-	chunkSizeSet    bool
-	maxFrameSize    int
-	maxFrameSizeSet bool
+// WriterConfig controls the maximum plaintext sent in one Data frame.
+type WriterConfig struct {
+	ChunkSize int
 }
 
-// StreamOption configures optional parameters for Session.NewWriter and Session.NewReader.
-type StreamOption func(*streamConfig) error
-
-// WithChunkSize sets the maximum plaintext chunk length emitted per FrameData frame
-// (1 KiB..1 MiB on AEGIS suites, capped at 64 KiB on AES-256-GCM suites; default 64 KiB).
-func WithChunkSize(n int) StreamOption {
-	return func(cfg *streamConfig) error {
-		if n < minStreamFrameSize || n > maxDatagramAEGIS {
-			return pqc.ErrInvalidInput
-		}
-		cfg.chunkSize = n
-		cfg.chunkSizeSet = true
-		return nil
-	}
+// ReaderConfig limits incoming frame size independently of the peer.
+type ReaderConfig struct {
+	MaxFrameSize int
 }
 
-// WithMaxFrameSize sets the maximum plaintext frame length accepted by StreamReader
-// (1 KiB..1 MiB on AEGIS suites, non-overridably capped at 64 KiB on AES-256-GCM suites; default 64 KiB).
-func WithMaxFrameSize(n int) StreamOption {
-	return func(cfg *streamConfig) error {
-		if n < minStreamFrameSize || n > maxDatagramAEGIS {
-			return pqc.ErrInvalidInput
-		}
-		cfg.maxFrameSize = n
-		cfg.maxFrameSizeSet = true
-		return nil
+func streamSize(s Suite, requested int) (int, error) {
+	if requested == 0 {
+		return defaultStreamFrameSize, nil
 	}
-}
-
-func resolveStreamOptions(s Suite, opts []StreamOption) (chunkSize, maxFrameSize int, err error) {
-	cfg := streamConfig{
-		chunkSize:    defaultStreamFrameSize,
-		maxFrameSize: defaultStreamFrameSize,
+	if requested < minStreamFrameSize || requested > s.maxStreamFrameSize() {
+		return 0, pqc.ErrInvalidInput
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		if err := opt(&cfg); err != nil {
-			return 0, 0, err
-		}
-	}
-	limit := s.maxStreamFrameSize()
-	if cfg.chunkSize < minStreamFrameSize || cfg.chunkSize > limit {
-		return 0, 0, pqc.ErrInvalidInput
-	}
-	if cfg.maxFrameSize < minStreamFrameSize || cfg.maxFrameSize > limit {
-		return 0, 0, pqc.ErrInvalidInput
-	}
-	return cfg.chunkSize, cfg.maxFrameSize, nil
+	return requested, nil
 }
 
 func (s *Session) acquireStreamRole(isWriter bool) error {
@@ -103,14 +64,19 @@ type StreamWriter struct {
 
 // NewWriter locks s into stream mode (if unbound) and returns the unique StreamWriter for s.
 // Rejects a second writer or a session already locked to datagram mode with pqc.ErrInvalidInput.
-func (s *Session) NewWriter(w io.Writer, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
+func (s *Session) NewWriter(w io.Writer, aad []byte) (*StreamWriter, error) {
+	return s.NewWriterWithConfig(w, aad, WriterConfig{})
+}
+
+// NewWriterWithConfig validates the chunk limit before acquiring the stream role.
+func (s *Session) NewWriterWithConfig(w io.Writer, aad []byte, cfg WriterConfig) (*StreamWriter, error) {
 	if w == nil {
 		return nil, pqc.ErrInvalidInput
 	}
 	if s == nil || !s.initialized {
 		return nil, pqc.ErrInvalidKey
 	}
-	chunkSize, _, err := resolveStreamOptions(s.suite, opts)
+	chunkSize, err := streamSize(s.suite, cfg.ChunkSize)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +103,7 @@ func (sw *StreamWriter) Write(p []byte) (int, error) {
 		return 0, pqc.ErrKeyDestroyed
 	}
 	if sw.s.send.streamCore.Closed {
-		return 0, pqc.ErrInvalidInput
+		return 0, pqc.ErrClosed
 	}
 	if sw.s.send.failed || sw.s.send.streamCore.Failed {
 		return 0, pqc.ErrKeyDestroyed
@@ -166,7 +132,7 @@ func (sw *StreamWriter) Rekey() error {
 		return pqc.ErrKeyDestroyed
 	}
 	if sw.s.send.streamCore.Closed {
-		return pqc.ErrInvalidInput
+		return pqc.ErrClosed
 	}
 	if sw.s.send.failed || sw.s.send.streamCore.Failed {
 		return pqc.ErrKeyDestroyed
@@ -199,16 +165,19 @@ func (sw *StreamWriter) Close() error {
 	return err
 }
 
-// Destroy aborts the outgoing stream without emitting FrameClose and wipes outgoing key material.
+// Abort wipes the sending state without emitting FrameClose.
 //
 //go:noinline
-func (sw *StreamWriter) Destroy() {
+func (sw *StreamWriter) Abort() error {
 	if sw == nil || sw.s == nil {
-		return
+		return nil
 	}
 	sw.s.sendMu.Lock()
-	sw.s.send.destroy()
-	sw.s.sendMu.Unlock()
+	defer sw.s.sendMu.Unlock()
+	if !sw.s.send.streamCore.Closed {
+		sw.s.send.destroy()
+	}
+	return nil
 }
 
 // +checklocks:sw.s.sendMu
@@ -273,18 +242,24 @@ type StreamReader struct {
 	bufOff       int
 	frameEOF     bool
 	closedLocal  bool
+	terminalErr  error
 }
 
 // NewReader locks s into stream mode (if unbound) and returns the unique StreamReader for s.
 // Rejects a second reader or a session already locked to datagram mode with pqc.ErrInvalidInput.
-func (s *Session) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*StreamReader, error) {
+func (s *Session) NewReader(r io.Reader, aad []byte) (*StreamReader, error) {
+	return s.NewReaderWithConfig(r, aad, ReaderConfig{})
+}
+
+// NewReaderWithConfig validates the frame limit before acquiring the stream role.
+func (s *Session) NewReaderWithConfig(r io.Reader, aad []byte, cfg ReaderConfig) (*StreamReader, error) {
 	if r == nil {
 		return nil, pqc.ErrInvalidInput
 	}
 	if s == nil || !s.initialized {
 		return nil, pqc.ErrInvalidKey
 	}
-	_, maxFrameSize, err := resolveStreamOptions(s.suite, opts)
+	maxFrameSize, err := streamSize(s.suite, cfg.MaxFrameSize)
 	if err != nil {
 		return nil, err
 	}
@@ -301,56 +276,121 @@ func (s *Session) NewReader(r io.Reader, aad []byte, opts ...StreamOption) (*Str
 
 // Read authenticates stream frames and copies decrypted plaintext into p.
 // Returns io.EOF only upon authenticating FrameClose; premature EOF returns pqc.ErrTruncatedStream.
-// Calling Read after local Close or Destroy returns pqc.ErrKeyDestroyed.
+// Source errors, including timeouts, end this direction permanently.
+// Calling Read after local Close or Abort returns pqc.ErrClosed.
 func (sr *StreamReader) Read(p []byte) (int, error) {
 	if sr == nil || sr.s == nil {
 		return 0, pqc.ErrInvalidInput
 	}
 	sr.s.recvMu.Lock()
 	defer sr.s.recvMu.Unlock()
-	return sr.readLocked(p)
-}
-
-// +checklocks:sr.s.recvMu
-func (sr *StreamReader) readLocked(p []byte) (int, error) {
-	if sr.closedLocal || sr.s.destroyedAtomic.Load() {
-		return 0, pqc.ErrKeyDestroyed
-	}
-	if sr.bufOff < len(sr.buf) {
-		return sr.drainBufLocked(p), nil
-	}
-	if sr.frameEOF {
-		return 0, io.EOF
-	}
-	if sr.s.recv.streamCore.Failed {
-		return 0, pqc.ErrKeyDestroyed
+	if err := sr.readStateLocked(); err != nil {
+		return 0, err
 	}
 	if len(p) == 0 {
 		return 0, nil
 	}
-	return sr.readNextDataLocked(p)
+	if sr.bufOff < len(sr.buf) {
+		return sr.drainBufLocked(p), nil
+	}
+	return sr.readLocked(p)
 }
 
-// Close wipes buffered plaintext and destroys incoming stream key state. Repeated calls are idempotent.
+// +checklocks:sr.s.recvMu
+func (sr *StreamReader) readStateLocked() error {
+	if sr.closedLocal {
+		return pqc.ErrClosed
+	}
+	if sr.frameEOF {
+		return io.EOF
+	}
+	if sr.terminalErr == nil && (sr.s.destroyedAtomic.Load() || sr.s.recv.streamCore.Failed) {
+		sr.terminalErr = pqc.ErrKeyDestroyed
+	}
+	return sr.terminalErr
+}
+
+// A nil destination discards a verified data frame without buffering it.
+//
+// +checklocks:sr.s.recvMu
+func (sr *StreamReader) readLocked(p []byte) (int, error) {
+	n, err := sr.readNextDataLocked(p)
+	if !sr.frameEOF {
+		sr.terminalErr = err
+	}
+	return n, err
+}
+
+// Complete reports whether this direction reached an authenticated FrameClose.
+func (sr *StreamReader) Complete() bool {
+	if sr == nil || sr.s == nil {
+		return false
+	}
+	sr.s.recvMu.Lock()
+	defer sr.s.recvMu.Unlock()
+	return sr.frameEOF
+}
+
+// VerifyEnd reads through FrameClose without returning the remaining plaintext.
+func (sr *StreamReader) VerifyEnd() error {
+	if sr == nil || sr.s == nil {
+		return pqc.ErrInvalidInput
+	}
+	sr.s.recvMu.Lock()
+	defer sr.s.recvMu.Unlock()
+	if sr.closedLocal || sr.frameEOF {
+		return sr.resultLocked()
+	}
+	sr.wipeBufLocked()
+	for {
+		if err := sr.readStateLocked(); err != nil {
+			return err
+		}
+		_, err := sr.readLocked(nil)
+		if sr.frameEOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// +checklocks:sr.s.recvMu
+func (sr *StreamReader) resultLocked() error {
+	if sr.terminalErr != nil {
+		return sr.terminalErr
+	}
+	if !sr.frameEOF {
+		return pqc.ErrStreamIncomplete
+	}
+	return nil
+}
+
+// Close releases the incoming direction without reading further. It reports
+// ErrStreamIncomplete unless FrameClose or an earlier error was observed.
 //
 //go:noinline
 func (sr *StreamReader) Close() error {
 	if sr == nil || sr.s == nil {
-		return nil
+		return pqc.ErrInvalidInput
 	}
 	sr.s.recvMu.Lock()
-	sr.wipeBufLocked()
-	sr.s.recv.destroy()
-	sr.closedLocal = true
-	sr.s.recvMu.Unlock()
-	return nil
+	defer sr.s.recvMu.Unlock()
+	if !sr.closedLocal {
+		sr.wipeBufLocked()
+		sr.s.recv.destroy()
+		sr.closedLocal = true
+	}
+	return sr.resultLocked()
 }
 
-// Destroy wipes buffered plaintext and destroys incoming stream key state. Repeated calls are idempotent.
+// Abort releases the incoming direction without waiting for FrameClose.
 //
 //go:noinline
-func (sr *StreamReader) Destroy() {
+func (sr *StreamReader) Abort() error {
 	_ = sr.Close()
+	return nil
 }
 
 // +checklocks:sr.s.recvMu
@@ -497,6 +537,9 @@ func (sr *StreamReader) handleStreamPayloadLocked(p []byte, frameType uint8, pay
 	default:
 		if len(payload) == 0 {
 			return false, 0, nil
+		}
+		if p == nil {
+			return true, 0, nil
 		}
 		n := copy(p, payload)
 		if n < len(payload) {

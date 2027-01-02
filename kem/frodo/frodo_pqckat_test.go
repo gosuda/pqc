@@ -30,7 +30,11 @@ func frodoOfficialCiphertext(t *testing.T, pk *frodo.PublicKey, rng *nistKATDRBG
 func TestFrodoMetaDigest(t *testing.T) {
 	p := frodo.FrodoKEM640SHAKE()
 	got, err := kemtest.ComputeKEMTestVectorsSHA256(p.String(), func(seed []byte) (crypto.Decapsulator, error) {
-		return frodo.NewPrivateKey(p, seed)
+		sk, err := p.ImportSeed(seed)
+		if err != nil {
+			return nil, err
+		}
+		return sk.AsDecapsulator(), nil
 	}, p.SeedSize(), p.EncapsSeedSize())
 	if err != nil {
 		t.Fatalf("ComputeKEMTestVectorsSHA256: %v", err)

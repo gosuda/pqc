@@ -65,8 +65,18 @@ var paramTable = [4]paramSpec{
 	param1024: {name: "ML-KEM-1024", k: 4, eta1: 2, du: 11, dv: 5, pkSize: MLKEM1024PublicKeySize, ctSize: MLKEM1024CiphertextSize, dkSize: MLKEM1024ExpandedKeySize, dkPKELen: 1536},
 }
 
+// tableIndex is used after the parameter set has been validated. Keeping the
+// index within the four slots makes that bound independent of the caller.
+func (p Parameters) tableIndex() paramID {
+	return p.id % paramID(len(paramTable))
+}
+
+func (p Parameters) valid() bool {
+	return p.id >= param512 && p.id <= param1024
+}
+
 func (p Parameters) spec() (paramSpec, error) {
-	if p.id < param512 || p.id > param1024 {
+	if !p.valid() {
 		return paramSpec{}, pqc.ErrInvalidKey
 	}
 	return paramTable[p.id], nil
@@ -85,14 +95,6 @@ func (p Parameters) String() string {
 func (p Parameters) PublicKeySize() int {
 	s, _ := p.spec()
 	return s.pkSize
-}
-
-// PrivateKeySize returns the 64-byte FIPS 203 seed length (d || z).
-func (p Parameters) PrivateKeySize() int {
-	if _, err := p.spec(); err != nil {
-		return 0
-	}
-	return SeedSize
 }
 
 // ExpandedPrivateKeySize returns the expanded FIPS 203 decapsulation key length in bytes.

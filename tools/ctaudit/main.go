@@ -19,6 +19,9 @@ func runCommand(ctx context.Context, args []string) error {
 	if sub == "edgegen" {
 		return runEdgegenCmd(root)
 	}
+	if sub == "memsafe-report" {
+		return audit.WriteMemoryInventory(ctx, root, os.Stdout)
+	}
 	return runAuditCmd(ctx, sub, root)
 }
 
@@ -121,12 +124,14 @@ func validateAllMetaFiles(root string) error {
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|zeroize|globals|fixedwidth|isolation|unsafe|asm|nopanic|docs|ci-cache|memsafe|memsafe-gate|binsec-harness|declassify|linked-binary|dit|meta|edgegen|all> <repo-root>\n")
+		fmt.Fprintf(os.Stderr, "usage: ctaudit <check-bce|objdump|zeroize|globals|fixedwidth|isolation|unsafe|asm|nopanic|docs|ci-cache|memsafe|memsafe-gate|memsafe-report|binsec-harness|declassify|linked-binary|dit|meta|edgegen|all> <repo-root>\n")
 		os.Exit(2)
 	}
 	if err := runCommand(context.Background(), os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "ctaudit FAIL: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("ctaudit PASS: %s\n", os.Args[1])
+	if os.Args[1] != "memsafe-report" {
+		fmt.Printf("ctaudit PASS: %s\n", os.Args[1])
+	}
 }

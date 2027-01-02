@@ -76,15 +76,15 @@ func checkMLDSAVerify(t *testing.T, p mldsa.Parameters, g *mldsaVerifyGroup, tc 
 			wantErr = pqc.ErrContextTooLong
 		}
 	}
-	if err := mldsa.Verify(pk, tc.Msg, tc.Sig, &pqc.SignOptions{Context: string(tc.Ctx)}); !errors.Is(err, wantErr) {
+	if err := pk.VerifyContext(tc.Msg, tc.Sig, string(tc.Ctx)); !errors.Is(err, wantErr) {
 		t.Fatalf("Verify: got %v, want %v", err, wantErr)
 	}
 }
 
 func parseMLDSAVerifyKey(t *testing.T, p mldsa.Parameters, g *mldsaVerifyGroup, invalid bool) *mldsa.PublicKey {
 	t.Helper()
-	pk, err := mldsa.NewPublicKey(p, g.PublicKey)
-	parsed, parseErr := x509key.ParsePKIXPublicKey(g.PublicKeyDER)
+	pk, err := p.ImportPublicKey(g.PublicKey)
+	derPK, parseErr := x509key.MLDSA(p).ParseSPKI(g.PublicKeyDER)
 	if invalid {
 		if !errors.Is(err, pqc.ErrInvalidKey) || parseErr == nil {
 			t.Fatalf("incorrect public key length: NewPublicKey = %v, ParsePKIXPublicKey = %v", err, parseErr)
@@ -97,9 +97,8 @@ func parseMLDSAVerifyKey(t *testing.T, p mldsa.Parameters, g *mldsaVerifyGroup, 
 	if parseErr != nil {
 		t.Fatalf("ParsePKIXPublicKey: %v", parseErr)
 	}
-	derPK, ok := parsed.(*mldsa.PublicKey)
-	if !ok || !pk.Equal(derPK) {
-		t.Fatalf("parsed DER public key (%T) differs from raw key", parsed)
+	if !pk.Equal(derPK) {
+		t.Fatal("parsed DER public key differs from raw key")
 	}
 	return derPK
 }
@@ -111,9 +110,9 @@ func runMLDSASignVectors(t *testing.T, file vectorFile, p mldsa.Parameters, expa
 		var sk *mldsa.PrivateKey
 		var err error
 		if expanded {
-			sk, err = mldsa.NewPrivateKeyFromExpanded(p, g.PrivateKey)
+			sk, err = p.ImportExpandedKey(g.PrivateKey)
 		} else {
-			sk, err = mldsa.NewPrivateKey(p, g.PrivateSeed)
+			sk, err = p.ImportSeed(g.PrivateSeed)
 		}
 		if tc.Result == "invalid" && (slices.Contains(tc.Flags, "IncorrectPrivateKeyLength") || slices.Contains(tc.Flags, "InvalidPrivateKey")) {
 			if !errors.Is(err, pqc.ErrInvalidKey) {
@@ -132,19 +131,15 @@ func runMLDSASignVectors(t *testing.T, file vectorFile, p mldsa.Parameters, expa
 
 func checkMLDSASignKey(t *testing.T, sk *mldsa.PrivateKey, g *mldsaSignGroup) {
 	t.Helper()
-	if g.PublicKey == nil || !bytes.Equal(sk.PublicKey().Bytes(), *g.PublicKey) {
+	if g.PublicKey == nil || !bytes.Equal(exportPublic(t, sk.PublicKey()), *g.PublicKey) {
 		t.Fatal("derived verification key differs from vector")
 	}
 	if len(g.PrivateKeyPKCS8) == 0 {
 		return
 	}
-	parsed, err := x509key.ParsePKCS8PrivateKey(g.PrivateKeyPKCS8)
+	derSK, err := x509key.MLDSA(sk.Parameters()).ParsePKCS8(g.PrivateKeyPKCS8)
 	if err != nil {
 		t.Fatalf("ParsePKCS8PrivateKey: %v", err)
-	}
-	derSK, ok := parsed.(*mldsa.PrivateKey)
-	if !ok {
-		t.Fatalf("ParsePKCS8PrivateKey returned %T, want *mldsa.PrivateKey", parsed)
 	}
 	defer derSK.Destroy()
 	if !sk.Equal(derSK) {
@@ -152,18 +147,14 @@ func checkMLDSASignKey(t *testing.T, sk *mldsa.PrivateKey, g *mldsaSignGroup) {
 	}
 }
 
-func mldsaSignInput(t *testing.T, tc *mldsaSignCase) ([]byte, *pqc.SignOptions) {
-	t.Helper()
-	opts := &pqc.SignOptions{Context: string(tc.Ctx)}
-	if tc.Msg != nil {
-		// A pure-mode vector can include its computed mu for reference.
-		return *tc.Msg, opts
+type vectorRandom []byte
+
+func (v vectorRandom) GenerateRandom(dst []byte) error {
+	if len(dst) != len(v) {
+		return pqc.ErrInvalidInput
 	}
-	if len(tc.Mu) == 0 {
-		t.Fatal("missing both msg and mu")
-	}
-	opts.ExternalMu = true
-	return tc.Mu, opts
+	copy(dst, v)
+	return nil
 }
 
 func mldsaSignError(t *testing.T, tc *mldsaSignCase, externalMu, fipsRestricted bool) error {
@@ -185,18 +176,14 @@ func mldsaSignError(t *testing.T, tc *mldsaSignCase, externalMu, fipsRestricted 
 
 func checkMLDSASign(t *testing.T, sk *mldsa.PrivateKey, tc *mldsaSignCase, fipsRestricted bool) {
 	t.Helper()
-	input, opts := mldsaSignInput(t, tc)
-	wantErr := mldsaSignError(t, tc, opts.ExternalMu, fipsRestricted)
-	var sig []byte
-	var err error
-	switch len(tc.Rnd) {
-	case 0:
-		sig, err = sk.SignDeterministic(input, opts)
-	case 32:
-		sig, err = sk.Sign(bytes.NewReader(tc.Rnd), input, opts)
-	default:
+	opts := mldsa.Options{Context: string(tc.Ctx)}
+	wantErr := mldsaSignError(t, tc, tc.Msg == nil, fipsRestricted)
+	if len(tc.Rnd) == 32 {
+		opts.RNG = vectorRandom(tc.Rnd)
+	} else if len(tc.Rnd) != 0 {
 		t.Fatalf("unexpected rnd length: %d", len(tc.Rnd))
 	}
+	sig, err := signVector(t, sk, tc, opts)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("signing: got %v, want %v", err, wantErr)
 	}
@@ -208,4 +195,21 @@ func checkMLDSASign(t *testing.T, sk *mldsa.PrivateKey, tc *mldsaSignCase, fipsR
 			t.Fatal("generated signature differs from vector")
 		}
 	}
+}
+
+func signVector(t *testing.T, sk *mldsa.PrivateKey, tc *mldsaSignCase, opts mldsa.Options) ([]byte, error) {
+	t.Helper()
+	if tc.Msg != nil {
+		if opts.RNG == nil {
+			return sk.SignDeterministicWithOptions(*tc.Msg, opts)
+		}
+		return sk.SignWithOptions(*tc.Msg, opts)
+	}
+	if len(tc.Mu) == 0 {
+		t.Fatal("missing both msg and mu")
+	}
+	if opts.RNG == nil && opts.Context == "" {
+		return sk.SignExternalMuDeterministic(tc.Mu)
+	}
+	return sk.SignExternalMuWithOptions(tc.Mu, opts)
 }

@@ -10,6 +10,9 @@ import (
 
 // +checklocks:h.mu
 func (h *Handshake) writeXXF3Locked(dst, appPayload []byte) ([]byte, error) {
+	if len(appPayload) != 0 && h.peer.kind != peerAny {
+		return nil, pqc.ErrInvalidInput
+	}
 	eiInCTLen := 0
 	if h.suite.isCPace() {
 		eiInCTLen = decaf448.ElementSize
@@ -285,11 +288,14 @@ func (h *Handshake) parseXXBlock3BPlaintext(pt []byte, wantConfirmI *[confirmTag
 	if err != nil {
 		return nil, nil, pqc.ErrOpenFailed
 	}
-	if h.pinnedRemote != nil && !peerStatic.Equal(h.pinnedRemote) {
+	if pin := h.peer.pinned; pin != nil && !peerStatic.Equal(pin) {
 		return nil, nil, pqc.ErrOpenFailed
 	}
 	var appPayload []byte
 	if tail := pt[pkSize+confirmTagSize:]; len(tail) > 0 {
+		if h.peer.kind != peerAny {
+			return nil, nil, pqc.ErrOpenFailed
+		}
 		appPayload = make([]byte, len(tail))
 		copy(appPayload, tail)
 	}

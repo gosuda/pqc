@@ -3,6 +3,7 @@ package circlinterop_test
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha3"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -25,8 +26,8 @@ type ed448DualKey struct {
 
 func newEd448DualKey(t *testing.T, seed []byte) ed448DualKey {
 	t.Helper()
-	sk, err := ed448.NewPrivateKey(seed)
-	mustOK(t, err, "pqc NewPrivateKey")
+	sk, err := ed448.ImportSeed(seed)
+	mustOK(t, err, "pqc ImportSeed")
 	cSK := circed448.NewKeyFromSeed(seed)
 	cPK, ok := cSK.Public().(circed448.PublicKey)
 	if !ok {
@@ -45,34 +46,43 @@ func mustHexEd448(t *testing.T, s string, wantLen int) []byte {
 	return b
 }
 
+func mustEd448Raw(t *testing.T, pk *ed448.PublicKey) []byte {
+	t.Helper()
+	raw, err := pk.ExportRaw()
+	mustOK(t, err, "Ed448 ExportRaw")
+	return raw
+}
+
+func verifyEd448Mode(pk *ed448.PublicKey, tc ed448SigCase) error {
+	if tc.isPreHash {
+		return pk.VerifyPreHash(tc.msg, tc.sig, []byte(tc.ctx))
+	}
+	return pk.VerifyContext(tc.msg, tc.sig, tc.ctx)
+}
+
 func assertEd448KeyGenParity(t *testing.T, label string, seed []byte) {
 	t.Helper()
 	dk := newEd448DualKey(t, seed)
 	defer dk.sk.Destroy()
 
-	if !bytes.Equal(dk.pk.Bytes(), dk.cPK) {
-		t.Fatalf("%s: public key mismatch\npqc:   %x\ncircl: %x", label, dk.pk.Bytes(), dk.cPK)
+	if !bytes.Equal(mustEd448Raw(t, dk.pk), dk.cPK) {
+		t.Fatalf("%s: public key mismatch\npqc:   %x\ncircl: %x", label, mustEd448Raw(t, dk.pk), dk.cPK)
 	}
 
-	derPK, err := x509key.MarshalPKIXPublicKey(dk.pk)
+	derPK, err := x509key.Ed448().MarshalSPKI(dk.pk)
 	mustOK(t, err, label+" x509key MarshalPKIXPublicKey")
-	parsedPK, err := x509key.ParsePKIXPublicKey(derPK)
+	edPK, err := x509key.Ed448().ParseSPKI(derPK)
 	mustOK(t, err, label+" x509key ParsePKIXPublicKey")
-	edPK, ok := parsedPK.(*ed448.PublicKey)
-	if !ok || !bytes.Equal(edPK.Bytes(), dk.cPK) {
+	if !bytes.Equal(mustEd448Raw(t, edPK), dk.cPK) {
 		t.Fatalf("%s: x509key SPKI round-trip mismatch", label)
 	}
 
-	derSK, err := x509key.MarshalPKCS8PrivateKey(dk.sk)
+	derSK, err := x509key.Ed448().MarshalPKCS8(dk.sk)
 	mustOK(t, err, label+" x509key MarshalPKCS8PrivateKey")
-	parsedSK, err := x509key.ParsePKCS8PrivateKey(derSK)
+	edSK, err := x509key.Ed448().ParsePKCS8(derSK)
 	mustOK(t, err, label+" x509key ParsePKCS8PrivateKey")
-	edSK, ok := parsedSK.(*ed448.PrivateKey)
-	if !ok {
-		t.Fatalf("%s: unexpected PKCS#8 private key type %T", label, parsedSK)
-	}
 	defer edSK.Destroy()
-	gotSeed, err := edSK.Seed()
+	gotSeed, err := edSK.ExportSeed()
 	mustOK(t, err, label+" parsed Ed448 Seed")
 	if !bytes.Equal(gotSeed, dk.cSK.Seed()) || !edSK.Equal(dk.sk) {
 		t.Fatalf("%s: x509key PKCS#8 private key round-trip mismatch with circl seed", label)
@@ -102,27 +112,27 @@ func assertEd448NegativeChecks(t *testing.T, dk ed448DualKey, msg, sig []byte) {
 	t.Helper()
 	badSig := append([]byte(nil), sig...)
 	badSig[len(badSig)-1] ^= 0x01
-	if dk.pk.Verify(msg, badSig) || circed448.Verify(dk.cPK, msg, badSig, "") {
+	if dk.pk.Verify(msg, badSig) == nil || circed448.Verify(dk.cPK, msg, badSig, "") {
 		t.Fatal("tampered Ed448 signature accepted")
 	}
 }
 
 func assertEd448PureTamper(t *testing.T, dk ed448DualKey, msg []byte, ctx string) {
 	t.Helper()
-	pqcSig, err := dk.sk.SignWithContext(msg, []byte(ctx))
+	pqcSig, err := dk.sk.SignWithOptions(msg, ed448.Options{Context: ctx})
 	mustOK(t, err, "pqc SignWithContext")
 	cSig := circed448.Sign(dk.cSK, msg, ctx)
 	if !bytes.Equal(pqcSig, cSig) {
 		t.Fatalf("Ed448 signature mismatch (ctxLen=%d msgLen=%d)", len(ctx), len(msg))
 	}
 
-	opts := &ed448.Options{Context: ctx}
-	signerSig, err := dk.sk.Sign(rand.Reader, msg, opts)
+	opts := &ed448.SignerOptions{Context: ctx}
+	signerSig, err := dk.sk.AsSigner().Sign(rand.Reader, msg, opts)
 	mustOK(t, err, "pqc crypto.Signer Sign")
 	if !bytes.Equal(signerSig, cSig) {
 		t.Fatal("Ed448 crypto.Signer signature mismatch with circl")
 	}
-	msgSignerSig, err := dk.sk.SignMessage(rand.Reader, msg, opts)
+	msgSignerSig, err := dk.sk.AsSigner().SignMessage(rand.Reader, msg, opts)
 	mustOK(t, err, "pqc crypto.MessageSigner SignMessage")
 	if !bytes.Equal(msgSignerSig, cSig) {
 		t.Fatal("Ed448 crypto.MessageSigner signature mismatch with circl")
@@ -130,11 +140,11 @@ func assertEd448PureTamper(t *testing.T, dk ed448DualKey, msg []byte, ctx string
 	if !circed448.Verify(dk.cPK, msg, pqcSig, ctx) {
 		t.Fatal("circl Verify rejected pqc Ed448 signature")
 	}
-	if err := dk.pk.VerifyWithOptions(msg, cSig, opts); err != nil {
-		t.Fatalf("pqc VerifyWithOptions rejected circl Ed448 signature: %v", err)
+	if err := dk.pk.VerifyContext(msg, cSig, ctx); err != nil {
+		t.Fatalf("pqc VerifyContext rejected circl Ed448 signature: %v", err)
 	}
 	if ctx == "" {
-		if !dk.pk.Verify(msg, cSig) {
+		if dk.pk.Verify(msg, cSig) != nil {
 			t.Fatal("pqc Verify rejected circl Ed448 signature with empty context")
 		}
 		assertEd448NegativeChecks(t, dk, msg, pqcSig)
@@ -151,13 +161,13 @@ func assertEd448PreHashParity(t *testing.T, dk ed448DualKey, msg []byte, ctx str
 		t.Fatalf("Ed448ph signature mismatch (ctxLen=%d msgLen=%d)", len(ctx), len(msg))
 	}
 
-	opts := &ed448.Options{PreHash: true, Context: ctx}
-	signerSig, err := dk.sk.Sign(rand.Reader, msg, opts)
+	opts := &ed448.SignerOptions{PreHash: true, Context: ctx}
+	signerSig, err := dk.sk.AsSigner().Sign(rand.Reader, sha3.SumSHAKE256(msg, 64), opts)
 	mustOK(t, err, "pqc crypto.Signer Sign(PreHash)")
 	if !bytes.Equal(signerSig, cSig) {
 		t.Fatal("Ed448ph crypto.Signer signature mismatch with circl")
 	}
-	msgSignerSig, err := dk.sk.SignMessage(rand.Reader, msg, opts)
+	msgSignerSig, err := dk.sk.AsSigner().SignMessage(rand.Reader, msg, opts)
 	mustOK(t, err, "pqc crypto.MessageSigner SignMessage(PreHash)")
 	if !bytes.Equal(msgSignerSig, cSig) {
 		t.Fatal("Ed448ph crypto.MessageSigner signature mismatch with circl")
@@ -165,8 +175,8 @@ func assertEd448PreHashParity(t *testing.T, dk ed448DualKey, msg []byte, ctx str
 	if !circed448.VerifyPh(dk.cPK, msg, pqcSig, ctx) {
 		t.Fatal("circl VerifyPh rejected pqc Ed448ph signature")
 	}
-	if err := dk.pk.VerifyWithOptions(msg, cSig, opts); err != nil {
-		t.Fatalf("pqc VerifyWithOptions(PreHash) rejected circl Ed448ph signature: %v", err)
+	if err := dk.pk.VerifyPreHash(msg, cSig, []byte(ctx)); err != nil {
+		t.Fatalf("pqc VerifyPreHash rejected circl Ed448ph signature: %v", err)
 	}
 	assertEd448CrossModeRejected(t, dk, ed448SigCase{msg: msg, sig: pqcSig, ctx: ctx, isPreHash: true})
 }
@@ -180,8 +190,9 @@ type ed448SigCase struct {
 
 func assertEd448CrossModeRejected(t *testing.T, dk ed448DualKey, tc ed448SigCase) {
 	t.Helper()
-	otherOpts := &ed448.Options{PreHash: !tc.isPreHash, Context: tc.ctx}
-	if dk.pk.VerifyWithOptions(tc.msg, tc.sig, otherOpts) == nil {
+	otherMode := tc
+	otherMode.isPreHash = !tc.isPreHash
+	if verifyEd448Mode(dk.pk, otherMode) == nil {
 		t.Fatal("pqc accepted cross-mode Ed448 signature")
 	}
 	if tc.isPreHash {
@@ -196,12 +207,15 @@ func assertEd448CrossModeRejected(t *testing.T, dk ed448DualKey, tc ed448SigCase
 	if len(wrongCtx) > ed448.ContextMaxSize {
 		wrongCtx = tc.ctx[:len(tc.ctx)-1]
 	}
-	if dk.pk.VerifyWithOptions(tc.msg, tc.sig, &ed448.Options{PreHash: tc.isPreHash, Context: wrongCtx}) == nil {
+	otherContext := tc
+	otherContext.ctx = wrongCtx
+	if verifyEd448Mode(dk.pk, otherContext) == nil {
 		t.Fatal("pqc accepted wrong-context Ed448 signature")
 	}
-	badSig := append([]byte(nil), tc.sig...)
-	badSig[0] ^= 0x80
-	if dk.pk.VerifyWithOptions(tc.msg, badSig, &ed448.Options{PreHash: tc.isPreHash, Context: tc.ctx}) == nil {
+	tampered := tc
+	tampered.sig = append([]byte(nil), tc.sig...)
+	tampered.sig[0] ^= 0x80
+	if verifyEd448Mode(dk.pk, tampered) == nil {
 		t.Fatal("pqc accepted tampered Ed448 signature")
 	}
 }
@@ -263,10 +277,10 @@ func TestEd448RFC8032VectorsParity(t *testing.T) {
 	dkPure := newEd448DualKey(t, seedPure)
 	defer dkPure.sk.Destroy()
 
-	gotSigPure, err := dkPure.sk.SignWithContext(nil, nil)
+	gotSigPure, err := dkPure.sk.Sign(nil)
 	mustOK(t, err, "pure SignWithContext")
 	cSigPure := circed448.Sign(dkPure.cSK, nil, "")
-	if !bytes.Equal(dkPure.pk.Bytes(), wantPKPure) ||
+	if !bytes.Equal(mustEd448Raw(t, dkPure.pk), wantPKPure) ||
 		!bytes.Equal(gotSigPure, wantSigPure) ||
 		!bytes.Equal(cSigPure, wantSigPure) {
 		t.Fatal("RFC 8032 Section 7.4 pure Ed448 vector mismatch")
@@ -291,7 +305,7 @@ func TestEd448SmallOrderRejectionHardening(t *testing.T) {
 	dk := newEd448DualKey(t, seed)
 	defer dk.sk.Destroy()
 	msg := []byte("ed448-negative-verification-parity")
-	validSig, err := dk.sk.SignWithContext(msg, nil)
+	validSig, err := dk.sk.Sign(msg)
 	mustOK(t, err, "SignWithContext")
 
 	assertEd448SmallOrderRAndPKRejected(t, dk, msg, validSig)
@@ -310,17 +324,17 @@ func assertEd448SmallOrderRAndPKRejected(t *testing.T, dk ed448DualKey, msg, val
 	}
 	for _, hx := range smallOrderHexes {
 		raw := mustHexEd448(t, hx, ed448.PublicKeySize)
-		if _, err := ed448.NewPublicKey(raw); !errors.Is(err, pqc.ErrInvalidKey) {
-			t.Fatalf("ed448.NewPublicKey accepted small-order point %s: err=%v", hx, err)
+		if _, err := ed448.ImportPublicKey(raw); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatalf("ed448.ImportPublicKey accepted small-order point %s: err=%v", hx, err)
 		}
 		badSigR := append([]byte(nil), validSig...)
 		copy(badSigR[:57], raw)
-		if dk.pk.Verify(msg, badSigR) {
+		if dk.pk.Verify(msg, badSigR) == nil {
 			t.Fatalf("pqc Verify accepted small-order R %s", hx)
 		}
 		var zeroS [ed448.SignatureSize]byte
 		copy(zeroS[:57], raw)
-		if dk.pk.Verify(msg, zeroS[:]) {
+		if dk.pk.Verify(msg, zeroS[:]) == nil {
 			t.Fatalf("pqc Verify accepted small-order R %s with S=0", hx)
 		}
 	}
@@ -353,7 +367,7 @@ func assertEd448NonCanonicalSRejected(t *testing.T, dk ed448DualKey, msg, validS
 	} {
 		badSig := append([]byte(nil), validSig...)
 		copy(badSig[57:], badS)
-		if dk.pk.Verify(msg, badSig) {
+		if dk.pk.Verify(msg, badSig) == nil {
 			t.Fatalf("pqc Verify accepted non-canonical %s", name)
 		}
 		if circed448.Verify(dk.cPK, msg, badSig, "") {
@@ -371,15 +385,15 @@ func assertEd448ZeroXSignBitOneRejected(t *testing.T, dk ed448DualKey, msg, vali
 	}
 	for _, hx := range badZeroXHexes {
 		raw := mustHexEd448(t, hx, ed448.PublicKeySize)
-		if _, err := ed448.NewPublicKey(raw); !errors.Is(err, pqc.ErrInvalidKey) {
-			t.Fatalf("pqc NewPublicKey accepted x=0 sign=1 point %s: err=%v", hx, err)
+		if _, err := ed448.ImportPublicKey(raw); !errors.Is(err, pqc.ErrInvalidKey) {
+			t.Fatalf("pqc ImportPublicKey accepted x=0 sign=1 point %s: err=%v", hx, err)
 		}
 		if circed448.Verify(circed448.PublicKey(raw), msg, validSig, "") {
 			t.Fatalf("circl Verify accepted x=0 sign=1 public key %s", hx)
 		}
 		badSig := append([]byte(nil), validSig...)
 		copy(badSig[:57], raw)
-		if dk.pk.Verify(msg, badSig) || circed448.Verify(dk.cPK, msg, badSig, "") {
+		if dk.pk.Verify(msg, badSig) == nil || circed448.Verify(dk.cPK, msg, badSig, "") {
 			t.Fatalf("Verify accepted x=0 sign=1 R %s", hx)
 		}
 	}

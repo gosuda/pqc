@@ -2,10 +2,12 @@ package authbox_test
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"testing"
 
 	"gosuda.org/pqc"
@@ -162,26 +164,39 @@ func genAuthBoxActors(t *testing.T, s authbox.Suite) authActors {
 	return a
 }
 
+func TestAuthPrivateKeysRequireExplicitExport(t *testing.T) {
+	marshal := reflect.TypeFor[encoding.BinaryMarshaler]()
+	appendBinary := reflect.TypeFor[encoding.BinaryAppender]()
+	for _, keyType := range []reflect.Type{reflect.TypeFor[authbox.SigningKey](), reflect.TypeFor[authbox.RecipientPrivateKey]()} {
+		for _, typ := range []reflect.Type{keyType, reflect.PointerTo(keyType)} {
+			if typ.Implements(marshal) || typ.Implements(appendBinary) {
+				t.Fatalf("%v allows implicit binary export of a private key", typ)
+			}
+		}
+	}
+}
+
 func roundTripAuthSigningKeys(t *testing.T, s authbox.Suite, alice *authbox.SigningKey) (*authbox.VerifyKey, *authbox.SigningKey) {
 	t.Helper()
 	vkBin, err := alice.VerifyKey().MarshalBinary()
 	if err != nil {
 		t.Fatalf("vk MarshalBinary: %v", err)
 	}
-	skBin, err := alice.MarshalBinary()
+	skBin, err := alice.ExportBinary()
 	if err != nil {
-		t.Fatalf("sk MarshalBinary: %v", err)
+		t.Fatalf("sk ExportBinary: %v", err)
 	}
+	defer clear(skBin)
 	if len(skBin) != 34 {
 		t.Fatalf("v3 signing key len = %d, want 34", len(skBin))
 	}
-	vk2, err := s.UnmarshalVerifyKey(vkBin)
+	vk2, err := s.ParseVerifyKey(vkBin)
 	if err != nil || !vk2.Equal(alice.VerifyKey()) {
-		t.Fatalf("UnmarshalVerifyKey: %v", err)
+		t.Fatalf("ParseVerifyKey: %v", err)
 	}
-	sk2, err := s.UnmarshalSigningKey(skBin)
+	sk2, err := s.ParseSigningKey(skBin)
 	if err != nil || !sk2.Equal(alice) {
-		t.Fatalf("UnmarshalSigningKey: %v", err)
+		t.Fatalf("ParseSigningKey: %v", err)
 	}
 	return vk2, sk2
 }
@@ -191,10 +206,10 @@ func verifyRecipientKeyDomainSeparation(t *testing.T, s authbox.Suite, rpkBin, r
 	if len(rskBin) != 34 {
 		t.Fatalf("v3 recipient private key len = %d, want 34", len(rskBin))
 	}
-	if _, err := s.UnmarshalVerifyKey(rpkBin); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := s.ParseVerifyKey(rpkBin); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("recip PK accepted as VerifyKey: %v", err)
 	}
-	if _, err := sealbox.Default().UnmarshalPublicKey(rpkBin); err == nil {
+	if _, err := sealbox.Default().ParsePublicKey(rpkBin); err == nil {
 		t.Fatalf("authbox RecipientPublicKey accepted by sealbox")
 	}
 }
@@ -205,18 +220,19 @@ func roundTripAuthRecipientKeys(t *testing.T, s authbox.Suite, bob *authbox.Reci
 	if err != nil {
 		t.Fatalf("rpk MarshalBinary: %v", err)
 	}
-	rskBin, err := bob.MarshalBinary()
+	rskBin, err := bob.ExportBinary()
 	if err != nil {
-		t.Fatalf("rsk MarshalBinary: %v", err)
+		t.Fatalf("rsk ExportBinary: %v", err)
 	}
+	defer clear(rskBin)
 	verifyRecipientKeyDomainSeparation(t, s, rpkBin, rskBin)
-	rpk2, err := s.UnmarshalRecipientPublicKey(rpkBin)
+	rpk2, err := s.ParseRecipientPublicKey(rpkBin)
 	if err != nil || !rpk2.Equal(bob.PublicKey()) {
-		t.Fatalf("UnmarshalRecipientPublicKey: %v", err)
+		t.Fatalf("ParseRecipientPublicKey: %v", err)
 	}
-	rsk2, err := s.UnmarshalRecipientPrivateKey(rskBin)
+	rsk2, err := s.ParseRecipientPrivateKey(rskBin)
 	if err != nil || !rsk2.Equal(bob) {
-		t.Fatalf("UnmarshalRecipientPrivateKey: %v", err)
+		t.Fatalf("ParseRecipientPrivateKey: %v", err)
 	}
 	return rpk2, rsk2
 }
@@ -323,18 +339,10 @@ func verifyAuthStreamMode(t *testing.T, s authbox.Suite, deleg bool) {
 	verifyAuthStreamFrameAttacks(t, authStreamCase{suite: s, vk: aliceSK.VerifyKey(), bob: bobSK, deleg: deleg}, raw)
 }
 
-func authStreamOpts(deleg bool) []authbox.StreamOption {
-	opts := []authbox.StreamOption{authbox.WithChunkSize(65536)}
-	if deleg {
-		opts = append(opts, authbox.WithEphemeralDelegate())
-	}
-	return opts
-}
-
 func verifyEmptyAuthStream(t *testing.T, alice *authbox.SigningKey, bob *authbox.RecipientPrivateKey, deleg bool) {
 	t.Helper()
 	var emptyBuf bytes.Buffer
-	ew, err := alice.NewWriterTo(&emptyBuf, bob.PublicKey(), []byte("empty"), authStreamOpts(deleg)...)
+	ew, err := alice.NewWriterToWithConfig(&emptyBuf, bob.PublicKey(), []byte("empty"), authbox.WriterConfig{ChunkSize: 65536, EphemeralDelegate: deleg})
 	if err != nil {
 		t.Fatalf("empty NewWriterTo: %v", err)
 	}
@@ -354,7 +362,7 @@ func verifyEmptyAuthStream(t *testing.T, alice *authbox.SigningKey, bob *authbox
 func writeMultiChunkAuthStream(t *testing.T, alice *authbox.SigningKey, bobPK *authbox.RecipientPublicKey, deleg bool) (raw, want []byte) {
 	t.Helper()
 	var wireBuf bytes.Buffer
-	sw, err := alice.NewWriterTo(&wireBuf, bobPK, []byte("stream-aad"), authStreamOpts(deleg)...)
+	sw, err := alice.NewWriterToWithConfig(&wireBuf, bobPK, []byte("stream-aad"), authbox.WriterConfig{ChunkSize: 65536, EphemeralDelegate: deleg})
 	if err != nil {
 		t.Fatalf("NewWriterTo: %v", err)
 	}
@@ -526,7 +534,7 @@ func verifyAuthStreamWriterPoison(t *testing.T, s1 authbox.Suite, alice1 *authbo
 
 	ioErr := errors.New("write timeout")
 	fw := &authFailAfterHeaderWriter{hdrBytes: 2 + s1.Spec().EncOrSaltSize + 4, err: ioErr}
-	sw, err := alice1.NewWriterTo(fw, bob1.PublicKey(), nil, authbox.WithChunkSize(65536))
+	sw, err := alice1.NewWriterToWithConfig(fw, bob1.PublicKey(), nil, authbox.WriterConfig{ChunkSize: 65536})
 	if err != nil {
 		t.Fatalf("NewWriterTo: %v", err)
 	}
@@ -561,11 +569,17 @@ func verifyAuthStreamReaderLifecycle(t *testing.T, alices [2]*authbox.SigningKey
 		t.Fatalf("underlying I/O err = %v, want %v", err, readErr)
 	}
 
+	if err := srErr.Close(); !errors.Is(err, readErr) {
+		t.Fatalf("Close after I/O error = %v, want %v", err, readErr)
+	}
 	sr, _ := bobs[0].NewReaderFrom(bytes.NewReader(valid1.Bytes()), alices[0].VerifyKey(), nil)
-	_ = sr.Close()
-	_ = sr.Close()
-	if _, err := sr.Read(make([]byte, 8)); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("Read after Close err = %v, want ErrInvalidInput", err)
+	for range 2 {
+		if err := sr.Close(); !errors.Is(err, pqc.ErrStreamIncomplete) {
+			t.Fatalf("premature Close = %v, want ErrStreamIncomplete", err)
+		}
+	}
+	if _, err := sr.Read(make([]byte, 8)); !errors.Is(err, pqc.ErrClosed) {
+		t.Fatalf("Read after Close err = %v, want ErrClosed", err)
 	}
 }
 
@@ -583,7 +597,7 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 		t.Fatalf("zero SigningKey SealTo = %v, want ErrInvalidKey", err)
 	}
 	var zeroSW authbox.StreamWriter
-	zeroSW.Destroy()
+	_ = zeroSW.Abort()
 	if _, err := zeroSW.Write([]byte("x")); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("zero StreamWriter err = %v, want ErrInvalidInput", err)
 	}
@@ -623,7 +637,7 @@ func TestAuthStreamConsecutiveRekeyDoesNotPoison(t *testing.T) {
 func writeConsecutiveRekeyStream(t *testing.T, alice *authbox.SigningKey, bobPK *authbox.RecipientPublicKey, aad []byte) (raw, want []byte) {
 	t.Helper()
 	var buf bytes.Buffer
-	sw, err := alice.NewWriterTo(&buf, bobPK, aad, authbox.WithChunkSize(65536))
+	sw, err := alice.NewWriterToWithConfig(&buf, bobPK, aad, authbox.WriterConfig{ChunkSize: 65536})
 	if err != nil {
 		t.Fatalf("NewWriterTo: %v", err)
 	}
@@ -647,17 +661,17 @@ func writeConsecutiveRekeyStream(t *testing.T, alice *authbox.SigningKey, bobPK 
 	return buf.Bytes(), joinBytes(p1, p2)
 }
 
-type authReaderOptsFixture struct {
+type authReaderConfigFixture struct {
 	alice *authbox.SigningKey
 	bob   *authbox.RecipientPrivateKey
 	aad   []byte
 	msg   []byte
 }
 
-func writeAuthStreamWithOpts(t *testing.T, fx authReaderOptsFixture, opts ...authbox.StreamOption) []byte {
+func writeAuthStreamWithConfig(t *testing.T, fx authReaderConfigFixture, cfg authbox.WriterConfig) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	sw, err := fx.alice.NewWriterTo(&buf, fx.bob.PublicKey(), fx.aad, opts...)
+	sw, err := fx.alice.NewWriterToWithConfig(&buf, fx.bob.PublicKey(), fx.aad, cfg)
 	if err != nil {
 		t.Fatalf("NewWriterTo: %v", err)
 	}
@@ -670,7 +684,7 @@ func writeAuthStreamWithOpts(t *testing.T, fx authReaderOptsFixture, opts ...aut
 	return buf.Bytes()
 }
 
-func TestStreamReaderOptionsEnforced(t *testing.T) {
+func TestStreamReaderConfigEnforced(t *testing.T) {
 	alice, err := authbox.GenerateSigningKey()
 	if err != nil {
 		t.Fatalf("GenerateSigningKey: %v", err)
@@ -682,30 +696,31 @@ func TestStreamReaderOptionsEnforced(t *testing.T) {
 	}
 	defer bob.Destroy()
 
-	fx := authReaderOptsFixture{
+	fx := authReaderConfigFixture{
 		alice: alice,
 		bob:   bob,
 		aad:   []byte("auth-reader-opts-aad"),
 		msg:   bytes.Repeat([]byte("A"), 4096),
 	}
-	rawDirect := writeAuthStreamWithOpts(t, fx, authbox.WithChunkSize(131072))
-	rawDeleg := writeAuthStreamWithOpts(t, fx, authbox.WithChunkSize(131072), authbox.WithEphemeralDelegate())
-
-	if _, err := bob.NewReaderFrom(bytes.NewReader(rawDirect), alice.VerifyKey(), fx.aad, authbox.WithChunkSize(65536)); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("NewReaderFrom(WithChunkSize(65536)) on 131072 stream err = %v, want ErrInvalidInput", err)
+	rawDirect := writeAuthStreamWithConfig(t, fx, authbox.WriterConfig{ChunkSize: 131072})
+	rawDeleg := writeAuthStreamWithConfig(t, fx, authbox.WriterConfig{ChunkSize: 131072, EphemeralDelegate: true})
+	for _, raw := range [][]byte{rawDirect, rawDeleg} {
+		if _, err := bob.NewReaderFromWithConfig(bytes.NewReader(raw), alice.VerifyKey(), fx.aad, authbox.ReaderConfig{MaxChunkSize: 65536}); !errors.Is(err, pqc.ErrInvalidInput) {
+			t.Fatalf("131072-byte stream chunk with 65536-byte reader cap: got %v, want ErrInvalidInput", err)
+		}
+		verifyAuthStreamReadConfig(t, fx, raw, authbox.ReaderConfig{MaxChunkSize: 131072})
+		verifyAuthStreamReadConfig(t, fx, raw, authbox.ReaderConfig{MaxChunkSize: 262144})
 	}
-	if _, err := bob.NewReaderFrom(bytes.NewReader(rawDirect), alice.VerifyKey(), fx.aad, authbox.WithEphemeralDelegate()); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("NewReaderFrom(WithEphemeralDelegate()) on non-delegated stream err = %v, want ErrInvalidInput", err)
+	tampered := bytes.Clone(rawDirect)
+	tampered[0] = (pqc.WireVersion << 4) | byte(pqc.ModeStreamDelegate)
+	if err := readAuthStream(tampered, alice.VerifyKey(), bob, fx.aad); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("flipping the stream mode: got %v, want ErrOpenFailed", err)
 	}
-
-	verifyAuthStreamReadOpts(t, fx, rawDirect, authbox.WithChunkSize(131072))
-	verifyAuthStreamReadOpts(t, fx, rawDirect, authbox.WithChunkSize(262144))
-	verifyAuthStreamReadOpts(t, fx, rawDeleg, authbox.WithEphemeralDelegate(), authbox.WithChunkSize(131072))
 }
 
-func verifyAuthStreamReadOpts(t *testing.T, fx authReaderOptsFixture, raw []byte, opts ...authbox.StreamOption) {
+func verifyAuthStreamReadConfig(t *testing.T, fx authReaderConfigFixture, raw []byte, cfg authbox.ReaderConfig) {
 	t.Helper()
-	sr, err := fx.bob.NewReaderFrom(bytes.NewReader(raw), fx.alice.VerifyKey(), fx.aad, opts...)
+	sr, err := fx.bob.NewReaderFromWithConfig(bytes.NewReader(raw), fx.alice.VerifyKey(), fx.aad, cfg)
 	if err != nil {
 		t.Fatalf("NewReaderFrom: %v", err)
 	}

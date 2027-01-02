@@ -54,6 +54,10 @@ func (c *auditRunCtx) closureKey(fn *ssa.Function, fallbackPkg string) closureAu
 }
 
 func (c *auditRunCtx) addFinding(loc siteLoc, kind, detail string) {
+	if !loc.pos.IsValid() && loc.fn != nil {
+		loc.pos = loc.fn.Pos()
+		detail = "synthetic instruction in function: " + detail
+	}
 	*c.findings = append(*c.findings, memSafeFinding{
 		pkg:    loc.pkg,
 		pos:    posString(loc.fset, loc.pos, c.repoRoot),

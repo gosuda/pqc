@@ -1,9 +1,6 @@
 package openssh
 
-import (
-	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/subtleext"
-)
+import "gosuda.org/pqc"
 
 var (
 	_ pqc.KEM             = opensshKEM{}
@@ -38,7 +35,8 @@ func (a *kemDecapAdapter) PublicKey() []byte {
 	if a == nil || a.sk == nil {
 		return nil
 	}
-	return a.sk.PublicKey().Bytes()
+	raw, _ := a.sk.PublicKey().ExportRaw()
+	return raw
 }
 
 func (a *kemDecapAdapter) Decapsulate(ciphertext []byte) ([]byte, error) {
@@ -65,8 +63,10 @@ func (opensshKEM) PublicKeySize() int     { return PublicKeySize }
 func (opensshKEM) CiphertextSize() int    { return CiphertextSize }
 func (opensshKEM) SharedKeySize() int     { return SharedKeySize }
 
+func (opensshKEM) Support(op pqc.Operation) pqc.OperationSupport { return Support(op) }
+
 func (opensshKEM) ValidatePublicKey(pk []byte) error {
-	_, err := NewPublicKey(pk)
+	_, err := ImportPublicKey(pk)
 	return err
 }
 
@@ -79,7 +79,7 @@ func (opensshKEM) GenerateKey() (pqc.KEMDecapsulator, error) {
 }
 
 func (opensshKEM) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
-	sk, err := NewPrivateKey(seed)
+	sk, err := ImportSeed(seed)
 	if err != nil {
 		return nil, err
 	}
@@ -87,15 +87,9 @@ func (opensshKEM) ExpandPrivateKey(seed []byte) (pqc.KEMDecapsulator, error) {
 }
 
 func (opensshKEM) Encapsulate(pk []byte) (sharedKey, ciphertext []byte, err error) {
-	pub, err := NewPublicKey(pk)
+	pub, err := ImportPublicKey(pk)
 	if err != nil {
 		return nil, nil, err
 	}
-	ss := make([]byte, SharedKeySize)
-	ct := make([]byte, CiphertextSize)
-	if err := pub.EncapsulateTo(ss, ct); err != nil {
-		subtleext.ClearBytes(ss)
-		return nil, nil, err
-	}
-	return ss, ct, nil
+	return pub.Encapsulate()
 }

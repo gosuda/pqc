@@ -147,11 +147,18 @@ func checkStructFieldsFixedWidth(pkg *packages.Package, file string, st *ast.Str
 		if name == "uintptr" {
 			return fmt.Errorf("ctaudit fixedwidth: platform-width struct field %s at %s:%d", name, file, pkg.Fset.Position(f.Pos()).Line)
 		}
-		if (name == "int" || name == "uint") && !isCursorField(structName, f.Names) {
+		if (name == "int" || name == "uint") && !isCursorField(structName, f.Names) && !isSignerHash(pkg, structName, f) {
 			return fmt.Errorf("ctaudit fixedwidth: platform-width struct field %s in %s at %s:%d", name, structName, file, pkg.Fset.Position(f.Pos()).Line)
 		}
 	}
 	return nil
+}
+
+// Ed448 accepts only zero for the standard signer's crypto.Hash identifier.
+// It is not an input to the arithmetic kernel.
+func isSignerHash(pkg *packages.Package, name string, f *ast.Field) bool {
+	return pkg.PkgPath == "gosuda.org/pqc/curve/ed448" && name == "SignerOptions" &&
+		len(f.Names) == 1 && f.Names[0].Name == "Hash" && pkg.TypesInfo.TypeOf(f.Type).String() == "crypto.Hash"
 }
 
 func isCursorField(structName string, names []*ast.Ident) bool {
@@ -176,8 +183,6 @@ func allowedCursorFieldsForStruct(structName string) map[string]bool {
 		return map[string]bool{"pos": true, "rate": true}
 	case "PublicKey", "PrivateKey":
 		return map[string]bool{"rawLen": true, "dkLen": true, "skLen": true}
-	case "Options":
-		return map[string]bool{"Hash": true}
 	case "wots4xState":
 		return map[string]bool{"n": true}
 	case "ggmTree", "ggmCtx", "treeOpen":

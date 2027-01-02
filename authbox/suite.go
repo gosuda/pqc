@@ -2,126 +2,123 @@ package authbox
 
 import (
 	"crypto"
-	"crypto/rand"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/cascade"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/wire"
 	"gosuda.org/pqc/kem/mlkem"
 	"gosuda.org/pqc/sign/hybrid/mldsaed448"
 	"gosuda.org/pqc/sign/mldsa"
 )
 
+type signatureKey interface {
+	Public() crypto.PublicKey
+	ExportSeed() ([]byte, error)
+	Equal(crypto.PrivateKey) bool
+	Support(pqc.Operation) pqc.OperationSupport
+	Destroy()
+}
+
+type verificationKey interface {
+	ExportRaw() ([]byte, error)
+	VerifyContext(msg, sig []byte, context string) error
+	Support(pqc.Operation) pqc.OperationSupport
+}
+
 // signerDesc describes a signature backend bound into an authbox Suite.
 type signerDesc struct {
-	id                pqc.SigAlgID
-	name              string
-	publicKeySize     int
-	privateKeySize    int
-	signatureSize     int
-	generateKey       func() (crypto.Signer, error)
-	newPublicKey      func(b []byte) (crypto.PublicKey, error)
-	newPrivateKey     func(b []byte) (crypto.Signer, error)
-	publicKeyBytes    func(pk crypto.PublicKey) ([]byte, error)
-	privateKeyBytes   func(sk crypto.Signer) ([]byte, error)
-	destroyPrivateKey func(sk crypto.Signer)
-	sign              func(sk crypto.Signer, msg []byte, opts *pqc.SignOptions) ([]byte, error)
-	verify            func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error
+	id              pqc.SigAlgID
+	publicKeySize   int
+	privateKeySize  int
+	signatureSize   int
+	generateKey     func() (signatureKey, error)
+	importPublicKey func([]byte) (verificationKey, error)
+	importSeed      func([]byte) (signatureKey, error)
+	support         func(pqc.Operation) pqc.OperationSupport
+	sign            func(sk signatureKey, msg []byte, context string) ([]byte, error)
+	verify          func(pk verificationKey, msg, sig []byte, context string) error
 }
 
 // Suite represents a validated serial cascaded authbox suite combining a classical + PQ KEM cascade,
 // CMT-4 AEAD DEM, and post-quantum or hybrid signature scheme.
 type Suite struct {
-	prof cascade.Profile
-	sig  signerDesc
+	prof           cascade.Profile
+	sig            signerDesc
+	externalStages bool
 }
 
-type pubKeyBytes interface {
-	Bytes() []byte
-}
-
-type seedKeyGetter interface {
-	Seed() ([]byte, error)
-}
-
-type destroyer interface {
-	Destroy()
-}
-
-func extractSigPKBytes(pk crypto.PublicKey) ([]byte, error) {
-	k, ok := pk.(pubKeyBytes)
-	if !ok {
-		return nil, pqc.ErrInvalidKey
-	}
-	return k.Bytes(), nil
-}
-
-func extractSigSKBytes(sk crypto.Signer) ([]byte, error) {
-	if s, ok := sk.(seedKeyGetter); ok {
-		return s.Seed()
-	}
-	return nil, pqc.ErrInvalidKey
-}
-
-func destroySigKey(sk crypto.Signer) {
-	if k, ok := sk.(destroyer); ok {
-		k.Destroy()
-	}
-}
-
-func signRand(sk crypto.Signer, msg []byte, opts *pqc.SignOptions) ([]byte, error) {
+func signaturePublicKey(sk signatureKey) (verificationKey, error) {
 	if sk == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	return sk.Sign(rand.Reader, msg, opts)
+	pk, ok := sk.Public().(verificationKey)
+	if !ok {
+		return nil, pqc.ErrInvalidKey
+	}
+	return pk, nil
+}
+
+func verifyContext(pk verificationKey, msg, sig []byte, context string) error {
+	if pk == nil {
+		return pqc.ErrInvalidKey
+	}
+	return pk.VerifyContext(msg, sig, context)
+}
+
+func destroySignatureKey(sk signatureKey) {
+	if sk != nil {
+		sk.Destroy()
+	}
+}
+
+func (sd signerDesc) keySupport(op pqc.Operation) pqc.OperationSupport {
+	if sd.support == nil {
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+	return sd.support(op)
 }
 
 func mldsa87Ed448Signer() signerDesc {
 	return signerDesc{
-		id:                pqc.SigIDMLDSA87Ed448,
-		name:              "ML-DSA-87+Ed448",
-		publicKeySize:     mldsaed448.PublicKeySize,
-		privateKeySize:    mldsaed448.SeedSize,
-		signatureSize:     mldsaed448.SignatureSize,
-		generateKey:       func() (crypto.Signer, error) { return mldsaed448.GenerateKey() },
-		newPublicKey:      func(b []byte) (crypto.PublicKey, error) { return mldsaed448.NewPublicKey(b) },
-		newPrivateKey:     func(b []byte) (crypto.Signer, error) { return mldsaed448.NewPrivateKey(b) },
-		publicKeyBytes:    extractSigPKBytes,
-		privateKeyBytes:   extractSigSKBytes,
-		destroyPrivateKey: destroySigKey,
-		sign:              signRand,
-		verify: func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-			k, ok := pk.(*mldsaed448.PublicKey)
+		id:              pqc.SigIDMLDSA87Ed448,
+		publicKeySize:   mldsaed448.PublicKeySize,
+		privateKeySize:  mldsaed448.SeedSize,
+		signatureSize:   mldsaed448.SignatureSize,
+		generateKey:     func() (signatureKey, error) { return mldsaed448.GenerateKey() },
+		importPublicKey: func(b []byte) (verificationKey, error) { return mldsaed448.ImportPublicKey(b) },
+		importSeed:      func(b []byte) (signatureKey, error) { return mldsaed448.ImportSeed(b) },
+		support:         mldsaed448.Support,
+		sign: func(sk signatureKey, msg []byte, context string) ([]byte, error) {
+			k, ok := sk.(*mldsaed448.PrivateKey)
 			if !ok {
-				return pqc.ErrInvalidKey
+				return nil, pqc.ErrInvalidKey
 			}
-			return mldsaed448.Verify(k, msg, sig, opts)
+			return k.SignWithOptions(msg, mldsaed448.Options{Context: context})
 		},
+		verify: verifyContext,
 	}
 }
 
 func mldsa87Signer() signerDesc {
 	params := mldsa.MLDSA87()
 	return signerDesc{
-		id:                pqc.SigIDMLDSA87,
-		name:              "ML-DSA-87",
-		publicKeySize:     mldsa.MLDSA87PublicKeySize,
-		privateKeySize:    mldsa.SeedSize,
-		signatureSize:     mldsa.MLDSA87SignatureSize,
-		generateKey:       func() (crypto.Signer, error) { return mldsa.GenerateKey(params) },
-		newPublicKey:      func(b []byte) (crypto.PublicKey, error) { return mldsa.NewPublicKey(params, b) },
-		newPrivateKey:     func(b []byte) (crypto.Signer, error) { return mldsa.NewPrivateKey(params, b) },
-		publicKeyBytes:    extractSigPKBytes,
-		privateKeyBytes:   extractSigSKBytes,
-		destroyPrivateKey: destroySigKey,
-		sign:              signRand,
-		verify: func(pk crypto.PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
-			k, ok := pk.(*mldsa.PublicKey)
+		id:              pqc.SigIDMLDSA87,
+		publicKeySize:   mldsa.MLDSA87PublicKeySize,
+		privateKeySize:  mldsa.SeedSize,
+		signatureSize:   mldsa.MLDSA87SignatureSize,
+		generateKey:     func() (signatureKey, error) { return mldsa.GenerateKey(params) },
+		importPublicKey: func(b []byte) (verificationKey, error) { return params.ImportPublicKey(b) },
+		importSeed:      func(b []byte) (signatureKey, error) { return params.ImportSeed(b) },
+		support:         params.Support,
+		sign: func(sk signatureKey, msg []byte, context string) ([]byte, error) {
+			k, ok := sk.(*mldsa.PrivateKey)
 			if !ok {
-				return pqc.ErrInvalidKey
+				return nil, pqc.ErrInvalidKey
 			}
-			return mldsa.Verify(k, msg, sig, opts)
+			return k.SignWithOptions(msg, mldsa.Options{Context: context})
 		},
+		verify: verifyContext,
 	}
 }
 
@@ -208,8 +205,8 @@ func validateSignerDesc(sd signerDesc, regSpec pqc.SuiteSpec) error {
 }
 
 func (sd signerDesc) hasCallbacks() bool {
-	return sd.generateKey != nil && sd.newPublicKey != nil && sd.newPrivateKey != nil &&
-		sd.publicKeyBytes != nil && sd.privateKeyBytes != nil && sd.sign != nil && sd.verify != nil
+	return sd.generateKey != nil && sd.importPublicKey != nil && sd.importSeed != nil &&
+		sd.support != nil && sd.sign != nil && sd.verify != nil
 }
 
 func newCascadedSuiteWithSigner(args cascadedSuiteArgs) (Suite, error) {
@@ -221,6 +218,10 @@ func newCascadedSuiteWithSigner(args cascadedSuiteArgs) (Suite, error) {
 		return Suite{}, pqc.ErrSuiteMismatch
 	}
 	if err := validateSignerDesc(args.sd, regSpec); err != nil {
+		return Suite{}, err
+	}
+	externalStages, err := classifyStages(args.stages)
+	if err != nil {
 		return Suite{}, err
 	}
 	prof := cascade.Profile{
@@ -235,7 +236,17 @@ func newCascadedSuiteWithSigner(args cascadedSuiteArgs) (Suite, error) {
 	if !wire.MatchesKEMStages(regSpec, args.stages) {
 		return Suite{}, pqc.ErrSuiteMismatch
 	}
-	return Suite{prof: prof, sig: args.sd}, nil
+	return Suite{prof: prof, sig: args.sd, externalStages: externalStages}, nil
+}
+
+func classifyStages(stages []pqc.KEM) (external bool, err error) {
+	for _, stage := range stages {
+		if policy.IsNil(stage) {
+			return false, pqc.ErrInvalidInput
+		}
+		external = external || !policy.BuiltinStage(stage)
+	}
+	return external, nil
 }
 
 func (s Suite) valid() bool {

@@ -202,7 +202,7 @@ func validateSingleSealInputs(senderSK *SigningKey, recipPK *RecipientPublicKey,
 	if senderSK.suite.prof.Spec.ID != recipPK.suite.prof.Spec.ID {
 		return pqc.ErrSuiteMismatch
 	}
-	if err := boxaead.CheckRuntimeSupport(recipPK.suite.prof.Spec.AEAD); err != nil {
+	if err := senderSK.sendSupport(recipPK.suite, pqc.OpSeal).Reason; err != nil {
 		return err
 	}
 	if ptLen > DefaultMaxMessageSize {
@@ -238,21 +238,11 @@ func (sk *RecipientPrivateKey) AppendOpenFrom(dst []byte, sender *VerifyKey, cip
 	header := ciphertext[:headerLen]
 	body := ciphertext[headerLen:]
 
-	sk.mu.RLock()
-	if sk.destroyed {
-		sk.mu.RUnlock()
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if sk.raw == nil {
-		sk.mu.RUnlock()
-		return nil, pqc.ErrInvalidKey
-	}
-	or, hErr := cascade.OpenHeader(sk.raw, header[wire.StartHeaderSize:], cascade.HeaderParams{
+	or, hErr := sk.openHeader(header[wire.StartHeaderSize:], cascade.HeaderParams{
 		Header2:  header[:wire.StartHeaderSize],
 		UserAAD:  aad,
 		SenderVK: sender.rawBytes,
 	})
-	sk.mu.RUnlock()
 	if errors.Is(hErr, pqc.ErrKeyDestroyed) {
 		return nil, pqc.ErrKeyDestroyed
 	}
@@ -285,6 +275,9 @@ func validateSingleOpenInputs(senderVK *VerifyKey, recipSK *RecipientPrivateKey,
 	if err := validateOpenKeys(senderVK, recipSK); err != nil {
 		return 0, 0, err
 	}
+	if err := recipSK.receiveSupport(senderVK, pqc.OpOpen).Reason; err != nil {
+		return 0, 0, err
+	}
 	spec := recipSK.suite.prof.Spec
 	if _, _, err := wire.ValidateSingleHeader(ciphertext, spec.ID); err != nil {
 		return 0, 0, err
@@ -310,9 +303,6 @@ func validateOpenKeys(senderVK *VerifyKey, recipSK *RecipientPrivateKey) error {
 	if senderVK.suite.prof.Spec.ID != recipSK.suite.prof.Spec.ID {
 		return pqc.ErrSuiteMismatch
 	}
-	if err := boxaead.CheckRuntimeSupport(recipSK.suite.prof.Spec.AEAD); err != nil {
-		return err
-	}
 	return nil
 }
 
@@ -333,7 +323,7 @@ func verifyAndExtractSingle(dst []byte, args verifyExtractArgs) ([]byte, error) 
 	pt := args.inner[spec.SigSize:]
 
 	bind := computeSingleBind(args.hFinal, args.pkHash, args.senderVK.rawBytes, pt)
-	vErr := args.senderVK.suite.sig.verify(args.senderVK.raw, bind[:], sig, &pqc.SignOptions{Context: cascade.DomainAuthBoxCtx})
+	vErr := args.senderVK.suite.sig.verify(args.senderVK.raw, bind[:], sig, cascade.DomainAuthBoxCtx)
 	subtleext.ClearBytes(bind[:])
 
 	d2 := decideAfterVerify(true, vErr == nil)

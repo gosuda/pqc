@@ -65,7 +65,7 @@ nounif x : bitstring, y : bitstring, z : bitstring, w : bitstring; attacker(h4(x
 (* Domain constants encoded from spec/protocol/hybrid_sign.yml *)
 const DOM_CompositeAlgorithmSignatures2025, DOM_COMPSIG_2dMLDSA87_2dEd448_2dSHAKE256, DOM_gosuda_2epqc_2eskgen_2ev1 : bitstring.
 
-(* Domain-separated master seed expansion matching mldsaed25519/mldsaed448 NewPrivateKey *)
+(* Domain-separated master seed expansion matching mldsaed25519/mldsaed448 ImportSeed *)
 fun skgen_pq(bitstring, bitstring, bitstring) : sig_sk.
 fun skgen_cl(bitstring, bitstring, bitstring) : sig_sk.
 

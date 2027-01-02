@@ -2,7 +2,6 @@ package mlkem_test
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/fips140"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,18 +26,18 @@ func TestMLKEMAllParamsRoundTripAndReject(t *testing.T) {
 func verifyMLKEMRoundTrip(t *testing.T, p mlkem.Parameters) {
 	t.Helper()
 	sk, err := mlkem.GenerateKey(p)
+	if verifyMLKEMStrictLocalDenied(t, p, sk, err) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	defer sk.Destroy()
-	var _ crypto.Decapsulator = sk
-	var _ crypto.Encapsulator = sk.PublicKey()
-
-	pk2, err := mlkem.NewPublicKey(p, sk.PublicKey().Bytes())
+	pk2, err := p.ImportPublicKey(exportMLKEMPublic(t, sk.PublicKey()))
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip failed: %v", err)
+		t.Fatalf("ImportPublicKey round-trip failed: %v", err)
 	}
-	ss1, ct := pk2.Encapsulate()
+	ss1, ct := encapsulateMLKEM(t, pk2)
 	ss2, err := sk.Decapsulate(ct)
 	if err != nil || !bytes.Equal(ss1, ss2) {
 		t.Fatalf("Decapsulate mismatch: err=%v", err)
@@ -51,6 +50,35 @@ func verifyMLKEMRoundTrip(t *testing.T, p mlkem.Parameters) {
 	verifyMLKEMReject(t, sample, skExp)
 }
 
+func verifyMLKEMStrictLocalDenied(t *testing.T, p mlkem.Parameters, sk *mlkem.PrivateKey, err error) bool {
+	t.Helper()
+	if p != mlkem.MLKEM512() || !fips140.Enforced() {
+		return false
+	}
+	if sk != nil || !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("strict ML-KEM-512 key creation incorrectly permitted: %v", err)
+	}
+	return true
+}
+
+func exportMLKEMPublic(t testing.TB, pk *mlkem.PublicKey) []byte {
+	t.Helper()
+	raw, err := pk.ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func encapsulateMLKEM(t testing.TB, pk *mlkem.PublicKey) ([]byte, []byte) {
+	t.Helper()
+	ss, ct, err := pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ss, ct
+}
+
 type mlkemSample struct {
 	params mlkem.Parameters
 	sk     *mlkem.PrivateKey
@@ -60,27 +88,27 @@ type mlkemSample struct {
 
 func verifyMLKEMExpanded(t *testing.T, s mlkemSample) *mlkem.PrivateKey {
 	t.Helper()
-	exp, err := s.sk.ExpandedBytes()
+	exp, err := s.sk.ExportExpanded()
 	if fips140.Enabled() && s.params != mlkem.MLKEM512() {
-		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", s.params, err)
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("%s FIPS ExportExpanded err = %v, want ErrKeyNotExportable", s.params, err)
 		}
 		return nil
 	}
 	if err != nil {
-		t.Fatalf("ExpandedBytes: %v", err)
+		t.Fatalf("ExportExpanded: %v", err)
 	}
 	return loadAndCheckExpanded(t, s, exp)
 }
 
 func loadAndCheckExpanded(t *testing.T, s mlkemSample, exp []byte) *mlkem.PrivateKey {
 	t.Helper()
-	skExp, err := mlkem.NewPrivateKeyFromExpanded(s.params, exp)
+	skExp, err := s.params.ImportExpandedKey(exp)
 	if err != nil {
-		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
+		t.Fatalf("ImportExpandedKey: %v", err)
 	}
-	if _, err := skExp.Seed(); !errors.Is(err, pqc.ErrNoSeed) {
-		t.Fatalf("expanded key Seed() err = %v, want ErrNoSeed", err)
+	if _, err := skExp.ExportSeed(); !errors.Is(err, pqc.ErrNoSeed) {
+		t.Fatalf("expanded key ExportSeed() err = %v, want ErrNoSeed", err)
 	}
 	if !s.sk.Equal(skExp) || !skExp.Equal(s.sk) {
 		t.Fatal("seed key != expanded key")
@@ -143,39 +171,48 @@ func TestMLKEMNISTACVPFIPS203KeyGenVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sk, err := mlkem.NewPrivateKey(tc.params, seed)
-			if err != nil {
-				t.Fatalf("NewPrivateKey: %v", err)
-			}
-			defer sk.Destroy()
-			ekSum := sha256.Sum256(sk.PublicKey().Bytes())
-			if got := hex.EncodeToString(ekSum[:]); got != tc.ekSHA256 {
-				t.Fatalf("%s ACVP ek sha256 = %s, want %s", tc.params, got, tc.ekSHA256)
-			}
-			exp, err := sk.ExpandedBytes()
-			if fips140.Enabled() && tc.params != mlkem.MLKEM512() {
-				if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-					t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", tc.params, err)
-				}
+			sk, err := tc.params.ImportSeed(seed)
+			if verifyMLKEMStrictLocalDenied(t, tc.params, sk, err) {
 				return
 			}
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("ImportSeed: %v", err)
 			}
-			dkSum := sha256.Sum256(exp)
-			if got := hex.EncodeToString(dkSum[:]); got != tc.dkSHA256 {
-				t.Fatalf("%s ACVP dk sha256 = %s, want %s", tc.params, got, tc.dkSHA256)
+			defer sk.Destroy()
+			ekSum := sha256.Sum256(exportMLKEMPublic(t, sk.PublicKey()))
+			if got := hex.EncodeToString(ekSum[:]); got != tc.ekSHA256 {
+				t.Fatalf("%s ACVP ek sha256 = %s, want %s", tc.params, got, tc.ekSHA256)
 			}
+			verifyMLKEMACVPExpanded(t, sk, tc.dkSHA256)
 		})
+	}
+}
+
+func verifyMLKEMACVPExpanded(t *testing.T, sk *mlkem.PrivateKey, want string) {
+	t.Helper()
+	params := sk.Parameters()
+	exp, err := sk.ExportExpanded()
+	if fips140.Enabled() && params != mlkem.MLKEM512() {
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("%s FIPS ExportExpanded err = %v, want ErrKeyNotExportable", params, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dkSum := sha256.Sum256(exp)
+	if got := hex.EncodeToString(dkSum[:]); got != want {
+		t.Fatalf("%s ACVP dk sha256 = %s, want %s", params, got, want)
 	}
 }
 
 func verifyNonCanonicalExpandedDK(t *testing.T, p mlkem.Parameters, sk *mlkem.PrivateKey) {
 	t.Helper()
-	badDK, err := sk.ExpandedBytes()
+	badDK, err := sk.ExportExpanded()
 	if fips140.Enabled() && p != mlkem.MLKEM512() {
-		if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Fatalf("%s FIPS ExpandedBytes err = %v, want ErrUnsupportedSuite", p, err)
+		if !errors.Is(err, pqc.ErrKeyNotExportable) {
+			t.Fatalf("%s FIPS ExportExpanded err = %v, want ErrKeyNotExportable", p, err)
 		}
 		return
 	}
@@ -183,14 +220,14 @@ func verifyNonCanonicalExpandedDK(t *testing.T, p mlkem.Parameters, sk *mlkem.Pr
 		t.Fatal(err)
 	}
 	badDK[len(badDK)-40] ^= 0x01
-	if _, err := mlkem.NewPrivateKeyFromExpanded(p, badDK); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportExpandedKey(badDK); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("%s accepted corrupted H(ek) expanded DK: %v", p, err)
 	}
 
-	badDKPKE, _ := sk.ExpandedBytes()
+	badDKPKE, _ := sk.ExportExpanded()
 	badDKPKE[0] = 0x01
 	badDKPKE[1] = (badDKPKE[1] & 0xF0) | 0x0D
-	if _, err := mlkem.NewPrivateKeyFromExpanded(p, badDKPKE); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportExpandedKey(badDKPKE); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("%s accepted non-canonical dkPKE coeff 3329: %v", p, err)
 	}
 }
@@ -198,15 +235,14 @@ func verifyNonCanonicalExpandedDK(t *testing.T, p mlkem.Parameters, sk *mlkem.Pr
 func TestMLKEMNonCanonicalChecksAndEdgeCases(t *testing.T) {
 	for _, p := range []mlkem.Parameters{mlkem.MLKEM512(), mlkem.MLKEM768(), mlkem.MLKEM1024()} {
 		sk, err := mlkem.GenerateKey(p)
+		if verifyMLKEMStrictLocalDenied(t, p, sk, err) {
+			verifyNonCanonicalMLKEMPublic(t, p, make([]byte, p.PublicKeySize()))
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		badPK := sk.PublicKey().Bytes()
-		badPK[0] = 0x01
-		badPK[1] = (badPK[1] & 0xF0) | 0x0D
-		if _, err := mlkem.NewPublicKey(p, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
-			t.Fatalf("%s accepted non-canonical PK coeff 3329: %v", p, err)
-		}
+		verifyNonCanonicalMLKEMPublic(t, p, exportMLKEMPublic(t, sk.PublicKey()))
 		verifyNonCanonicalExpandedDK(t, p, sk)
 
 		// EncapsulateTo must reject overlapping sharedKey and ciphertext slices.
@@ -218,21 +254,30 @@ func TestMLKEMNonCanonicalChecksAndEdgeCases(t *testing.T) {
 	}
 }
 
+func verifyNonCanonicalMLKEMPublic(t *testing.T, p mlkem.Parameters, badPK []byte) {
+	t.Helper()
+	badPK[0] = 0x01
+	badPK[1] = (badPK[1] & 0xF0) | 0x0D
+	if _, err := p.ImportPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("%s accepted non-canonical PK coeff 3329: %v", p, err)
+	}
+}
+
 func verifyZeroMLKEMPrivateKey(t *testing.T) {
 	t.Helper()
 	var nilSK *mlkem.PrivateKey
 	var zeroSK mlkem.PrivateKey
-	if nilSK.Encapsulator() != nil || zeroSK.Encapsulator() != nil {
-		t.Fatal("nil or zero PrivateKey.Encapsulator() returned non-nil interface")
+	if nilSK.AsDecapsulator() != nil || zeroSK.AsDecapsulator() != nil {
+		t.Fatal("nil or zero PrivateKey.AsDecapsulator() returned non-nil interface")
 	}
-	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("nil Seed err = %v", err)
+	if _, err := nilSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nil ExportSeed err = %v", err)
 	}
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero Seed err = %v", err)
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExportSeed err = %v", err)
 	}
-	if _, err := zeroSK.ExpandedBytes(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero ExpandedBytes err = %v", err)
+	if _, err := zeroSK.ExportExpanded(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero ExportExpanded err = %v", err)
 	}
 	if zeroSK.Equal(&zeroSK) {
 		t.Fatal("zero PrivateKey.Equal returned true")
@@ -244,31 +289,30 @@ func verifyZeroMLKEMPrivateKey(t *testing.T) {
 
 func TestZeroValueAndNilSafety(t *testing.T) {
 	var zeroP mlkem.Parameters
-	if zeroP.String() != "ML-KEM-invalid" || zeroP.PublicKeySize() != 0 || zeroP.PrivateKeySize() != 0 || zeroP.CiphertextSize() != 0 || zeroP.SharedKeySize() != 0 {
+	if zeroP.String() != "ML-KEM-invalid" || zeroP.PublicKeySize() != 0 || zeroP.SeedSize() != 0 || zeroP.CiphertextSize() != 0 || zeroP.SharedKeySize() != 0 {
 		t.Fatalf("zero Parameters returned unexpected metadata: %+v", zeroP)
 	}
 	verifyZeroMLKEMPrivateKey(t)
+	verifyZeroMLKEMPublicKey(t)
+}
 
+func verifyZeroMLKEMPublicKey(t *testing.T) {
+	t.Helper()
 	var zeroPK mlkem.PublicKey
 	if err := zeroPK.EncapsulateTo(make([]byte, mlkem.SharedKeySize), make([]byte, mlkem.MLKEM512CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zero PublicKey.EncapsulateTo err = %v, want ErrInvalidKey", err)
 	}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("zero PublicKey.Encapsulate did not panic")
-		}
-	}()
-	_, _ = zeroPK.Encapsulate()
+	if ss, ct, err := zeroPK.Encapsulate(); ss != nil || ct != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PublicKey.Encapsulate returned %v", err)
+	}
+	if pk, err := zeroPK.AsEncapsulator(); pk != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero PublicKey.AsEncapsulator returned %v", err)
+	}
 }
 
 func verifyMLKEMZeroAllocAndAlias(t *testing.T, sk1 *mlkem.PrivateKey) [mlkem.MLKEM512CiphertextSize]byte {
 	t.Helper()
-	var seedBuf [mlkem.SeedSize]byte
-	if allocs := testing.AllocsPerRun(50, func() {
-		_ = sk1.SeedTo(seedBuf[:])
-	}); !raceEnabled && allocs != 0 {
-		t.Fatalf("SeedTo allocs = %v, want 0", allocs)
-	}
+	checkMLKEMSeedExportAllocs(t, sk1)
 	var ssBuf [mlkem.SharedKeySize]byte
 	var ctBuf [mlkem.MLKEM512CiphertextSize]byte
 	if allocs := testing.AllocsPerRun(50, func() {
@@ -306,53 +350,41 @@ func mlkemParamsByName(name string) (mlkem.Parameters, bool) {
 	}
 }
 
-func verifyExpandedDecapFIPS(t *testing.T, p mlkem.Parameters, skSeed, skExp *mlkem.PrivateKey) {
+func verifyExpandedDecapBehavior(t *testing.T, skExp *mlkem.PrivateKey) {
 	t.Helper()
-	ss1, ct := skExp.PublicKey().Encapsulate()
-	var ssBuf [mlkem.SharedKeySize]byte
-	if _, err := skExp.Decapsulate(ct); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s FIPS expanded-only Decapsulate err = %v, want ErrUnsupportedSuite", p, err)
-	}
-	if err := skExp.DecapsulateTo(ssBuf[:], ct); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s FIPS expanded-only DecapsulateTo err = %v, want ErrUnsupportedSuite", p, err)
-	}
-	if ssSeed, err := skSeed.Decapsulate(ct); err != nil || !bytes.Equal(ssSeed, ss1) {
-		t.Fatalf("%s FIPS seed Decapsulate mismatch: err=%v", p, err)
-	}
-}
-
-func verifyExpandedDecapBehavior(t *testing.T, p mlkem.Parameters, skSeed, skExp *mlkem.PrivateKey) {
-	t.Helper()
-	if fips140.Enabled() {
-		verifyExpandedDecapFIPS(t, p, skSeed, skExp)
-		return
-	}
-	ss1, ct := skExp.PublicKey().Encapsulate()
+	ss1, ct := encapsulateMLKEM(t, skExp.PublicKey())
 	var ssBuf [mlkem.SharedKeySize]byte
 	if ssExp, err := skExp.Decapsulate(ct); err != nil || !bytes.Equal(ssExp, ss1) {
-		t.Fatalf("%s expanded Decapsulate mismatch: err=%v", p, err)
+		t.Fatalf("expanded Decapsulate mismatch: err=%v", err)
 	}
 	if err := skExp.DecapsulateTo(ssBuf[:], ct); err != nil || !bytes.Equal(ssBuf[:], ss1) {
-		t.Fatalf("%s expanded DecapsulateTo mismatch: err=%v", p, err)
+		t.Fatalf("expanded DecapsulateTo mismatch: err=%v", err)
 	}
 }
 
 func verifyExpandedOnlyFIPSBehavior(t *testing.T, p mlkem.Parameters, seed, dk []byte) {
 	t.Helper()
-	skSeed, err := mlkem.NewPrivateKey(p, seed)
+	skSeed, err := p.ImportSeed(seed)
 	if err != nil {
-		t.Fatalf("NewPrivateKey(%s): %v", p, err)
+		t.Fatalf("ImportSeed(%s): %v", p, err)
 	}
 	defer skSeed.Destroy()
-	skExp, err := mlkem.NewPrivateKeyFromExpanded(p, dk)
+	skExp, err := p.ImportExpandedKey(dk)
+	if fips140.Enabled() {
+		if skExp != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Fatalf("FIPS ImportExpandedKey(%s): %v, want ErrUnsupportedSuite", p, err)
+		}
+		verifyExpandedDecapBehavior(t, skSeed)
+		return
+	}
 	if err != nil {
-		t.Fatalf("NewPrivateKeyFromExpanded(%s): %v", p, err)
+		t.Fatalf("ImportExpandedKey(%s): %v", p, err)
 	}
 	defer skExp.Destroy()
 	if !skSeed.Equal(skExp) || !skExp.Equal(skSeed) {
 		t.Fatalf("%s Equal(seed, expanded) returned false", p)
 	}
-	verifyExpandedDecapBehavior(t, p, skSeed, skExp)
+	verifyExpandedDecapBehavior(t, skExp)
 }
 
 func TestMLKEMExpandedOnlyFIPSRejection(t *testing.T) {
@@ -388,15 +420,19 @@ func TestMLKEMExpandedOnlyFIPSRejection(t *testing.T) {
 }
 
 func TestMLKEMConcurrentDestroyEqualAndZeroAlloc(t *testing.T) {
-	sk1, err := mlkem.GenerateKey(mlkem.MLKEM512())
+	p := mlkem.MLKEM512()
+	sk1, err := mlkem.GenerateKey(p)
+	if verifyMLKEMStrictLocalDenied(t, p, sk1, err) {
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	seed1, err := sk1.Seed()
+	seed1, err := sk1.ExportSeed()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk2, err := mlkem.NewPrivateKey(mlkem.MLKEM512(), seed1)
+	sk2, err := mlkem.MLKEM512().ImportSeed(seed1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +448,7 @@ func TestMLKEMConcurrentDestroyEqualAndZeroAlloc(t *testing.T) {
 	if _, err := sk1.Decapsulate(ctBuf[:]); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("destroyed Decapsulate err = %v, want ErrKeyDestroyed", err)
 	}
-	if _, err := sk1.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("destroyed Seed err = %v, want ErrKeyDestroyed", err)
+	if _, err := sk1.ExportSeed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("destroyed ExportSeed err = %v, want ErrKeyDestroyed", err)
 	}
 }

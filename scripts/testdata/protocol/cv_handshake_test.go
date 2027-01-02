@@ -12,6 +12,7 @@ func TestCVHandshakeTrace(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing two-stage ML-KEM suite %02x", f.Spec.ID)
 			}
+			f.Spec = wireSpec(t, f.Spec, f.Spec.ID)
 			wireCascadeSessions(t, s, f.wireFixture, &f)
 		}
 	}

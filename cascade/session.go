@@ -44,7 +44,6 @@ type SessionInfo struct {
 	Suite          Suite
 	Pattern        Pattern
 	PeerStatic     *StaticPublicKey
-	PeerConfirmed  bool // snapshot at Finish (true on I, false on R; check Session.PeerConfirmed() live)
 	UsedPSK        bool
 	TranscriptHash [64]byte
 }
@@ -239,18 +238,32 @@ func (s *Session) destroyAllLocked() {
 	s.recv.destroy()
 }
 
-func (s *Session) ensureDatagramMode() error {
+func (s *Session) checkDatagramState() error {
 	if s == nil || !s.initialized {
 		return pqc.ErrInvalidKey
 	}
 	if s.destroyedAtomic.Load() {
 		return pqc.ErrKeyDestroyed
 	}
-	switch s.modeAtomic.Load() {
-	case uint32(modeCoreDatagram):
-		return nil
-	case uint32(modeCoreStream):
+	if s.modeAtomic.Load() == uint32(modeCoreStream) {
 		return pqc.ErrInvalidInput
+	}
+	return nil
+}
+
+func (s *Session) ensureDatagramMode() error {
+	if err := s.checkDatagramState(); err != nil {
+		return err
+	}
+	if err := s.acquireDatagramMode(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Session) acquireDatagramMode() error {
+	if s.modeAtomic.Load() == uint32(modeCoreDatagram) {
+		return nil
 	}
 	s.recvMu.Lock()
 	s.sendMu.Lock()
@@ -320,19 +333,34 @@ func (s *Session) AppendPadding(dst []byte, n int, aad []byte) ([]byte, error) {
 }
 
 func (s *Session) appendDatagramFrame(dst []byte, frameType uint8, payload, aad []byte) ([]byte, error) {
-	if err := s.ensureDatagramMode(); err != nil {
+	if err := s.checkDatagramState(); err != nil {
 		return nil, err
 	}
 	if len(payload) > s.suite.maxDatagramPlaintext() {
 		return nil, pqc.ErrMessageTooLarge
 	}
+	if err := checkAppendAlias(dst, datagramHeaderSize+1+len(payload)+s.suite.trTagSize(), payload, aad); err != nil {
+		return nil, err
+	}
+	if err := s.acquireDatagramMode(); err != nil {
+		return nil, err
+	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	return s.sealDatagramLocked(dst, frameType, payload, aad)
+	return s.sealValidatedDatagramLocked(dst, frameType, payload, aad)
 }
 
 // +checklocks:s.sendMu
 func (s *Session) sealDatagramLocked(dst []byte, frameType uint8, payload, userAAD []byte) ([]byte, error) {
+	totalOut := datagramHeaderSize + 1 + len(payload) + s.suite.trTagSize()
+	if err := checkAppendAlias(dst, totalOut, payload, userAAD); err != nil {
+		return nil, err
+	}
+	return s.sealValidatedDatagramLocked(dst, frameType, payload, userAAD)
+}
+
+// +checklocks:s.sendMu
+func (s *Session) sealValidatedDatagramLocked(dst []byte, frameType uint8, payload, userAAD []byte) ([]byte, error) {
 	if s.destroyedAtomic.Load() || s.send.failed {
 		return nil, pqc.ErrKeyDestroyed
 	}
@@ -341,9 +369,6 @@ func (s *Session) sealDatagramLocked(dst []byte, frameType uint8, payload, userA
 		return nil, pqc.ErrMessageTooLarge
 	}
 	totalOut := datagramHeaderSize + 1 + len(payload) + s.suite.trTagSize()
-	if err := checkAppendAlias(dst, totalOut, payload, userAAD); err != nil {
-		return nil, err
-	}
 	pktSeq := s.send.seq
 	pktSeg := pktSeq / segSizeCore
 	if err := s.send.ensureSegment(s.suite, pktSeg); err != nil {
@@ -406,7 +431,7 @@ func (s *Session) Open(packet, aad []byte) (Event, []byte, error) {
 // AppendOpen authenticates and decrypts an incoming datagram packet bound to aad,
 // appending any application or control payload to dst.
 func (s *Session) AppendOpen(dst, packet, aad []byte) (Event, []byte, error) {
-	if err := s.ensureDatagramMode(); err != nil {
+	if err := s.checkDatagramState(); err != nil {
 		return Event{}, nil, err
 	}
 	minLen := datagramHeaderSize + 1 + s.suite.trTagSize()
@@ -418,6 +443,9 @@ func (s *Session) AppendOpen(dst, packet, aad []byte) (Event, []byte, error) {
 		return Event{}, nil, pqc.ErrMessageTooLarge
 	}
 	if err := checkAppendAlias(dst, payloadLen, packet, aad); err != nil {
+		return Event{}, nil, err
+	}
+	if err := s.acquireDatagramMode(); err != nil {
 		return Event{}, nil, err
 	}
 

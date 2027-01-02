@@ -27,11 +27,11 @@ func TestFIPS140OnlyContract(t *testing.T) {
 		t.Errorf("rejected operations changed the store: entries = %v, err = %v", entries, err)
 	}
 
-	pk, err := lms.NewPublicKey(params, decodeStrictFixture(t, strictPublicKey))
+	pk, err := params.ImportPublicKey(decodeStrictFixture(t, strictPublicKey))
 	if err != nil {
-		t.Fatalf("NewPublicKey: %v", err)
+		t.Fatalf("ImportPublicKey: %v", err)
 	}
-	if err := lms.Verify(pk, []byte(strictMessage), decodeStrictFixture(t, strictSignature)); err != nil {
+	if err := pk.Verify([]byte(strictMessage), decodeStrictFixture(t, strictSignature)); err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
 }

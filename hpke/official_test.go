@@ -89,7 +89,7 @@ func (v officialHPKEVector) scheduleArgs(t *testing.T) keyScheduleArgs {
 		t.Fatal(err)
 	}
 	return keyScheduleArgs{
-		mode: v.Mode, kemID: v.KEMID, kdf: kdf, aead: aead,
+		mode: v.Mode, kemID: v.KEMID, kdf: kdf.hpkeKDF(), aead: aead.hpkeAEAD(),
 		sharedSecret: mustDecodeHex(t, v.SharedSecret), info: mustDecodeHex(t, v.Info),
 		psk: PSK{Key: mustDecodeHex(t, v.PSK), ID: mustDecodeHex(t, v.PSKID)},
 	}
@@ -122,8 +122,8 @@ func TestOfficialHPKEPQDraftVectors(t *testing.T) {
 	}
 }
 
-// The RFC's KEMs are not provided by this package. The published shared
-// secrets exercise the local HPKE schedule and contexts for Base and PSK.
+// The published shared secrets exercise the local HPKE schedule and
+// contexts for Base and PSK independently of the KEM implementation.
 // Auth and AuthPSK are not implemented. Export-only suites have no ciphertexts.
 func TestOfficialHPKERFC9180Vectors(t *testing.T) {
 	for _, v := range loadOfficialHPKE(t, rfc9180Vectors, 64) {
@@ -184,7 +184,7 @@ func officialHPKERecipient(t *testing.T, v officialHPKEVector, a keyScheduleArgs
 		t.Fatal("derived recipient public key differs from fixture")
 	}
 	enc := mustDecodeHex(t, v.Enc)
-	if got, err := sk.decapsulate(enc); err != nil || !bytes.Equal(got, a.sharedSecret) {
+	if got, err := sk.(*privateKey).decapsulate(enc); err != nil || !bytes.Equal(got, a.sharedSecret) {
 		t.Fatalf("decapsulated secret = %x, %v; want %x", got, err, a.sharedSecret)
 	}
 	recipient, err := NewRecipient(enc, sk, a.kdf, a.aead, a.info)

@@ -2,7 +2,9 @@ package xmss
 
 import "gosuda.org/pqc"
 
-// Parameters identifies a NIST SP 800-208 / RFC 8391 XMSS or XMSS^MT parameter set.
+// Parameters selects an RFC 8391 XMSS or XMSS^MT parameter set. Use [GenerateKey]
+// for default randomness, [Parameters.GenerateKeyWithRNG] for a custom provider,
+// or [Parameters.ImportPublicKey] to load a verification key.
 type Parameters struct {
 	oid      uint32
 	isMT     bool

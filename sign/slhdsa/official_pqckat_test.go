@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -139,18 +140,22 @@ func (g *slhProjection) checkVector(t *testing.T, p Parameters, mode string, v *
 
 func (v *slhVector) checkKey(t *testing.T, p Parameters) {
 	t.Helper()
-	sk, err := NewPrivateKey(p, slices.Concat(v.SKSeed, v.SKPrf, v.PKSeed))
+	sk, err := p.ImportSeed(slices.Concat(v.SKSeed, v.SKPrf, v.PKSeed))
 	if err != nil {
 		t.Fatalf("keyGen %d: %v", v.TCID, err)
 	}
 	defer sk.Destroy()
-	raw, err := sk.ExpandedBytes()
-	if err != nil || !bytes.Equal(raw, v.SK) || !bytes.Equal(sk.PublicKey().Bytes(), v.PK) {
-		t.Fatalf("keyGen %d mismatch: %v", v.TCID, err)
+	raw, err := sk.ExportExpanded()
+	if err != nil || !bytes.Equal(raw, v.SK) {
+		t.Fatalf("keyGen %d private key mismatch: %v", v.TCID, err)
+	}
+	pub, err := sk.PublicKey().ExportRaw()
+	if err != nil || !bytes.Equal(pub, v.PK) {
+		t.Fatalf("keyGen %d public key mismatch: %v", v.TCID, err)
 	}
 }
 
-func (g *slhProjection) options(t *testing.T, v *slhVector) *pqc.SignOptions {
+func (g *slhProjection) bindVector(t *testing.T, p Parameters, v *slhVector) Parameters {
 	t.Helper()
 	if g.SignatureInterface != "external" {
 		t.Fatalf("unexpected interface %q", g.SignatureInterface)
@@ -159,18 +164,36 @@ func (g *slhProjection) options(t *testing.T, v *slhVector) *pqc.SignOptions {
 	if (g.PreHash == "pure" && ph != pqc.PreHashNone) || (g.PreHash == "preHash" && ph == pqc.PreHashNone) {
 		t.Fatalf("invalid hash for tcId %d", v.TCID)
 	}
-	return &pqc.SignOptions{Context: string(v.Context), PreHash: ph}
+	p, err := p.WithPreHash(ph)
+	if err != nil {
+		t.Fatalf("tcId %d: %v", v.TCID, err)
+	}
+	return p
+}
+
+type vectorEntropy []byte
+
+func (r vectorEntropy) GenerateRandom(dst []byte) error {
+	if len(dst) != len(r) {
+		return io.ErrUnexpectedEOF
+	}
+	copy(dst, r)
+	return nil
 }
 
 func (g *slhProjection) signVector(t *testing.T, p Parameters, v *slhVector) []byte {
 	t.Helper()
-	sk, err := NewPrivateKeyFromExpanded(p, v.SK)
+	if g.SignatureInterface != "internal" {
+		p = g.bindVector(t, p, v)
+	}
+	sk, err := p.ImportExpandedKey(v.SK)
 	if err != nil {
 		t.Fatalf("tcId %d: %v", v.TCID, err)
 	}
 	defer sk.Destroy()
-	if !bytes.Equal(sk.PublicKey().Bytes(), v.PK) {
-		t.Fatalf("tcId %d: wrong public key", v.TCID)
+	pub, err := sk.PublicKey().ExportRaw()
+	if err != nil || !bytes.Equal(pub, v.PK) {
+		t.Fatalf("tcId %d: wrong public key: %v", v.TCID, err)
 	}
 	if g.SignatureInterface == "internal" {
 		spec, _ := p.spec()
@@ -185,12 +208,13 @@ func (g *slhProjection) signVector(t *testing.T, p Parameters, v *slhVector) []b
 		signInternal(spec, slhSignArgs{sk: v.SK, optRand: opt, msg: v.Message}, sig)
 		return sig
 	}
-	opts := g.options(t, v)
+	opts := Options{Context: string(v.Context)}
 	var sig []byte
 	if g.Deterministic {
-		sig, err = sk.SignDeterministic(v.Message, opts)
+		sig, err = sk.SignDeterministicWithOptions(v.Message, opts)
 	} else {
-		sig, err = sk.SignMessage(bytes.NewReader(v.AdditionalRandomness), v.Message, opts)
+		opts.RNG = vectorEntropy(v.AdditionalRandomness)
+		sig, err = sk.SignWithOptions(v.Message, opts)
 	}
 	if err != nil {
 		t.Fatalf("sigGen tcId %d: %v", v.TCID, err)
@@ -204,11 +228,11 @@ func (g *slhProjection) verifyVector(t *testing.T, p Parameters, v *slhVector) b
 		spec, _ := p.spec()
 		return verifyInternal(spec, v.PK, v.Signature, [2][]byte{nil, v.Message})
 	}
-	pk, err := NewPublicKey(p, v.PK)
+	pk, err := g.bindVector(t, p, v).ImportPublicKey(v.PK)
 	if err != nil {
 		t.Fatalf("tcId %d: %v", v.TCID, err)
 	}
-	err = Verify(pk, v.Message, v.Signature, g.options(t, v))
+	err = pk.VerifyContext(v.Message, v.Signature, string(v.Context))
 	if err != nil && !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("sigVer tcId %d: %v", v.TCID, err)
 	}

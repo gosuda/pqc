@@ -22,6 +22,7 @@ func TestProtocolTrace(t *testing.T) {
 		if !ok {
 			t.Fatal("missing three-stage Cascade suite")
 		}
+		f.Spec = wireSpec(t, f.Spec, f.Spec.ID)
 		wireCascadeSessions(t, s, f.wireFixture, &f)
 	}
 	for _, f := range loadWireFixtures(t, wireBoxesFile) {
@@ -32,6 +33,7 @@ func TestProtocolTrace(t *testing.T) {
 		if !ok {
 			t.Fatal("missing SLH-DSA AuthBox suite")
 		}
+		f.Spec = wireSpec(t, f.Spec, f.Spec.ID)
 		traceStream(t, s, f, false)
 		traceStream(t, s, f, true)
 	}
@@ -67,23 +69,22 @@ func traceRejectedFlights(w wireHandshake, history *wireHistory) {
 func traceStream(t *testing.T, s authbox.Suite, f wireFixture, delegated bool) {
 	t.Helper()
 	id := f.Spec.ID
-	sk := wireKey(t, f, pqc.KeyKindAuthSK, s.UnmarshalSigningKey)
-	recipient := wireKey(t, f, pqc.KeyKindAuthRecipSK, s.UnmarshalRecipientPrivateKey)
-	opts := []authbox.StreamOption{authbox.WithChunkSize(wireChunk)}
+	sk := wireKey(t, f, pqc.KeyKindAuthSK, s.ParseSigningKey)
+	recipient := wireKey(t, f, pqc.KeyKindAuthRecipSK, s.ParseRecipientPrivateKey)
+	cfg := authbox.WriterConfig{ChunkSize: wireChunk, EphemeralDelegate: delegated}
 	archived := f.Packets[pqc.ModeStream]
 	mode := "direct"
 	if delegated {
-		opts = append(opts, authbox.WithEphemeralDelegate())
 		archived, mode = f.FullDelegate, "delegate"
 	}
 	first := wireStreamFirst(id, pqc.ModeStream)
 	var buf bytes.Buffer
 	println("PQC32:begin", id, mode, "send")
-	writer := wireOK(sk.NewWriterTo(&buf, recipient.PublicKey(), wireAAD, opts...)).must(t)
+	writer := wireOK(sk.NewWriterToWithConfig(&buf, recipient.PublicKey(), wireAAD, cfg)).must(t)
 	writeWireStream(t, writer, first)
 	println("PQC32:end")
 	open := func(src io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(recipient.NewReaderFrom(src, sk.VerifyKey(), aad, opts...))
+		return wireReader(recipient.NewReaderFromWithConfig(src, sk.VerifyKey(), aad, authbox.ReaderConfig{MaxChunkSize: wireChunk}))
 	}
 	for _, packet := range [][]byte{buf.Bytes(), archived} {
 		println("PQC32:begin", id, mode, "receive")

@@ -20,12 +20,12 @@ func TestFIPS140OnlyContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	encoded, err := sk.MarshalBinary()
+	encoded, err := sk.ExportBinary()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(encoded)
-	parsed, err := s.UnmarshalPrivateKey(encoded)
+	parsed, err := s.ParsePrivateKey(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,10 +36,34 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	}
 	defer psk.Destroy()
 
+	testFIPSSupport(t, parsed, psk)
 	testFIPSSingleShot(t, parsed, psk)
 	testFIPSStreamWriters(t, parsed.PublicKey(), psk)
 	testFIPSStreamReaders(t, parsed, psk)
 	testFIPSDestroyedKeys(t, parsed, psk)
+}
+
+func testFIPSSupport(t *testing.T, sk *sealbox.PrivateKey, psk *sealbox.PSK) {
+	t.Helper()
+	for _, got := range []pqc.OperationSupport{
+		sk.Suite().Support(pqc.OpGenerateKey),
+		sk.Suite().Support(pqc.OpParseKey),
+		sk.Support(pqc.OpExportBinary),
+	} {
+		if !got.Allowed || got.Reason != nil {
+			t.Errorf("key operation denied: %+v", got)
+		}
+	}
+	for _, got := range []pqc.OperationSupport{
+		sk.PublicKey().Support(pqc.OpSeal),
+		sk.Support(pqc.OpOpen),
+		sk.PublicKey().WithPSK(psk).Support(pqc.OpNewWriter),
+		sk.WithPSK(psk).Support(pqc.OpNewReader),
+	} {
+		if got.Allowed || !errors.Is(got.Reason, pqc.ErrUnsupportedSuite) {
+			t.Errorf("envelope support = %+v, want denial with ErrUnsupportedSuite", got)
+		}
+	}
 }
 
 func testFIPSSingleShot(t *testing.T, parsed *sealbox.PrivateKey, psk *sealbox.PSK) {
@@ -72,8 +96,8 @@ func testFIPSStreamWriters(t *testing.T, pk *sealbox.PublicKey, psk *sealbox.PSK
 	if _, err := pk.NewWriterWithPSK(&dst, psk, nil); !errors.Is(err, pqc.ErrUnsupportedSuite) || dst.Len() != 0 {
 		t.Fatalf("NewWriterWithPSK: wrote %d bytes, got %v, want ErrUnsupportedSuite and no writes", dst.Len(), err)
 	}
-	if _, err := pk.NewWriter(&dst, nil, sealbox.WithChunkSize(0)); !errors.Is(err, pqc.ErrInvalidInput) || dst.Len() != 0 {
-		t.Fatalf("NewWriter with invalid option: wrote %d bytes, got %v, want ErrInvalidInput and no writes", dst.Len(), err)
+	if _, err := pk.NewWriterWithConfig(&dst, nil, sealbox.WriterConfig{ChunkSize: -1}); !errors.Is(err, pqc.ErrInvalidInput) || dst.Len() != 0 {
+		t.Fatalf("NewWriterWithConfig with invalid chunk size: wrote %d bytes, got %v, want ErrInvalidInput and no writes", dst.Len(), err)
 	}
 }
 

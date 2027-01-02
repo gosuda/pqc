@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/fips140"
+	stdmlkem "crypto/mlkem"
 	"errors"
 	"fmt"
 	"testing"
@@ -18,8 +19,23 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	}
 	t.Run("suites", testFIPS140OnlySuites)
 	t.Run("XWing", testFIPS140OnlyXWing)
+	t.Run("MLKEM512", testFIPS140OnlyMLKEM512)
 	t.Run("invalid-curve-point", testFIPS140OnlyInvalidCurvePoint)
 	t.Run("recipient-precedence", testHPKERecipientErrorPrecedence)
+}
+
+func TestFIPS140OnNativeExtensions(t *testing.T) {
+	if !fips140.Enabled() || fips140.Enforced() {
+		t.Skip("requires GODEBUG=fips140=on")
+	}
+	for _, k := range []KEM{MLKEM512(), XWing()} {
+		t.Run(k.Name(), func(t *testing.T) {
+			sk := generateFIPSContractKey(t, k)
+			psk := PSK{Key: bytes.Repeat([]byte{0x31}, 32), ID: []byte("native PSK")}
+			defer psk.Destroy()
+			verifyPSKRoundTrip(t, sk, HKDFSHA256(), psk)
+		})
+	}
 }
 
 func TestHPKERecipientErrorPrecedence(t *testing.T) {
@@ -28,19 +44,22 @@ func TestHPKERecipientErrorPrecedence(t *testing.T) {
 
 func newFIPSContractPrivateKEM(t *testing.T) KEM {
 	t.Helper()
-	params := mlkem.MLKEM768()
-	kem, err := NewPrivateKEM(KEMDesc{
-		ID: 0xFF00, Name: "private ML-KEM-768",
-		PublicKeySize: params.PublicKeySize(), PrivateKeySize: mlkem.SeedSize,
-		EncSize: params.CiphertextSize(), SharedSecretSize: mlkem.SharedKeySize,
-		GenerateKey:   func() (crypto.Decapsulator, error) { return mlkem.GenerateKey(params) },
-		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return mlkem.NewPrivateKey(params, b) },
-		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return mlkem.NewPublicKey(params, b) },
-	})
+	kem, err := NewPrivateKEM(privateMLKEMDescriptor(0xFF00, pqc.Security{}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return kem
+}
+
+func privateMLKEMDescriptor(id uint16, sec pqc.Security) KEMDesc {
+	return KEMDesc{
+		ID: id, Name: "private ML-KEM-768", Security: sec,
+		PublicKeySize: stdmlkem.EncapsulationKeySize768, PrivateKeySize: stdmlkem.SeedSize,
+		EncSize: stdmlkem.CiphertextSize768, SharedSecretSize: stdmlkem.SharedKeySize,
+		GenerateKey:   func() (crypto.Decapsulator, error) { return stdmlkem.GenerateKey768() },
+		NewPrivateKey: func(b []byte) (crypto.Decapsulator, error) { return stdmlkem.NewDecapsulationKey768(b) },
+		NewPublicKey:  func(b []byte) (crypto.Encapsulator, error) { return stdmlkem.NewEncapsulationKey768(b) },
+	}
 }
 
 func testFIPS140OnlySuites(t *testing.T) {
@@ -52,7 +71,6 @@ func testFIPS140OnlySuites(t *testing.T) {
 		{MLKEM1024(), true},
 		{MLKEM768P256(), true},
 		{MLKEM1024P384(), true},
-		{MLKEM512(), false},
 		{newFIPSContractPrivateKEM(t), false},
 	}
 	kdfs := []struct {
@@ -86,7 +104,7 @@ func testFIPS140OnlySuites(t *testing.T) {
 	}
 }
 
-func generateFIPSContractKey(t *testing.T, kem KEM) *PrivateKey {
+func generateFIPSContractKey(t *testing.T, kem KEM) PrivateKey {
 	t.Helper()
 	sk, err := kem.GenerateKey()
 	if err != nil {
@@ -102,7 +120,7 @@ type fipsBaseCase struct {
 	delegated bool
 }
 
-func testFIPS140OnlyBase(t *testing.T, sk *PrivateKey, tc fipsBaseCase) {
+func testFIPS140OnlyBase(t *testing.T, sk PrivateKey, tc fipsBaseCase) {
 	t.Helper()
 	kdf, aead := tc.kdf, tc.aead
 	enc, sender, err := NewSender(sk.PublicKey(), kdf, aead, nil)
@@ -152,7 +170,7 @@ func verifyFIPS140OnlySealOpen(t *testing.T, sender *Sender, recipient *Recipien
 	}
 }
 
-func testFIPS140OnlyPSK(t *testing.T, sk *PrivateKey, kdf KDF, aead AEAD) {
+func testFIPS140OnlyPSK(t *testing.T, sk PrivateKey, kdf KDF, aead AEAD) {
 	t.Helper()
 	if aead != ExportOnly() {
 		// Both the AEAD and the absent PSK would cause failure. Suite rejection
@@ -184,6 +202,7 @@ func testFIPS140OnlyXWing(t *testing.T) {
 	kem := XWing()
 	_, err := kem.GenerateKey()
 	requireHPKEError(t, "GenerateKey", err, pqc.ErrUnsupportedSuite)
+	requireHPKEError(t, "GenerateKey policy", err, pqc.ErrPolicyViolation)
 	for _, n := range []int{0, kem.PrivateKeySize()} {
 		input := make([]byte, n)
 		_, err = kem.DeriveKeyPair(input)
@@ -195,6 +214,17 @@ func testFIPS140OnlyXWing(t *testing.T) {
 		_, err = kem.NewPublicKey(make([]byte, n))
 		requireHPKEError(t, "NewPublicKey", err, pqc.ErrUnsupportedSuite)
 	}
+}
+
+func testFIPS140OnlyMLKEM512(t *testing.T) {
+	t.Helper()
+	k := MLKEM512()
+	_, err := k.GenerateKey()
+	requireHPKEError(t, "GenerateKey", err, pqc.ErrPolicyViolation)
+	_, err = k.NewPrivateKey(make([]byte, k.PrivateKeySize()))
+	requireHPKEError(t, "NewPrivateKey", err, pqc.ErrPolicyViolation)
+	_, err = k.DeriveKeyPair(make([]byte, k.PrivateKeySize()))
+	requireHPKEError(t, "DeriveKeyPair", err, pqc.ErrPolicyViolation)
 }
 
 func testFIPS140OnlyInvalidCurvePoint(t *testing.T) {
@@ -215,8 +245,8 @@ func testHPKERecipientErrorPrecedence(t *testing.T) {
 		kdf  KDF
 		aead AEAD
 	}{
-		{KDF{id: 0xFFFF}, AES256GCM()},
-		{HKDFSHA256(), AEAD{id: 0xFFFE}},
+		{kdfAlgorithm{id: 0xFFFF}, AES256GCM()},
+		{HKDFSHA256(), aeadAlgorithm{id: 0xFFFE}},
 	} {
 		_, err := Open(sk, alg.kdf, alg.aead, nil, nil)
 		requireHPKEError(t, "Open", err, pqc.ErrUnsupportedSuite)
@@ -225,12 +255,12 @@ func testHPKERecipientErrorPrecedence(t *testing.T) {
 	}
 	sk.Destroy()
 	for _, bad := range []struct {
-		sk   *PrivateKey
+		sk   PrivateKey
 		want error
 	}{
-		{sk, pqc.ErrKeyDestroyed}, {nil, pqc.ErrInvalidKey}, {new(PrivateKey), pqc.ErrInvalidKey},
+		{sk, pqc.ErrKeyDestroyed}, {nil, pqc.ErrInvalidKey}, {new(privateKey), pqc.ErrInvalidKey},
 	} {
-		for _, kdf := range []KDF{HKDFSHA256(), {}} {
+		for _, kdf := range []KDF{HKDFSHA256(), nil} {
 			aead := ChaCha20Poly1305()
 			_, err := NewRecipient(nil, bad.sk, kdf, aead, nil)
 			requireHPKEError(t, "NewRecipient", err, bad.want)

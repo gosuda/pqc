@@ -551,7 +551,7 @@ func (cw *ChunkWriter) checkWritableLocked() error {
 		return cw.err
 	}
 	if cw.closed {
-		return pqc.ErrInvalidInput
+		return pqc.ErrClosed
 	}
 	return nil
 }
@@ -639,114 +639,15 @@ func (cw *ChunkWriter) Close() error {
 	return err
 }
 
-// Destroy aborts the stream without emitting FrameFinal and wipes all buffered plaintext and key material.
-func (cw *ChunkWriter) Destroy() {
+// Abort releases buffered data without writing a final frame.
+func (cw *ChunkWriter) Abort() error {
 	if cw == nil {
-		return
+		return nil
 	}
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
-	cw.closed = true
-	if cw.err == nil {
-		cw.err = pqc.ErrInvalidInput
-	}
-	if cap(cw.buf) > 0 {
-		subtleext.ClearBytes(cw.buf[:cap(cw.buf)])
-	}
-	cw.buf = nil
-	if cw.state != nil {
-		cw.state.Destroy()
-	}
-}
-
-// ChunkReader decrypts and authenticates frames from a StreamState with fail-closed cleanup.
-type ChunkReader struct {
-	mu sync.Mutex
-	// +checklocks:mu
-	r io.Reader
-	// +checklocks:mu
-	state *StreamState
-	// +checklocks:mu
-	pending []byte
-	// +checklocks:mu
-	eof bool
-	// +checklocks:mu
-	err error
-}
-
-// NewChunkReader constructs a ChunkReader over an initialized StreamState.
-func NewChunkReader(r io.Reader, state *StreamState) *ChunkReader {
-	return &ChunkReader{r: r, state: state}
-}
-
-// Read authenticates frames and copies decrypted plaintext into p.
-func (cr *ChunkReader) Read(p []byte) (int, error) {
-	if cr == nil {
-		return 0, pqc.ErrInvalidInput
-	}
-	cr.mu.Lock()
-	defer cr.mu.Unlock()
-	if cr.state == nil {
-		return 0, pqc.ErrInvalidInput
-	}
-	if cr.err != nil {
-		return 0, cr.err
-	}
-	if len(cr.pending) == 0 {
-		if cr.eof {
-			return 0, io.EOF
-		}
-		if err := cr.fillNextLocked(); err != nil {
-			cr.err = err
-			cr.state.Destroy()
-			return 0, err
-		}
-	}
-	n := copy(p, cr.pending)
-	subtleext.ClearBytes(cr.pending[:n])
-	cr.pending = cr.pending[n:]
-	if len(cr.pending) == 0 && cr.eof {
-		cr.pending = nil
-		cr.state.Destroy()
-		return n, io.EOF
-	}
-	return n, nil
-}
-
-// Close wipes buffered plaintext and destroys stream key state early. Repeated calls are idempotent.
-func (cr *ChunkReader) Close() error {
-	if cr == nil {
-		return nil
-	}
-	cr.mu.Lock()
-	defer cr.mu.Unlock()
-	if cap(cr.pending) > 0 {
-		subtleext.ClearBytes(cr.pending[:cap(cr.pending)])
-	}
-	cr.pending = nil
-	if cr.state != nil {
-		cr.state.Destroy()
-	}
-	if cr.err == nil {
-		cr.err = pqc.ErrInvalidInput
+	if !cw.closed {
+		cw.failLocked(pqc.ErrClosed)
 	}
 	return nil
-}
-
-// +checklocks:cr.mu
-func (cr *ChunkReader) fillNextLocked() error {
-	for {
-		ft, pt, err := cr.state.ReadFrame(cr.r, false)
-		if err != nil {
-			return err
-		}
-		if ft == FrameRekey {
-			continue
-		}
-		cr.pending = pt
-		if ft == FrameFinal {
-			cr.eof = true
-		}
-		return nil
-	}
 }

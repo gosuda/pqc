@@ -63,11 +63,11 @@ func (st slhStreamTest) verifyStream(t *testing.T, delegated bool) {
 	raw := st.writeStream(t, pt, delegated)
 	st.verifyRawFrames(t, raw, pt, delegated)
 	src := bytes.NewReader(raw)
-	sr, err := st.recip.NewReaderFrom(src, st.sender.VerifyKey(), st.aad, slhStreamOpts(delegated)...)
+	sr, err := st.recip.NewReaderFromWithConfig(src, st.sender.VerifyKey(), st.aad, ReaderConfig{MaxChunkSize: slhTestChunkSize})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sr.Destroy()
+	defer sr.Abort()
 	got, err := io.ReadAll(sr)
 	if err != nil || !bytes.Equal(got, pt) {
 		t.Fatalf("signed stream round trip: %v", err)
@@ -83,22 +83,14 @@ func (st slhStreamTest) verifyStream(t *testing.T, delegated bool) {
 	}
 }
 
-func slhStreamOpts(delegated bool) []StreamOption {
-	opts := []StreamOption{WithChunkSize(slhTestChunkSize)}
-	if delegated {
-		opts = append(opts, WithEphemeralDelegate())
-	}
-	return opts
-}
-
 func (st slhStreamTest) writeStream(t *testing.T, pt []byte, delegated bool) []byte {
 	t.Helper()
 	var dst bytes.Buffer
-	sw, err := st.sender.NewWriterTo(&dst, st.recip.PublicKey(), st.aad, slhStreamOpts(delegated)...)
+	sw, err := st.sender.NewWriterToWithConfig(&dst, st.recip.PublicKey(), st.aad, WriterConfig{ChunkSize: slhTestChunkSize, EphemeralDelegate: delegated})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sw.Destroy()
+	defer sw.Abort()
 	if delegated {
 		// Data and Final must use the same-algorithm ephemeral key, not the long-term key.
 		st.sender.Destroy()
@@ -223,7 +215,7 @@ func (st slhStreamTest) readStream(raw []byte) error {
 	if err != nil {
 		return err
 	}
-	defer sr.Destroy()
+	defer sr.Abort()
 	_, err = io.Copy(io.Discard, sr)
 	return err
 }
@@ -244,10 +236,10 @@ func (s *slhStreamFailSink) Write(p []byte) (int, error) {
 func (st slhStreamTest) verifyWriteFailure(t *testing.T) {
 	t.Helper()
 	dst := &slhStreamFailSink{fail: true}
-	if _, err := st.sender.NewWriterTo(dst, st.recip.PublicKey(), st.aad, WithChunkSize(slhTestChunkSize-1)); !errors.Is(err, pqc.ErrInvalidInput) || dst.bytes != 0 {
+	if _, err := st.sender.NewWriterToWithConfig(dst, st.recip.PublicKey(), st.aad, WriterConfig{ChunkSize: slhTestChunkSize - 1}); !errors.Is(err, pqc.ErrInvalidInput) || dst.bytes != 0 {
 		t.Fatalf("invalid stream options before writing: %v", err)
 	}
-	sw, err := st.sender.NewWriterTo(dst, st.recip.PublicKey(), st.aad, slhStreamOpts(true)...)
+	sw, err := st.sender.NewWriterToWithConfig(dst, st.recip.PublicKey(), st.aad, WriterConfig{ChunkSize: slhTestChunkSize, EphemeralDelegate: true})
 	if sw != nil || !errors.Is(err, io.ErrClosedPipe) || dst.bytes != 0 {
 		t.Fatalf("write failure before delegation: %v", err)
 	}
@@ -269,7 +261,7 @@ func (st slhStreamTest) benchmarkChunk(b *testing.B, pt []byte) {
 	b.ReportAllocs()
 	for b.Loop() {
 		dst := new(slhStreamFailSink)
-		sw, err := st.sender.NewWriterTo(dst, st.recip.PublicKey(), st.aad, WithChunkSize(slhTestChunkSize))
+		sw, err := st.sender.NewWriterToWithConfig(dst, st.recip.PublicKey(), st.aad, WriterConfig{ChunkSize: slhTestChunkSize})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -277,7 +269,7 @@ func (st slhStreamTest) benchmarkChunk(b *testing.B, pt []byte) {
 		_, err = sw.Write(pt)
 		writeTime += time.Since(start)
 		if err != nil {
-			sw.Destroy()
+			_ = sw.Abort()
 			b.Fatal(err)
 		}
 		start = time.Now()

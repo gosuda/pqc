@@ -16,33 +16,28 @@ func TestSenderWithSeedForKATValidation(t *testing.T) {
 	if fips140.Enforced() {
 		t.Skip("requires deterministic encapsulation")
 	}
-	pk := katRecipientKey(t, MLKEM512()).PublicKey()
-	xwingPK := katRecipientKey(t, XWing()).PublicKey()
+	pk := katRecipientKey(t, MLKEM512()).PublicKey().(*publicKey)
+	xwingPK := katRecipientKey(t, XWing()).PublicKey().(*publicKey)
 	p256PK := katRecipientKey(t, MLKEM768P256()).PublicKey()
-	privateDesc := pk.kem.desc
-	privateDesc.ID = 0xFF00
-	privateKEM, err := NewPrivateKEM(privateDesc)
-	if err != nil {
-		t.Fatal(err)
-	}
+	privateKEM := newFIPSContractPrivateKEM(t).hpkeKEM()
 	seed := make([]byte, mlkem.EncapsulationSeedSize)
 	kdf, aead := HKDFSHA256(), AES128GCM()
 	for _, tc := range []struct {
 		name string
-		pk   *PublicKey
+		pk   PublicKey
 		kdf  KDF
 		aead AEAD
 		seed []byte
 		want error
 	}{
-		{"nil key before suite", nil, KDF{}, AEAD{}, nil, pqc.ErrInvalidKey},
-		{"zero key", &PublicKey{}, kdf, aead, seed, pqc.ErrInvalidKey},
-		{"bad KDF before seed", pk, KDF{}, aead, nil, pqc.ErrUnsupportedSuite},
-		{"bad AEAD before seed", pk, kdf, AEAD{}, nil, pqc.ErrUnsupportedSuite},
+		{"nil key before suite", nil, nil, nil, nil, pqc.ErrInvalidKey},
+		{"zero key", &publicKey{}, kdf, aead, seed, pqc.ErrInvalidKey},
+		{"bad KDF before seed", pk, nil, aead, nil, pqc.ErrUnsupportedSuite},
+		{"bad AEAD before seed", pk, kdf, nil, nil, pqc.ErrUnsupportedSuite},
 		{"X-Wing", xwingPK, kdf, aead, seed, pqc.ErrUnsupportedSuite},
 		{"ML-KEM-768+P256", p256PK, kdf, aead, seed, pqc.ErrUnsupportedSuite},
-		{"private ML-KEM", &PublicKey{kem: privateKEM, enc: pk.enc}, kdf, aead, seed, pqc.ErrUnsupportedSuite},
-		{"ML-KEM ID with hybrid key", &PublicKey{kem: pk.kem, enc: xwingPK.enc}, kdf, aead, seed, pqc.ErrUnsupportedSuite},
+		{"private ML-KEM", &publicKey{kem: privateKEM, enc: pk.enc}, kdf, aead, seed, pqc.ErrUnsupportedSuite},
+		{"ML-KEM ID with hybrid key", &publicKey{kem: pk.kem, enc: xwingPK.enc}, kdf, aead, seed, pqc.ErrUnsupportedSuite},
 		{"short seed", pk, kdf, aead, seed[:len(seed)-1], pqc.ErrInvalidInput},
 		{"long seed", pk, kdf, aead, make([]byte, len(seed)+1), pqc.ErrInvalidInput},
 	} {
@@ -61,8 +56,11 @@ func TestFIPS140OnlyContractPQCKAT(t *testing.T) {
 	}
 	seed := make([]byte, mlkem.EncapsulationSeedSize)
 	for _, kem := range []KEM{MLKEM512(), MLKEM768(), MLKEM1024()} {
-		t.Run(kem.desc.Name, func(t *testing.T) {
-			pk := katRecipientKey(t, kem).PublicKey()
+		t.Run(kem.Name(), func(t *testing.T) {
+			pk, err := kem.NewPublicKey(make([]byte, kem.PublicKeySize()))
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, aead := range []AEAD{AES128GCM(), ExportOnly()} {
 				for _, ikm := range [][]byte{seed, seed[:len(seed)-1]} {
 					enc, sender, err := NewSenderWithSeedForKAT(pk, HKDFSHA256(), aead, nil, ikm)
@@ -80,7 +78,7 @@ func TestSenderWithSeedForKATInteroperability(t *testing.T) {
 		t.Skip("requires deterministic encapsulation")
 	}
 	for _, kem := range []KEM{MLKEM512(), MLKEM768(), MLKEM1024()} {
-		t.Run(kem.desc.Name, func(t *testing.T) {
+		t.Run(kem.Name(), func(t *testing.T) {
 			sk := katRecipientKey(t, kem)
 			kdf, aead := HKDFSHA256(), AES128GCM()
 			info, aad, pt := []byte("application"), []byte("metadata"), []byte("payload")
@@ -102,7 +100,7 @@ func TestSenderWithSeedForKATInteroperability(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer recipient.Destroy()
-			wantStdlib := fips140.Enabled() && kem.desc.ID != pqc.KEMIDMLKEM512
+			wantStdlib := fips140.Enabled() && kem.ID() != pqc.KEMIDMLKEM512
 			if recipient.usesStdlib() != wantStdlib {
 				t.Fatalf("recipient uses stdlib = %t, want %t", recipient.usesStdlib(), wantStdlib)
 			}
@@ -114,7 +112,7 @@ func TestSenderWithSeedForKATInteroperability(t *testing.T) {
 	}
 }
 
-func katRecipientKey(t *testing.T, kem KEM) *PrivateKey {
+func katRecipientKey(t *testing.T, kem KEM) PrivateKey {
 	t.Helper()
 	sk, err := kem.NewPrivateKey(make([]byte, kem.PrivateKeySize()))
 	if err != nil {

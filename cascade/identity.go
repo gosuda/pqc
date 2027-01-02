@@ -9,6 +9,7 @@ import (
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/curve/decaf448"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
 )
@@ -20,20 +21,20 @@ func GenerateIdentity() (*Identity, error) {
 
 // GenerateIdentity generates a fresh static identity keypair for suite s.
 func (s Suite) GenerateIdentity() (*Identity, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+	if support := s.Support(pqc.OpGenerateKey); !support.Allowed {
+		return nil, support.Reason
 	}
 	var seed [masterSeedSize]byte
 	defer subtleext.Clear32(&seed)
 	_, _ = rand.Read(seed[:])
-	return s.ParseIdentitySeed(seed[:])
+	return s.ImportIdentitySeed(seed[:])
 }
 
-// ParseIdentitySeed deterministically expands a 32-byte master seed into a static Identity
+// ImportIdentitySeed deterministically expands a 32-byte master seed into a static Identity
 // for suite s using SHAKE256 stage-framed derivation.
-func (s Suite) ParseIdentitySeed(seed []byte) (*Identity, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+func (s Suite) ImportIdentitySeed(seed []byte) (*Identity, error) {
+	if support := s.Support(pqc.OpImportSeed); !support.Allowed {
+		return nil, support.Reason
 	}
 	if len(seed) != masterSeedSize {
 		return nil, pqc.ErrInvalidKey
@@ -61,6 +62,7 @@ func (s Suite) ParseIdentitySeed(seed []byte) (*Identity, error) {
 		destroyKEMSlice(stageSKs)
 		return nil, err
 	}
+	s.dropExternalKeys(stageSKs)
 	return &Identity{
 		suite:      s.clone(),
 		ok:         true,
@@ -120,19 +122,35 @@ func deriveP521Identity(suiteID uint16, master *[masterSeedSize]byte) (*decaf448
 	return nil, nil, nil, pqc.ErrInvalidKey
 }
 
-func (s Suite) derivePQIdentityStages(master *[masterSeedSize]byte) ([]pqc.KEMDecapsulator, error) {
+func (s Suite) dropExternalKeys(keys []pqc.KEMDecapsulator) {
+	for i, stage := range s.stages {
+		if !policy.BuiltinStage(stage) {
+			keys[i].Destroy()
+			keys[i] = nil
+		}
+	}
+}
+
+func (s Suite) derivePQIdentityStage(master *[masterSeedSize]byte, i int) (pqc.KEMDecapsulator, error) {
 	labels := [2]string{"kem1", "kem2"}
+	st := s.stages[i]
+	seed := make([]byte, st.SeedSize())
+	defer subtleext.ClearBytes(seed)
+	deriveIdentitySeed(identitySeedParams{StageLabel: labels[i], SuiteID: uint16(s.spec.ID), MasterSeed: master}, seed)
+	dk, err := st.ExpandPrivateKey(seed)
+	if err != nil {
+		return nil, err
+	}
+	if policy.IsNil(dk) {
+		return nil, pqc.ErrInvalidKey
+	}
+	return dk, nil
+}
+
+func (s Suite) derivePQIdentityStages(master *[masterSeedSize]byte) ([]pqc.KEMDecapsulator, error) {
 	stageSKs := make([]pqc.KEMDecapsulator, len(s.stages))
-	for i, st := range s.stages {
-		seedBuf := make([]byte, st.SeedSize())
-		deriveIdentitySeed(identitySeedParams{
-			StageLabel: labels[i],
-			SuiteID:    uint16(s.spec.ID),
-			MasterSeed: master,
-			Counter:    0,
-		}, seedBuf)
-		dk, err := st.ExpandPrivateKey(seedBuf)
-		subtleext.ClearBytes(seedBuf)
+	for i := range s.stages {
+		dk, err := s.derivePQIdentityStage(master, i)
 		if err != nil {
 			destroyKEMSlice(stageSKs)
 			return nil, err
@@ -151,8 +169,8 @@ func (s Suite) buildStaticPublicKey(pk0 []byte, stageSKs []pqc.KEMDecapsulator) 
 	return s.parseStaticPublicKeyRaw(raw)
 }
 
-// UnmarshalIdentity parses a 34-byte v3 KeyHeader-encoded static identity seed for suite s.
-func (s Suite) UnmarshalIdentity(encoded []byte) (*Identity, error) {
+// ParseIdentity parses a 34-byte v3 KeyHeader-encoded static identity seed for suite s.
+func (s Suite) ParseIdentity(encoded []byte) (*Identity, error) {
 	if !s.valid() {
 		return nil, pqc.ErrUnsupportedSuite
 	}
@@ -160,13 +178,13 @@ func (s Suite) UnmarshalIdentity(encoded []byte) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.ParseIdentitySeed(rawSeed)
+	return s.ImportIdentitySeed(rawSeed)
 }
 
-// UnmarshalStaticPublicKey parses a v3 KeyHeader-encoded static public key for suite s.
-func (s Suite) UnmarshalStaticPublicKey(encoded []byte) (*StaticPublicKey, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+// ParseStaticPublicKey parses a v3 KeyHeader-encoded static public key for suite s.
+func (s Suite) ParseStaticPublicKey(encoded []byte) (*StaticPublicKey, error) {
+	if err := s.Support(pqc.OpImportPublicKey).Reason; err != nil {
+		return nil, err
 	}
 	raw, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindCascadeStaticPK, s.spec.ID)
 	if err != nil {
@@ -241,13 +259,16 @@ func (id *Identity) PublicKey() *StaticPublicKey {
 	return id.pub
 }
 
-// MarshalBinary encodes id as KeyHeader(2B, KeyKindCascadeStaticSK) || masterSeed(32B).
-func (id *Identity) MarshalBinary() ([]byte, error) {
-	seed, err := id.Seed()
-	if err != nil {
-		return nil, err
+// ExportBinary encodes id as KeyHeader(2B, KeyKindCascadeStaticSK) || masterSeed(32B).
+func (id *Identity) ExportBinary() ([]byte, error) {
+	if id == nil || !id.suite.valid() {
+		return nil, pqc.ErrInvalidKey
 	}
-	defer subtleext.ClearBytes(seed)
+	id.mu.RLock()
+	defer id.mu.RUnlock()
+	if id.destroyed {
+		return nil, pqc.ErrKeyDestroyed
+	}
 	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
 		Version: pqc.WireVersion,
 		KeyKind: pqc.KeyKindCascadeStaticSK,
@@ -255,12 +276,12 @@ func (id *Identity) MarshalBinary() ([]byte, error) {
 	})
 	out := make([]byte, wire.KeyHeaderSize+masterSeedSize)
 	copy(out[:wire.KeyHeaderSize], hdr[:])
-	copy(out[wire.KeyHeaderSize:], seed)
+	copy(out[wire.KeyHeaderSize:], id.masterSeed[:])
 	return out, nil
 }
 
-// Seed returns a fresh 32-byte copy of id's master seed.
-func (id *Identity) Seed() ([]byte, error) {
+// ExportSeed returns a fresh 32-byte copy of id's master seed.
+func (id *Identity) ExportSeed() ([]byte, error) {
 	if id == nil || !id.suite.valid() {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -295,12 +316,7 @@ func (id *Identity) Destroy() {
 		id.decafSK = nil
 	}
 	id.p521SK = nil
-	for i := range id.stageSKs {
-		if id.stageSKs[i] != nil {
-			id.stageSKs[i].Destroy()
-			id.stageSKs[i] = nil
-		}
-	}
+	destroyKEMSlice(id.stageSKs)
 	id.stageSKs = nil
 	id.ok = false
 	id.destroyed = true
@@ -359,14 +375,29 @@ func (id *Identity) decapsStaticStage(stageIdx int, ct []byte) ([]byte, error) {
 		return nil, pqc.ErrInvalidKey
 	}
 	id.mu.RLock()
-	defer id.mu.RUnlock()
 	if id.destroyed {
+		id.mu.RUnlock()
 		return nil, pqc.ErrKeyDestroyed
 	}
 	if !id.ok || stageIdx < 0 || stageIdx >= len(id.stageSKs) {
+		id.mu.RUnlock()
 		return nil, pqc.ErrInvalidKey
 	}
-	return id.stageSKs[stageIdx].Decapsulate(ct)
+	if local := id.stageSKs[stageIdx]; local != nil {
+		defer id.mu.RUnlock()
+		return local.Decapsulate(ct)
+	}
+	// An injected stage can call Destroy. Materialize only this operation's
+	// key from a snapshot so no identity lock spans the provider callback.
+	master := id.masterSeed
+	id.mu.RUnlock()
+	defer subtleext.Clear32(&master)
+	dk, err := id.suite.derivePQIdentityStage(&master, stageIdx)
+	if err != nil {
+		return nil, err
+	}
+	defer dk.Destroy()
+	return dk.Decapsulate(ct)
 }
 
 // StaticPublicKey is an immutable CascadePQS v3 static public key bound to a Suite.
@@ -380,6 +411,11 @@ type StaticPublicKey struct {
 
 // MarshalBinary encodes pk as KeyHeader(2B, KeyKindCascadeStaticPK) || S_raw.
 func (pk *StaticPublicKey) MarshalBinary() ([]byte, error) {
+	return pk.AppendBinary(nil)
+}
+
+// AppendBinary appends the Wire v3 public key to dst.
+func (pk *StaticPublicKey) AppendBinary(dst []byte) ([]byte, error) {
 	if pk == nil || !pk.suite.valid() || len(pk.raw) == 0 {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -388,10 +424,9 @@ func (pk *StaticPublicKey) MarshalBinary() ([]byte, error) {
 		KeyKind: pqc.KeyKindCascadeStaticPK,
 		SuiteID: pk.suite.spec.ID,
 	})
-	out := make([]byte, wire.KeyHeaderSize+len(pk.raw))
-	copy(out[:wire.KeyHeaderSize], hdr[:])
-	copy(out[wire.KeyHeaderSize:], pk.raw)
-	return out, nil
+	dst = growAppendBuf(dst, wire.KeyHeaderSize+len(pk.raw))
+	dst = append(dst, hdr[:]...)
+	return append(dst, pk.raw...), nil
 }
 
 // Equal reports whether x is a *StaticPublicKey with identical SuiteID and raw key bytes.

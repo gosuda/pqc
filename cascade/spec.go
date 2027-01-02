@@ -1,7 +1,6 @@
 package cascade
 
 import (
-	"crypto/fips140"
 	"crypto/rand"
 	"errors"
 	"sync"
@@ -113,8 +112,6 @@ func isSupportedCascadeSpec(spec pqc.SuiteSpec) bool {
 	return classOK && aeadOK
 }
 
-func (s Suite) isZero() bool { return s.spec.ID == 0 && len(s.stages) == 0 }
-
 func (s Suite) valid() bool {
 	return s.spec.ID != 0 && s.spec.Family == pqc.FamilyCascade &&
 		(s.spec.StageCount == 2 || s.spec.StageCount == 3) &&
@@ -225,15 +222,33 @@ func GeneratePSK() (*PSK, error) {
 	return &PSK{raw: raw}, nil
 }
 
-// NewPSK copies secret into a new PSK. It returns pqc.ErrInvalidKey for an
-// empty secret, or for one shorter than 32 bytes under GODEBUG=fips140=only.
-func NewPSK(secret []byte) (*PSK, error) {
-	if len(secret) == 0 || (fips140.Enforced() && len(secret) < minFIPSPSKSize) {
+// ImportPSK copies a high-entropy secret of at least 32 bytes into a new PSK.
+func ImportPSK(secret []byte) (*PSK, error) {
+	if len(secret) < minFIPSPSKSize {
 		return nil, pqc.ErrInvalidKey
 	}
 	cp := make([]byte, len(secret))
 	copy(cp, secret)
 	return &PSK{raw: cp}, nil
+}
+
+func (p *PSK) checkAlive() error {
+	if p == nil {
+		return pqc.ErrInvalidKey
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return pskStateError(p.destroyed, len(p.raw))
+}
+
+func pskStateError(destroyed bool, size int) error {
+	if destroyed {
+		return pqc.ErrKeyDestroyed
+	}
+	if size == 0 {
+		return pqc.ErrInvalidKey
+	}
+	return nil
 }
 
 func (p *PSK) snapshot() ([]byte, error) {
@@ -242,11 +257,8 @@ func (p *PSK) snapshot() ([]byte, error) {
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if p.destroyed {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if len(p.raw) == 0 {
-		return nil, pqc.ErrInvalidKey
+	if err := pskStateError(p.destroyed, len(p.raw)); err != nil {
+		return nil, err
 	}
 	out := make([]byte, len(p.raw))
 	copy(out, p.raw)
@@ -270,22 +282,4 @@ func (p *PSK) Destroy() {
 	}
 	p.raw = nil
 	p.destroyed = true
-}
-
-// PSKResolver looks up raw pre-shared key bytes for an incoming server IK handshake.
-// Returned slices are copied and immediately wiped by Handshake on every exit path.
-type PSKResolver func(remoteStatic *StaticPublicKey, hint []byte) (psk []byte, err error)
-
-// Config configures a CascadePQS v3 client or server Handshake.
-type Config struct {
-	Suite         Suite            // zero value defaults to Default() (0x21)
-	LocalIdentity *Identity        // required static identity keypair
-	RemoteStatic  *StaticPublicKey // Client: nil -> XX, non-nil -> IK. Server: optional client static pin
-	PSK           *PSK             // nil -> NoPSK; non-nil -> PSK (mutually exclusive with PSKResolver)
-	PSKResolver   PSKResolver      // optional server IK lookup (invoked outside Handshake.mu with resolving guard)
-	PSKHint       []byte           // optional encrypted hint/ticket in client IK F1 (max 1024B)
-	RequirePSK    bool             // server requires PSK (rejects config if both PSK and PSKResolver are nil)
-	Context       []byte           // optional sid/h_0 domain context (max 255B)
-	HeaderMask    bool             // optional QUIC-style CTR header masking (datagram mode only)
-	ReplayWindow  int              // datagram anti-replay window (0 -> 128)
 }

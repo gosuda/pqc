@@ -21,7 +21,9 @@ const (
 	LMOTSSHAKE256N32W4 LMOTSType = 11
 )
 
-// Parameters configures an LMS (Levels == 1) or HSS (1 <= Levels <= 8) stateful signer.
+// Parameters selects an LMS or HSS parameter set. Use [GenerateKey] for default
+// randomness, [Parameters.GenerateKeyWithRNG] for a custom provider, or
+// [Parameters.ImportPublicKey] to load an RFC 8554 verification key.
 type Parameters struct {
 	lmsType  LMSType
 	otsType  LMOTSType

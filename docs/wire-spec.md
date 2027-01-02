@@ -2,7 +2,7 @@
 
 Multi-byte integers are unsigned big-endian everywhere except inside the `GPST` stateful-signature slot file, which uses little-endian integers. In the formulas below, `u8(x)`, `u16(x)`, `u32(x)`, and `u64(x)` encode `x` as 1, 2, 4, or 8 big-endian bytes, `lp(x)` is `u64(len(x)) || x`, and `SHAKE256(in)[0:L]` reads `L` bytes from a fresh SHAKE256 sponge after absorbing `in`.
 
-Wire v3 rejects v2 `StartHeader` and `KeyHeader` values even where the suite byte overlaps. Status is not encoded: read `SuiteSpec.Security.Status` from the suite table. Interactive flights and transport records are in the [CascadePQS spec](cascade-pqs-spec.md).
+Wire v3 rejects v2 `StartHeader` and `KeyHeader` values even where the suite byte overlaps. Changing a profile’s status leaves its wire bytes unchanged. Look up `SuiteSpec.Security.Status` locally. Interactive flights and transport records are in the [CascadePQS spec](cascade-pqs-spec.md).
 
 ## Headers
 
@@ -58,7 +58,7 @@ The raw key payload depends on the suite and key kind:
 
 Sizes are in bytes. `EncOrSalt` gives the nonce or salt width for SecretBox and the `CascadedEnc` width for SealBox and AuthBox. Cascade frames its handshake separately; its tag column gives the transport tag. Blank KEM public-key widths mean the suite has no KEM.
 
-`registry.NewDefault()` registers `11`, `12`, `13`, `21`, `22`, `31`, `32`, `41`, and `42`. Add `suites.All()` to enable the rows marked `suites.`. Deterministic suite `1A` needs a separate `secretbox.DeterministicKey` and cannot be registered.
+Call `AddBaseline()` on a registry builder for IDs `11`–`13`, `21`, `22`, `31`, `32`, `41` and `42`. To include the optional profiles too, call `Add(suites.All()...)` before taking a snapshot with `Build()`. Deterministic suite `1A` needs a separate `secretbox.DeterministicKey` and cannot be registered.
 
 | ID (hex) | Constructor | Exchange / AEAD | `EncOrSalt` | KEM PK | Tag | Status |
 | --- | --- | --- | --- | --- | --- | --- |

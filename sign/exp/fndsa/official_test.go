@@ -18,7 +18,7 @@ func TestOfficialFalconPublicKeys(t *testing.T) {
 			}
 			for i := range 100 {
 				row := raw[i*size : (i+1)*size]
-				pk, err := NewPublicKey(p, row)
+				pk, err := p.ImportPublicKey(row)
 				if err != nil {
 					t.Fatalf("count %d: %v", i, err)
 				}

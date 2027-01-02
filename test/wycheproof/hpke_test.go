@@ -146,7 +146,7 @@ func TestHPKESequence(t *testing.T) {
 	}
 }
 
-func hpkePrivateKey(t *testing.T, kem hpke.KEM, seed []byte) *hpke.PrivateKey {
+func hpkePrivateKey(t *testing.T, kem hpke.KEM, seed []byte) hpke.PrivateKey {
 	t.Helper()
 	sk, err := kem.NewPrivateKey(seed)
 	if err != nil {

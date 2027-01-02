@@ -18,6 +18,7 @@ func TestFIPS140OnlyContract(t *testing.T) {
 		t.Run(s.Name(), func(t *testing.T) {
 			parsed := roundTripFIPSKey(t, s)
 			defer parsed.Destroy()
+			verifyFIPSSupport(t, s, parsed)
 
 			if _, err := parsed.AppendSeal(nil, []byte("plaintext"), nil); !errors.Is(err, pqc.ErrUnsupportedSuite) {
 				t.Fatalf("AppendSeal: got %v, want ErrUnsupportedSuite", err)
@@ -39,7 +40,7 @@ func TestFIPS140OnlyContract(t *testing.T) {
 
 	t.Run("deterministic", func(t *testing.T) {
 		var raw [secretbox.KeySize]byte
-		k, err := secretbox.NewDeterministicKey(raw[:])
+		k, err := secretbox.ImportDeterministicKey(raw[:])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,6 +57,22 @@ func TestFIPS140OnlyContract(t *testing.T) {
 	})
 }
 
+func verifyFIPSSupport(t *testing.T, s secretbox.Suite, k *secretbox.Key) {
+	t.Helper()
+	for _, op := range []pqc.Operation{pqc.OpGenerateKey, pqc.OpImportRaw, pqc.OpParseKey} {
+		if decision := s.Support(op); !decision.Allowed || decision.Reason != nil || decision.Backend == pqc.BackendUnknown {
+			t.Errorf("suite Support(%d) = %+v, want allowed", op, decision)
+		}
+	}
+	for _, op := range []pqc.Operation{pqc.OpSeal, pqc.OpOpen, pqc.OpNewWriter, pqc.OpNewReader} {
+		for _, decision := range []pqc.OperationSupport{s.Support(op), k.Support(op)} {
+			if decision.Allowed || !errors.Is(decision.Reason, pqc.ErrUnsupportedSuite) {
+				t.Errorf("Support(%d) = %+v, want ErrUnsupportedSuite", op, decision)
+			}
+		}
+	}
+}
+
 func roundTripFIPSKey(t *testing.T, s secretbox.Suite) *secretbox.Key {
 	t.Helper()
 	k, err := s.GenerateKey()
@@ -63,12 +80,12 @@ func roundTripFIPSKey(t *testing.T, s secretbox.Suite) *secretbox.Key {
 		t.Fatal(err)
 	}
 	defer k.Destroy()
-	encoded, err := k.MarshalBinary()
+	encoded, err := k.ExportBinary()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clear(encoded)
-	parsed, err := s.UnmarshalKey(encoded)
+	parsed, err := s.ParseKey(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,9 +10,20 @@ func BenchmarkAuthBox(b *testing.B) {
 	pt := make([]byte, 1024)
 	aad := []byte("authbox-bench")
 	for _, s := range []authbox.Suite{authbox.Default(), authbox.NIST()} {
-		sender, _ := s.GenerateSigningKey()
-		recip, _ := s.GenerateRecipientKey()
-		ct, _ := sender.SealTo(recip.PublicKey(), pt, aad)
+		sender, err := s.GenerateSigningKey()
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(sender.Destroy)
+		recip, err := s.GenerateRecipientKey()
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(recip.Destroy)
+		ct, err := sender.SealTo(recip.PublicKey(), pt, aad)
+		if err != nil {
+			b.Fatal(err)
+		}
 
 		b.Run(s.Name()+"/SealTo", func(b *testing.B) {
 			b.ReportAllocs()
@@ -30,7 +41,5 @@ func BenchmarkAuthBox(b *testing.B) {
 				}
 			}
 		})
-		sender.Destroy()
-		recip.Destroy()
 	}
 }

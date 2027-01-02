@@ -11,8 +11,8 @@ import (
 
 // EncapsulateWithSeedForKAT performs derandomized OpenSSH hybrid encapsulation for known-answer testing.
 func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, ciphertext []byte, err error) {
-	if pk == nil || !pk.ok {
-		return nil, nil, pqc.ErrInvalidKey
+	if s := pk.Support(pqc.OpEncapsulate); !s.Allowed {
+		return nil, nil, s.Reason
 	}
 	if !validOpenSSHEncapsSeedLenCore(len(seed)) {
 		return nil, nil, pqc.ErrInvalidInput
@@ -26,22 +26,16 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	if err != nil {
 		return nil, nil, pqc.ErrInvalidInput
 	}
-	xSS, err := ephSK.ECDH(pk.x25)
-	if err != nil {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	defer subtleext.ClearBytes(xSS)
-
-	var ctBuf [CiphertextSize]byte
-	if !packOpenSSHCiphertextCore(&ctBuf, pqCT, ephSK.PublicKey().Bytes()) {
-		return nil, nil, pqc.ErrInvalidKey
-	}
-	ct := make([]byte, CiphertextSize)
-	copy(ct, ctBuf[:])
-	var ssBuf [SharedKeySize]byte
-	combineOpenSSH(&ssBuf, pqSS, xSS)
 	ss := make([]byte, SharedKeySize)
-	copy(ss, ssBuf[:])
-	subtleext.ClearBytes(ssBuf[:])
+	ct := make([]byte, CiphertextSize)
+	if err := finishEncapsulation(encapResult{ss, ct}, encapResult{pqSS, pqCT}, ephSK, pk.x25); err != nil {
+		return nil, nil, err
+	}
 	return ss, ct, nil
 }
+
+func (a encapAdapter) EncapsulateWithSeedForKAT(seed []byte) ([]byte, []byte, error) {
+	return a.pk.EncapsulateWithSeedForKAT(seed)
+}
+
+func (a decapAdapter) Destroy() { a.sk.Destroy() }

@@ -16,7 +16,9 @@ lean_lib «GoModel» where
 
 @[default_target]
 lean_lib «Refinement» where
-  roots := #[`Spec.Refinement.RootKEMSign, `Spec.Refinement.RootCurveAEAD, `Spec.Refinement.RootProtocols, `Spec.Refinement.Conservative, `Spec.Refinement.ExpSigs]
+  roots := #[`Spec.Refinement.RootKEMSign, `Spec.Refinement.RootCurveAEAD,
+             `Spec.Refinement.RootProtocols, `Spec.Refinement.Conservative, `Spec.Refinement.ExpSigs,
+             `Spec.Refinement.WireTranslation, `Spec.Refinement.StreamHistory, `Spec.Refinement.CascadeHistory]
 
 lean_exe «export_artifacts» where
   root := `Spec.Main

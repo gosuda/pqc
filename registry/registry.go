@@ -4,8 +4,8 @@ package registry
 
 import (
 	"cmp"
+	"maps"
 	"slices"
-	"sync"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/authbox"
@@ -65,26 +65,29 @@ func FromCascade(s cascade.Suite) Entry {
 	}
 }
 
-// Registry is an explicit, concurrency-safe dynamic suite directory.
-// Callers opt into non-baseline suites by calling reg.Add(suites.All()...).
+// Registry is an immutable suite directory. Its zero value is empty.
 type Registry struct {
-	mu sync.RWMutex
-	// +checklocks:mu
 	bySuite map[pqc.SuiteID]Entry
 }
 
-// New returns an empty Registry.
-func New() *Registry {
-	return &Registry{
-		bySuite: make(map[pqc.SuiteID]Entry),
-	}
+// Builder collects validated entries before publication. Serialize calls to a builder.
+type Builder struct {
+	bySuite map[pqc.SuiteID]Entry
 }
 
-// NewDefault returns a Registry pre-populated with all baseline box and cascade suites.
-// It registers the 9 baseline suites (20 total with suites.All(), excluding deterministic
-// SuiteSecretBoxAES256GCMSIVDetCTX 0x1A which uses secretbox.DeterministicKey).
-func NewDefault() *Registry {
-	r := New()
+// NewBuilder returns an empty builder.
+func NewBuilder() *Builder { return new(Builder) }
+
+// Build takes an independent snapshot safe for concurrent lookups.
+func (r *Builder) Build() *Registry {
+	if r == nil {
+		return nil
+	}
+	return &Registry{bySuite: maps.Clone(r.bySuite)}
+}
+
+// AddBaseline registers the nine standard Box and Cascade profiles as a batch.
+func (r *Builder) AddBaseline() error {
 	entries := []Entry{
 		FromSecretBox(secretbox.Default()),
 		FromSecretBox(secretbox.NIST()),
@@ -96,22 +99,19 @@ func NewDefault() *Registry {
 		FromAuthBox(authbox.Default()),
 		FromAuthBox(authbox.NIST()),
 	}
-	_ = r.Add(entries...)
-	return r
+	return r.Add(entries...)
 }
 
 // Add registers one or more entries atomically, rejecting invalid or duplicate entries.
-func (r *Registry) Add(entries ...Entry) error {
+func (r *Builder) Add(entries ...Entry) error {
 	if r == nil {
 		return pqc.ErrInvalidInput
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.bySuite == nil {
-		r.bySuite = make(map[pqc.SuiteID]Entry)
-	}
-	if err := r.validateBatchLocked(entries); err != nil {
+	if err := r.validateBatch(entries); err != nil {
 		return err
+	}
+	if r.bySuite == nil {
+		r.bySuite = make(map[pqc.SuiteID]Entry, len(entries))
 	}
 	for i := range entries {
 		e := entries[i]
@@ -120,8 +120,7 @@ func (r *Registry) Add(entries ...Entry) error {
 	return nil
 }
 
-// +checklocks:r.mu
-func (r *Registry) validateBatchLocked(entries []Entry) error {
+func (r *Builder) validateBatch(entries []Entry) error {
 	seen := make(map[pqc.SuiteID]struct{}, len(entries))
 	for i := range entries {
 		e := entries[i]
@@ -148,7 +147,7 @@ func validateBoundSuite(e Entry) error {
 		return pqc.ErrUnsupportedSuite
 	}
 	boundID, boundFamily, count := extractBoundSuite(e)
-	if count != 1 || boundID != e.SuiteID || boundFamily != spec.Family || e.Family != spec.Family {
+	if count != 1 || boundID != e.SuiteID || boundFamily != spec.Family || e.Family != spec.Family || e.Name != spec.Name {
 		return pqc.ErrSuiteMismatch
 	}
 	return nil
@@ -179,8 +178,6 @@ func (r *Registry) Lookup(id pqc.SuiteID) (Entry, bool) {
 	if r == nil {
 		return Entry{}, false
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 	e, ok := r.bySuite[id]
 	if !ok {
 		return Entry{}, false
@@ -229,17 +226,10 @@ func (r *Registry) List() []Entry {
 	if r == nil {
 		return nil
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
 	out := make([]Entry, 0, len(r.bySuite))
 	for _, e := range r.bySuite {
 		out = append(out, e)
 	}
-	slices.SortFunc(out, func(a, b Entry) int {
-		if c := cmp.Compare(a.SuiteID, b.SuiteID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Name, b.Name)
-	})
+	slices.SortFunc(out, func(a, b Entry) int { return cmp.Compare(a.SuiteID, b.SuiteID) })
 	return out
 }

@@ -1,7 +1,6 @@
 package authbox
 
 import (
-	"crypto"
 	"crypto/fips140"
 	"encoding/binary"
 	"io"
@@ -11,6 +10,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -19,68 +19,26 @@ import (
 // DefaultChunkSize is the default 512 KiB plaintext chunk size for authstream.
 const DefaultChunkSize = 512 * 1024
 
-type streamConfig struct {
-	chunkSize         int
-	hasChunkSize      bool
-	ephemeralDelegate bool
+// WriterConfig controls the stream chunk length and optional sender delegation.
+type WriterConfig struct {
+	// ChunkSize is the plaintext chunk length in bytes (64 KiB..1 MiB).
+	// Zero selects DefaultChunkSize.
+	ChunkSize int
+
+	// EphemeralDelegate certifies a suite-matched ephemeral key in the first
+	// frame. The subsequent chunks do not need the long-term signing key.
+	EphemeralDelegate bool
 }
 
-type resolvedAuthStreamConfig struct {
-	chunkSize    uint32
-	hasChunkSize bool
-	useDeleg     bool
+// ReaderConfig limits what the stream reader will accept.
+type ReaderConfig struct {
+	// MaxChunkSize rejects headers exceeding this many plaintext bytes per chunk.
+	// Zero accepts any chunk size allowed by the suite.
+	MaxChunkSize int
 }
 
-// StreamOption configures optional parameters for authbox OAE2 STREAM writers and readers.
-type StreamOption func(*streamConfig) error
-
-// WithChunkSize sets the plaintext chunk length in bytes (64 KiB..1 MiB, default 512 KiB)
-// for writers. When passed to NewReaderFrom, it enforces an upper cap on the stream header's
-// chunk size and rejects headers exceeding n with pqc.ErrInvalidInput.
-func WithChunkSize(n int) StreamOption {
-	return func(cfg *streamConfig) error {
-		if n < wire.MinAuthStreamChunkSize || n > wire.MaxChunkSize {
-			return pqc.ErrInvalidInput
-		}
-		cfg.chunkSize = n
-		cfg.hasChunkSize = true
-		return nil
-	}
-}
-
-// WithEphemeralDelegate enables ModeStreamDelegate (0x2) on writers, signing a suite-matched
-// ephemeral signing key in an initial Delegate frame (0x03) so per-chunk signing does not touch
-// the long-term SigningKey after initialization. When passed to NewReaderFrom, it requires the
-// stream header to use ModeStreamDelegate and rejects non-delegated streams with pqc.ErrInvalidInput.
-func WithEphemeralDelegate() StreamOption {
-	return func(cfg *streamConfig) error {
-		cfg.ephemeralDelegate = true
-		return nil
-	}
-}
-
-func resolveAuthStreamConfig(opts ...StreamOption) (resolvedAuthStreamConfig, error) {
-	cfg := streamConfig{chunkSize: DefaultChunkSize}
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		if err := opt(&cfg); err != nil {
-			return resolvedAuthStreamConfig{}, err
-		}
-	}
-	if cfg.chunkSize < wire.MinAuthStreamChunkSize || cfg.chunkSize > wire.MaxChunkSize {
-		return resolvedAuthStreamConfig{}, pqc.ErrInvalidInput
-	}
-	cs, err := toUint32Len(cfg.chunkSize)
-	if err != nil {
-		return resolvedAuthStreamConfig{}, err
-	}
-	return resolvedAuthStreamConfig{
-		chunkSize:    cs,
-		hasChunkSize: cfg.hasChunkSize,
-		useDeleg:     cfg.ephemeralDelegate,
-	}, nil
+func validChunkSize(n int) bool {
+	return n >= wire.MinAuthStreamChunkSize && n <= wire.MaxChunkSize
 }
 
 func maxAuthFramePayload(spec pqc.SuiteSpec, chunkSize uint32, ephDelegate bool) uint32 {
@@ -198,7 +156,7 @@ type StreamWriter struct {
 	// +checklocks:mu
 	senderSK *SigningKey // zeroize:borrowed
 	// +checklocks:mu
-	ephSK crypto.Signer
+	ephSK signatureKey
 	// +checklocks:mu
 	state *boxaead.StreamState
 	// +checklocks:mu
@@ -219,24 +177,41 @@ type StreamWriter struct {
 	err error
 }
 
-// NewWriterTo writes the v3 authstream header (and Delegate frame if WithEphemeralDelegate is set) to w.
-func (sk *SigningKey) NewWriterTo(w io.Writer, recip *RecipientPublicKey, aad []byte, opts ...StreamOption) (*StreamWriter, error) {
+// NewWriterTo writes a v3 authstream header to w using the default configuration.
+func (sk *SigningKey) NewWriterTo(w io.Writer, recip *RecipientPublicKey, aad []byte) (*StreamWriter, error) {
+	return sk.NewWriterToWithConfig(w, recip, aad, WriterConfig{})
+}
+
+// NewWriterToWithConfig writes a v3 authstream header to w, followed by a
+// Delegate frame if cfg.EphemeralDelegate is set.
+func (sk *SigningKey) NewWriterToWithConfig(w io.Writer, recip *RecipientPublicKey, aad []byte, cfg WriterConfig) (*StreamWriter, error) {
 	if err := validateWriterKeys(w, sk, recip); err != nil {
 		return nil, err
 	}
-	cfg, err := resolveAuthStreamConfig(opts...)
-	if err != nil {
+	chunkSize := cfg.ChunkSize
+	if chunkSize == 0 {
+		chunkSize = DefaultChunkSize
+	}
+	if !validChunkSize(chunkSize) {
+		return nil, pqc.ErrInvalidInput
+	}
+	if err := sk.sendSupport(recip.suite, pqc.OpNewWriter).Reason; err != nil {
 		return nil, err
+	}
+	if cfg.EphemeralDelegate {
+		if err := sk.suite.sig.keySupport(pqc.OpGenerateKey).Reason; err != nil {
+			return nil, err
+		}
 	}
 	return initAuthStreamWriter(w, sk, recip, streamInitOpts{
 		aad:       aad,
-		chunkSize: cfg.chunkSize,
-		useDeleg:  cfg.useDeleg,
+		chunkSize: uint32(chunkSize),
+		useDeleg:  cfg.EphemeralDelegate,
 	})
 }
 
 func validateWriterKeys(w io.Writer, senderSK *SigningKey, recipPK *RecipientPublicKey) error {
-	if w == nil {
+	if policy.IsNil(w) {
 		return pqc.ErrInvalidInput
 	}
 	if err := senderSK.checkAlive(); err != nil {
@@ -349,16 +324,17 @@ func (sw *StreamWriter) emitDelegateFrameLocked(spec pqc.SuiteSpec) (retErr erro
 	if err != nil {
 		return err
 	}
-	if ephSK == nil {
-		return pqc.ErrInvalidKey
-	}
-	defer func(sk crypto.Signer) {
-		if retErr != nil && sig.destroyPrivateKey != nil {
-			sig.destroyPrivateKey(sk)
+	defer func(sk signatureKey) {
+		if retErr != nil {
+			destroySignatureKey(sk)
 		}
 	}(ephSK)
 
-	ephPKBytes, err := sig.publicKeyBytes(ephSK.Public())
+	ephPK, err := signaturePublicKey(ephSK)
+	if err != nil {
+		return err
+	}
+	ephPKBytes, err := ephPK.ExportRaw()
 	if err != nil || len(ephPKBytes) != spec.SigPKSize {
 		return pqc.ErrInvalidKey
 	}
@@ -410,7 +386,7 @@ func encodeDelegatePayload(ephAlgID pqc.SigAlgID, ephPKBytes, sigDeleg []byte) (
 // +checklocks:sw.mu
 func (sw *StreamWriter) signChunkLocked(digest []byte) ([]byte, error) {
 	if sw.ephSK != nil {
-		return sw.senderSK.suite.sig.sign(sw.ephSK, digest, &pqc.SignOptions{Context: domAuthStreamChunkSig})
+		return sw.senderSK.suite.sig.sign(sw.ephSK, digest, domAuthStreamChunkSig)
 	}
 	return sw.senderSK.signWithContext(domAuthStreamChunkSig, digest)
 }
@@ -460,7 +436,7 @@ func (sw *StreamWriter) checkWritableLocked() error {
 		return sw.err
 	}
 	if sw.closed {
-		return pqc.ErrInvalidInput
+		return pqc.ErrClosed
 	}
 	return nil
 }
@@ -544,19 +520,17 @@ func (sw *StreamWriter) Close() error {
 	return err
 }
 
-// Destroy aborts the stream without emitting FrameFinal and wipes all buffered plaintext,
-// ephemeral signing keys, chain state, and stream keys.
-func (sw *StreamWriter) Destroy() {
+// Abort wipes buffered plaintext and stream keys without writing a Final frame.
+func (sw *StreamWriter) Abort() error {
 	if sw == nil {
-		return
+		return nil
 	}
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	sw.closed = true
-	if sw.err == nil {
-		sw.err = pqc.ErrInvalidInput
+	if !sw.closed {
+		sw.failLocked(pqc.ErrClosed)
 	}
-	sw.destroyStateLocked()
+	return nil
 }
 
 // +checklocks:sw.mu
@@ -569,9 +543,7 @@ func (sw *StreamWriter) destroyStateLocked() {
 	subtleext.Clear32(&sw.hFinal)
 	subtleext.Clear32(&sw.pkHash)
 	if sw.ephSK != nil {
-		if sw.senderSK != nil && sw.senderSK.suite.sig.destroyPrivateKey != nil {
-			sw.senderSK.suite.sig.destroyPrivateKey(sw.ephSK) // zeroize:callback-destroy
-		}
+		sw.ephSK.Destroy() // zeroize:callback-destroy
 		sw.ephSK = nil
 	}
 	if sw.state != nil {

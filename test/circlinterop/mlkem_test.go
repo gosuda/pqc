@@ -98,15 +98,15 @@ func deriveMLKEMBundle(t *testing.T, suite mlkemInteropSuite, idx uint64) mlkemK
 	t.Helper()
 	seed := deterministicBytes("mlkem-seed-"+suite.name, idx, mlkem.SeedSize)
 
-	pqcSK, err := mlkem.NewPrivateKey(suite.params, seed)
-	mustOK(t, err, "pqc NewPrivateKey")
+	pqcSK, err := suite.params.ImportSeed(seed)
+	mustOK(t, err, "pqc ImportSeed")
 
 	circlPK, circlSK := suite.newFromSeed(seed)
-	if !bytes.Equal(pqcSK.PublicKey().Bytes(), circlPK) {
+	if !bytes.Equal(exportPublic(t, pqcSK.PublicKey()), circlPK) {
 		pqcSK.Destroy()
 		t.Fatalf("iter %d public key mismatch", idx)
 	}
-	pqcExpanded, err := pqcSK.ExpandedBytes()
+	pqcExpanded, err := pqcSK.ExportExpanded()
 	mustOK(t, err, "pqc ExpandedBytes")
 	if !bytes.Equal(pqcExpanded, circlSK) {
 		pqcSK.Destroy()
@@ -122,7 +122,7 @@ func verifyMLKEMCrossEncap(t *testing.T, kb mlkemKeyBundle, idx uint64) (ctFromC
 
 	// Direction 1: CIRCL EncapsulateTo -> PQC Decapsulate (seed-backed and expanded-key-backed).
 	var err error
-	ctFromCircl, ssFromCircl, err = kb.suite.encapsTo(kb.pqcSK.PublicKey().Bytes(), encSeed)
+	ctFromCircl, ssFromCircl, err = kb.suite.encapsTo(exportPublic(t, kb.pqcSK.PublicKey()), encSeed)
 	mustOK(t, err, "circl EncapsulateTo")
 
 	ssDecapPQC, err := kb.pqcSK.Decapsulate(ctFromCircl)
@@ -131,8 +131,8 @@ func verifyMLKEMCrossEncap(t *testing.T, kb mlkemKeyBundle, idx uint64) (ctFromC
 		t.Fatalf("iter %d CIRCL->PQC shared secret mismatch", idx)
 	}
 
-	pqcExpandedSK, err := mlkem.NewPrivateKeyFromExpanded(kb.suite.params, kb.circlSK)
-	mustOK(t, err, "pqc NewPrivateKeyFromExpanded")
+	pqcExpandedSK, err := kb.suite.params.ImportExpandedKey(kb.circlSK)
+	mustOK(t, err, "pqc ImportSeedFromExpanded")
 	defer pqcExpandedSK.Destroy()
 	ssDecapExpanded, err := pqcExpandedSK.Decapsulate(ctFromCircl)
 	mustOK(t, err, "pqc expanded Decapsulate")
@@ -141,9 +141,10 @@ func verifyMLKEMCrossEncap(t *testing.T, kb mlkemKeyBundle, idx uint64) (ctFromC
 	}
 
 	// Direction 2: PQC Encapsulate -> CIRCL DecapsulateTo.
-	pqcPKFromCircl, err := mlkem.NewPublicKey(kb.suite.params, kb.circlPK)
-	mustOK(t, err, "pqc NewPublicKey")
-	ssFromPQC, ctFromPQC := pqcPKFromCircl.Encapsulate()
+	pqcPKFromCircl, err := kb.suite.params.ImportPublicKey(kb.circlPK)
+	mustOK(t, err, "pqc ImportPublicKey")
+	ssFromPQC, ctFromPQC, err := pqcPKFromCircl.Encapsulate()
+	mustOK(t, err, "pqc Encapsulate")
 	ssDecapCircl, err := kb.suite.decapsTo(kb.circlSK, ctFromPQC)
 	mustOK(t, err, "circl DecapsulateTo")
 	if !bytes.Equal(ssDecapCircl, ssFromPQC) {
@@ -197,7 +198,7 @@ func TestMLKEMInterop(t *testing.T) {
 			badPK, _ := suite.newFromSeed(seed)
 			badPK[0] = 0xFF
 			badPK[1] |= 0x0F // first 12-bit coefficient = 4095 >= 3329
-			if _, err := mlkem.NewPublicKey(suite.params, badPK); err == nil {
+			if _, err := suite.params.ImportPublicKey(badPK); err == nil {
 				t.Fatal("pqc accepted non-canonical ML-KEM public key")
 			}
 			if err := suite.unpackPK(badPK); err == nil {
@@ -205,4 +206,13 @@ func TestMLKEMInterop(t *testing.T) {
 			}
 		})
 	}
+}
+
+func exportPublic(t testing.TB, pk interface{ ExportRaw() ([]byte, error) }) []byte {
+	t.Helper()
+	raw, err := pk.ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

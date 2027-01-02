@@ -180,13 +180,13 @@ func TestCMT4RealTwoKeyXAESGCMCollisionRejected(t *testing.T) {
 	copy(n2[:], wireNonce[12:24])
 	userAAD := []byte("cmt4-collision-aad")
 	aadIn := buildSingleAADForTest(hdr, userAAD)
-	k1Bytes, err := k1.Bytes()
+	k1Bytes, err := k1.ExportRaw()
 	if err != nil {
-		t.Fatalf("k1.Bytes: %v", err)
+		t.Fatalf("k1.ExportRaw: %v", err)
 	}
-	k2Bytes, err := k2.Bytes()
+	k2Bytes, err := k2.ExportRaw()
 	if err != nil {
-		t.Fatalf("k2.Bytes: %v", err)
+		t.Fatalf("k2.ExportRaw: %v", err)
 	}
 	sub1 := deriveXAESSubKeyForTest(t, k1Bytes, wireNonce[:12])
 	sub2 := deriveXAESSubKeyForTest(t, k2Bytes, wireNonce[:12])
@@ -262,8 +262,8 @@ func verifySecretBoxZeroValues(t *testing.T) {
 	if zeroKey.Equal(&zeroKey) {
 		t.Fatalf("zero-value Key.Equal(self) = true, want false")
 	}
-	if _, err := zeroKey.MarshalBinary(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zero-value Key.MarshalBinary err = %v, want ErrInvalidKey", err)
+	if _, err := zeroKey.ExportBinary(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zero-value Key.ExportBinary err = %v, want ErrInvalidKey", err)
 	}
 	var zeroSW secretbox.StreamWriter
 	if _, err := zeroSW.Write([]byte("x")); !errors.Is(err, pqc.ErrInvalidInput) {
@@ -283,7 +283,7 @@ func verifySecretStreamCloseAndCrossSuite(t *testing.T) {
 	defer k2.Destroy()
 
 	var fullBuf bytes.Buffer
-	swGood, _ := k1.NewWriter(&fullBuf, []byte("aad"), secretbox.WithChunkSize(1024))
+	swGood, _ := k1.NewWriterWithConfig(&fullBuf, []byte("aad"), secretbox.WriterConfig{ChunkSize: 1024})
 	_, _ = swGood.Write([]byte("hello stream"))
 	_ = swGood.Close()
 
@@ -291,14 +291,14 @@ func verifySecretStreamCloseAndCrossSuite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewReader: %v", err)
 	}
-	if err := sr.Close(); err != nil {
-		t.Fatalf("StreamReader.Close: %v", err)
+	if err := sr.Close(); !errors.Is(err, pqc.ErrStreamIncomplete) {
+		t.Fatalf("StreamReader.Close: got %v, want ErrStreamIncomplete", err)
 	}
-	if err := sr.Close(); err != nil {
-		t.Fatalf("second StreamReader.Close: %v", err)
+	if err := sr.Close(); !errors.Is(err, pqc.ErrStreamIncomplete) {
+		t.Fatalf("second StreamReader.Close: got %v, want ErrStreamIncomplete", err)
 	}
-	if _, err := sr.Read(make([]byte, 4)); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("Read after Close err = %v, want ErrInvalidInput", err)
+	if _, err := sr.Read(make([]byte, 4)); !errors.Is(err, pqc.ErrClosed) {
+		t.Fatalf("Read after Close err = %v, want ErrClosed", err)
 	}
 	if _, err := k2.NewReader(bytes.NewReader(fullBuf.Bytes()), []byte("aad")); !errors.Is(err, pqc.ErrSuiteMismatch) {
 		t.Fatalf("cross-suite NewReader err = %v, want ErrSuiteMismatch", err)
@@ -329,7 +329,7 @@ func TestSecretStreamWriterPoisonOnBodyIOError(t *testing.T) {
 
 	ioErr := errors.New("connection reset")
 	fw := &failAfterHeaderWriter{hdrBytes: 2 + secretbox.NIST().Spec().EncOrSaltSize + 4, err: ioErr}
-	sw, err := k.NewWriter(fw, []byte("aad"), secretbox.WithChunkSize(1024))
+	sw, err := k.NewWriterWithConfig(fw, []byte("aad"), secretbox.WriterConfig{ChunkSize: 1024})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}

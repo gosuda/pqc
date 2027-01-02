@@ -48,14 +48,14 @@ HOOKS = {
         'sigDeleg, err := sw.senderSK.signWithContext(domAuthStreamDelegateSig, delegDigest[:])': '"sign delegate", domAuthStreamDelegateSig',
         'h.write([]byte(domAuthStreamChunkMsg))': '"digest", frameType, chunkSeq, domAuthStreamChunkMsg',
         'return sw.senderSK.signWithContext(domAuthStreamChunkSig, digest)': '"sign direct", domAuthStreamChunkSig',
-        'return sw.senderSK.suite.sig.sign(sw.ephSK, digest, &pqc.SignOptions{Context: domAuthStreamChunkSig})': '"sign delegate", domAuthStreamChunkSig',
+        'return sw.senderSK.suite.sig.sign(sw.ephSK, digest, domAuthStreamChunkSig)': '"sign delegate", domAuthStreamChunkSig',
         'func advanceChainDelegate(chain0, delegDigest [64]byte, sigDeleg []byte) [64]byte {': '"chain delegate", domAuthStreamChain',
         'func advanceChainChunk(chain [64]byte, sig []byte) [64]byte {': '"chain chunk", domAuthStreamChain',
     },
     'authbox/stream_reader.go': {
-        'vErr := sig.verify(sr.senderVK.raw, delegDigest[:], sigDeleg, &pqc.SignOptions{Context: domAuthStreamDelegateSig})': '"verify delegate", domAuthStreamDelegateSig',
-        'return sr.senderVK.suite.sig.verify(vk, digest, sig, &pqc.SignOptions{Context: domAuthStreamChunkSig})': '"verify chunk", sr.ephVK != nil, domAuthStreamChunkSig',
-        'sr.pending = out': '"emit", ft',
+        'vErr := sig.verify(sr.senderVK.raw, delegDigest[:], sigDeleg, domAuthStreamDelegateSig)': '"verify delegate", domAuthStreamDelegateSig',
+        'return sr.senderVK.suite.sig.verify(vk, digest, sig, domAuthStreamChunkSig)': '"verify chunk", sr.ephVK != nil, domAuthStreamChunkSig',
+        'sr.pending = pt': '"emit", ft',
     },
     'internal/boxaead/stream.go': {
         'xof.Write([]byte(domStreamInit))': '"init", domStreamInit',

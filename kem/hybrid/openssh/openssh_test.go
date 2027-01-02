@@ -17,19 +17,23 @@ func TestOpenSSHSNTRUP761X25519RoundTripAndLowOrderReject(t *testing.T) {
 	}
 	defer sk.Destroy()
 
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil {
-		t.Fatalf("Seed: %v", err)
+		t.Fatalf("ExportSeed: %v", err)
 	}
-	sk2, err := openssh.NewPrivateKey(seed)
+	sk2, err := openssh.ImportSeed(seed)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKey(seed) failed: %v", err)
+		t.Fatalf("ImportSeed failed: %v", err)
 	}
 	defer sk2.Destroy()
 
-	pk, err := openssh.NewPublicKey(sk.PublicKey().Bytes())
+	raw, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := openssh.ImportPublicKey(raw)
 	if err != nil || !pk.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey failed: %v", err)
+		t.Fatalf("ImportPublicKey failed: %v", err)
 	}
 	checkOpenSSHEncapDecap(t, pk, sk)
 	checkOpenSSHLowOrderX25519PKs(t, sk)
@@ -41,7 +45,10 @@ func checkOpenSSHEncapDecap(t *testing.T, pk *openssh.PublicKey, sk *openssh.Pri
 	if err := pk.EncapsulateTo(overlap[:openssh.SharedKeySize], overlap); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("EncapsulateTo overlap err = %v, want ErrInvalidInput", err)
 	}
-	ss1, ct := pk.Encapsulate()
+	ss1, ct, err := pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(ss1) != openssh.SharedKeySize || len(ct) != openssh.CiphertextSize {
 		t.Fatalf("len mismatch: ss=%d ct=%d", len(ss1), len(ct))
 	}
@@ -67,9 +74,12 @@ func checkOpenSSHLowOrderX25519PKs(t *testing.T, sk *openssh.PrivateKey) {
 		{0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00},
 	}
 	for i, pt := range lowOrderX25 {
-		badPK := sk.PublicKey().Bytes()
+		badPK, err := sk.PublicKey().ExportRaw()
+		if err != nil {
+			t.Fatal(err)
+		}
 		copy(badPK[len(badPK)-32:], pt[:])
-		if _, err := openssh.NewPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
+		if _, err := openssh.ImportPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
 			t.Fatalf("low-order X25519 pk #%d err = %v, want ErrInvalidKey", i, err)
 		}
 	}
@@ -89,13 +99,13 @@ func checkFIPS140OnlyOpenSSHConstructors(t *testing.T) {
 		t.Fatalf("GenerateKey: err = %v, want ErrUnsupportedSuite and no key", err)
 	}
 	for _, seed := range [][]byte{nil, make([]byte, openssh.SeedSize)} {
-		if sk, err := openssh.NewPrivateKey(seed); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Errorf("NewPrivateKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(seed), err)
+		if sk, err := openssh.ImportSeed(seed); sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("ImportSeed(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(seed), err)
 		}
 	}
 	for _, raw := range [][]byte{nil, make([]byte, openssh.PublicKeySize)} {
-		if pk, err := openssh.NewPublicKey(raw); pk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
-			t.Errorf("NewPublicKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(raw), err)
+		if pk, err := openssh.ImportPublicKey(raw); pk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+			t.Errorf("ImportPublicKey(%d bytes): err = %v, want ErrUnsupportedSuite and no key", len(raw), err)
 		}
 	}
 }
@@ -127,11 +137,11 @@ func TestZeroValueAndNilSafety(t *testing.T) {
 	}
 	var zeroSK openssh.PrivateKey
 	var nilSK *openssh.PrivateKey
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("zeroSK.Seed err = %v", err)
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("zeroSK.ExportSeed err = %v", err)
 	}
-	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("nilSK.Seed err = %v", err)
+	if _, err := nilSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("nilSK.ExportSeed err = %v", err)
 	}
 	if _, err := zeroSK.Decapsulate(make([]byte, openssh.CiphertextSize)); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.Decapsulate err = %v", err)

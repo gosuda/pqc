@@ -21,8 +21,8 @@ func TestDestroyZeroesAllSecretFields(t *testing.T) {
 	defer sk.mu.RUnlock()
 	assertZeroSlice(t, "sk.seed", sk.seed[:])
 	assertZeroSlice(t, "sk.pqSeed", sk.pqSeed[:])
-	assertZeroSlice(t, "sk.ed", sk.ed[:])
-	if sk.pq != nil || !sk.destroyed {
-		t.Fatal("sk.pq not cleared or destroyed unset")
+	assertZeroSlice(t, "sk.edSeed", sk.edSeed[:])
+	if sk.pq != nil || sk.ed != nil || !sk.destroyed {
+		t.Fatal("component keys not cleared or destroyed unset")
 	}
 }

@@ -1,6 +1,23 @@
 {
-  "revision": "v0.3.2",
+  "revision": "v0.4.0",
   "sha256": {
-    "Refinement/Conservative.lean:Spec.Refinement.Conservative.statecore_reservation_trace_refines": "fb7d6e3e5c9cef6847e1b8dab184c75359ad931848d9e9c101d272d933f238ea"
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.epoch_commit_simulates_spec": "5d986c371f55e465cad15ea0916b00da607ac6c1c6420a06261d4ef9787d51b5",
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.failed_receive_no_mark_or_promote": "042375833871117db02e6df7ca2a10e2c22caabf6b38ec45466c41375c8dbe3f",
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.mode_exclusion_and_termination": "6f1b02ac3149522117766fc4ae171690afdf31639874a6e942500ab1909d9f4e",
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.no_duplicate_delivery": "770a22c638c68ad49c8fc6aa808a30cd226c8f0a7f4c43c131deba4af4806b3e",
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.no_psk_before_confirmation": "9b41b9dc800773847465bf06ebe3a9e1a16ea0256d7aa8ee102071fda3a16b97",
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.ordinary_receive_simulates_spec": "a033721c6e40f49a9a3bceda3a167fa0768775ff7938b0e5d3c038042ec69c0c",
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.pending_promotion_keeps_replay": "8bb83cbd84e3910af0214ddd70769aa6442e6009ffe16ef19f8a79a197fa428c",
+    "Refinement/CascadeHistory.lean:Spec.Refinement.CascadeHistory.rejected_receive_cores_stutter": "ad8eb9f1d612bbbf554a75aa9b9450ba6f4db6dbc6a53f860879b431d3fb9699",
+    "Refinement/Conservative.lean:Spec.Refinement.Conservative.statecore_reservation_trace_refines": "fb7d6e3e5c9cef6847e1b8dab184c75359ad931848d9e9c101d272d933f238ea",
+    "Refinement/StreamHistory.lean:Spec.Refinement.StreamHistory.accepted_header_can_advance": "af1e3ddfabed10fcaee4e5fd938235cd49bc38675c191c5bc7b11cdf6ea1bbdd",
+    "Refinement/StreamHistory.lean:Spec.Refinement.StreamHistory.authentication_failure_histories": "173aa88ba7e349bff64c5bc9a3f2aaf4878495d1739b07e895b3ff9d987492d4",
+    "Refinement/StreamHistory.lean:Spec.Refinement.StreamHistory.initialized_history_refines": "7440cd855127484e5aaaf0335e398fba24cd945c25039a605a8cdda2d0aca78a",
+    "Refinement/StreamHistory.lean:Spec.Refinement.StreamHistory.protocol_rejection_histories": "4eebc5296d8f6d069db0bfcb77ef99a2c0bd486b31092d62b3124a836e614f25",
+    "Refinement/StreamHistory.lean:Spec.Refinement.StreamHistory.successful_histories": "6dfee1d137c558a877c4b929f9a1e379c2bf34dcadf5907745dc3c056371c495",
+    "Refinement/StreamHistory.lean:Spec.Refinement.StreamHistory.terminal_suffix": "dbde1f7d645b47a5d9670cc14600360c77f52b00af31e92391860859981a3ed4",
+    "Refinement/WireTranslation.lean:Spec.Refinement.WireTranslation.decodeU16BE_translation": "ebe67cc19e1d0175803f556fa45975ae895e81bcb1f1716421402d8db928dea4",
+    "Refinement/WireTranslation.lean:Spec.Refinement.WireTranslation.decodeU32BE_translation": "15d817b2fcfd66c546f750c095db83fbe2d99c187c178f504faed89542c69847",
+    "Refinement/WireTranslation.lean:Spec.Refinement.WireTranslation.validateStreamHeaderBounds_translation": "b78cdcd2c37bb2686ad7c9d439726ef807bc86ccc86ac08105513f5887154c2c"
   }
 }

@@ -13,9 +13,9 @@ func buildFuzzSeedIdentity(f *testing.F, s Suite, salt byte) *Identity {
 	for i := range seed {
 		seed[i] = byte(i) ^ salt
 	}
-	id, err := s.ParseIdentitySeed(seed[:])
+	id, err := s.ImportIdentitySeed(seed[:])
 	if err != nil {
-		f.Fatalf("ParseIdentitySeed: %v", err)
+		f.Fatalf("ImportIdentitySeed: %v", err)
 	}
 	return id
 }
@@ -27,12 +27,12 @@ func FuzzCascadeParsers(f *testing.F) {
 	defer alice.Destroy()
 	defer bob.Destroy()
 
-	cliXX, _ := NewClient(&Config{Suite: s, LocalIdentity: alice})
+	cliXX, _ := NewClient(ClientConfig{Identity: alice, Peer: AnyPeer()})
 	xxF1, _ := cliXX.WriteFlight(nil, nil)
 	cliXX.Destroy()
 
-	cliIK, _ := NewClient(&Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: true})
-	srvIK, _ := NewServer(&Config{Suite: s, LocalIdentity: bob, HeaderMask: true})
+	cliIK, _ := NewClient(ClientConfig{Identity: alice, Peer: PinnedPeer(bob.PublicKey()), Datagram: DatagramConfig{HeaderMask: true}})
+	srvIK, _ := NewServer(ServerConfig{Identity: bob, Peer: AnyPeer(), Datagram: DatagramConfig{HeaderMask: true}})
 	ikF1, _ := cliIK.WriteFlight(nil, nil)
 	_, _ = srvIK.ReadFlight(ikF1)
 	ikF2, _ := srvIK.WriteFlight(nil, nil)
@@ -46,7 +46,7 @@ func FuzzCascadeParsers(f *testing.F) {
 	f.Add([]byte(nil))
 	f.Add([]byte{0x30, 0x21})
 	f.Add([]byte{0x31, 0x21})
-	if idBin, err := bob.MarshalBinary(); err == nil {
+	if idBin, err := bob.ExportBinary(); err == nil {
 		f.Add(idBin)
 	}
 	if pkBin, err := bob.PublicKey().MarshalBinary(); err == nil {
@@ -60,11 +60,11 @@ func FuzzCascadeParsers(f *testing.F) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = s.UnmarshalStaticPublicKey(data)
-		if id, err := s.UnmarshalIdentity(data); err == nil {
+		_, _ = s.ParseStaticPublicKey(data)
+		if id, err := s.ParseIdentity(data); err == nil {
 			id.Destroy()
 		}
-		if srv, err := NewServer(&Config{Suite: s, LocalIdentity: bob}); err == nil {
+		if srv, err := NewServer(ServerConfig{Identity: bob, Peer: AnyPeer()}); err == nil {
 			_, _ = srv.ReadFlight(data)
 			srv.Destroy()
 		}
@@ -96,7 +96,7 @@ func fuzzDatagramAndStream(s Suite, alice, bob *Identity, data []byte) {
 		if sr, err := sessSt.NewReader(bytes.NewReader(data), []byte("aad")); err == nil {
 			var out [64]byte
 			_, _ = sr.Read(out[:])
-			sr.Destroy()
+			sr.Abort()
 		}
 		sessSt.Destroy()
 	}

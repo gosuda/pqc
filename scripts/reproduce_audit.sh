@@ -336,17 +336,21 @@ verify_reproducible_binary() {
 		fi
 	fi
 
-	if strings "$bin_a" | grep -F "${patterns[@]}" >/dev/null 2>&1; then
+	if LC_ALL=C grep -aF "${patterns[@]}" "$bin_a" >/dev/null; then
 		echo "reproduce_audit: deterministic build check failed: embedded source path or build ID found in $label" >&2
+		return 1
+	elif [ "$?" -ne 1 ]; then
+		echo "reproduce_audit: could not inspect $label" >&2
 		return 1
 	fi
 	local bid
-	bid="$(go tool buildid "$bin_a" 2>/dev/null || true)"
+	bid="$(go tool buildid "$bin_a")" || return 1
 	if [ -n "$bid" ]; then
 		echo "reproduce_audit: deterministic build check failed: non-empty Go buildid in $label: $bid" >&2
 		return 1
 	fi
 	printf "deterministic reproducible build verified [%s]: sha256=%s (0 embedded source paths, 0 build IDs)\n" "$label" "$sha_a"
+	printf '%s  %s\n' "$sha_a" "$label" >> "$WORK_TMP/reproducible.sha256"
 }
 
 read_gomod_ver() {
@@ -442,19 +446,12 @@ func main() {
 		panic(err)
 	}
 	defer srvID.Destroy()
-	cliHS, err := cascade.NewClient(&cascade.Config{
-		Suite:         casSuite,
-		LocalIdentity: cliID,
-		RemoteStatic:  srvID.PublicKey(),
-	})
+	cliHS, err := cascade.NewClient(cascade.ClientConfig{Identity:cliID, Peer:cascade.PinnedPeer(srvID.PublicKey())})
 	if err != nil {
 		panic(err)
 	}
 	defer cliHS.Destroy()
-	srvHS, err := cascade.NewServer(&cascade.Config{
-		Suite:         casSuite,
-		LocalIdentity: srvID,
-	})
+	srvHS, err := cascade.NewServer(cascade.ServerConfig{Identity:srvID, Peer:cascade.PinnedPeer(cliID.PublicKey())})
 	if err != nil {
 		panic(err)
 	}
@@ -626,6 +623,7 @@ if [ -n "$OUT_DIR" ]; then
 	mkdir -p "$OUT_DIR"
 	cp "$SUMMARY_FILE" "$OUT_DIR/audit-summary.txt"
 	cp "$RECEIPT_FILE" "$OUT_DIR/audit-receipt.json"
+	cp "$WORK_TMP/reproducible.sha256" "$OUT_DIR/reproducible.sha256"
 	(
 		cd "$REPO_ROOT"
 		find spec/lean4/Spec spec/lean4/lakefile.lean spec/lean4/lean-toolchain spec/generated spec/protocol verify verify/gobra/manifest.json verify/gobra/shards spec/generated/simd_contracts.json -type f \( -name '*.lean' -o -name '*.smt2' -o -name '*.cl' -o -name '*.gobra' -o -name '*.yml' -o -name '*.ini' -o -name '*.sh' -o -name '*.py' -o -name '*.c' -o -name '*.pv' -o -name '*.ocv' -o -name '*.txt' -o -name '*.json' -o -name 'lean-toolchain' \) | LC_ALL=C sort -u | while IFS= read -r f; do

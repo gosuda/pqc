@@ -80,13 +80,14 @@ func expandSnapshotForEqual(spec paramSpec, snap *equalSnapshot) bool {
 func (sk *PrivateKey) isAlive() bool {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	return !sk.destroyed && sk.isInitializedLocked()
+	_, err := sk.activePublicLocked()
+	return err == nil
 }
 
 func (sk *PrivateKey) snapshotForEqual(dst *equalSnapshot) {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || !sk.isInitializedLocked() {
+	if _, err := sk.activePublicLocked(); err != nil {
 		return
 	}
 	dst.alive = true

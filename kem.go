@@ -26,6 +26,7 @@ type KEM interface { //nolint:complexity // unified KEM metadata and operation c
 // AEAD extends cipher.AEAD with security introspection and explicit key zeroization.
 type AEAD interface {
 	cipher.AEAD
+	Support(Operation) OperationSupport
 	Security() Security
 	Destroy()
 }

@@ -2,7 +2,6 @@ package hqc_test
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -35,7 +34,7 @@ func TestHQCAllSetsRoundTrip(t *testing.T) {
 
 func checkHQCSetRoundTrip(t *testing.T, p hqc.Parameters, pkLen, ctLen int) {
 	t.Helper()
-	if p.PublicKeySize() != pkLen || p.CiphertextSize() != ctLen || p.PrivateKeySize() != hqc.SeedSize || p.SharedKeySize() != hqc.SharedKeySize {
+	if p.PublicKeySize() != pkLen || p.CiphertextSize() != ctLen || p.SeedSize() != hqc.SeedSize || p.SharedKeySize() != hqc.SharedKeySize {
 		t.Fatalf("sizes mismatch for %s", p)
 	}
 	sk, err := hqc.GenerateKey(p)
@@ -44,12 +43,13 @@ func checkHQCSetRoundTrip(t *testing.T, p hqc.Parameters, pkLen, ctLen int) {
 	}
 	defer sk.Destroy()
 
-	var _ crypto.Decapsulator = sk
-	var _ crypto.Encapsulator = sk.PublicKey()
-
-	pk2, err := hqc.NewPublicKey(p, sk.PublicKey().Bytes())
+	rawPK, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk2, err := p.ImportPublicKey(rawPK)
 	if err != nil || !pk2.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip failed: %v", err)
+		t.Fatalf("ImportPublicKey round-trip failed: %v", err)
 	}
 	sk2 := checkHQCSeedRoundTrip(t, p, sk)
 	defer sk2.Destroy()
@@ -59,24 +59,32 @@ func checkHQCSetRoundTrip(t *testing.T, p hqc.Parameters, pkLen, ctLen int) {
 
 func checkHQCSeedRoundTrip(t *testing.T, p hqc.Parameters, sk *hqc.PrivateKey) *hqc.PrivateKey {
 	t.Helper()
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil || len(seed) != hqc.SeedSize {
 		t.Fatalf("Seed failed: err=%v len=%d", err, len(seed))
 	}
-	var seedBuf [hqc.SeedSize]byte
-	if err := sk.SeedTo(seedBuf[:]); err != nil || !bytes.Equal(seedBuf[:], seed) {
-		t.Fatalf("SeedTo mismatch: %v", err)
+	seedCopy, err := sk.ExportSeed()
+	if err != nil || !bytes.Equal(seedCopy, seed) {
+		t.Fatalf("ExportSeed mismatch: %v", err)
 	}
-	sk2, err := hqc.NewPrivateKey(p, seed)
+	first := seed[0]
+	seedCopy[0] ^= 1
+	if seed[0] != first {
+		t.Fatal("ExportSeed returned shared storage")
+	}
+	sk2, err := p.ImportSeed(seed)
 	if err != nil || !sk2.Equal(sk) {
-		t.Fatalf("NewPrivateKey round-trip failed: %v", err)
+		t.Fatalf("ImportSeed round-trip failed: %v", err)
 	}
 	return sk2
 }
 
 func checkHQCEncapDecap(t *testing.T, pk *hqc.PublicKey, sk *hqc.PrivateKey, ctLen int) {
 	t.Helper()
-	ss1, ct := pk.Encapsulate()
+	ss1, ct, err := pk.Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(ss1) != hqc.SharedKeySize || len(ct) != ctLen {
 		t.Fatalf("ss/ct len mismatch: %d / %d", len(ss1), len(ct))
 	}
@@ -109,7 +117,7 @@ func checkHQCRejectAndAlias(t *testing.T, sk *hqc.PrivateKey, ss1, ct []byte) {
 
 func TestZeroValueAndNilSafety(t *testing.T) {
 	var zeroP hqc.Parameters
-	if zeroP.String() != "hqc-invalid" || zeroP.PublicKeySize() != 0 || zeroP.PrivateKeySize() != 0 || zeroP.CiphertextSize() != 0 || zeroP.SharedKeySize() != 0 {
+	if zeroP.String() != "hqc-invalid" || zeroP.PublicKeySize() != 0 || zeroP.SeedSize() != 0 || zeroP.CiphertextSize() != 0 || zeroP.SharedKeySize() != 0 {
 		t.Fatalf("zero Parameters returned unexpected metadata: %+v", zeroP)
 	}
 	checkHQCZeroPublicKeySafety(t)
@@ -132,10 +140,10 @@ func checkHQCZeroPrivateKeySafety(t *testing.T) {
 	t.Helper()
 	var zeroSK hqc.PrivateKey
 	var nilSK *hqc.PrivateKey
-	if _, err := zeroSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := zeroSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("zeroSK.Seed err = %v, want ErrInvalidKey", err)
 	}
-	if _, err := nilSK.Seed(); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := nilSK.ExportSeed(); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("nilSK.Seed err = %v, want ErrInvalidKey", err)
 	}
 	if _, err := zeroSK.Decapsulate(make([]byte, 4433)); !errors.Is(err, pqc.ErrInvalidKey) {
@@ -152,15 +160,21 @@ func TestHQCNonCanonicalAndConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Non-zero unused high bits in final byte of pk must be rejected.
-	badPK := sk.PublicKey().Bytes()
+	badPK, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
 	badPK[len(badPK)-1] |= 0x80
-	if _, err := hqc.NewPublicKey(p, badPK); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportPublicKey(badPK); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("non-canonical pk err = %v, want ErrInvalidKey", err)
 	}
 	if _, err := sk.Decapsulate(make([]byte, p.CiphertextSize()-1)); !errors.Is(err, pqc.ErrInvalidCiphertext) {
 		t.Fatalf("short ct err = %v", err)
 	}
-	_, ct := sk.PublicKey().Encapsulate()
+	_, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	decap := func() {
 		_, _ = sk.Decapsulate(ct)
@@ -176,7 +190,7 @@ func TestHQCNonCanonicalAndConcurrency(t *testing.T) {
 	if _, err := sk.Decapsulate(ct); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("post-destroy Decapsulate err = %v, want ErrKeyDestroyed", err)
 	}
-	if _, err := sk.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+	if _, err := sk.ExportSeed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
 		t.Fatalf("post-destroy Seed err = %v, want ErrKeyDestroyed", err)
 	}
 }

@@ -68,9 +68,6 @@ func wrapStdPrivateKey(params Parameters, stdSK *stdmldsa.PrivateKey) (*PrivateK
 	if err != nil {
 		return nil, err
 	}
-	if stdSK == nil || stdSK.PublicKey() == nil {
-		return nil, pqc.ErrInvalidKey
-	}
 	stdPK := stdSK.PublicKey()
 	pkBytes := stdPubBytes(stdPK)
 	pkSize := spec.pkSize
@@ -82,10 +79,6 @@ func wrapStdPrivateKey(params Parameters, stdSK *stdmldsa.PrivateKey) (*PrivateK
 		subtleext.ClearBytes(seedBytes)
 		return nil, pqc.ErrInvalidKey
 	}
-	var seedBuf [SeedSize]byte
-	copy(seedBuf[:], seedBytes)
-	subtleext.ClearBytes(seedBytes)
-
 	pub := &PublicKey{params: params, rawLen: pkSize, std: stdPublicBackend{pk: stdPK}}
 	copy(pub.raw[:], pkBytes)
 	sumSHAKE256FIPSOrCleanroom(pub.tr[:], pkBytes)
@@ -93,11 +86,11 @@ func wrapStdPrivateKey(params Parameters, stdSK *stdmldsa.PrivateKey) (*PrivateK
 	sk := &PrivateKey{
 		params:  params,
 		hasSeed: true,
-		seed:    seedBuf,
+		seed:    [SeedSize]byte(seedBytes),
 		pub:     pub,
 		std:     stdPrivateBackend{sk: stdSK},
 	}
-	subtleext.Clear32(&seedBuf)
+	subtleext.ClearBytes(seedBytes)
 	return sk, nil
 }
 
@@ -137,45 +130,26 @@ func (b *stdPrivateBackend) release() {
 	b.sk = nil
 }
 
-func (b *stdPrivateBackend) signPure(msg []byte, ctxStr string, deterministic bool) ([]byte, bool, error) {
-	if b.sk == nil {
-		return nil, false, nil
-	}
+func (b *stdPrivateBackend) signPure(msg []byte, ctxStr string, deterministic bool) ([]byte, error) {
 	opts := &stdmldsa.Options{Context: ctxStr}
 	if deterministic {
-		sig, err := b.sk.SignDeterministic(msg, opts)
-		return sig, true, err
+		return b.sk.SignDeterministic(msg, opts)
 	}
-	sig, err := b.sk.Sign(rand.Reader, msg, opts)
-	return sig, true, err
+	return b.sk.Sign(rand.Reader, msg, opts)
 }
 
-func (b *stdPrivateBackend) signExternalMu(mu []byte, deterministic bool) ([]byte, bool, error) {
-	if b.sk == nil {
-		return nil, false, nil
-	}
+func (b *stdPrivateBackend) signExternalMu(mu []byte, deterministic bool) ([]byte, error) {
 	if deterministic {
-		sig, err := b.sk.SignDeterministic(mu, crypto.MLDSAMu)
-		return sig, true, err
+		return b.sk.SignDeterministic(mu, crypto.MLDSAMu)
 	}
-	sig, err := b.sk.Sign(rand.Reader, mu, crypto.MLDSAMu)
-	return sig, true, err
+	return b.sk.Sign(rand.Reader, mu, crypto.MLDSAMu)
 }
 
-func (b *stdPublicBackend) verifyPure(msg, sig []byte, ctxStr string) (bool, error) {
-	if b.pk == nil {
-		return false, nil
-	}
+func (b *stdPublicBackend) verifyPure(msg, sig []byte, ctxStr string) error {
 	if err := stdmldsa.Verify(b.pk, msg, sig, &stdmldsa.Options{Context: ctxStr}); err != nil {
-		return true, pqc.ErrInvalidSignature
+		return pqc.ErrInvalidSignature
 	}
-	return true, nil
-}
-
-func (b *stdPublicBackend) verifyExternalMu(_, _ []byte) (bool, error) {
-	// Go 1.27 crypto/mldsa.Verify only accepts *Options (pure ML-DSA with optional Context),
-	// not ExternalMu; fall back to the verified cleanroom verifier.
-	return false, nil
+	return nil
 }
 
 func isStdExternalMuHash(h crypto.Hash) bool {
@@ -189,9 +163,6 @@ func resolveStdSignerOpts(opts crypto.SignerOpts) (resolvedSignOpts, error) {
 	}
 	if so == nil {
 		return resolvedSignOpts{}, nil
-	}
-	if len(so.Context) > pqc.MaxContextLength {
-		return resolvedSignOpts{}, pqc.ErrInvalidInput
 	}
 	return resolvedSignOpts{ctx: so.Context}, nil
 }

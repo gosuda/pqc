@@ -35,6 +35,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		{name: "godebug block", work: isolationWorkspaceFixture + "godebug (\n\tdefault=go1.26\n\tfips140=on\n)\n", want: "godebug directives"},
 		{name: "circl checksum", work: isolationWorkspaceFixture, sum: "github.com/cloudflare/circl v1.0.0 h1:unused\n", want: "go.work.sum contains isolated dependency github.com/cloudflare/circl"},
 		{name: "wycheproof checksum", work: isolationWorkspaceFixture, sum: "github.com/c2sp/wycheproof\tv0.0.0/go.mod h1:unused\n", want: "go.work.sum contains isolated dependency github.com/c2sp/wycheproof"},
+		{name: "external provider harness", work: isolationWorkspaceFixture, sum: "gosuda.org/pqc/test/interop40 v0.0.0 h1:unused\n", want: "go.work.sum contains isolated dependency gosuda.org/pqc/test/interop40"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newIsolationWorkspaceFixture(t)
@@ -44,7 +45,7 @@ func TestWorkspaceIsolation(t *testing.T) {
 		})
 	}
 
-	for _, rel := range []string{"go.work", "go.work.sum", "test/circlinterop", "test/wycheproof"} {
+	for _, rel := range []string{"go.work", "go.work.sum", "test/circlinterop", "test/wycheproof", "test/interop40"} {
 		t.Run("missing/"+rel, func(t *testing.T) {
 			root := newIsolationWorkspaceFixture(t)
 			if err := os.RemoveAll(filepath.Join(root, rel)); err != nil {
@@ -187,6 +188,7 @@ func TestTaggedPackageIsolation(t *testing.T) {
 		{"KEM fixture imports", "seed_pqckat.go", "pqc", "gosuda.org/pqc/internal/kemtest", "depends on forbidden gosuda.org/pqc/internal/kemtest"},
 		{"ACVP fixture imports", "seed_pqckat.go", "pqc", "gosuda.org/pqc/internal/acvptest", "depends on forbidden gosuda.org/pqc/internal/acvptest"},
 		{"testing in production deps", "seed_pqckat.go", "pqc", "testing", "depends on forbidden testing"},
+		{"stateful helper in production", "seed_pqckat.go", "pqc", "gosuda.org/pqc/sign/stateful/statefultest", "depends on forbidden gosuda.org/pqc/sign/stateful/statefultest"},
 		{"testing in test imports", "seed_pqckat_test.go", "pqc", "testing", ""},
 		{"testing in external test imports", "seed_pqckat_test.go", "pqc_test", "testing", ""},
 		{"baseline dependency", "sealbox/seed_pqckat.go", "sealbox", "gosuda.org/pqc/kem/frodo", "baseline package gosuda.org/pqc/sealbox depends on forbidden gosuda.org/pqc/kem/frodo"},
@@ -222,6 +224,7 @@ func writeTaggedPackageFixture(t *testing.T, root, imp string) {
 	writeIsolationFile(t, root, "pqc.go", "package pqc\n")
 	writeIsolationFile(t, root, "cgo.go", "package pqc\nimport \"C\"\nimport _ \"testing\"\n")
 	writeIsolationFile(t, root, "sign/exp/internal/sigtest/sigtest.go", "package sigtest\nimport _ \"testing\"\n")
+	writeIsolationFile(t, root, "sign/stateful/statefultest/conformance.go", "package statefultest\nimport _ \"testing\"\n")
 	writeIsolationFile(t, root, "internal/kemtest/kemtest.go", "package kemtest\n")
 	writeIsolationFile(t, root, "internal/acvptest/acvptest.go", "package acvptest\n")
 	writeIsolationFile(t, root, "kem/frodo/frodo.go", "package frodo\n")
@@ -263,6 +266,7 @@ func newIsolationWorkspaceFixture(t *testing.T) string {
 	}
 	writeIsolationFile(t, root, "test/circlinterop/circl_test.go", "package circlinterop\n")
 	writeIsolationFile(t, root, "test/wycheproof/vectors_test.go", "package wycheproof\n")
+	writeIsolationFile(t, root, "test/interop40/main.go", "package main\n")
 	return root
 }
 

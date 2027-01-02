@@ -20,18 +20,18 @@ func newDeterministicSealboxKey(f *testing.F, suite sealbox.Suite) (*sealbox.Pri
 	for i := 2; i < len(raw); i++ {
 		raw[i] = byte(i + 1)
 	}
-	sk, err := suite.UnmarshalPrivateKey(raw)
+	sk, err := suite.ParsePrivateKey(raw)
 	if err != nil {
-		f.Fatalf("UnmarshalPrivateKey: %v", err)
+		f.Fatalf("ParsePrivateKey: %v", err)
 	}
 	var pskRaw [sealbox.MinPSKSize]byte
 	for i := range pskRaw {
 		pskRaw[i] = byte(i + 11)
 	}
-	psk, err := sealbox.NewPSK(pskRaw[:])
+	psk, err := sealbox.ImportPSK(pskRaw[:])
 	if err != nil {
 		sk.Destroy()
-		f.Fatalf("NewPSK: %v", err)
+		f.Fatalf("ImportPSK: %v", err)
 	}
 	return sk, psk
 }
@@ -41,16 +41,17 @@ func makeValidSealStream(f *testing.F, pk *sealbox.PublicKey, psk *sealbox.PSK, 
 	var buf bytes.Buffer
 	var sw *sealbox.StreamWriter
 	var err error
+	cfg := sealbox.WriterConfig{ChunkSize: 1024}
 	if psk != nil {
-		sw, err = pk.NewWriterWithPSK(&buf, psk, aad, sealbox.WithChunkSize(1024))
+		sw, err = pk.NewWriterWithPSKWithConfig(&buf, psk, aad, cfg)
 	} else {
-		sw, err = pk.NewWriter(&buf, aad, sealbox.WithChunkSize(1024))
+		sw, err = pk.NewWriterWithConfig(&buf, aad, cfg)
 	}
 	if err != nil {
 		f.Fatalf("NewWriter: %v", err)
 	}
 	if _, err := sw.Write([]byte("fuzz-stream-payload")); err != nil {
-		sw.Destroy()
+		_ = sw.Abort()
 		f.Fatalf("StreamWriter.Write: %v", err)
 	}
 	if err := sw.Close(); err != nil {
@@ -106,8 +107,8 @@ func FuzzSealboxOpen(f *testing.F) {
 		}
 		_, _ = sk.Open(data, aad)
 		_, _ = sk.OpenWithPSK(psk, data, aad)
-		_, _ = suite.UnmarshalPublicKey(data)
-		if k, err := suite.UnmarshalPrivateKey(data); err == nil {
+		_, _ = suite.ParsePublicKey(data)
+		if k, err := suite.ParsePrivateKey(data); err == nil {
 			k.Destroy()
 		}
 		if sr, err := sk.NewReader(bytes.NewReader(data), aad); err == nil {

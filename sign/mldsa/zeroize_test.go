@@ -17,14 +17,19 @@ func verifyMLDSAZeroize(t *testing.T, params Parameters) {
 	if err != nil {
 		t.Fatalf("%s GenerateKey: %v", params, err)
 	}
+	sk.mu.RLock()
+	local := sk.local
+	sk.mu.RUnlock()
 	sk.Destroy()
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
 	assertZeroSlice(t, params.String()+" sk.seed", sk.seed[:])
-	assertZeroSlice(t, params.String()+" sk.skRaw", sk.skRaw[:])
-	assertZeroSlice(t, params.String()+" sk.expanded.key", sk.expanded.key[:])
-	assertZeroSlice(t, params.String()+" sk.expanded.rho", sk.expanded.rho[:])
-	if sk.std.usesStdlib() || !sk.destroyed {
+	if local != nil {
+		assertZeroSlice(t, params.String()+" local.raw", local.raw[:])
+		assertZeroSlice(t, params.String()+" local.expanded.key", local.expanded.key[:])
+		assertZeroSlice(t, params.String()+" local.expanded.rho", local.expanded.rho[:])
+	}
+	if sk.local != nil || sk.std.usesStdlib() || !sk.destroyed {
 		t.Fatalf("%s std backend not released or destroyed unset", params)
 	}
 }

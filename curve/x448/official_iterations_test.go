@@ -44,12 +44,12 @@ func TestOfficialRFC7748X448Iterations(t *testing.T) {
 
 func iterateECDH(t *testing.T, k, u [PublicKeySize]byte) [PublicKeySize]byte {
 	t.Helper()
-	sk, err := NewPrivateKey(k[:])
+	sk, err := ImportSeed(k[:])
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.Destroy()
-	pk, err := NewPublicKey(u[:])
+	pk, err := ImportPublicKey(u[:])
 	if err != nil {
 		t.Fatal(err)
 	}

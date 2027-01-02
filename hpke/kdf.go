@@ -17,7 +17,14 @@ import (
 const turboSHAKEDomainSep uint8 = 0x1F
 
 // KDF identifies an RFC 9180bis / draft-ietf-hpke-pq Key Derivation Function.
-type KDF struct {
+type KDF interface {
+	ID() uint16
+	OneStage() bool
+	Size() int
+	hpkeKDF() kdfAlgorithm
+}
+
+type kdfAlgorithm struct {
 	id uint16
 }
 
@@ -32,56 +39,58 @@ type kdfOp struct {
 }
 
 // HKDFSHA256 returns the HKDF-SHA256 KDF (0x0001).
-func HKDFSHA256() KDF { return KDF{id: pqc.KDFIDHKDFSHA256} }
+func HKDFSHA256() KDF { return kdfAlgorithm{id: pqc.KDFIDHKDFSHA256} }
 
 // HKDFSHA384 returns the HKDF-SHA384 KDF (0x0002).
-func HKDFSHA384() KDF { return KDF{id: pqc.KDFIDHKDFSHA384} }
+func HKDFSHA384() KDF { return kdfAlgorithm{id: pqc.KDFIDHKDFSHA384} }
 
 // HKDFSHA512 returns the HKDF-SHA512 KDF (0x0003).
-func HKDFSHA512() KDF { return KDF{id: pqc.KDFIDHKDFSHA512} }
+func HKDFSHA512() KDF { return kdfAlgorithm{id: pqc.KDFIDHKDFSHA512} }
 
 // SHAKE128 returns the one-stage SHAKE128 KDF (0x0010).
-func SHAKE128() KDF { return KDF{id: pqc.KDFIDSHAKE128} }
+func SHAKE128() KDF { return kdfAlgorithm{id: pqc.KDFIDSHAKE128} }
 
 // SHAKE256 returns the one-stage SHAKE256 KDF (0x0011).
-func SHAKE256() KDF { return KDF{id: pqc.KDFIDSHAKE256} }
+func SHAKE256() KDF { return kdfAlgorithm{id: pqc.KDFIDSHAKE256} }
 
 // TurboSHAKE128 returns the one-stage TurboSHAKE128 KDF (0x0012).
-func TurboSHAKE128() KDF { return KDF{id: pqc.KDFIDTurboSHAKE128} }
+func TurboSHAKE128() KDF { return kdfAlgorithm{id: pqc.KDFIDTurboSHAKE128} }
 
 // TurboSHAKE256 returns the one-stage TurboSHAKE256 KDF (0x0013).
-func TurboSHAKE256() KDF { return KDF{id: pqc.KDFIDTurboSHAKE256} }
+func TurboSHAKE256() KDF { return kdfAlgorithm{id: pqc.KDFIDTurboSHAKE256} }
 
 // NewKDF returns the KDF for id, or ErrUnsupportedSuite if unknown.
 func NewKDF(id uint16) (KDF, error) {
-	k := KDF{id: id}
+	k := kdfAlgorithm{id: id}
 	if !k.valid() {
-		return KDF{}, pqc.ErrUnsupportedSuite
+		return nil, pqc.ErrUnsupportedSuite
 	}
 	return k, nil
 }
 
-func (k KDF) valid() bool {
+func (k kdfAlgorithm) hpkeKDF() kdfAlgorithm { return k }
+
+func (k kdfAlgorithm) valid() bool {
 	_, _, ok := lookupHPKEKDFCore(k.id)
 	return ok
 }
 
 // ID returns the 16-bit RFC 9180bis KDF identifier.
-func (k KDF) ID() uint16 { return k.id }
+func (k kdfAlgorithm) ID() uint16 { return k.id }
 
 // OneStage reports whether k is a one-stage XOF KDF (SHAKE or TurboSHAKE).
-func (k KDF) OneStage() bool {
+func (k kdfAlgorithm) OneStage() bool {
 	_, oneStage, _ := lookupHPKEKDFCore(k.id)
 	return oneStage
 }
 
 // Size returns the digest / exporter secret size Nh in bytes.
-func (k KDF) Size() int {
+func (k kdfAlgorithm) Size() int {
 	nh, _, _ := lookupHPKEKDFCore(k.id)
 	return nh
 }
 
-func (k KDF) fipsMode() pqc.FIPSMode {
+func (k kdfAlgorithm) fipsMode() pqc.FIPSMode {
 	switch k.id {
 	case pqc.KDFIDHKDFSHA256, pqc.KDFIDHKDFSHA384, pqc.KDFIDHKDFSHA512, pqc.KDFIDSHAKE128, pqc.KDFIDSHAKE256:
 		return pqc.FIPSDelegated
@@ -90,7 +99,7 @@ func (k KDF) fipsMode() pqc.FIPSMode {
 	}
 }
 
-func (k KDF) hashFunc() func() hash.Hash {
+func (k kdfAlgorithm) hashFunc() func() hash.Hash {
 	switch k.id {
 	case pqc.KDFIDHKDFSHA256:
 		return sha256.New
@@ -103,7 +112,7 @@ func (k KDF) hashFunc() func() hash.Hash {
 	}
 }
 
-func (k KDF) labeledExtract(op kdfOp) ([]byte, error) {
+func (k kdfAlgorithm) labeledExtract(op kdfOp) ([]byte, error) {
 	hf := k.hashFunc()
 	if hf == nil {
 		return nil, pqc.ErrUnsupportedSuite
@@ -117,7 +126,7 @@ func (k KDF) labeledExtract(op kdfOp) ([]byte, error) {
 	return hkdf.Extract(hf, labeledIKM, op.salt)
 }
 
-func (k KDF) labeledExpand(op kdfOp) ([]byte, error) {
+func (k kdfAlgorithm) labeledExpand(op kdfOp) ([]byte, error) {
 	hf := k.hashFunc()
 	if hf == nil {
 		return nil, pqc.ErrUnsupportedSuite
@@ -148,7 +157,7 @@ func labeledDeriveStdSHAKE(s *sha3.SHAKE, op kdfOp, labelLenBuf, outLenBuf [2]by
 	return out
 }
 
-func (k KDF) labeledDeriveFIPS(op kdfOp, labelLenBuf, outLenBuf [2]byte) ([]byte, bool) {
+func (k kdfAlgorithm) labeledDeriveFIPS(op kdfOp, labelLenBuf, outLenBuf [2]byte) ([]byte, bool) {
 	switch k.id {
 	case pqc.KDFIDSHAKE128:
 		return labeledDeriveStdSHAKE(sha3.NewSHAKE128(), op, labelLenBuf, outLenBuf), true
@@ -159,7 +168,7 @@ func (k KDF) labeledDeriveFIPS(op kdfOp, labelLenBuf, outLenBuf [2]byte) ([]byte
 	}
 }
 
-func (k KDF) labeledDerive(op kdfOp) ([]byte, error) {
+func (k kdfAlgorithm) labeledDerive(op kdfOp) ([]byte, error) {
 	labelLen, err := toUint16Len(len(op.label))
 	if err != nil {
 		return nil, err

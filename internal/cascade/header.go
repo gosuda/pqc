@@ -416,7 +416,12 @@ func stage0Encap(pub *PublicKey) (epk0, ss0 []byte, err error) {
 		outSS := make([]byte, x448.SharedKeySize)
 		copy(outSS, ss[:])
 		subtleext.Clear56(&ss)
-		return eph.PublicKey().Bytes(), outSS, nil
+		epk0, err = eph.PublicKey().ExportRaw()
+		if err != nil {
+			subtleext.ClearBytes(outSS)
+			return nil, nil, err
+		}
+		return epk0, outSS, nil
 	case pqc.ClassicalKEMP521:
 		return ecdhStage0Encap(ecdh.P521(), pub.ecdhPK)
 	default:
@@ -439,7 +444,7 @@ func ecdhStage0Encap(curve ecdh.Curve, remote *ecdh.PublicKey) ([]byte, []byte, 
 func stage0Decap(sk *PrivateKey, epk0 []byte) ([]byte, error) {
 	switch sk.Profile.Classical {
 	case pqc.ClassicalKEMX448:
-		peer, err := x448.NewPublicKey(epk0)
+		peer, err := x448.ImportPublicKey(epk0)
 		if err != nil {
 			return nil, pqc.ErrOpenFailed
 		}

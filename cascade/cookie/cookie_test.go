@@ -20,9 +20,14 @@ func sampleF1(tag byte) []byte {
 	return f1
 }
 
-func mustGuard(t *testing.T, opts ...cookie.Option) *cookie.CookieGuard {
+func mustGuard(t *testing.T) *cookie.CookieGuard {
 	t.Helper()
-	g, err := cookie.NewCookieGuard(opts...)
+	return mustGuardWithConfig(t, cookie.Config{})
+}
+
+func mustGuardWithConfig(t *testing.T, cfg cookie.Config) *cookie.CookieGuard {
+	t.Helper()
+	g, err := cookie.NewCookieGuardWithConfig(cfg)
 	if err != nil {
 		t.Fatalf("NewCookieGuard: %v", err)
 	}
@@ -142,10 +147,10 @@ func TestCookieGuardPeerBindingAndBadProbes(t *testing.T) {
 }
 
 func TestCookieGuardRotation(t *testing.T) {
-	if _, err := cookie.NewCookieGuard(cookie.WithReplayCapacity(0)); !errors.Is(err, pqc.ErrInvalidInput) {
-		t.Fatalf("WithReplayCapacity(0) = %v, want ErrInvalidInput", err)
+	if _, err := cookie.NewCookieGuardWithConfig(cookie.Config{ReplayCapacity: -1}); !errors.Is(err, pqc.ErrInvalidInput) {
+		t.Fatalf("ReplayCapacity -1 = %v, want ErrInvalidInput", err)
 	}
-	guard := mustGuard(t, cookie.WithReplayCapacity(2))
+	guard := mustGuardWithConfig(t, cookie.Config{ReplayCapacity: 2})
 	peer := netip.MustParseAddrPort("[2001:db8::1]:12345")
 	f1a := sampleF1(0x11)
 	f1b := sampleF1(0x22)
@@ -170,7 +175,7 @@ func TestCookieGuardRotation(t *testing.T) {
 }
 
 func TestCookieGuardReplayCapacityFIFO(t *testing.T) {
-	guard := mustGuard(t, cookie.WithReplayCapacity(2))
+	guard := mustGuardWithConfig(t, cookie.Config{ReplayCapacity: 2})
 	peer := netip.MustParseAddrPort("[2001:db8::1]:12345")
 	f1a, f1b, f1c := sampleF1(0x11), sampleF1(0x22), sampleF1(0x33)
 

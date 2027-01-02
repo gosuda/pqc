@@ -135,6 +135,22 @@ func (x *xaesCipher) Overhead() int { return TagSize }
 
 func (x *xaesCipher) Security() pqc.Security { return Security() }
 
+// Support reports the backend for a live cipher without performing an operation.
+func (x *xaesCipher) Support(op pqc.Operation) pqc.OperationSupport {
+	if op != pqc.OpSeal && op != pqc.OpOpen {
+		return pqc.OperationSupport{Reason: pqc.ErrUnsupportedSuite}
+	}
+	if x == nil {
+		return pqc.OperationSupport{Reason: pqc.ErrInvalidKey}
+	}
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	if x.destroyed {
+		return pqc.OperationSupport{Reason: pqc.ErrKeyDestroyed}
+	}
+	return pqc.OperationSupport{Backend: pqc.BackendMixed, Allowed: true}
+}
+
 // cmacDeriveK1 derives the NIST SP 800-38B CMAC subkey K1 from L = AES_K(0^128)
 // in constant time: K1 = (L << 1) ^ (0x87 if MSB(L) == 1 else 0).
 //

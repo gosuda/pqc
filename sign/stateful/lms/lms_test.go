@@ -40,21 +40,25 @@ func checkLMSParamLifecycle(t *testing.T, p lms.Parameters, wrapKey []byte) {
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	var _ crypto.Signer = sk
-	var _ crypto.MessageSigner = sk
+	var _ crypto.Signer = sk.AsSigner()
+	var _ crypto.MessageSigner = sk.AsSigner()
 
-	pk, err := lms.NewPublicKey(p, sk.PublicKey().Bytes())
+	publicRaw, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := p.ImportPublicKey(publicRaw)
 	if err != nil || !pk.Equal(sk.PublicKey()) {
-		t.Fatalf("NewPublicKey round-trip failed: %v", err)
+		t.Fatalf("public key round trip failed: %v", err)
 	}
 	msg := []byte("sp800-208-lms-message")
 	sig1, err := sk.SignContext(ctx, msg)
-	if err != nil || lms.Verify(pk, msg, sig1) != nil {
+	if err != nil || pk.Verify(msg, sig1) != nil {
 		t.Fatalf("SignContext/Verify 1 failed: %v", err)
 	}
 	badSig := append([]byte(nil), sig1...)
 	badSig[len(badSig)-1] ^= 0x01
-	if err := lms.Verify(pk, msg, badSig); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := pk.Verify(msg, badSig); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("tampered sig err = %v, want ErrInvalidSignature", err)
 	}
 	checkLMSReopenAndFence(t, sk, store, [2][]byte{blob, wrapKey})
@@ -89,8 +93,8 @@ func checkLMSReopenAndFence(t *testing.T, sk *lms.PrivateKey, store stateful.Sta
 
 func checkLMSPostReopenSign(t *testing.T, ctx context.Context, sk2 *lms.PrivateKey, msg []byte) {
 	t.Helper()
-	sig2, err := sk2.SignMessage(nil, msg, nil)
-	if err != nil || lms.Verify(sk2.PublicKey(), msg, sig2) != nil {
+	sig2, err := sk2.AsSigner().SignMessage(nil, msg, nil)
+	if err != nil || sk2.PublicKey().Verify(msg, sig2) != nil {
 		t.Fatalf("SignMessage/Verify 2 failed: %v", err)
 	}
 	var zeroSK lms.PrivateKey
@@ -134,7 +138,10 @@ func TestLMSConcurrentSigning32Workers(t *testing.T) {
 	defer sk.Destroy()
 
 	// Verify RFC 8554 public key type codes (LMS type 6, LMOTS type 3 for SHA256_M32_H10_W4).
-	pkBytes := sk.PublicKey().Bytes()
+	pkBytes, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if gotLMS := uint32(pkBytes[0])<<24 | uint32(pkBytes[1])<<16 | uint32(pkBytes[2])<<8 | uint32(pkBytes[3]); gotLMS != 0x00000006 {
 		t.Fatalf("LMS type code = 0x%08x, want 0x00000006", gotLMS)
 	}
@@ -154,7 +161,7 @@ func TestLMSConcurrentSigning32Workers(t *testing.T) {
 				t.Errorf("SignContext: %v", sErr)
 				return
 			}
-			if vErr := lms.Verify(sk.PublicKey(), []byte("concurrent-lms"), sig); vErr != nil {
+			if vErr := sk.PublicKey().Verify([]byte("concurrent-lms"), sig); vErr != nil {
 				t.Errorf("Verify: %v", vErr)
 				return
 			}
@@ -199,11 +206,12 @@ func TestLMSSignerOptsRejectWithoutConsumingLeaf(t *testing.T) {
 		&pqc.SignOptions{Context: "unsupported"},
 		crypto.SHA256,
 	}
+	signer := sk.AsSigner()
 	for _, opts := range badOpts {
-		if _, err := sk.Sign(nil, msg, opts); !errors.Is(err, pqc.ErrInvalidInput) {
+		if _, err := signer.Sign(nil, msg, opts); !errors.Is(err, pqc.ErrInvalidInput) {
 			t.Fatalf("Sign(%#v) err = %v, want ErrInvalidInput", opts, err)
 		}
-		if _, err := sk.SignMessage(nil, msg, opts); !errors.Is(err, pqc.ErrInvalidInput) {
+		if _, err := signer.SignMessage(nil, msg, opts); !errors.Is(err, pqc.ErrInvalidInput) {
 			t.Fatalf("SignMessage(%#v) err = %v, want ErrInvalidInput", opts, err)
 		}
 	}

@@ -45,21 +45,17 @@ func slhdsaCases() []slhdsaInteropCase {
 	}
 }
 
-func slhdsaSignOpts(ctxStr string) *pqc.SignOptions {
-	if ctxStr == "" {
-		return nil
-	}
-	return &pqc.SignOptions{Context: ctxStr}
-}
-
 func importSLHDSAKeys(t *testing.T, tc slhdsaInteropCase, seed []byte) slhdsaKeyBundle {
 	t.Helper()
-	pqcSK, err := slhdsa.NewPrivateKey(tc.params, seed)
-	mustOK(t, err, "pqc NewPrivateKey")
+	pqcSK, err := tc.params.ImportSeed(seed)
+	mustOK(t, err, "pqc ImportSeed")
+	t.Cleanup(pqcSK.Destroy)
 
-	pqcPubRaw := pqcSK.PublicKey().Bytes()
-	pqcPrivRaw, err := pqcSK.ExpandedBytes()
-	mustOK(t, err, "pqc ExpandedBytes")
+	pqcPubRaw, err := pqcSK.PublicKey().ExportRaw()
+	mustOK(t, err, "pqc ExportRaw")
+	pqcPrivRaw, err := pqcSK.ExportExpanded()
+	mustOK(t, err, "pqc ExportExpanded")
+	defer clear(pqcPrivRaw)
 
 	cGenPub, cGenPriv, err := circlslh.GenerateKey(bytes.NewReader(seed), tc.id)
 	mustOK(t, err, "circl GenerateKey")
@@ -70,7 +66,6 @@ func importSLHDSAKeys(t *testing.T, tc slhdsaInteropCase, seed []byte) slhdsaKey
 	mustOK(t, err, "circl priv MarshalBinary")
 
 	if !bytes.Equal(pqcPubRaw, cGenPubRaw) || !bytes.Equal(pqcPrivRaw, cGenPrivRaw) {
-		pqcSK.Destroy()
 		t.Fatal("key generation mismatch between PQC and CIRCL")
 	}
 
@@ -79,15 +74,15 @@ func importSLHDSAKeys(t *testing.T, tc slhdsaInteropCase, seed []byte) slhdsaKey
 	cPub := circlslh.PublicKey{ID: tc.id}
 	mustOK(t, cPub.UnmarshalBinary(pqcPubRaw), "circl pub UnmarshalBinary")
 
-	pqcPK, err := slhdsa.NewPublicKey(tc.params, cGenPubRaw)
-	mustOK(t, err, "pqc NewPublicKey")
+	pqcPK, err := tc.params.ImportPublicKey(cGenPubRaw)
+	mustOK(t, err, "pqc ImportPublicKey")
 
 	return slhdsaKeyBundle{pqcSK: pqcSK, pqcPK: pqcPK, cPriv: cPriv, cPub: cPub}
 }
 
 func (kb *slhdsaKeyBundle) assertRejects(t *testing.T, msg []byte, ctxStr string, sig []byte) {
 	t.Helper()
-	if err := slhdsa.Verify(kb.pqcPK, msg, sig, slhdsaSignOpts(ctxStr)); err == nil {
+	if err := kb.pqcPK.VerifyContext(msg, sig, ctxStr); err == nil {
 		t.Fatal("pqc Verify accepted tampered input")
 	}
 	if circlslh.Verify(&kb.cPub, circlslh.NewMessage(msg), sig, []byte(ctxStr)) {
@@ -97,10 +92,9 @@ func (kb *slhdsaKeyBundle) assertRejects(t *testing.T, msg []byte, ctxStr string
 
 func verifySLHDSADeterministic(t *testing.T, kb slhdsaKeyBundle, msg []byte, ctxStr string) {
 	t.Helper()
-	opts := slhdsaSignOpts(ctxStr)
 	ctxBytes := []byte(ctxStr)
 
-	sigPQC, err := kb.pqcSK.SignDeterministic(msg, opts)
+	sigPQC, err := kb.pqcSK.SignDeterministicWithOptions(msg, slhdsa.Options{Context: ctxStr})
 	mustOK(t, err, "pqc SignDeterministic")
 	sigCircl, err := circlslh.SignDeterministic(&kb.cPriv, circlslh.NewMessage(msg), ctxBytes)
 	mustOK(t, err, "circl SignDeterministic")
@@ -108,7 +102,7 @@ func verifySLHDSADeterministic(t *testing.T, kb slhdsaKeyBundle, msg []byte, ctx
 	if !bytes.Equal(sigPQC, sigCircl) {
 		t.Fatalf("deterministic SLH-DSA signature mismatch (ctx=%q)", ctxStr)
 	}
-	mustOK(t, slhdsa.Verify(kb.pqcPK, msg, sigCircl, opts), "pqc Verify circl deterministic sig")
+	mustOK(t, kb.pqcPK.VerifyContext(msg, sigCircl, ctxStr), "pqc VerifyContext circl deterministic sig")
 	if !circlslh.Verify(&kb.cPub, circlslh.NewMessage(msg), sigPQC, ctxBytes) {
 		t.Fatal("circl Verify rejected pqc deterministic sig")
 	}
@@ -123,25 +117,33 @@ func verifySLHDSADeterministic(t *testing.T, kb slhdsaKeyBundle, msg []byte, ctx
 
 func verifySLHDSARandomized(t *testing.T, kb slhdsaKeyBundle, msg []byte, ctxStr string) {
 	t.Helper()
-	opts := slhdsaSignOpts(ctxStr)
 	ctxBytes := []byte(ctxStr)
 
-	sigPQC, err := kb.pqcSK.SignMessage(rand.Reader, msg, opts)
-	mustOK(t, err, "pqc SignMessage")
+	sigPQC, err := kb.pqcSK.SignWithOptions(msg, slhdsa.Options{Context: ctxStr})
+	mustOK(t, err, "pqc SignWithOptions")
 	if !circlslh.Verify(&kb.cPub, circlslh.NewMessage(msg), sigPQC, ctxBytes) {
 		t.Fatal("circl Verify rejected pqc randomized sig")
 	}
 
 	sigCircl, err := circlslh.SignRandomized(&kb.cPriv, rand.Reader, circlslh.NewMessage(msg), ctxBytes)
 	mustOK(t, err, "circl SignRandomized")
-	mustOK(t, slhdsa.Verify(kb.pqcPK, msg, sigCircl, opts), "pqc Verify circl randomized sig")
+	mustOK(t, kb.pqcPK.VerifyContext(msg, sigCircl, ctxStr), "pqc VerifyContext circl randomized sig")
 }
 
-func verifySLHDSAPreHashSHA256(t *testing.T, kb slhdsaKeyBundle, msg []byte, ctxStr string) {
+func verifySLHDSAPreHashSHA256(t *testing.T, kb slhdsaKeyBundle, seed, msg []byte) {
 	t.Helper()
-	opts := &pqc.SignOptions{Context: ctxStr, Hash: crypto.SHA256}
-	sigPQC, err := kb.pqcSK.SignDeterministic(msg, opts)
-	mustOK(t, err, "pqc HashSLH-DSA SignDeterministic")
+	const ctxStr = "prehash-ctx"
+	params, err := kb.pqcPK.Parameters().WithPreHash(pqc.PreHashSHA256)
+	mustOK(t, err, "pqc WithPreHash")
+	sk, err := params.ImportSeed(seed)
+	mustOK(t, err, "pqc HashSLH-DSA ImportSeed")
+	defer sk.Destroy()
+	raw, err := kb.pqcPK.ExportRaw()
+	mustOK(t, err, "pqc ExportRaw")
+	pk, err := params.ImportPublicKey(raw)
+	mustOK(t, err, "pqc HashSLH-DSA ImportPublicKey")
+	sigPQC, err := sk.SignDeterministicWithOptions(msg, slhdsa.Options{Context: ctxStr})
+	mustOK(t, err, "pqc HashSLH-DSA SignDeterministicWithOptions")
 
 	ph, err := circlslh.NewPreHashWithHash(crypto.SHA256)
 	mustOK(t, err, "circl NewPreHashWithHash")
@@ -159,7 +161,7 @@ func verifySLHDSAPreHashSHA256(t *testing.T, kb slhdsaKeyBundle, msg []byte, ctx
 	if !circlslh.Verify(&kb.cPub, cMsg, sigPQC, []byte(ctxStr)) {
 		t.Fatal("circl Verify rejected pqc HashSLH-DSA signature")
 	}
-	mustOK(t, slhdsa.Verify(kb.pqcPK, msg, sigCircl, opts), "pqc Verify circl HashSLH-DSA sig")
+	mustOK(t, pk.VerifyContext(msg, sigCircl, ctxStr), "pqc VerifyContext circl HashSLH-DSA sig")
 }
 
 func TestSLHDSAInterop(t *testing.T) {
@@ -169,7 +171,6 @@ func TestSLHDSAInterop(t *testing.T) {
 			t.Parallel()
 			seed := deterministicBytes("slhdsa-seed-"+tc.name, 0, tc.params.SeedSize())
 			kb := importSLHDSAKeys(t, tc, seed)
-			defer kb.pqcSK.Destroy()
 
 			msg := []byte("FIPS 205 SLH-DSA bit-level interop: " + tc.name)
 			verifySLHDSADeterministic(t, kb, msg, tc.deterCtx)
@@ -179,7 +180,7 @@ func TestSLHDSAInterop(t *testing.T) {
 			}
 			if tc.fast {
 				verifySLHDSADeterministic(t, kb, []byte{}, "non-empty-ctx")
-				verifySLHDSAPreHashSHA256(t, kb, msg, "prehash-ctx")
+				verifySLHDSAPreHashSHA256(t, kb, seed, msg)
 			}
 		})
 	}

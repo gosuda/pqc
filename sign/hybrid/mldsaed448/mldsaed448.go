@@ -8,10 +8,14 @@ import (
 	"sync"
 
 	"gosuda.org/pqc"
-	"gosuda.org/pqc/internal/ed448"
+	"gosuda.org/pqc/curve/ed448"
+	"gosuda.org/pqc/internal/entropy"
 	"gosuda.org/pqc/internal/keccak"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/secretmem"
+	"gosuda.org/pqc/internal/signadapter"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 	"gosuda.org/pqc/sign/mldsa"
 )
 
@@ -91,7 +95,7 @@ func resolveContext(opts crypto.SignerOpts) (string, error) {
 // Security returns the security metadata for RFC 10073 composite ML-DSA-87+Ed448.
 func Security() pqc.Security {
 	fipsMode := pqc.FIPSNone
-	if mldsa.MLDSA87().Security().IsFIPS() {
+	if mldsa.MLDSA87().Security().FIPS == pqc.FIPSDelegated {
 		fipsMode = pqc.FIPSHybrid
 	}
 	return pqc.Security{
@@ -107,17 +111,29 @@ func Security() pqc.Security {
 	}
 }
 
+// Support reports the availability of key generation and imports.
+func Support(op pqc.Operation) pqc.OperationSupport {
+	switch op {
+	case pqc.OpGenerateKey, pqc.OpImportSeed:
+		return withLocalComponent(mldsa.MLDSA87().Support(pqc.OpImportSeed))
+	case pqc.OpImportPublicKey:
+		return withLocalComponent(mldsa.MLDSA87().Support(op))
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
 // PublicKey is an immutable LAMPS composite ML-DSA-87+Ed448 verification key.
 type PublicKey struct {
 	pq  *mldsa.PublicKey
-	ed  [ed448.PublicKeySize]byte
+	ed  *ed448.PublicKey
 	raw [PublicKeySize]byte
 	ok  bool
 }
 
-// NewPublicKey parses and validates a 2649-byte composite ML-DSA-87+Ed448 public key.
+// ImportPublicKey parses and validates a 2649-byte composite ML-DSA-87+Ed448 public key.
 // Non-canonical Ed448 encodings, off-curve points, and 4-torsion small-order points are rejected.
-func NewPublicKey(encoding []byte) (*PublicKey, error) {
+func ImportPublicKey(encoding []byte) (*PublicKey, error) {
 	if !validComposite448PKLenCore(len(encoding)) {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -125,26 +141,48 @@ func NewPublicKey(encoding []byte) (*PublicKey, error) {
 	if !splitComposite448EdPKCore(&edPub, encoding) {
 		return nil, pqc.ErrInvalidKey
 	}
-	if !ed448.ValidatePublicKey(&edPub) {
-		return nil, pqc.ErrInvalidKey
-	}
-	pq, err := mldsa.NewPublicKey(mldsa.MLDSA87(), encoding[:mldsa.MLDSA87PublicKeySize])
+	ed, err := ed448.ImportPublicKey(edPub[:])
 	if err != nil {
-		return nil, pqc.ErrInvalidKey
+		return nil, err
 	}
-	pk := &PublicKey{pq: pq, ed: edPub, ok: true}
+	pq, err := mldsa.MLDSA87().ImportPublicKey(encoding[:mldsa.MLDSA87PublicKeySize])
+	if err != nil {
+		return nil, err
+	}
+	pk := &PublicKey{pq: pq, ed: ed, ok: true}
 	copy(pk.raw[:], encoding)
 	return pk, nil
 }
 
-// Bytes returns a fresh copy of the 2649-byte composite public key.
-func (pk *PublicKey) Bytes() []byte {
+// ExportRaw returns a fresh copy of the 2649-byte composite public key.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	if pk == nil || !pk.ok {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
-	out := make([]byte, PublicKeySize)
-	copy(out, pk.raw[:])
-	return out
+	raw := pk.raw
+	return raw[:], nil
+}
+
+// Support reports the availability of verification and raw export on pk.
+func (pk *PublicKey) Support(op pqc.Operation) pqc.OperationSupport {
+	if pk == nil || !pk.ok {
+		return policy.Deny(pqc.ErrInvalidKey)
+	}
+	switch op {
+	case pqc.OpVerify:
+		return withLocalComponent(pk.pq.Support(op))
+	case pqc.OpExportRaw:
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+func withLocalComponent(s pqc.OperationSupport) pqc.OperationSupport {
+	if s.Allowed && s.Backend != pqc.BackendLocal {
+		s.Backend = pqc.BackendMixed
+	}
+	return s
 }
 
 // Equal reports whether pk and x represent the same composite public key.
@@ -156,7 +194,7 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtle.ConstantTimeCompare(pk.raw[:], other.raw[:]) == 1
 }
 
-// PrivateKey is a LAMPS composite ML-DSA-87+Ed448 signing key implementing crypto.Signer and crypto.MessageSigner.
+// PrivateKey is a LAMPS composite ML-DSA-87+Ed448 signing key.
 type PrivateKey struct {
 	mu sync.RWMutex
 	// +checklocks:mu
@@ -170,23 +208,47 @@ type PrivateKey struct {
 	// +checklocks:mu
 	pq *mldsa.PrivateKey
 	// +checklocks:mu
-	ed  [ed448.PrivateKeySize]byte
-	pub *PublicKey
+	ed *ed448.PrivateKey
+	// +checklocks:mu
+	edSeed [ed448.SeedSize]byte
+	pub    *PublicKey
 }
 
 // GenerateKey generates a fresh random composite ML-DSA-87+Ed448 private key.
 func GenerateKey() (*PrivateKey, error) {
+	if err := Support(pqc.OpGenerateKey).Reason; err != nil {
+		return nil, err
+	}
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
-	sk, err := NewPrivateKey(seed[:])
-	subtleext.Clear32(&seed)
+	return importGeneratedSeed(&seed)
+}
+
+// GenerateKeyWithRNG generates a fresh composite private key using provider.
+func GenerateKeyWithRNG(provider rng.Provider) (*PrivateKey, error) {
+	if err := Support(pqc.OpGenerateKey).Reason; err != nil {
+		return nil, err
+	}
+	var seed [SeedSize]byte
+	if err := entropy.Fill(provider, seed[:]); err != nil {
+		return nil, err
+	}
+	return importGeneratedSeed(&seed)
+}
+
+func importGeneratedSeed(seed *[SeedSize]byte) (*PrivateKey, error) {
+	sk, err := ImportSeed(seed[:])
+	subtleext.Clear32(seed)
 	return sk, err
 }
 
-// NewPrivateKey derives a composite ML-DSA-87+Ed448 private key deterministically from a 32-byte master seed.
-func NewPrivateKey(seed []byte) (*PrivateKey, error) {
+// ImportSeed derives a composite ML-DSA-87+Ed448 private key from a 32-byte master seed.
+func ImportSeed(seed []byte) (*PrivateKey, error) {
 	if !validComposite448SeedLenCore(len(seed)) {
 		return nil, pqc.ErrInvalidKey
+	}
+	if err := Support(pqc.OpImportSeed).Reason; err != nil {
+		return nil, err
 	}
 	var pqSeed [comp448PQSeedSize]byte
 	var edSeed [comp448EdSeedSize]byte
@@ -209,9 +271,9 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	return newFromComponentSeeds(pqSeed[:], edSeed[:], seed)
 }
 
-// NewPrivateKeyFromComponentSeeds constructs a composite key from standard RFC 10073 component seeds
-// (32-byte ML-DSA-87 seed and 57-byte Ed448 seed).
-func NewPrivateKeyFromComponentSeeds(mldsaSeed, ed448Seed []byte) (*PrivateKey, error) {
+// ImportComponentSeeds constructs a composite key from RFC 10073 component seeds
+// (32-byte ML-DSA-87 seed and 57-byte Ed448 seed). It does not set a master seed.
+func ImportComponentSeeds(mldsaSeed, ed448Seed []byte) (*PrivateKey, error) {
 	return newFromComponentSeeds(mldsaSeed, ed448Seed, nil)
 }
 
@@ -220,35 +282,46 @@ func newFromComponentSeeds(mldsaSeed, ed448Seed, rootSeed []byte) (*PrivateKey, 
 	if !compOK {
 		return nil, pqc.ErrInvalidKey
 	}
-	pqSK, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), mldsaSeed)
+	pqSK, err := mldsa.MLDSA87().ImportSeed(mldsaSeed)
 	if err != nil {
 		return nil, err
 	}
-	var edSeed [ed448.SeedSize]byte
-	copy(edSeed[:], ed448Seed)
-	var edSK [ed448.PrivateKeySize]byte
-	secretmem.Do(func() {
-		ed448.NewKeyFromSeed(&edSeed, &edSK)
-	})
-	subtleext.ClearBytes(edSeed[:])
-	defer subtleext.ClearBytes(edSK[:])
-
-	var rawPK [PublicKeySize]byte
-	if !packComposite448PublicKeyCore(&rawPK, pqSK.PublicKey().Bytes(), edSK[ed448.SeedSize:]) {
+	edSK, err := ed448.ImportSeed(ed448Seed)
+	if err != nil {
 		pqSK.Destroy()
-		return nil, pqc.ErrInvalidKey
+		return nil, err
 	}
-
-	pub := &PublicKey{pq: pqSK.PublicKey(), raw: rawPK, ok: true}
-	copy(pub.ed[:], rawPK[mldsa.MLDSA87PublicKeySize:])
+	pub, err := packPublicKeys(pqSK.PublicKey(), edSK.PublicKey())
+	if err != nil {
+		pqSK.Destroy()
+		edSK.Destroy()
+		return nil, err
+	}
 
 	sk := &PrivateKey{pq: pqSK, ed: edSK, pub: pub}
 	copy(sk.pqSeed[:], mldsaSeed)
+	copy(sk.edSeed[:], ed448Seed)
 	if hasRoot {
 		copy(sk.seed[:], rootSeed)
 		sk.hasRootSeed = true
 	}
 	return sk, nil
+}
+
+func packPublicKeys(pq *mldsa.PublicKey, ed *ed448.PublicKey) (*PublicKey, error) {
+	pqRaw, err := pq.ExportRaw()
+	if err != nil {
+		return nil, err
+	}
+	edRaw, err := ed.ExportRaw()
+	if err != nil {
+		return nil, err
+	}
+	pk := &PublicKey{pq: pq, ed: ed, ok: true}
+	if !packComposite448PublicKeyCore(&pk.raw, pqRaw, edRaw) {
+		return nil, pqc.ErrInvalidKey
+	}
+	return pk, nil
 }
 
 // PublicKey returns the immutable composite verification key corresponding to sk.
@@ -259,7 +332,7 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// Public implements crypto.Signer.
+// Public returns the verification key corresponding to sk, or nil if uninitialized.
 func (sk *PrivateKey) Public() crypto.PublicKey {
 	pk := sk.PublicKey()
 	if pk == nil {
@@ -268,112 +341,176 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return pk
 }
 
-// Seed returns a fresh copy of the 32-byte master seed, or pqc.ErrNoSeed if created from component seeds.
-func (sk *PrivateKey) Seed() ([]byte, error) {
-	out := make([]byte, SeedSize)
-	if err := sk.SeedTo(out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// SeedTo writes the 32-byte master seed into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
+// Support reports the availability of signing with default entropy and master seed export.
+func (sk *PrivateKey) Support(op pqc.Operation) pqc.OperationSupport {
 	if sk == nil {
-		return pqc.ErrInvalidKey
+		return policy.Deny(pqc.ErrInvalidKey)
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
+	return sk.supportLocked(op)
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) supportLocked(op pqc.Operation) pqc.OperationSupport {
+	if err := sk.activeLocked(); err != nil {
+		return policy.Deny(err)
+	}
+	switch op {
+	case pqc.OpSign, pqc.OpSignDeterministic:
+		return withLocalComponent(sk.pq.Support(op))
+	case pqc.OpExportSeed:
+		if !sk.hasRootSeed {
+			return policy.Deny(pqc.ErrNoSeed)
+		}
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+// +checklocksread:sk.mu
+func (sk *PrivateKey) activeLocked() error {
 	if sk.destroyed {
 		return pqc.ErrKeyDestroyed
 	}
-	if sk.pq == nil || sk.pub == nil {
+	if sk.pq == nil {
 		return pqc.ErrInvalidKey
 	}
-	if !sk.hasRootSeed {
-		return pqc.ErrNoSeed
-	}
-	if !validComposite448SeedLenCore(len(dst)) {
-		return pqc.ErrShortBuffer
-	}
-	copy(dst, sk.seed[:])
 	return nil
 }
 
-// ComponentSeeds returns fresh copies of the RFC 10073 component seeds (32-byte ML-DSA-87 seed, 57-byte Ed448 seed).
-func (sk *PrivateKey) ComponentSeeds() (mldsaSeed, ed448Seed []byte, err error) {
+func (sk *PrivateKey) signingKey() (*mldsa.PrivateKey, error) {
+	if sk == nil {
+		return nil, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if err := sk.activeLocked(); err != nil {
+		return nil, err
+	}
+	return sk.pq, nil
+}
+
+// ExportSeed returns a fresh copy of the master seed, or pqc.ErrNoSeed if imported from component seeds.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
+	out := new([SeedSize]byte)
+	if err := sk.exportSeed(out); err != nil {
+		return nil, err
+	}
+	return out[:], nil
+}
+
+func (sk *PrivateKey) exportSeed(out *[SeedSize]byte) error {
+	if sk == nil {
+		return pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if err := sk.supportLocked(pqc.OpExportSeed).Reason; err != nil {
+		return err
+	}
+	*out = sk.seed
+	return nil
+}
+
+// ExportComponentSeeds returns fresh copies of the RFC 10073 component seeds
+// (32-byte ML-DSA-87 seed and 57-byte Ed448 seed).
+func (sk *PrivateKey) ExportComponentSeeds() (mldsaSeed, ed448Seed []byte, err error) {
 	if sk == nil {
 		return nil, nil, pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, nil, pqc.ErrKeyDestroyed
-	}
-	if sk.pq == nil || sk.pub == nil {
-		return nil, nil, pqc.ErrInvalidKey
+	if err := sk.activeLocked(); err != nil {
+		return nil, nil, err
 	}
 	pqOut := make([]byte, mldsa.SeedSize)
 	edOut := make([]byte, ed448.SeedSize)
 	copy(pqOut, sk.pqSeed[:])
-	copy(edOut, sk.ed[:ed448.SeedSize])
+	copy(edOut, sk.edSeed[:])
 	return pqOut, edOut, nil
 }
 
-// Sign implements crypto.Signer.
-func (sk *PrivateKey) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(r, msg, opts, false)
+// Options configures composite signing. Context is limited to 255 bytes.
+// A nil RNG uses crypto/rand. Deterministic signing does not accept an RNG.
+type Options struct {
+	Context string
+	RNG     rng.Provider
 }
 
-// SignMessage implements crypto.MessageSigner.
-func (sk *PrivateKey) SignMessage(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(r, msg, opts, false)
+// Sign produces a randomized composite signature with an empty context.
+func (sk *PrivateKey) Sign(msg []byte) ([]byte, error) {
+	return sk.SignWithOptions(msg, Options{})
 }
 
-// SignDeterministic produces a deterministic composite ML-DSA-87+Ed448 signature.
-func (sk *PrivateKey) SignDeterministic(msg []byte, opts crypto.SignerOpts) ([]byte, error) {
-	return sk.signCore(nil, msg, opts, true)
+// SignWithOptions produces a randomized composite signature using opts.
+func (sk *PrivateKey) SignWithOptions(msg []byte, opts Options) ([]byte, error) {
+	return sk.sign(msg, opts, pqc.OpSign)
 }
 
-func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, deterministic bool) ([]byte, error) {
-	if sk == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	ctxStr, err := resolveContext(opts)
+// SignDeterministic produces a deterministic composite signature with an empty context.
+func (sk *PrivateKey) SignDeterministic(msg []byte) ([]byte, error) {
+	return sk.SignDeterministicWithOptions(msg, Options{})
+}
+
+// SignDeterministicWithOptions produces a deterministic composite signature using opts.Context.
+func (sk *PrivateKey) SignDeterministicWithOptions(msg []byte, opts Options) ([]byte, error) {
+	return sk.sign(msg, opts, pqc.OpSignDeterministic)
+}
+
+// AsSigner returns a standard signer borrowing sk. Both signing methods take the original message.
+func (sk *PrivateKey) AsSigner() crypto.MessageSigner {
+	return signadapter.New(sk.Public, sk.signAdapter, sk.signAdapter)
+}
+
+func (sk *PrivateKey) signAdapter(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	ctx, err := resolveContext(opts)
 	if err != nil {
 		return nil, err
 	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
+	return sk.SignWithOptions(msg, Options{Context: ctx})
+}
+
+func (sk *PrivateKey) sign(msg []byte, opts Options, op pqc.Operation) ([]byte, error) {
+	pqKey, err := sk.signingKey()
+	if err != nil {
+		return nil, err
 	}
-	if sk.pq == nil || sk.pub == nil {
-		return nil, pqc.ErrInvalidKey
+	if len(opts.Context) > comp448MaxCtxLen {
+		return nil, pqc.ErrContextTooLong
 	}
 	var mPrimeBuf [comp448MPrimeMaxLen]byte
 	defer subtleext.ClearBytes(mPrimeBuf[:])
 	var mPrime []byte
 	secretmem.Do(func() {
-		mPrime = buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
+		mPrime = buildCompositeMessageRep(&mPrimeBuf, opts.Context, msg)
 	})
 
-	pqOpts := &pqc.SignOptions{Context: compositeLabel}
+	pqOpts := mldsa.Options{Context: compositeLabel, RNG: opts.RNG}
 	var pqSig []byte
-	if deterministic {
-		pqSig, err = sk.pq.SignDeterministic(mPrime, pqOpts)
+	if op == pqc.OpSignDeterministic {
+		pqSig, err = pqKey.SignDeterministicWithOptions(mPrime, pqOpts)
 	} else {
-		pqSig, err = sk.pq.SignMessage(r, mPrime, pqOpts)
+		// ML-DSA calls an external provider without either key's lock held.
+		pqSig, err = pqKey.SignWithOptions(mPrime, pqOpts)
 	}
 	if err != nil {
 		return nil, err
 	}
-	edKey := sk.ed
+	return sk.finishSignature(mPrime, pqSig)
+}
+
+func (sk *PrivateKey) finishSignature(mPrime, pqSig []byte) ([]byte, error) {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	if err := sk.activeLocked(); err != nil {
+		return nil, err
+	}
 	var edSig [ed448.SignatureSize]byte
-	secretmem.Do(func() {
-		ed448.Sign(&edKey, mPrime, nil, &edSig)
-		subtleext.ClearBytes(edKey[:])
-	})
+	if err := sk.ed.SignWithContextTo(edSig[:], mPrime, nil); err != nil {
+		return nil, err
+	}
 	sig := make([]byte, SignatureSize)
 	if !packComposite448SigCore(sig, pqSig, &edSig) {
 		return nil, pqc.ErrInvalidSignature
@@ -381,33 +518,34 @@ func (sk *PrivateKey) signCore(r io.Reader, msg []byte, opts crypto.SignerOpts, 
 	return sig, nil
 }
 
-// Verify checks a composite ML-DSA-87+Ed448 signature; both components must be valid.
-func Verify(pk *PublicKey, msg, sig []byte, opts *pqc.SignOptions) error {
+// Verify checks a composite signature with an empty context. Both components must be valid.
+func (pk *PublicKey) Verify(msg, sig []byte) error {
+	return pk.VerifyContext(msg, sig, "")
+}
+
+// VerifyContext checks both components of a composite signature with the specified context.
+func (pk *PublicKey) VerifyContext(msg, sig []byte, ctx string) error {
 	if pk == nil || !pk.ok {
 		return pqc.ErrInvalidKey
 	}
-	ctxStr, err := resolveContext(opts)
-	if err != nil {
-		return err
+	if len(ctx) > comp448MaxCtxLen {
+		return pqc.ErrContextTooLong
 	}
 	if !validComposite448SigLenCore(len(sig)) {
 		return pqc.ErrInvalidSignature
 	}
 	var mPrimeBuf [comp448MPrimeMaxLen]byte
-	mPrime := buildCompositeMessageRep(&mPrimeBuf, ctxStr, msg)
+	mPrime := buildCompositeMessageRep(&mPrimeBuf, ctx, msg)
 
 	pqSig := sig[:mldsa.MLDSA87SignatureSize]
 	var edSig [ed448.SignatureSize]byte
 	if !splitComposite448EdSigCore(&edSig, sig) {
 		return pqc.ErrInvalidSignature
 	}
-	if err := mldsa.Verify(pk.pq, mPrime, pqSig, &pqc.SignOptions{Context: compositeLabel}); err != nil {
-		return pqc.ErrInvalidSignature
+	if err := pk.pq.VerifyContext(mPrime, pqSig, compositeLabel); err != nil {
+		return err
 	}
-	if !ed448.Verify(&pk.ed, mPrime, nil, &edSig) {
-		return pqc.ErrInvalidSignature
-	}
-	return nil
+	return pk.ed.Verify(mPrime, edSig[:])
 }
 
 // Destroy wipes private key material and marks sk unusable. Repeated calls are idempotent.
@@ -422,7 +560,11 @@ func (sk *PrivateKey) Destroy() {
 	}
 	subtleext.Clear32(&sk.seed)
 	subtleext.Clear32(&sk.pqSeed)
-	subtleext.ClearBytes(sk.ed[:])
+	subtleext.ClearBytes(sk.edSeed[:])
+	if sk.ed != nil {
+		sk.ed.Destroy()
+		sk.ed = nil
+	}
 	if sk.pq != nil {
 		sk.pq.Destroy()
 		sk.pq = nil
@@ -459,6 +601,6 @@ func (sk *PrivateKey) copyComponentSnapshot(dst *[mldsa.SeedSize + ed448.SeedSiz
 		return false
 	}
 	copy(dst[:mldsa.SeedSize], sk.pqSeed[:])
-	copy(dst[mldsa.SeedSize:], sk.ed[:ed448.SeedSize])
+	copy(dst[mldsa.SeedSize:], sk.edSeed[:])
 	return true
 }

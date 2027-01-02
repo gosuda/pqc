@@ -1,7 +1,6 @@
 package mldsaed25519_test
 
 import (
-	"crypto/rand"
 	"fmt"
 
 	"gosuda.org/pqc/sign/hybrid/mldsaed25519"
@@ -14,11 +13,12 @@ func ExampleGenerateKey() {
 	}
 	defer sk.Destroy()
 
-	sig, err := sk.SignMessage(rand.Reader, []byte("composite signature"), nil)
+	msg := []byte("composite signature")
+	sig, err := sk.Sign(msg)
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(mldsaed25519.Verify(sk.PublicKey(), []byte("composite signature"), sig, nil) == nil)
+	fmt.Println(sk.PublicKey().Verify(msg, sig) == nil)
 	// Output:
 	// true
 }

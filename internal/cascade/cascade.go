@@ -8,6 +8,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/curve/x448"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/subtleext"
 )
 
@@ -57,7 +58,7 @@ func validateProfileAEAD(prof Profile) (int, error) {
 }
 
 func validateStageKEM(st pqc.KEM) error {
-	if st == nil || st.Name() == "" || st.SeedSize() < 32 || st.PublicKeySize() <= 0 || st.CiphertextSize() <= 0 || st.SharedKeySize() < 24 {
+	if policy.IsNil(st) || st.Name() == "" || st.SeedSize() < 32 || st.PublicKeySize() <= 0 || st.CiphertextSize() <= 0 || st.SharedKeySize() < 24 {
 		return pqc.ErrInvalidInput
 	}
 	return nil
@@ -107,7 +108,7 @@ type PublicKey struct {
 func parseClassicalPublicKey(pk *PublicKey, classical pqc.ClassicalKEMID, pk0Bytes []byte) error {
 	switch classical {
 	case pqc.ClassicalKEMX448:
-		xpk, err := x448.NewPublicKey(pk0Bytes)
+		xpk, err := x448.ImportPublicKey(pk0Bytes)
 		if err != nil {
 			return pqc.ErrInvalidKey
 		}
@@ -204,12 +205,12 @@ func expandClassicalStage(sk *PrivateKey, prof Profile) ([]byte, error) {
 
 	switch prof.Classical {
 	case pqc.ClassicalKEMX448:
-		xsk, err := x448.NewPrivateKey(stageSeed0)
+		xsk, err := x448.ImportSeed(stageSeed0)
 		if err != nil {
 			return nil, pqc.ErrInvalidKey
 		}
 		sk.x448SK = xsk
-		return xsk.PublicKey().Bytes(), nil
+		return xsk.PublicKey().ExportRaw()
 	case pqc.ClassicalKEMP521:
 		esk, err := deriveECDHKeyPair(prof.Classical, stageSeed0)
 		if err != nil {

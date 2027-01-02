@@ -5,11 +5,14 @@ package secretbox
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/binary"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -101,31 +104,77 @@ func (s Suite) SealOverhead() int {
 	return wire.StartHeaderSize + spec.EncOrSaltSize + spec.TagSize
 }
 
+// Support reports current execution support for an operation on s.
+func (s Suite) Support(op pqc.Operation) pqc.OperationSupport {
+	spec, err := s.spec()
+	if err != nil {
+		return policy.Deny(err)
+	}
+	return suiteSupport(spec, op)
+}
+
+func suiteSupport(spec pqc.SuiteSpec, op pqc.Operation) pqc.OperationSupport {
+	switch op {
+	case pqc.OpGenerateKey:
+		return policy.Allow(pqc.BackendStandard)
+	case pqc.OpImportRaw, pqc.OpParseKey, pqc.OpExportRaw, pqc.OpExportBinary:
+		return policy.Allow(pqc.BackendLocal)
+	case pqc.OpNewWriter, pqc.OpNewReader:
+		if !spec.SupportsMode(pqc.ModeStream) {
+			return policy.Deny(pqc.ErrUnsupportedSuite)
+		}
+		return aeadSupport(spec.AEAD, pqc.BackendMixed)
+	case pqc.OpSeal, pqc.OpOpen:
+		if spec.AEAD == pqc.AEADAEGIS256CMT {
+			return aeadSupport(spec.AEAD, pqc.BackendLocal)
+		}
+		return aeadSupport(spec.AEAD, pqc.BackendMixed)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+func aeadSupport(aead pqc.AEADID, backend pqc.Backend) pqc.OperationSupport {
+	if err := boxaead.CheckRuntimeSupport(aead); err != nil {
+		return policy.Deny(err)
+	}
+	return policy.Allow(backend)
+}
+
 // GenerateKey generates a random 256-bit key bound to suite s.
 func (s Suite) GenerateKey() (*Key, error) {
 	if _, err := s.spec(); err != nil {
 		return nil, err
 	}
-	k := &Key{suite: s}
-	_, _ = rand.Read(k.raw[:])
-	return k, nil
+	var raw [KeySize]byte
+	defer subtleext.Clear32(&raw)
+	_, _ = rand.Read(raw[:])
+	return newKey(s, raw[:]), nil
 }
 
-// NewKey wraps a 32-byte raw secret key bound to suite s.
-func (s Suite) NewKey(raw []byte) (*Key, error) {
+// ImportKey copies a 32-byte raw secret key and binds it to suite s.
+func (s Suite) ImportKey(raw []byte) (*Key, error) {
 	if _, err := s.spec(); err != nil {
 		return nil, err
 	}
+	return s.importKey(raw)
+}
+
+func (s Suite) importKey(raw []byte) (*Key, error) {
 	if len(raw) != KeySize {
 		return nil, pqc.ErrInvalidKey
 	}
-	k := &Key{suite: s}
-	copy(k.raw[:], raw)
-	return k, nil
+	return newKey(s, raw), nil
 }
 
-// UnmarshalKey parses a v3 KeyHeader-tagged symmetric key bound to suite s.
-func (s Suite) UnmarshalKey(encoded []byte) (*Key, error) {
+func newKey(s Suite, raw []byte) *Key {
+	k := &Key{suite: s}
+	loadWords(&k.words, raw)
+	return k
+}
+
+// ParseKey parses a v3 KeyHeader-tagged symmetric key bound to suite s.
+func (s Suite) ParseKey(encoded []byte) (*Key, error) {
 	if _, err := s.spec(); err != nil {
 		return nil, err
 	}
@@ -133,7 +182,12 @@ func (s Suite) UnmarshalKey(encoded []byte) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.NewKey(raw)
+	return s.importKey(raw)
+}
+
+// ParseKey parses a v3 KeyHeader-tagged key for the default suite.
+func ParseKey(encoded []byte) (*Key, error) {
+	return Default().ParseKey(encoded)
 }
 
 // GenerateKey generates a random 256-bit key bound to the Default() suite (0x11 AEGIS-256-CMT).
@@ -141,15 +195,57 @@ func GenerateKey() (*Key, error) {
 	return Default().GenerateKey()
 }
 
-// Key is a 256-bit symmetric key bound to a single randomized secretbox Suite
-// with concurrent-safe Destroy.
+// Key is a 256-bit symmetric key bound to a single randomized secretbox Suite.
+// It must not be copied after first use.
 type Key struct {
-	mu sync.RWMutex
-	// +checklocks:mu
-	destroyed bool
-	suite     Suite
-	// +checklocks:mu
-	raw [KeySize]byte
+	suite Suite
+	life  keyLifetime
+	words [4]atomic.Uint64
+}
+
+type keyLifetime struct {
+	mu        sync.Mutex
+	destroyed atomic.Bool
+}
+
+func (s *keyLifetime) destroy(words *[4]atomic.Uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.destroyed.CompareAndSwap(false, true) {
+		subtleext.ClearAtomicU64(words[:])
+	}
+}
+
+func loadWords(words *[4]atomic.Uint64, raw []byte) {
+	for i := range words {
+		words[i].Store(binary.BigEndian.Uint64(raw[i*8:]))
+	}
+}
+
+func (s *keyLifetime) snapshot(dst *[KeySize]byte, words *[4]atomic.Uint64) error {
+	if s.destroyed.Load() {
+		return pqc.ErrKeyDestroyed
+	}
+	for i := range words {
+		binary.BigEndian.PutUint64(dst[i*8:], words[i].Load())
+	}
+	if s.destroyed.Load() {
+		subtleext.Clear32(dst)
+		return pqc.ErrKeyDestroyed
+	}
+	return nil
+}
+
+func encodeKey(id pqc.SuiteID, raw *[KeySize]byte) []byte {
+	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
+		Version: pqc.WireVersion,
+		KeyKind: pqc.KeyKindSymKey,
+		SuiteID: id,
+	})
+	out := make([]byte, wire.KeyHeaderSize+KeySize)
+	copy(out, hdr[:])
+	copy(out[wire.KeyHeaderSize:], raw[:])
+	return out
 }
 
 // Suite returns the Suite bound to k.
@@ -176,65 +272,58 @@ func (k *Key) Security() pqc.Security {
 	return k.suite.Security()
 }
 
-// Bytes returns a fresh 32-byte copy of k.
-func (k *Key) Bytes() ([]byte, error) {
+// Overhead returns the number of bytes added by Seal, or zero for an invalid key.
+func (k *Key) Overhead() int {
+	return k.Suite().SealOverhead()
+}
+
+// Support reports execution support for an operation on this key.
+func (k *Key) Support(op pqc.Operation) pqc.OperationSupport {
+	if k == nil || k.suite.id == 0 {
+		return policy.Deny(pqc.ErrInvalidKey)
+	}
+	if k.life.destroyed.Load() {
+		return policy.Deny(pqc.ErrKeyDestroyed)
+	}
+	switch op {
+	case pqc.OpExportRaw, pqc.OpExportBinary, pqc.OpSeal, pqc.OpOpen, pqc.OpNewWriter, pqc.OpNewReader:
+		return k.suite.Support(op)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+// ExportRaw returns a fresh 32-byte copy of k.
+func (k *Key) ExportRaw() ([]byte, error) {
 	var raw [KeySize]byte
-	if _, err := k.snapshot(&raw); err != nil {
+	return k.exportRaw(&raw)
+}
+
+// Keep ExportRaw small enough to inline so immediate consumers can keep raw on the stack.
+//
+//go:noinline
+func (k *Key) exportRaw(raw *[KeySize]byte) ([]byte, error) {
+	if _, err := k.snapshot(raw); err != nil {
 		return nil, err
 	}
-	out := make([]byte, KeySize)
-	copy(out, raw[:])
-	subtleext.Clear32(&raw)
-	return out, nil
+	return raw[:], nil
 }
 
-// BytesTo copies the 32-byte raw key into dst without heap allocation.
-func (k *Key) BytesTo(dst []byte) error {
-	if len(dst) != KeySize {
-		return pqc.ErrShortBuffer
-	}
-	var raw [KeySize]byte
-	if _, err := k.snapshot(&raw); err != nil {
-		return err
-	}
-	copy(dst, raw[:])
-	subtleext.Clear32(&raw)
-	return nil
-}
-
-// MarshalBinary encodes k in v3 KeyHeader-tagged binary format (34 bytes).
-func (k *Key) MarshalBinary() ([]byte, error) {
-	return k.AppendBinary(nil)
-}
-
-// AppendBinary appends the v3 KeyHeader-tagged binary encoding of k to dst.
-func (k *Key) AppendBinary(dst []byte) ([]byte, error) {
+// ExportBinary encodes k in v3 KeyHeader-tagged binary format (34 bytes).
+func (k *Key) ExportBinary() ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
 	if _, err := k.snapshot(&raw); err != nil {
 		return nil, err
 	}
-	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
-		Version: pqc.WireVersion,
-		KeyKind: pqc.KeyKindSymKey,
-		SuiteID: k.suite.id,
-	})
-	dst = append(dst, hdr[:]...)
-	return append(dst, raw[:]...), nil
+	return encodeKey(k.SuiteID(), &raw), nil
 }
 
-// Destroy wipes key material from k. Repeated calls are idempotent.
+// Destroy wipes the key material before returning. Repeated calls are idempotent.
 func (k *Key) Destroy() {
-	if k == nil {
-		return
+	if k != nil {
+		k.life.destroy(&k.words)
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.destroyed {
-		return
-	}
-	subtleext.Clear32(&k.raw)
-	k.destroyed = true
 }
 
 func (k *Key) snapshot(dst *[KeySize]byte) (pqc.SuiteSpec, error) {
@@ -245,13 +334,7 @@ func (k *Key) snapshot(dst *[KeySize]byte) (pqc.SuiteSpec, error) {
 	if err != nil {
 		return pqc.SuiteSpec{}, pqc.ErrInvalidKey
 	}
-	k.mu.RLock()
-	defer k.mu.RUnlock()
-	if k.destroyed {
-		return pqc.SuiteSpec{}, pqc.ErrKeyDestroyed
-	}
-	*dst = k.raw
-	return spec, nil
+	return spec, k.life.snapshot(dst, &k.words)
 }
 
 // Equal reports whether other is a non-destroyed Key with the same suite and secret bytes.
@@ -263,10 +346,7 @@ func (k *Key) Equal(other *Key) bool {
 		if _, err := k.suite.spec(); err != nil {
 			return false
 		}
-		k.mu.RLock()
-		alive := !k.destroyed
-		k.mu.RUnlock()
-		return alive
+		return !k.life.destroyed.Load()
 	}
 	if k.suite.id != other.suite.id {
 		return false
@@ -468,40 +548,42 @@ func (k *Key) AppendOpen(dst, ciphertext, aad []byte) ([]byte, error) {
 // DeterministicKey is a dedicated 256-bit key for deterministic AES-256-GCM-SIV-CTX (suite 0x1A).
 // Equal plaintexts under the same key and AAD produce identical ciphertexts; use only for
 // key-wrap or deterministic deduplication where equality leakage is explicitly acceptable.
+// It must not be copied after first use.
 type DeterministicKey struct {
-	mu sync.RWMutex
-	// +checklocks:mu
 	initialized bool
-	// +checklocks:mu
-	destroyed bool
-	// +checklocks:mu
-	raw [KeySize]byte
+	life        keyLifetime
+	words       [4]atomic.Uint64
 }
 
 // GenerateDeterministicKey generates a fresh random 256-bit DeterministicKey for suite 0x1A.
 func GenerateDeterministicKey() (*DeterministicKey, error) {
-	k := &DeterministicKey{initialized: true}
-	_, _ = rand.Read(k.raw[:])
-	return k, nil
+	var raw [KeySize]byte
+	defer subtleext.Clear32(&raw)
+	_, _ = rand.Read(raw[:])
+	return newDeterministicKey(raw[:]), nil
 }
 
-// NewDeterministicKey wraps a 32-byte raw secret key as a DeterministicKey for suite 0x1A.
-func NewDeterministicKey(raw []byte) (*DeterministicKey, error) {
+// ImportDeterministicKey copies a 32-byte raw secret into a DeterministicKey for suite 0x1A.
+func ImportDeterministicKey(raw []byte) (*DeterministicKey, error) {
 	if len(raw) != KeySize {
 		return nil, pqc.ErrInvalidKey
 	}
-	k := &DeterministicKey{initialized: true}
-	copy(k.raw[:], raw)
-	return k, nil
+	return newDeterministicKey(raw), nil
 }
 
-// UnmarshalDeterministicKey parses a v3 KeyHeader-tagged DeterministicKey (suite 0x1A).
-func UnmarshalDeterministicKey(encoded []byte) (*DeterministicKey, error) {
+func newDeterministicKey(raw []byte) *DeterministicKey {
+	k := &DeterministicKey{initialized: true}
+	loadWords(&k.words, raw)
+	return k
+}
+
+// ParseDeterministicKey parses a v3 KeyHeader-tagged DeterministicKey (suite 0x1A).
+func ParseDeterministicKey(encoded []byte) (*DeterministicKey, error) {
 	raw, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSymKey, pqc.SuiteSecretBoxAES256GCMSIVDetCTX)
 	if err != nil {
 		return nil, err
 	}
-	return NewDeterministicKey(raw)
+	return ImportDeterministicKey(raw)
 }
 
 // SuiteID returns pqc.SuiteSecretBoxAES256GCMSIVDetCTX (0x1A), or 0 if k is nil.
@@ -521,89 +603,69 @@ func (k *DeterministicKey) Security() pqc.Security {
 	return spec.Security
 }
 
-// SealOverhead returns DeterministicSealOverhead (50 bytes), or 0 if k is nil.
-func (k *DeterministicKey) SealOverhead() int {
-	if k == nil {
+// Overhead returns DeterministicSealOverhead (50 bytes), or 0 for an invalid key.
+func (k *DeterministicKey) Overhead() int {
+	if k == nil || !k.initialized {
 		return 0
 	}
 	return DeterministicSealOverhead
 }
 
-func (k *DeterministicKey) snapshot(dst *[KeySize]byte) error {
-	if k == nil {
-		return pqc.ErrInvalidKey
+// Support reports execution support for an operation on this key.
+func (k *DeterministicKey) Support(op pqc.Operation) pqc.OperationSupport {
+	if k == nil || !k.initialized {
+		return policy.Deny(pqc.ErrInvalidKey)
 	}
-	k.mu.RLock()
-	defer k.mu.RUnlock()
-	if !k.initialized {
-		return pqc.ErrInvalidKey
+	if k.life.destroyed.Load() {
+		return policy.Deny(pqc.ErrKeyDestroyed)
 	}
-	if k.destroyed {
-		return pqc.ErrKeyDestroyed
+	switch op {
+	case pqc.OpExportRaw, pqc.OpExportBinary, pqc.OpSeal, pqc.OpOpen:
+		spec, _ := pqc.LookupSuiteSpec(k.SuiteID())
+		return suiteSupport(spec, op)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
 	}
-	*dst = k.raw
-	return nil
 }
 
-// Bytes returns a fresh 32-byte copy of k.
-func (k *DeterministicKey) Bytes() ([]byte, error) {
+func (k *DeterministicKey) snapshot(dst *[KeySize]byte) error {
+	if k == nil || !k.initialized {
+		return pqc.ErrInvalidKey
+	}
+	return k.life.snapshot(dst, &k.words)
+}
+
+// ExportRaw returns a fresh 32-byte copy of k.
+func (k *DeterministicKey) ExportRaw() ([]byte, error) {
 	var raw [KeySize]byte
-	if err := k.snapshot(&raw); err != nil {
+	return k.exportRaw(&raw)
+}
+
+// Keep ExportRaw small enough to inline so immediate consumers can keep raw on the stack.
+//
+//go:noinline
+func (k *DeterministicKey) exportRaw(raw *[KeySize]byte) ([]byte, error) {
+	if err := k.snapshot(raw); err != nil {
 		return nil, err
 	}
-	out := make([]byte, KeySize)
-	copy(out, raw[:])
-	subtleext.Clear32(&raw)
-	return out, nil
+	return raw[:], nil
 }
 
-// BytesTo copies the 32-byte raw key into dst without heap allocation.
-func (k *DeterministicKey) BytesTo(dst []byte) error {
-	if len(dst) != KeySize {
-		return pqc.ErrShortBuffer
-	}
-	var raw [KeySize]byte
-	if err := k.snapshot(&raw); err != nil {
-		return err
-	}
-	copy(dst, raw[:])
-	subtleext.Clear32(&raw)
-	return nil
-}
-
-// MarshalBinary encodes k in v3 KeyHeader-tagged binary format (34 bytes).
-func (k *DeterministicKey) MarshalBinary() ([]byte, error) {
-	return k.AppendBinary(nil)
-}
-
-// AppendBinary appends the v3 KeyHeader-tagged binary encoding of k to dst.
-func (k *DeterministicKey) AppendBinary(dst []byte) ([]byte, error) {
+// ExportBinary encodes k in v3 KeyHeader-tagged binary format (34 bytes).
+func (k *DeterministicKey) ExportBinary() ([]byte, error) {
 	var raw [KeySize]byte
 	defer subtleext.Clear32(&raw)
 	if err := k.snapshot(&raw); err != nil {
 		return nil, err
 	}
-	hdr := wire.EncodeKeyHeader(wire.KeyHeader{
-		Version: pqc.WireVersion,
-		KeyKind: pqc.KeyKindSymKey,
-		SuiteID: pqc.SuiteSecretBoxAES256GCMSIVDetCTX,
-	})
-	dst = append(dst, hdr[:]...)
-	return append(dst, raw[:]...), nil
+	return encodeKey(k.SuiteID(), &raw), nil
 }
 
-// Destroy wipes key material from k. Repeated calls are idempotent.
+// Destroy wipes the key material before returning. Repeated calls are idempotent.
 func (k *DeterministicKey) Destroy() {
-	if k == nil {
-		return
+	if k != nil {
+		k.life.destroy(&k.words)
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.destroyed {
-		return
-	}
-	subtleext.Clear32(&k.raw)
-	k.destroyed = true
 }
 
 // Equal reports whether other is a non-destroyed DeterministicKey with identical secret bytes.
@@ -612,10 +674,7 @@ func (k *DeterministicKey) Equal(other *DeterministicKey) bool {
 		return false
 	}
 	if k == other {
-		k.mu.RLock()
-		alive := k.initialized && !k.destroyed
-		k.mu.RUnlock()
-		return alive
+		return k.initialized && !k.life.destroyed.Load()
 	}
 	var a, b [KeySize]byte
 	defer subtleext.Clear32(&a)

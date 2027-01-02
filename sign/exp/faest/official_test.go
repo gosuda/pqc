@@ -23,14 +23,14 @@ func TestOfficialFAEST128Keys(t *testing.T) {
 				var key [32]byte
 				copy(key[:16], row[16:32])
 				copy(key[16:], row[:16])
-				sk, err := faest.NewPrivateKey(p, key[:])
+				sk, err := p.ImportSeed(key[:])
 				if err != nil {
 					t.Fatalf("count %d: %v", i, err)
 				}
-				got := sk.PublicKey().Bytes()
+				got, err := sk.PublicKey().ExportRaw()
 				sk.Destroy()
-				if !bytes.Equal(got, row[32:]) {
-					t.Fatalf("count %d: AES public key mismatch", i)
+				if err != nil || !bytes.Equal(got, row[32:]) {
+					t.Fatalf("count %d: AES public key mismatch: %v", i, err)
 				}
 			}
 			t.Log("100 key cases")

@@ -50,24 +50,24 @@ func readXMSSVector(t *testing.T, p Parameters, path string) xmssVector {
 
 func checkXMSSVector(t *testing.T, p Parameters, v xmssVector) {
 	t.Helper()
-	pk, err := NewPublicKey(p, v.key)
+	pk, err := p.ImportPublicKey(v.key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(pk.Bytes(), v.key) {
+	if encoded, err := pk.ExportRaw(); err != nil || !bytes.Equal(encoded, v.key) {
 		t.Fatal("public key changed on round trip")
 	}
 	badKey := bytes.Clone(v.key)
 	badKey[3] ^= 0xff // OID.
-	if _, err := NewPublicKey(p, badKey); !errors.Is(err, pqc.ErrInvalidKey) {
+	if _, err := p.ImportPublicKey(badKey); !errors.Is(err, pqc.ErrInvalidKey) {
 		t.Fatalf("wrong public-key OID: got %v, want ErrInvalidKey", err)
 	}
-	if err := Verify(pk, v.msg, v.sig); err != nil {
+	if err := pk.Verify(v.msg, v.sig); err != nil {
 		t.Fatal(err)
 	}
 	badSig := bytes.Clone(v.sig)
 	badSig[len(badSig)-1] ^= 1 // Final authentication node.
-	if err := Verify(pk, v.msg, badSig); !errors.Is(err, pqc.ErrInvalidSignature) {
+	if err := pk.Verify(v.msg, badSig); !errors.Is(err, pqc.ErrInvalidSignature) {
 		t.Fatalf("modified signature: got %v, want ErrInvalidSignature", err)
 	}
 }
@@ -80,7 +80,7 @@ func checkXMSSSigningVector(t *testing.T, p Parameters, v xmssVector) {
 		skSeed[i], skPRF[i], pubSeed[i] = byte(i), byte(i+32), byte(i+64)
 	}
 	topTree, pk := buildTopTreeAndPub(p, &skSeed, &pubSeed)
-	if pk == nil || !bytes.Equal(pk.Bytes(), v.key) {
+	if encoded, err := pk.ExportRaw(); err != nil || !bytes.Equal(encoded, v.key) {
 		t.Fatal("generated public key does not match vector")
 	}
 	key := xmssSignKey{p: p, skSeed: &skSeed, skPRF: &skPRF, pub: pk, topTree: topTree}

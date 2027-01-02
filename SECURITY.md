@@ -12,7 +12,7 @@ Please open a private GitHub security advisory rather than a public issue, and i
 
 ## Operational hazards
 
-Prefer seed keys for ML-KEM. Expanded-only import checks the encoding and hash of the public key, not whether the private key matches it. [RFC 9935 C.4.1](https://www.rfc-editor.org/rfc/rfc9935#appendix-C.4.1) example 2 passes import but fails a pairwise check.
+Store the ML-KEM seed when possible. An expanded key can contain a valid public key and a private key that doesn’t match it. Import now rejects that case by testing the pair, including [RFC 9935 C.4.1 example 2](https://www.rfc-editor.org/rfc/rfc9935#appendix-C.4.1).
 
 Upgrade raw McEliece readers before writers. v0.3.0 cannot read newly generated non-`f` expanded keys. This restriction does not affect box or Cascade keys.
 
@@ -20,21 +20,23 @@ Stateful hash-based signatures (`sign/stateful/lms` and `sign/stateful/xmss`) lo
 
 HQC-5 tracks HQC Specification v5.1 (reference `v5.1.1`) and its suites in `suites` carry `pqc.StatusProvisional` until NIST finalizes FIPS 207. Choose a profile without HQC-5 if you cannot accommodate changes to that primitive. Classic McEliece and FrodoKEM are raw KEMs only in v3.
 
-Raw KEMs under `kem/*` only encapsulate fresh internal randomness and use implicit rejection (`FO_not-perp`). Never feed passwords, application data, or existing keys into a raw KEM. Use `sealbox` (anonymous or PSK mode), `authbox`, `cascade`, or `hpke` when encrypting data to a public key.
+Raw KEMs under `kem/*` encapsulate fresh randomness and use implicit rejection (`FO_not-perp`). Never feed passwords, application data, or existing keys into a raw KEM. Use `sealbox` (anonymous or PSK mode), `authbox`, `cascade`, or `hpke` when encrypting data to a public key.
 
-Call `Destroy()` when you finish with a private key, workspace, HPKE context, stream, or session. By default, ML-KEM and ML-DSA use cleanroom cores so `Destroy()` can wipe private buffers directly. See [FIPS 140 runtime modes](docs/security-models.md#fips-140-runtime-modes) before switching backends. On cleanroom secret compute paths, `internal/secretmem.Do` calls `subtle.WithDataIndependentTiming` on both build paths and wraps execution in `runtime/secret.Do` on Linux `amd64`/`arm64` builds using `GOEXPERIMENT=runtimesecret`.
+Check `Close()` on streams. To stop without authenticating the remainder, call `Abort()`. A reader closed before it sees the final frame reports `pqc.ErrStreamIncomplete` unless it already encountered an error. Call `Destroy()` on private keys, workspaces and sessions when finished. By default, ML-KEM and ML-DSA use cleanroom cores so `Destroy()` can wipe private buffers directly. See [FIPS 140 runtime modes](docs/security-models.md#fips-140-runtime-modes) before switching backends. On cleanroom secret compute paths, `internal/secretmem.Do` calls `subtle.WithDataIndependentTiming` on both build paths and wraps execution in `runtime/secret.Do` on Linux `amd64`/`arm64` builds using `GOEXPERIMENT=runtimesecret`.
 
 All five `sign/exp/*` packages report `ConstantTime: false` in `Security()`. Pure-integer leaves in `fndsaint`, `voleith`, `faest`, `mayo`, `sdith`, and `uov` have hardware-division-free arithmetic checked by `ctaudit objdump` and Binsec/Rel Shard 3 (`exp`). The main side-channel gap is `sign/exp/fndsa`, where floating-point FFT, NTRU tower keygen, discrete Gaussian `ffSampling`, and Golomb-Rice `compEncode` are not constant-time and remain excluded from Binsec/Rel and `ctaudit objdump`.
 
 ## Verification layers and TCB
 
-CI requires 13 `LIVE_PROVED` receipts for the commit: two Lean shards, three Gobra shards, `pqctv` (including `smt-asm`), CryptoLine, three Binsec/Rel shards, ProVerif, CryptoVerif, and `ctaudit`. Each receipt names the verifier and commit. The gate checks that the receipt belongs to the current commit and that `execution` agrees with cache provenance. A `fresh` run executes the verifier. `reused` uses an exact-cache proof result; `incremental` uses Lean build artifacts and can occur on a prefix-cache restore without an exact hit. `LIVE_PROVED` does not imply a fresh run. Local artifact-only checks do not qualify as proof receipts.
+CI requires 13 `LIVE_PROVED` receipts for the commit: two Lean shards, three Gobra shards, `pqctv` (including `smt-asm`), CryptoLine, three Binsec/Rel shards, ProVerif, CryptoVerif, and `ctaudit`.
+
+Each receipt identifies the source tree, toolchain and producer job. `fresh` runs the verifier. `reused` accepts an exact result, and `incremental` rechecks Lean using a verified build directory. The gate rejects a missing original receipt or a failed producer job. Check the execution field to distinguish fresh proofs from repeats.
 
 | Layer | Target | Mechanism | TCB and scope limits |
 | --- | --- | --- | --- |
 | L0 Lean 4 Specs (`formal-lean4-specs`) | Mathematical specs, exports, `Spec/ProbabilisticCT.lean`, and `verify_go_models` in `spec/lean4/Spec/` | Lean 4.16.0, kernel checks and `verify_go_models` executable cross-checks, allowed axioms `{propext, Classical.choice, Quot.sound, Lean.ofReduceBool}` (no `Lean.trustCompiler`) | Lean 4 kernel, `Lean.ofReduceBool`, exporters. No `sorry`, `partial`, `axiom`, `native_decide`, `unsafe`, `opaque`, or `import Lean` |
 | L0b `tools/go2lean` | `-tags=purego` Go AST/types across 39 packages (39 units, 1,016 functions) | Translates the `Go2Lean-Pure` subset into total Lean 4 modules under `spec/lean4/Spec/GoModel/` with SHA-256 provenance headers and drift checks | `tools/go2lean` and Go2Lean runtime (`Runtime.lean`, `StdCrypto.lean`). Excludes OS/mutex/I/O wrappers, `sign/exp/fndsa` float code, and unextracted elimination loops in MAYO, UOV, and McEliece. Models Go `int` as mathematical `Int` and `uint` as 64-bit `UInt64`, relying on explicit bounds guards, L1 Gobra, and L2 `pqctv` for machine-width overflow freedom |
-| L0c Lean 4 Refinements (`formal-lean4-refinement`) | 5 modules in `spec/lean4/Spec/Refinement/` covering all 39/39 `go2lean` units | Refinement theorems against independent specs, gated by `scripts/check_lean_nonvacuity.py` | Lean 4 kernel, `tools/go2lean`, non-vacuity checker. Covers extracted pure functions from L0b only |
+| L0c Lean 4 Refinements (`formal-lean4-refinement`) | 8 modules in `spec/lean4/Spec/Refinement/` covering all 39 `go2lean` units | Refinement theorems against independent specs, gated by `scripts/check_lean_nonvacuity.py` | Lean 4 kernel, `tools/go2lean`, non-vacuity checker. The theorems concern pure transitions, not compiled applications |
 | L1 Gobra (3 shards) | Pure-Go cores across `core` (25 targets), `stateful` (10), and `cascade_exp` (8) | Pinned Gobra v26.09 separation-logic proofs over Viper and Z3 | Gobra, Viper, Z3, stubs in `verify/gobra/`, outer lock/I/O wrappers, Go compiler |
 | L2 `tools/pqctv` | 106 kernels across 4 manifests (`purego`/`unsafe` Go SSA and C23 parity) | Dual-SMT (Bitwuzla + Z3) + Clang `QF_ABV` equivalence over `go/ssa` and LLVM IR on 32/64-bit LE/BE | `pqctv` lifters, Bitwuzla, Z3, Clang, Go compiler backend |
 | L3 CryptoLine & `smt-asm` | Linked Linux `amd64` AVX2 and `arm64` NEON leaves, scalar field/NTT kernels, `aead/aegis256`, 4-way `internal/keccak` | CryptoLine (`cv` + Singular + Bitwuzla) algebraic/range proofs and `smt-asm` bit-exact `QF_UFBV` AES-round and `QF_BV` Keccak + `.rodata` RC proofs over linked ELFs | Python ELF lifters, CryptoLine, Singular, Bitwuzla, Z3 |
@@ -50,12 +52,19 @@ CI requires 13 `LIVE_PROVED` receipts for the commit: two Lean shards, three Gob
 3. Trivial proofs (`rfl`, `Eq.refl`, `trivial`, single-tactic `simp` variants) and soundness escape tokens are rejected, with `#print axioms` required on every public theorem.
 4. Every unit in `verify/go2lean.yml` must be refined, and `spec/lean4/lakefile.lean` must declare the `Refinement` library target.
 
-`scripts/check_lean_baseline.py` compares independent specifications, two runtime model files and public refinement statements with [the original fingerprints](scripts/lean_baseline.json) and [post-baseline theorem statements](scripts/lean_additions.json). A change needs review even when Lean still accepts the proof. This check does not establish semantic equivalence or pin every dependency of a theorem.
+`scripts/check_lean_baseline.py` compares independent specifications, two runtime model files and public refinement statements with [the original fingerprints](scripts/lean_baseline.json) and [post-baseline theorem statements](scripts/lean_additions.json). A change needs review even when Lean still accepts the proof. The separate release check compares transitive definitions and per-theorem axioms with a pinned review repository. A successful build alone cannot authorize a changed specification. Neither check proves equivalence of arbitrary compiled code to Lean.
 
 The `statecore_reservation_trace_refines` theorem in `Conservative.lean` relates any finite sequence of successful lease acquisitions and reservations to the independent range specification. It proves that the issued ranges are disjoint. It excludes failed calls, range splits and file I/O.
 
-Known limits outside formal proof:
+`WireTranslation.lean` checks two big-endian decoders and the stream header bounds check with 32-bit and 64-bit signed arithmetic. It distinguishes invalid inputs from out-of-bounds execution. The second translation still trusts Go build selection, parsing, type checking and the [AST translator](tools/go2lean/cmd/wirecheck). Go tests check that the parsed salt or encapsulation still shares storage with the input.
 
+`StreamHistory.lean` tracks authenticated release and closure across direct and delegated AuthBox streams and transport rekeys. Authentication results are inputs to the model. The proof doesn't cover buffering, EOF handling or erasure. See the [release evidence](docs/release-evidence.md) for separate consumer checks.
+
+`CascadeHistory.lean` models one receive direction after handshake split. It uses full epoch numbers and treats authentication and parsing results as inputs. Rejecting authentication does not mark a sequence number or promote a pending epoch. A real call may still select datagram mode or cache a derived key. A failure installing keys **after** authentication is different: the receiver may already have marked the packet. A datagram Close is an event, not `Session.Destroy`. The session model does not prove the lock and copy operations in `NextPSK`.
+
+Create the Cascade writer before closing the reader if you need to keep sending. Closing or failing the reader leaves an existing writer usable, but Go rejects a new writer with `pqc.ErrInvalidInput`. The history model treats closure as directional and doesn't model this restriction on acquiring the other role.
+
+Known limits outside formal proof:
 - `GOEXPERIMENT=simd` Go 1.27 paths aren't lifted by CryptoLine or `smt-asm`. They rely on `ctaudit objdump` and `zeroize`, KATs, and differential tests against pure Go.
 - Untrusted wire parsers and non-lifted architectures (`386`, `riscv64`, `s390x`, `ppc64`, `wasip1/wasm`) rely on bounded parser fuzzing (`scripts/fuzz_parsers.sh`), L2 32/64-bit LE/BE SSA proofs, cross-arch builds, C23/UBSan `test/diffuzz`, `test/circlinterop`, and `META.yml` KATs rather than full-scheme ITP proofs.
 - Deterministic binary CT cannot prove rejection-sampling branches directly, so those branches go through explicit `DeclassifyBool` hooks. `ctaudit declassify` ties every callsite 1:1 to a uniformity proof in `Spec/ProbabilisticCT.lean` (11 theorems).
@@ -80,7 +89,7 @@ After a process stops between shrinking a parent range and creating its child, t
 
 `ctaudit memsafe-gate` audits one module on `linux/amd64` with `CGO_ENABLED=0` and `GOFLAGS` and `GOEXPERIMENT` cleared. Both Go versions require zero fatal findings, at least 45 packages and 700 Gobra boundary calls. Go 1.27 enforces a cap per package and warning kind: a new unregistered finding fails, and a cap with zero remaining findings must be removed. Go 1.26 skips only the numeric ratchet because its SSA differs.
 
-See the [per-package limits](tools/ctaudit/audit/memsafe_ratchet.go) for the static warnings under review. Fixing a warning in one package cannot offset a new warning in another.
+The [per-package limits](tools/ctaudit/audit/memsafe_ratchet.go) prevent one package from using another's allowance. The [site inventory](verify/memory-contracts.json) also binds each file to the exact warnings and their assumptions. Even a same-count replacement in one file requires review.
 
 The Binsec source gate loads each manifest entry in its declared build mode on `linux/amd64`. It checks the ABI and requires fixed-width scalars or flat, pointer-free regions of the declared size (1 to 65,536 bytes). `abi0_ptr` is reserved for assembly declarations.
 
@@ -98,7 +107,7 @@ To check a deployment, inspect the binary you actually ship. The [CI probe](scri
 
 Never enable `-tags=pqckat` in production builds or downstream workspaces. It exposes deterministic test entry points that let callers supply randomness. The `*_pqckat.go` files are outside the DIT and memory-safety audits. Run `./scripts/test_wycheproof.sh` to exercise them in an isolated test module.
 
-On a fresh checkout, run `go list -m all` from the repository root before `make test` or `make ctaudit`. Go generates the untracked `go.work.sum` file that the isolation check needs. Neither CIRCL nor Wycheproof belongs in the workspace dependency graph or that file.
+On a fresh checkout, run `go list -m all` from the repository root before `make test` or `make ctaudit`. Go generates the untracked `go.work.sum` file that the isolation check needs. Keep the CIRCL, Wycheproof and external provider tests outside the workspace. None of their test-only dependencies belong in the production module.
 
 `tools/ctaudit isolation` ([isolation.go](tools/ctaudit/audit/isolation.go)) checks import and linking boundaries inside `gosuda.org/pqc`:
 

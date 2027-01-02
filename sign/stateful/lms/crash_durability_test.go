@@ -84,7 +84,7 @@ func (h *lmsCrashHarness) signExpect(sk *lms.PrivateKey, msg string, wantIdx uin
 	if err != nil {
 		h.t.Fatalf("SignContext(%s): %v", msg, err)
 	}
-	if err := lms.Verify(sk.PublicKey(), []byte(msg), sig); err != nil {
+	if err := sk.PublicKey().Verify([]byte(msg), sig); err != nil {
 		h.t.Fatalf("Verify(%s): %v", msg, err)
 	}
 	idx := extractLMSLeafIndex(h.t, sk.Parameters(), sig)

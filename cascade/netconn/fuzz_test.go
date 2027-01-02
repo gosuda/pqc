@@ -37,9 +37,9 @@ func buildFuzzIdentity(f *testing.F, s cascade.Suite, salt byte) *cascade.Identi
 	for i := range seed {
 		seed[i] = byte(i) ^ salt
 	}
-	id, err := s.ParseIdentitySeed(seed[:])
+	id, err := s.ImportIdentitySeed(seed[:])
 	if err != nil {
-		f.Fatalf("ParseIdentitySeed: %v", err)
+		f.Fatalf("ImportIdentitySeed: %v", err)
 	}
 	return id
 }
@@ -58,12 +58,12 @@ func FuzzNetConnHandshake(f *testing.F) {
 	defer alice.Destroy()
 	defer bob.Destroy()
 
-	cliXX, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice})
+	cliXX, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	xxF1, _ := cliXX.WriteFlight(nil, nil)
 	cliXX.Destroy()
 
-	cliIK, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()})
-	srvIK, _ := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob})
+	cliIK, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())})
+	srvIK, _ := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	ikF1, _ := cliIK.WriteFlight(nil, nil)
 	_, _ = srvIK.ReadFlight(ikF1)
 	ikF2, _ := srvIK.WriteFlight(nil, nil)
@@ -83,16 +83,15 @@ func FuzzNetConnHandshake(f *testing.F) {
 		if len(data) > 70000 {
 			return
 		}
-		if srv, err := netconn.Server(&bytesConn{r: bytes.NewReader(data)}, &cascade.Config{
-			Suite:         s,
-			LocalIdentity: bob,
+		if srv, err := netconn.Server(&bytesConn{r: bytes.NewReader(data)}, cascade.ServerConfig{
+			Identity: bob, Peer: cascade.AnyPeer(),
 		}); err == nil {
 			_ = srv.HandshakeContext(context.Background())
 			_ = srv.Close()
 		}
-		cliCfg := &cascade.Config{Suite: s, LocalIdentity: alice}
+		cliCfg := cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()}
 		if len(data) > 0 && data[0]&1 != 0 {
-			cliCfg.RemoteStatic = bob.PublicKey()
+			cliCfg.Peer = cascade.PinnedPeer(bob.PublicKey())
 		}
 		if cli, err := netconn.Client(&bytesConn{r: bytes.NewReader(data)}, cliCfg); err == nil {
 			_ = cli.HandshakeContext(context.Background())

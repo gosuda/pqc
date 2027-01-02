@@ -1,6 +1,7 @@
 package cascade_test
 
 import (
+	"context"
 	"crypto/fips140"
 	"errors"
 	"sync"
@@ -53,12 +54,18 @@ func mustIdentity(t *testing.T, s cascade.Suite) *cascade.Identity {
 
 func mustPSK(t *testing.T, secret []byte) *cascade.PSK {
 	t.Helper()
-	psk, err := cascade.NewPSK(secret)
+	psk, err := cascade.ImportPSK(secret)
 	if err != nil {
-		t.Fatalf("NewPSK: %v", err)
+		t.Fatalf("ImportPSK: %v", err)
 	}
 	t.Cleanup(psk.Destroy)
 	return psk
+}
+
+type resolverFunc func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error)
+
+func (f resolverFunc) ResolvePSK(ctx context.Context, peer *cascade.StaticPublicKey, hint []byte) (*cascade.PSK, error) {
+	return f(ctx, peer, hint)
 }
 
 func mustFlight(t *testing.T, hs *cascade.Handshake, payload []byte) []byte {
@@ -106,7 +113,7 @@ func finishPair(t *testing.T, cli, srv *cascade.Handshake) sessionPair {
 	return sessionPair{iSess: iSess, rSess: rSess, iInfo: iInfo, rInfo: rInfo}
 }
 
-func runXXHandshake(t *testing.T, cliCfg, srvCfg *cascade.Config) sessionPair {
+func runXXHandshake(t *testing.T, cliCfg cascade.ClientConfig, srvCfg cascade.ServerConfig) sessionPair {
 	t.Helper()
 	cli, err := cascade.NewClient(cliCfg)
 	if err != nil {
@@ -126,7 +133,7 @@ func runXXHandshake(t *testing.T, cliCfg, srvCfg *cascade.Config) sessionPair {
 	return finishPair(t, cli, srv)
 }
 
-func runIKHandshake(t *testing.T, cliCfg, srvCfg *cascade.Config) sessionPair {
+func runIKHandshake(t *testing.T, cliCfg cascade.ClientConfig, srvCfg cascade.ServerConfig) sessionPair {
 	t.Helper()
 	cli, err := cascade.NewClient(cliCfg)
 	if err != nil {
@@ -146,29 +153,29 @@ func runIKHandshake(t *testing.T, cliCfg, srvCfg *cascade.Config) sessionPair {
 
 func verifyIdentityBinaryRoundTrip(t *testing.T, s cascade.Suite, id *cascade.Identity) {
 	t.Helper()
-	bin, err := id.MarshalBinary()
+	bin, err := id.ExportBinary()
 	if err != nil || len(bin) != 34 {
-		t.Fatalf("Identity.MarshalBinary len=%d err=%v", len(bin), err)
+		t.Fatalf("Identity.ExportBinary len=%d err=%v", len(bin), err)
 	}
-	parsed, err := s.UnmarshalIdentity(bin)
+	parsed, err := s.ParseIdentity(bin)
 	if err != nil {
-		t.Fatalf("UnmarshalIdentity: %v", err)
+		t.Fatalf("ParseIdentity: %v", err)
 	}
 	defer parsed.Destroy()
 	if !parsed.PublicKey().Equal(id.PublicKey()) {
-		t.Fatal("UnmarshalIdentity public key mismatch")
+		t.Fatal("ParseIdentity public key mismatch")
 	}
 }
 
 func verifyIdentitySeedAndPKRoundTrip(t *testing.T, s cascade.Suite, id *cascade.Identity) {
 	t.Helper()
-	seed, err := id.Seed()
+	seed, err := id.ExportSeed()
 	if err != nil || len(seed) != 32 {
 		t.Fatalf("Seed len=%d err=%v", len(seed), err)
 	}
-	fromSeed, err := s.ParseIdentitySeed(seed)
+	fromSeed, err := s.ImportIdentitySeed(seed)
 	if err != nil || !fromSeed.PublicKey().Equal(id.PublicKey()) {
-		t.Fatalf("ParseIdentitySeed mismatch: %v", err)
+		t.Fatalf("ImportIdentitySeed mismatch: %v", err)
 	}
 	fromSeed.Destroy()
 
@@ -176,9 +183,9 @@ func verifyIdentitySeedAndPKRoundTrip(t *testing.T, s cascade.Suite, id *cascade
 	if err != nil {
 		t.Fatalf("StaticPublicKey.MarshalBinary: %v", err)
 	}
-	pkParsed, err := s.UnmarshalStaticPublicKey(pkBin)
+	pkParsed, err := s.ParseStaticPublicKey(pkBin)
 	if err != nil || !pkParsed.Equal(id.PublicKey()) {
-		t.Fatalf("UnmarshalStaticPublicKey mismatch: %v", err)
+		t.Fatalf("ParseStaticPublicKey mismatch: %v", err)
 	}
 }
 
@@ -196,8 +203,8 @@ func TestCascadeAllSuitesXXAndIK(t *testing.T) {
 			verifyIdentitySeedAndPKRoundTrip(t, s, bob)
 
 			spXX := runXXHandshake(t,
-				&cascade.Config{Suite: s, LocalIdentity: alice, HeaderMask: true, Context: []byte("ctx-xx")},
-				&cascade.Config{Suite: s, LocalIdentity: bob, HeaderMask: true, Context: []byte("ctx-xx")},
+				cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: true}, Context: []byte("ctx-xx")},
+				cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: true}, Context: []byte("ctx-xx")},
 			)
 			if spXX.iInfo.Pattern != cascade.PatternXX || spXX.rInfo.Pattern != cascade.PatternXX {
 				t.Fatalf("unexpected patterns: %v / %v", spXX.iInfo.Pattern, spXX.rInfo.Pattern)
@@ -210,8 +217,8 @@ func TestCascadeAllSuitesXXAndIK(t *testing.T) {
 			nextPSKBytes, nextPSKID, _ := spXX.iSess.NextPSK()
 			resPSK := mustPSK(t, nextPSKBytes[:])
 			spIK := runIKHandshake(t,
-				&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), PSK: resPSK, PSKHint: nextPSKID[:]},
-				&cascade.Config{Suite: s, LocalIdentity: bob, PSK: resPSK, RequirePSK: true},
+				cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()), Auth: cascade.ResumeWith(resPSK, nextPSKID[:])},
+				cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Auth: cascade.SharedPSK(resPSK)},
 			)
 			if spIK.iInfo.Pattern != cascade.PatternIK || !spIK.iInfo.UsedPSK || !spIK.rInfo.UsedPSK {
 				t.Fatalf("IK resumption info unexpected: %+v / %+v", spIK.iInfo, spIK.rInfo)
@@ -231,52 +238,55 @@ func testCPaceAESGCMSuite(t *testing.T) cascade.Suite {
 	return s
 }
 
-func TestCascadeLowEntropyPSKAndFIPSMinPSK(t *testing.T) {
+func TestCascadePasswordAuth(t *testing.T) {
 	if fips140.Enforced() {
 		t.Skip("requires fips140=off or fips140=on")
 	}
-	sDef := cascade.Default()
-	alice := mustIdentity(t, sDef)
-	bob := mustIdentity(t, sDef)
-	shortPSK := mustPSK(t, []byte("short-pw"))
+	raw := []byte("short-pw")
+	if _, err := cascade.ImportPSK(raw); !errors.Is(err, pqc.ErrInvalidKey) {
+		t.Fatalf("ImportPSK(password) = %v, want ErrInvalidKey", err)
+	}
+	password, err := cascade.NewPassword(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(password.Destroy)
+	auth := cascade.PasswordAuth(password)
+	s := cascade.Default()
 	sp := runXXHandshake(t,
-		&cascade.Config{Suite: sDef, LocalIdentity: alice, PSK: shortPSK},
-		&cascade.Config{Suite: sDef, LocalIdentity: bob, PSK: shortPSK, RequirePSK: true},
+		cascade.ClientConfig{Identity: mustIdentity(t, s), Peer: cascade.AnyPeer(), Auth: auth},
+		cascade.ServerConfig{Identity: mustIdentity(t, s), Peer: cascade.AnyPeer(), Auth: auth},
 	)
 	if !sp.iSess.Security().Has(pqc.AttrPAKE) {
-		t.Fatal("CPace PSK session must preserve AttrPAKE")
+		t.Fatal("CPace password session must preserve AttrPAKE")
 	}
-
-	sCPaceAES := testCPaceAESGCMSuite(t)
-	aesAlice := mustIdentity(t, sCPaceAES)
-	aesBob := mustIdentity(t, sCPaceAES)
+	s = testCPaceAESGCMSuite(t)
+	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
 	sp = runIKHandshake(t,
-		&cascade.Config{Suite: sCPaceAES, LocalIdentity: aesAlice, RemoteStatic: aesBob.PublicKey(), PSK: shortPSK},
-		&cascade.Config{
-			Suite: sCPaceAES, LocalIdentity: aesBob, RequirePSK: true,
-			PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) {
-				return []byte("short-pw"), nil
-			},
-		},
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()), Auth: auth},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Auth: auth},
 	)
 	if !sp.iInfo.UsedPSK || !sp.rInfo.UsedPSK || !sp.iSess.Security().Has(pqc.AttrPAKE) {
-		t.Fatal("AES-GCM CPace suite must accept short PSKs and preserve AttrPAKE")
+		t.Fatal("AES-GCM CPace suite did not use the password")
 	}
+	verifyP521PasswordRejected(t, password)
+}
 
-	sFIPS := cascade.NIST()
-	fAlice := mustIdentity(t, sFIPS)
-	fBob := mustIdentity(t, sFIPS)
-	if _, err := cascade.NewClient(&cascade.Config{Suite: sFIPS, LocalIdentity: fAlice, PSK: shortPSK}); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("NewClient with FIPS short PSK = %v, want ErrInvalidKey", err)
+func verifyP521PasswordRejected(t *testing.T, password *cascade.Password) {
+	t.Helper()
+	s := cascade.NIST()
+	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
+	auth := cascade.PasswordAuth(password)
+	if _, err := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer(), Auth: auth}); !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("P-521 client with password = %v, want ErrPolicyViolation", err)
 	}
-	if _, err := cascade.NewServer(&cascade.Config{Suite: sFIPS, LocalIdentity: fBob, PSK: shortPSK}); !errors.Is(err, pqc.ErrInvalidKey) {
-		t.Fatalf("NewServer with FIPS short PSK = %v, want ErrInvalidKey", err)
+	if _, err := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Auth: auth}); !errors.Is(err, pqc.ErrPolicyViolation) {
+		t.Fatalf("P-521 server with password = %v, want ErrPolicyViolation", err)
 	}
-	verifyResolverDummyF2(t, dummyPSKCase{suite: sFIPS, alice: fAlice, bob: fBob, resolvedSize: 31})
+	verifyResolverDummyF2(t, dummyPSKCase{alice: alice, bob: bob, resolvedSize: 31})
 }
 
 type dummyPSKCase struct {
-	suite        cascade.Suite
 	alice        *cascade.Identity
 	bob          *cascade.Identity
 	requirePSK   bool
@@ -289,32 +299,38 @@ func verifyResolverDummyF2(t *testing.T, tc dummyPSKCase) {
 	// A truncated all-zero PSK above the HKDF floor would derive the same
 	// keys as the client's PSK if the server used it instead of a dummy.
 	cliPSK := mustPSK(t, make([]byte, 32))
-	cli, err := cascade.NewClient(&cascade.Config{
-		Suite: tc.suite, LocalIdentity: tc.alice, RemoteStatic: tc.bob.PublicKey(),
-		PSK: cliPSK, PSKHint: []byte("ticket"),
+	cli, err := cascade.NewClient(cascade.ClientConfig{
+		Identity: tc.alice, Peer: cascade.PinnedPeer(tc.bob.PublicKey()),
+		Auth: cascade.ResumeWith(cliPSK, []byte("ticket")),
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	defer cli.Destroy()
-	srv, err := cascade.NewServer(&cascade.Config{
-		Suite: tc.suite, LocalIdentity: tc.bob, RequirePSK: tc.requirePSK,
-		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) {
-			if tc.resolvedSize != 0 {
-				return make([]byte, tc.resolvedSize), nil
+	resolver := resolverFunc(func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error) {
+		if tc.resolvedSize != 0 {
+			if key, err := cascade.ImportPSK(make([]byte, tc.resolvedSize)); key != nil || !errors.Is(err, pqc.ErrInvalidKey) {
+				t.Fatalf("ImportPSK short = (%v, %v)", key != nil, err)
 			}
-			return nil, tc.resErr
-		},
+			return new(cascade.PSK), nil
+		}
+		return nil, tc.resErr
 	})
+	auth := cascade.OptionalResolvedPSK(resolver)
+	if tc.requirePSK {
+		auth = cascade.RequireResolvedPSK(resolver)
+	}
+	srv, err := cascade.NewServer(cascade.ServerConfig{Identity: tc.bob, Peer: cascade.AnyPeer(), Auth: auth})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
 	defer srv.Destroy()
 	mustRead(t, srv, mustFlight(t, cli, nil), "")
-	f2 := mustFlight(t, srv, nil)
-	if _, err := cli.ReadFlight(f2); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("client F2 under dummy PSK = %v, want ErrOpenFailed", err)
+	f2 := mustFlight(t, srv, []byte("response payload"))
+	if payload, err := cli.ReadFlight(f2); len(payload) != 0 || !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("client F2 under dummy PSK = (%d bytes, %v), want (0, ErrOpenFailed)", len(payload), err)
 	}
+	assertHandshakeRejected(t, cli)
 	sess, info, err := srv.Finish()
 	if err != nil {
 		t.Fatalf("server Finish: %v", err)
@@ -323,57 +339,58 @@ func verifyResolverDummyF2(t *testing.T, tc dummyPSKCase) {
 	if !info.UsedPSK {
 		t.Fatal("server treated the lookup as a no-PSK handshake")
 	}
+	if _, _, err := sess.NextPSK(); !errors.Is(err, cascade.ErrNotConfirmed) {
+		t.Fatalf("unconfirmed session NextPSK = %v, want ErrNotConfirmed", err)
+	}
 }
 
 func TestCascadePSKResolverFourCases(t *testing.T) {
 	s := cascade.Default()
-	alice := mustIdentity(t, s)
-	bob := mustIdentity(t, s)
-	pskSecret := []byte("resolver-secret-key-0123456789ab")
-	cliPSK := mustPSK(t, pskSecret)
-
-	var gotHint []byte
-	sp1 := runIKHandshake(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), PSK: cliPSK, PSKHint: []byte("ticket-1")},
-		&cascade.Config{
-			Suite: s, LocalIdentity: bob, RequirePSK: true,
-			PSKResolver: func(remote *cascade.StaticPublicKey, hint []byte) ([]byte, error) {
-				if !remote.Equal(alice.PublicKey()) {
-					return nil, errors.New("unexpected peer")
-				}
-				gotHint = append([]byte(nil), hint...)
-				return append([]byte(nil), pskSecret...), nil
-			},
-		},
-	)
-	if string(gotHint) != "ticket-1" || !sp1.rInfo.UsedPSK {
-		t.Fatalf("resolver case 1 mismatch: hint=%q usedPSK=%v", gotHint, sp1.rInfo.UsedPSK)
-	}
-
-	sp2 := runIKHandshake(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()},
-		&cascade.Config{
-			Suite: s, LocalIdentity: bob, RequirePSK: false,
-			PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) { return nil, nil },
-		},
-	)
-	if sp2.rInfo.UsedPSK {
-		t.Fatal("resolver case 2 expected NoPSK")
-	}
-
-	verifyResolverDummyF2(t, dummyPSKCase{suite: s, alice: alice, bob: bob, requirePSK: true, resErr: nil})
-	verifyResolverDummyF2(t, dummyPSKCase{suite: s, alice: alice, bob: bob, requirePSK: false, resErr: cascade.ErrPSKNotFound})
-
-	sentinel := errors.New("db unavailable")
-	cli, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), PSK: cliPSK})
-	defer cli.Destroy()
-	srv, _ := cascade.NewServer(&cascade.Config{
-		Suite: s, LocalIdentity: bob,
-		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) { return nil, sentinel },
+	alice, bob := mustIdentity(t, s), mustIdentity(t, s)
+	client := cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())}
+	server := cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()}
+	t.Run("borrowed", func(t *testing.T) {
+		verifyBorrowedResolver(t, client, server)
 	})
-	defer srv.Destroy()
-	if _, err := srv.ReadFlight(mustFlight(t, cli, nil)); !errors.Is(err, sentinel) {
-		t.Fatalf("resolver custom err = %v, want %v", err, sentinel)
+	t.Run("optional-empty", func(t *testing.T) {
+		server.Auth = cascade.OptionalResolvedPSK(resolverFunc(func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error) {
+			return nil, nil
+		}))
+		if sp := runIKHandshake(t, client, server); sp.rInfo.UsedPSK {
+			t.Fatal("optional lookup without key should not use PSK")
+		}
+	})
+	verifyResolverDummyF2(t, dummyPSKCase{alice: alice, bob: bob, requirePSK: true})
+	verifyResolverDummyF2(t, dummyPSKCase{alice: alice, bob: bob, resErr: cascade.ErrPSKNotFound})
+	t.Run("store-error", func(t *testing.T) {
+		sentinel := errors.New("db unavailable")
+		server.Auth = cascade.OptionalResolvedPSK(resolverFunc(func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error) {
+			return nil, sentinel
+		}))
+		f1 := resolverTestFlight(t, client)
+		srv := mustServer(t, server)
+		if got, err := srv.ReadFlight(f1); len(got) != 0 || !errors.Is(err, sentinel) {
+			t.Fatalf("lookup failure = (%d bytes, %v), want %v", len(got), err, sentinel)
+		}
+		assertHandshakeRejected(t, srv)
+	})
+}
+
+func verifyBorrowedResolver(t *testing.T, client cascade.ClientConfig, server cascade.ServerConfig) {
+	t.Helper()
+	secret := []byte("resolver-secret-key-0123456789ab")
+	client.Auth = cascade.ResumeWith(mustPSK(t, secret), []byte("ticket-1"))
+	borrowed := mustPSK(t, secret)
+	server.Auth = cascade.RequireResolvedPSK(resolverFunc(func(_ context.Context, peer *cascade.StaticPublicKey, hint []byte) (*cascade.PSK, error) {
+		if !peer.Equal(client.Identity.PublicKey()) || string(hint) != "ticket-1" {
+			return nil, errors.New("unexpected lookup")
+		}
+		return borrowed, nil
+	}))
+	for range 2 {
+		if sp := runIKHandshake(t, client, server); !sp.rInfo.UsedPSK {
+			t.Fatal("borrowed key was not used")
+		}
 	}
 }
 
@@ -382,11 +399,13 @@ func TestCascadePSKResolverGuardAndXXPolicy(t *testing.T) {
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 
-	cliXX, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice})
+	cliXX, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	defer cliXX.Destroy()
-	srvReq, _ := cascade.NewServer(&cascade.Config{
-		Suite: s, LocalIdentity: bob, RequirePSK: true,
-		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) { return nil, cascade.ErrPSKNotFound },
+	srvReq := mustServer(t, cascade.ServerConfig{
+		Identity: bob, Peer: cascade.AnyPeer(),
+		Auth: cascade.RequireResolvedPSK(resolverFunc(func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error) {
+			return nil, cascade.ErrPSKNotFound
+		})),
 	})
 	defer srvReq.Destroy()
 	if _, err := srvReq.ReadFlight(mustFlight(t, cliXX, nil)); !errors.Is(err, pqc.ErrOpenFailed) {
@@ -394,37 +413,37 @@ func TestCascadePSKResolverGuardAndXXPolicy(t *testing.T) {
 	}
 
 	sp := runXXHandshake(t,
-		&cascade.Config{Suite: s, LocalIdentity: alice},
-		&cascade.Config{
-			Suite: s, LocalIdentity: bob, RequirePSK: false,
-			PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) {
+		cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()},
+		cascade.ServerConfig{
+			Identity: bob, Peer: cascade.AnyPeer(),
+			Auth: cascade.OptionalResolvedPSK(resolverFunc(func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error) {
 				return nil, errors.New("must not be called in XX")
-			},
+			})),
 		},
 	)
 	if sp.rInfo.UsedPSK {
 		t.Fatal("XX on optional resolver server must use NoPSK")
 	}
 
-	verifyResolverConcurrentGuard(t, s, alice, bob)
+	verifyResolverConcurrentGuard(t, alice, bob)
 }
 
-func verifyResolverConcurrentGuard(t *testing.T, s cascade.Suite, alice, bob *cascade.Identity) {
+func verifyResolverConcurrentGuard(t *testing.T, alice, bob *cascade.Identity) {
 	t.Helper()
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	cliIK, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()})
+	cliIK, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())})
 	defer cliIK.Destroy()
 	f1 := mustFlight(t, cliIK, nil)
 
-	returnedBuf := []byte("sensitive-psk-bytes-must-be-wiped")
-	srvBlock, _ := cascade.NewServer(&cascade.Config{
-		Suite: s, LocalIdentity: bob,
-		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) {
+	borrowed := mustPSK(t, []byte("borrowed-psk-must-not-be-cleared!"))
+	srvBlock := mustServer(t, cascade.ServerConfig{
+		Identity: bob, Peer: cascade.AnyPeer(),
+		Auth: cascade.RequireResolvedPSK(resolverFunc(func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error) {
 			close(entered)
 			<-release
-			return returnedBuf, nil
-		},
+			return borrowed, nil
+		})),
 	})
 	var wg sync.WaitGroup
 	var readErr error
@@ -441,11 +460,10 @@ func verifyResolverConcurrentGuard(t *testing.T, s cascade.Suite, alice, bob *ca
 	if !errors.Is(readErr, pqc.ErrKeyDestroyed) {
 		t.Fatalf("ReadFlight after mid-callback Destroy = %v, want ErrKeyDestroyed", readErr)
 	}
-	for i, b := range returnedBuf {
-		if b != 0 {
-			t.Fatalf("returned PSK slice byte %d = %#x not wiped", i, b)
-		}
-	}
+	runIKHandshake(t,
+		cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()), Auth: cascade.SharedPSK(borrowed)},
+		cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Auth: cascade.SharedPSK(mustPSK(t, []byte("borrowed-psk-must-not-be-cleared!")))},
+	)
 }
 
 func TestCascadeFailureAtomicityMatrix(t *testing.T) {
@@ -453,9 +471,9 @@ func TestCascadeFailureAtomicityMatrix(t *testing.T) {
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 
-	cli, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice})
+	cli, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	defer cli.Destroy()
-	srv, _ := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob})
+	srv, _ := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	defer srv.Destroy()
 	f1 := mustFlight(t, cli, nil)
 	badF1 := append([]byte(nil), f1...)
@@ -467,7 +485,7 @@ func TestCascadeFailureAtomicityMatrix(t *testing.T) {
 	mustRead(t, srv, f1, "")
 	f2 := mustFlight(t, srv, nil)
 
-	cliBad, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice})
+	cliBad, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	defer cliBad.Destroy()
 	_ = mustFlight(t, cliBad, nil)
 	badF2 := append([]byte(nil), f2...)
@@ -497,9 +515,9 @@ func TestCascadeIKAndXXF3BF4FatalFailures(t *testing.T) {
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
 
-	cliIK, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()})
+	cliIK, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())})
 	defer cliIK.Destroy()
-	srvIK, _ := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob})
+	srvIK, _ := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	defer srvIK.Destroy()
 	ikF1 := mustFlight(t, cliIK, nil)
 	badIKF1 := append([]byte(nil), ikF1...)
@@ -518,9 +536,9 @@ func TestCascadeIKAndXXF3BF4FatalFailures(t *testing.T) {
 		t.Fatalf("retry after fatal IK F2 = %v, want ErrKeyDestroyed", err)
 	}
 
-	cliXX, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice})
+	cliXX, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	defer cliXX.Destroy()
-	srvXX, _ := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob})
+	srvXX, _ := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	defer srvXX.Destroy()
 	mustRead(t, srvXX, mustFlight(t, cliXX, nil), "")
 	mustRead(t, cliXX, mustFlight(t, srvXX, nil), "")
@@ -539,9 +557,9 @@ func TestCascadeXXBlock3AThirdFailIsFatal(t *testing.T) {
 	s := cascade.Default()
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
-	cli, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice})
+	cli, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	defer cli.Destroy()
-	srv, _ := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob})
+	srv, _ := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	defer srv.Destroy()
 	mustRead(t, srv, mustFlight(t, cli, nil), "")
 	mustRead(t, cli, mustFlight(t, srv, nil), "")
@@ -562,11 +580,9 @@ func TestCascadePSKResolverPanicRecoveryFailsClosed(t *testing.T) {
 	s := cascade.Default()
 	alice := mustIdentity(t, s)
 	bob := mustIdentity(t, s)
-	cli, err := cascade.NewClient(&cascade.Config{
-		Suite:         s,
-		LocalIdentity: alice,
-		RemoteStatic:  bob.PublicKey(),
-		PSKHint:       []byte("panic-hint"),
+	cli, err := cascade.NewClient(cascade.ClientConfig{
+		Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey()),
+		Auth: cascade.ResumeWith(mustPSK(t, make([]byte, 32)), []byte("panic-hint")),
 	})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
@@ -574,12 +590,11 @@ func TestCascadePSKResolverPanicRecoveryFailsClosed(t *testing.T) {
 	defer cli.Destroy()
 	f1 := mustFlight(t, cli, nil)
 
-	srv, err := cascade.NewServer(&cascade.Config{
-		Suite:         s,
-		LocalIdentity: bob,
-		PSKResolver: func(*cascade.StaticPublicKey, []byte) ([]byte, error) {
+	srv, err := cascade.NewServer(cascade.ServerConfig{
+		Identity: bob, Peer: cascade.AnyPeer(),
+		Auth: cascade.OptionalResolvedPSK(resolverFunc(func(context.Context, *cascade.StaticPublicKey, []byte) (*cascade.PSK, error) {
 			panic("simulated resolver panic")
-		},
+		})),
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -614,9 +629,9 @@ func TestCascadeWriteFlightAliasDoesNotMutateHandshake(t *testing.T) {
 	bob := mustIdentity(t, s)
 
 	// XX F3: aliased dst/appPayload must fail before mutating state so retry completes cleanly.
-	cliXX, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice})
+	cliXX, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.AnyPeer()})
 	defer cliXX.Destroy()
-	srvXX, _ := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob})
+	srvXX, _ := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	defer srvXX.Destroy()
 	mustRead(t, srvXX, mustFlight(t, cliXX, nil), "")
 	mustRead(t, cliXX, mustFlight(t, srvXX, nil), "")
@@ -631,9 +646,9 @@ func TestCascadeWriteFlightAliasDoesNotMutateHandshake(t *testing.T) {
 	_ = finishPair(t, cliXX, srvXX)
 
 	// IK F2: aliased dst/appPayload must fail before mutating state so retry completes cleanly.
-	cliIK, _ := cascade.NewClient(&cascade.Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey()})
+	cliIK, _ := cascade.NewClient(cascade.ClientConfig{Identity: alice, Peer: cascade.PinnedPeer(bob.PublicKey())})
 	defer cliIK.Destroy()
-	srvIK, _ := cascade.NewServer(&cascade.Config{Suite: s, LocalIdentity: bob})
+	srvIK, _ := cascade.NewServer(cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer()})
 	defer srvIK.Destroy()
 	mustRead(t, srvIK, mustFlight(t, cliIK, nil), "")
 

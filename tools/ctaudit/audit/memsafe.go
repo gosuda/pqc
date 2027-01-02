@@ -14,12 +14,12 @@ import (
 )
 
 type memSafeStats struct {
-	Modules            int
-	Packages           int
-	Functions          int
-	GobraSkippedFuncs  int
-	SitesChecked       int
-	GobraBoundaryCalls int
+	Modules            int `json:"modules"`
+	Packages           int `json:"packages"`
+	Functions          int `json:"functions"`
+	GobraSkippedFuncs  int `json:"gobra_skipped_functions"`
+	SitesChecked       int `json:"sites_checked"`
+	GobraBoundaryCalls int `json:"gobra_boundary_calls"`
 }
 
 type memSafeReport struct {

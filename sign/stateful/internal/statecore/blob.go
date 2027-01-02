@@ -5,11 +5,20 @@ import (
 	"crypto/cipher"
 	"crypto/fips140"
 	"crypto/rand"
+	"errors"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/keccak"
 	"gosuda.org/pqc/internal/subtleext"
 )
+
+// PrivateOperation checks the execution policy for stateful private keys.
+func PrivateOperation() error {
+	if fips140.Enforced() {
+		return errors.Join(pqc.ErrPolicyViolation, pqc.ErrUnsupportedSuite)
+	}
+	return nil
+}
 
 func blobErrToError(code uint8) error {
 	switch code {
@@ -55,8 +64,8 @@ func SealKeyBlob(wrapKey []byte, hdr BlobHeader, plaintext []byte) ([]byte, erro
 	if len(wrapKey) != WrapKeySize {
 		return nil, pqc.ErrInvalidInput
 	}
-	if fips140.Enforced() {
-		return nil, pqc.ErrUnsupportedSuite
+	if err := PrivateOperation(); err != nil {
+		return nil, err
 	}
 	totalLen, aadEnd, ctOff, wantCTLen, code := computeBlobSealLayoutCore(len(wrapKey), len(plaintext), hdr.SchemeID)
 	if code != blobErrOK {
@@ -91,13 +100,18 @@ func SealKeyBlob(wrapKey []byte, hdr BlobHeader, plaintext []byte) ([]byte, erro
 	return out, nil
 }
 
+// CheckOpenKeyBlob checks the wrapping key shape and private operation policy.
+func CheckOpenKeyBlob(wrapKey []byte) error {
+	if len(wrapKey) != WrapKeySize {
+		return pqc.ErrInvalidKey
+	}
+	return PrivateOperation()
+}
+
 // OpenKeyBlob authenticates and decrypts a GPQS sealed blob, verifying expectedScheme.
 func OpenKeyBlob(blob, wrapKey []byte, expectedScheme uint16) (paramID uint32, keyID [32]byte, plaintext []byte, err error) {
-	if len(wrapKey) != WrapKeySize {
-		return 0, [32]byte{}, nil, pqc.ErrInvalidKey
-	}
-	if fips140.Enforced() {
-		return 0, [32]byte{}, nil, pqc.ErrUnsupportedSuite
+	if err := CheckOpenKeyBlob(wrapKey); err != nil {
+		return 0, [32]byte{}, nil, err
 	}
 	paramID, aadEnd, nonceOff, nonceEnd, ctOff, code := parseBlobHeaderCore(blob, len(wrapKey), expectedScheme, &keyID)
 	if code != blobErrOK {

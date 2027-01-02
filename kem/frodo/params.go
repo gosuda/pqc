@@ -163,8 +163,8 @@ func (p Parameters) Security() pqc.Security {
 // PublicKeySize returns the encoded public key size in bytes.
 func (p Parameters) PublicKeySize() int { return p.pkBytes }
 
-// PrivateKeySize returns the expanded private key size in bytes.
-func (p Parameters) PrivateKeySize() int { return p.skBytes }
+// ExpandedPrivateKeySize returns the expanded private key size in bytes.
+func (p Parameters) ExpandedPrivateKeySize() int { return p.skBytes }
 
 // SeedSize returns the deterministic keygen seed size (s || seedSE || z) in bytes.
 func (p Parameters) SeedSize() int { return p.seedBytes }

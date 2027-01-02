@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"testing"
 
 	"gosuda.org/pqc"
@@ -22,12 +23,12 @@ func newWhiteboxSessions(t *testing.T, s Suite, win uint64, headerMask bool) (*S
 	}
 	t.Cleanup(bob.Destroy)
 
-	cli, err := NewClient(&Config{Suite: s, LocalIdentity: alice, RemoteStatic: bob.PublicKey(), HeaderMask: headerMask, ReplayWindow: int(win)})
+	cli, err := NewClient(ClientConfig{Identity: alice, Peer: PinnedPeer(bob.PublicKey()), Datagram: DatagramConfig{HeaderMask: headerMask, ReplayWindow: int(win)}})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	defer cli.Destroy()
-	srv, err := NewServer(&Config{Suite: s, LocalIdentity: bob, HeaderMask: headerMask, ReplayWindow: int(win)})
+	srv, err := NewServer(ServerConfig{Identity: bob, Peer: AnyPeer(), Datagram: DatagramConfig{HeaderMask: headerMask, ReplayWindow: int(win)}})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -188,14 +189,12 @@ func forgeRawStreamRekeyFrame(t *testing.T, s *Session, aad []byte) []byte {
 	defer s.sendMu.Unlock()
 	seq := s.send.streamCore.NextSeq
 	inner := []byte{frameCoreRekey}
-	streamAAD := buildStreamAAD(seq, aad)
 	ctLen := len(inner) + s.suite.trTagSize()
 	frame := make([]byte, 4, 4+ctLen)
 	binary.BigEndian.PutUint32(frame[:4], uint32(ctLen))
-	var err error
-	frame, err = s.send.seg.seal(frame, inner, streamAAD, seq%segSizeCore)
+	frame, err := s.send.seg.seal(frame, inner, buildStreamAAD(seq, aad), seq%segSizeCore)
 	if err != nil {
-		t.Fatalf("manual seal 2nd FrameRekey: %v", err)
+		t.Fatalf("seal second rekey: %v", err)
 	}
 	return frame
 }
@@ -209,20 +208,42 @@ func TestWhiteboxStreamConsecutiveWireFrameRekeyRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
-	defer sw.Destroy()
+	defer sw.Abort()
 	if err := sw.Rekey(); err != nil {
 		t.Fatalf("Rekey 1: %v", err)
 	}
-	wireBuf.Write(forgeRawStreamRekeyFrame(t, iSess, aad))
+	second := forgeRawStreamRekeyFrame(t, iSess, aad)
+	wireBuf.Write(second)
 
 	sr, err := rSess.NewReader(&wireBuf, aad)
 	if err != nil {
 		t.Fatalf("NewReader: %v", err)
 	}
-	defer sr.Destroy()
+	defer sr.Abort()
+	verifySecondRekeyAuthenticates(t, sr, second)
 	buf := make([]byte, 16)
-	if _, err := sr.Read(buf); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("consecutive wire FrameRekey err = %v, want ErrOpenFailed", err)
+	if n, err := sr.Read(buf); n != 0 || !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("consecutive rekey = (%d, %v), want (0, ErrOpenFailed)", n, err)
+	}
+}
+
+func verifySecondRekeyAuthenticates(t *testing.T, sr *StreamReader, second []byte) {
+	t.Helper()
+	s := sr.s
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	first, err := sr.readAndOpenFrameLocked()
+	if err != nil || !bytes.Equal(first, []byte{frameCoreRekey}) {
+		t.Fatalf("first rekey did not authenticate: %v", err)
+	}
+	done, n, err := sr.processStreamFrameLocked(nil, first[0], first[1:])
+	if done || n != 0 || err != nil {
+		t.Fatalf("first rekey rejected: (%t, %d, %v)", done, n, err)
+	}
+	seq := s.recv.streamCore.NextSeq
+	pt, err := s.recv.curSlot.curSeg.open(nil, second[4:], buildStreamAAD(seq, sr.aad), seq%segSizeCore)
+	if err != nil || !bytes.Equal(pt, []byte{frameCoreRekey}) {
+		t.Fatalf("second rekey ciphertext is invalid: %v", err)
 	}
 }
 
@@ -426,18 +447,27 @@ func verifyExceedingControlFrameCap(t *testing.T, ft uint8, aad []byte) {
 	iSess, rSess := newWhiteboxSessions(t, Default(), DefaultReplayWindow, false)
 	var wireBuf bytes.Buffer
 	sw, _ := iSess.NewWriter(&wireBuf, aad)
-	defer sw.Destroy()
+	defer sw.Abort()
 	for range maxConsecutiveControlFrames + 1 {
 		appendRawStreamFrame(t, &wireBuf, iSess, rawFrameSpec{frameType: ft, aad: aad})
 	}
-	sr, _ := rSess.NewReader(&wireBuf, aad)
-	defer sr.Destroy()
-	out := make([]byte, 8)
-	if _, err := sr.Read(out); !errors.Is(err, pqc.ErrOpenFailed) {
-		t.Fatalf("Read after %d zero-payload frames (type=%d) = %v, want ErrOpenFailed", maxConsecutiveControlFrames+1, ft, err)
+	if _, err := sw.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := sr.Read(out); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("Read after fail-closed (type=%d) = %v, want ErrKeyDestroyed", ft, err)
+	unread := 4 + 1 + len("ok") + iSess.suite.trTagSize()
+	sr, _ := rSess.NewReader(&wireBuf, aad)
+	defer sr.Abort()
+	out := make([]byte, 8)
+	for range 2 {
+		if n, err := sr.Read(out); n != 0 || !errors.Is(err, pqc.ErrOpenFailed) {
+			t.Fatalf("Read after %d control frames (type=%d) = (%d, %v), want (0, ErrOpenFailed)", maxConsecutiveControlFrames+1, ft, n, err)
+		}
+	}
+	if wireBuf.Len() != unread {
+		t.Fatalf("reader consumed the data frame after padding overflow: %d bytes remain, want %d", wireBuf.Len(), unread)
+	}
+	if err := sr.Close(); !errors.Is(err, pqc.ErrOpenFailed) {
+		t.Fatalf("Close after padding overflow = %v, want ErrOpenFailed", err)
 	}
 }
 
@@ -447,19 +477,21 @@ func TestWhiteboxStreamConsecutiveControlFrameCap(t *testing.T) {
 	i1, r1 := newWhiteboxSessions(t, Default(), DefaultReplayWindow, false)
 	var buf1 bytes.Buffer
 	sw1, _ := i1.NewWriter(&buf1, aad)
-	defer sw1.Destroy()
+	defer sw1.Abort()
 	for range maxConsecutiveControlFrames {
 		appendRawStreamFrame(t, &buf1, i1, rawFrameSpec{frameType: frameCorePadding, payload: []byte{0, 0}, aad: aad})
 	}
 	if _, err := sw1.Write([]byte("ok")); err != nil {
 		t.Fatalf("Write ok: %v", err)
 	}
+	if err := sw1.Close(); err != nil {
+		t.Fatal(err)
+	}
 	sr1, _ := r1.NewReader(&buf1, aad)
-	defer sr1.Destroy()
-	out := make([]byte, 8)
-	n, err := sr1.Read(out)
-	if err != nil || string(out[:n]) != "ok" {
-		t.Fatalf("Read after %d padding frames = (%q, %v), want (%q, nil)", maxConsecutiveControlFrames, out[:n], err, "ok")
+	defer sr1.Abort()
+	out, err := io.ReadAll(sr1)
+	if err != nil || string(out) != "ok" {
+		t.Fatalf("ReadAll after %d padding frames = (%q, %v), want (%q, nil)", maxConsecutiveControlFrames, out, err, "ok")
 	}
 
 	// Exceeding maxConsecutiveControlFrames (65) with padding or empty data fails closed.

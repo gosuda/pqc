@@ -5,12 +5,17 @@ package x448
 import (
 	"crypto"
 	"crypto/rand"
+	"encoding/binary"
 	"sync"
+	"sync/atomic"
 
 	"gosuda.org/pqc"
 	internaled448 "gosuda.org/pqc/internal/ed448"
+	"gosuda.org/pqc/internal/entropy"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/secretmem"
 	"gosuda.org/pqc/internal/subtleext"
+	"gosuda.org/pqc/rng"
 )
 
 var (
@@ -118,15 +123,25 @@ func Security() pqc.Security {
 	}
 }
 
+// Support reports whether op is available in this package under current policy.
+func Support(op pqc.Operation) pqc.OperationSupport {
+	switch op {
+	case pqc.OpGenerateKey, pqc.OpImportSeed, pqc.OpImportPublicKey:
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
 // PublicKey is an immutable RFC 7748 X448 public key.
 type PublicKey struct {
 	raw [PublicKeySize]byte
 	ok  bool
 }
 
-// NewPublicKey parses an X448 public key from its 56-byte RFC 7748 encoding.
+// ImportPublicKey parses an X448 public key from its 56-byte RFC 7748 encoding.
 // Non-canonical u >= p inputs are accepted and reduced modulo p during ECDH per RFC 7748.
-func NewPublicKey(encoding []byte) (*PublicKey, error) {
+func ImportPublicKey(encoding []byte) (*PublicKey, error) {
 	if !validX448KeyLen(len(encoding)) {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -135,14 +150,24 @@ func NewPublicKey(encoding []byte) (*PublicKey, error) {
 	return pk, nil
 }
 
-// Bytes returns a fresh copy of the 56-byte X448 public key encoding, or nil if uninitialized.
-func (pk *PublicKey) Bytes() []byte {
+// ExportRaw returns a fresh copy of the 56-byte X448 public key encoding.
+func (pk *PublicKey) ExportRaw() ([]byte, error) {
 	if pk == nil || !pk.ok {
-		return nil
+		return nil, pqc.ErrInvalidKey
 	}
-	out := make([]byte, PublicKeySize)
-	copy(out, pk.raw[:])
-	return out
+	raw := pk.raw
+	return raw[:], nil
+}
+
+// Support reports whether pk can export its raw encoding.
+func (pk *PublicKey) Support(op pqc.Operation) pqc.OperationSupport {
+	if op != pqc.OpExportRaw {
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+	if pk == nil || !pk.ok {
+		return policy.Deny(pqc.ErrInvalidKey)
+	}
+	return policy.Allow(pqc.BackendLocal)
 }
 
 // Equal reports whether pk and x represent the same X448 public key in constant time.
@@ -154,30 +179,41 @@ func (pk *PublicKey) Equal(x crypto.PublicKey) bool {
 	return subtleext.Equal56(&pk.raw, &other.raw) == 1
 }
 
-// PrivateKey is an RFC 7748 X448 private key.
+// PrivateKey is an RFC 7748 X448 private key safe for concurrent use. It must not be copied.
 type PrivateKey struct {
-	mu sync.RWMutex
-	// +checklocks:mu
-	destroyed bool
-	// +checklocks:mu
-	seed [SeedSize]byte
-	// +checklocks:mu
-	pub *PublicKey // zeroize:public
+	pub *PublicKey // immutable, zeroize:public
+
+	words     [SeedSize / 8]atomic.Uint64
+	destroyed atomic.Bool
+	destroyMu sync.Mutex
 }
 
 // GenerateKey generates a fresh random X448 private key.
 func GenerateKey() (*PrivateKey, error) {
 	var seed [SeedSize]byte
 	_, _ = rand.Read(seed[:])
-	sk, err := NewPrivateKey(seed[:])
-	subtleext.Clear56(&seed)
+	return importGeneratedSeed(&seed)
+}
+
+// GenerateKeyWithRNG generates a fresh X448 private key using provider.
+func GenerateKeyWithRNG(provider rng.Provider) (*PrivateKey, error) {
+	var seed [SeedSize]byte
+	if err := entropy.Fill(provider, seed[:]); err != nil {
+		return nil, err
+	}
+	return importGeneratedSeed(&seed)
+}
+
+func importGeneratedSeed(seed *[SeedSize]byte) (*PrivateKey, error) {
+	sk, err := ImportSeed(seed[:])
+	subtleext.Clear56(seed)
 	return sk, err
 }
 
-// NewPrivateKey constructs an X448 private key from a 56-byte seed.
-// The unclamped seed bytes are preserved verbatim for Seed/SeedTo, and clamping is
-// applied to a stack copy during scalar multiplication per RFC 7748.
-func NewPrivateKey(seed []byte) (*PrivateKey, error) {
+// ImportSeed constructs an X448 private key from a 56-byte seed.
+// The unclamped bytes are preserved verbatim; clamping is applied to a stack
+// copy during scalar multiplication per RFC 7748.
+func ImportSeed(seed []byte) (*PrivateKey, error) {
 	if !validX448SeedLen(len(seed)) {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -187,9 +223,9 @@ func NewPrivateKey(seed []byte) (*PrivateKey, error) {
 	secretmem.Do(func() {
 		scalarBaseMult(&pubRaw, &seedArr)
 	})
-	sk := &PrivateKey{
-		seed: seedArr,
-		pub:  &PublicKey{raw: pubRaw, ok: true},
+	sk := &PrivateKey{pub: &PublicKey{raw: pubRaw, ok: true}}
+	for i := range sk.words {
+		sk.words[i].Store(binary.LittleEndian.Uint64(seedArr[8*i:]))
 	}
 	subtleext.Clear56(&seedArr)
 	return sk, nil
@@ -200,8 +236,6 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	if sk == nil {
 		return nil
 	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
 	return sk.pub
 }
 
@@ -215,32 +249,53 @@ func (sk *PrivateKey) Public() crypto.PublicKey {
 	return pk
 }
 
-// Seed returns a fresh copy of the 56-byte unclamped private seed.
-func (sk *PrivateKey) Seed() ([]byte, error) {
-	out := make([]byte, SeedSize)
-	if err := sk.SeedTo(out); err != nil {
-		return nil, err
-	}
-	return out, nil
+// ExportSeed returns a fresh copy of the 56-byte unclamped private seed.
+func (sk *PrivateKey) ExportSeed() ([]byte, error) {
+	return sk.exportSeed(new([SeedSize]byte))
 }
 
-// SeedTo writes the 56-byte unclamped private seed into dst without allocating.
-func (sk *PrivateKey) SeedTo(dst []byte) error {
-	if sk == nil {
-		return pqc.ErrInvalidKey
+func (sk *PrivateKey) exportSeed(dst *[SeedSize]byte) ([]byte, error) {
+	if err := sk.state(); err != nil {
+		return nil, err
 	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
+	if err := sk.snapshotSeed(dst); err != nil {
+		return nil, err
+	}
+	return dst[:], nil
+}
+
+// snapshotSeed requires a successful state check before any word is loaded.
+func (sk *PrivateKey) snapshotSeed(dst *[SeedSize]byte) error {
+	for i := range SeedSize / 8 {
+		binary.LittleEndian.PutUint64(dst[8*i:], sk.words[i].Load())
+	}
+	if sk.destroyed.Load() {
+		subtleext.ClearBytes(dst[:])
 		return pqc.ErrKeyDestroyed
 	}
-	if sk.pub == nil || !sk.pub.ok {
+	return nil
+}
+
+// Support reports the availability of seed export or ECDH on sk.
+func (sk *PrivateKey) Support(op pqc.Operation) pqc.OperationSupport {
+	switch op {
+	case pqc.OpExportSeed, pqc.OpECDH:
+		if err := sk.state(); err != nil {
+			return policy.Deny(err)
+		}
+		return policy.Allow(pqc.BackendLocal)
+	default:
+		return policy.Deny(pqc.ErrUnsupportedSuite)
+	}
+}
+
+func (sk *PrivateKey) state() error {
+	if sk == nil || sk.pub == nil {
 		return pqc.ErrInvalidKey
 	}
-	if !validX448SeedLen(len(dst)) {
-		return pqc.ErrShortBuffer
+	if sk.destroyed.Load() {
+		return pqc.ErrKeyDestroyed
 	}
-	copy(dst, sk.seed[:])
 	return nil
 }
 
@@ -249,36 +304,31 @@ func (sk *PrivateKey) SeedTo(dst []byte) error {
 func (sk *PrivateKey) ECDH(remote *PublicKey) ([]byte, error) {
 	out := make([]byte, SharedKeySize)
 	if err := sk.ECDHTo(out, remote); err != nil {
-		subtleext.ClearBytes(out)
 		return nil, err
 	}
 	return out, nil
 }
 
 // ECDHTo writes the 56-byte RFC 7748 X448 shared secret with remote into dst without allocating.
-// Low-order peer points that produce the all-zero output are rejected with pqc.ErrInvalidKey.
+// Dst must have length SharedKeySize and is unchanged on failure.
 func (sk *PrivateKey) ECDHTo(dst []byte, remote *PublicKey) error {
-	if sk == nil {
-		return pqc.ErrInvalidKey
+	if err := sk.state(); err != nil {
+		return err
 	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return pqc.ErrKeyDestroyed
-	}
-	if sk.pub == nil || !sk.pub.ok || remote == nil || !remote.ok {
+	if remote == nil || !remote.ok {
 		return pqc.ErrInvalidKey
 	}
 	if !validX448SharedLen(len(dst)) {
 		return pqc.ErrShortBuffer
 	}
 	var seedLocal [SeedSize]byte
-	var peerRaw [PublicKeySize]byte
+	if err := sk.snapshotSeed(&seedLocal); err != nil {
+		return err
+	}
+	peer := &remote.raw
 	var ss [SharedKeySize]byte
-	seedLocal = sk.seed
-	peerRaw = remote.raw
 	secretmem.Do(func() {
-		scalarMult(&ss, &seedLocal, &peerRaw)
+		scalarMult(&ss, &seedLocal, peer)
 	})
 	isZero := subtleext.IsZero56(&ss) == 1
 	subtleext.Clear56(&seedLocal)
@@ -298,40 +348,25 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return false
 	}
 	if sk == other {
-		sk.mu.RLock()
-		alive := !sk.destroyed && sk.pub != nil && sk.pub.ok
-		sk.mu.RUnlock()
-		return alive
+		return sk.state() == nil
 	}
 	var a, b [SeedSize]byte
-	okA := sk.copySeedSnapshot(&a)
-	okB := other.copySeedSnapshot(&b)
-	eq := okA && okB && subtleext.Equal56(&a, &b) == 1
+	_, errA := sk.exportSeed(&a)
+	_, errB := other.exportSeed(&b)
+	eq := errA == nil && errB == nil && subtleext.Equal56(&a, &b) == 1
 	subtleext.Clear56(&a)
 	subtleext.Clear56(&b)
 	return eq
 }
 
-func (sk *PrivateKey) copySeedSnapshot(dst *[SeedSize]byte) bool {
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.pub == nil || !sk.pub.ok {
-		return false
-	}
-	*dst = sk.seed
-	return true
-}
-
 // Destroy wipes the private seed in place and marks sk unusable. Repeated calls are idempotent.
 func (sk *PrivateKey) Destroy() {
-	if sk == nil {
+	if sk == nil || sk.pub == nil {
 		return
 	}
-	sk.mu.Lock()
-	defer sk.mu.Unlock()
-	if sk.destroyed || sk.pub == nil {
-		return
+	sk.destroyMu.Lock()
+	defer sk.destroyMu.Unlock()
+	if sk.destroyed.CompareAndSwap(false, true) {
+		subtleext.ClearAtomicU64(sk.words[:])
 	}
-	subtleext.Clear56(&sk.seed)
-	sk.destroyed = true
 }

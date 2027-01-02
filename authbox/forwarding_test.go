@@ -2,7 +2,6 @@ package authbox
 
 import (
 	"bytes"
-	"crypto"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -22,12 +21,12 @@ func countingSuite(t *testing.T, calls *atomic.Int64, forceFail *atomic.Bool) Su
 	t.Helper()
 	baseSig := mldsa87Ed448Signer()
 	sig := baseSig
-	sig.verify = func(pk crypto.PublicKey, msg, s []byte, opts *pqc.SignOptions) error {
+	sig.verify = func(pk verificationKey, msg, s []byte, context string) error {
 		calls.Add(1)
 		if forceFail != nil && forceFail.Load() {
 			return pqc.ErrInvalidSignature
 		}
-		return baseSig.verify(pk, msg, s, opts)
+		return baseSig.verify(pk, msg, s, context)
 	}
 	spec, _ := pqc.LookupSuiteSpec(pqc.SuiteAuthBoxMLDSA87Ed448X448MLKEM1024)
 	s, err := newCascadedSuiteWithSigner(cascadedSuiteArgs{
@@ -257,7 +256,11 @@ func TestAuthStreamDelegateDowngradeRejected(t *testing.T) {
 
 	pureEph, _ := mldsa.GenerateKey(mldsa.MLDSA87())
 	defer pureEph.Destroy()
-	downgraded, _ := encodeDelegatePayload(pqc.SigIDMLDSA87, pureEph.PublicKey().Bytes(), make([]byte, s.Spec().SigSize))
+	pureRaw, err := pureEph.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	downgraded, _ := encodeDelegatePayload(pqc.SigIDMLDSA87, pureRaw, make([]byte, s.Spec().SigSize))
 	wireDowngraded := craftRawAuthStream(t, rawStreamSpec{
 		senderVK: aliceSK.VerifyKey().rawBytes, recipPK: bobSK.PublicKey(),
 		aad: []byte("aad"), useDeleg: true, frameType: boxaead.FrameDelegate, inner: downgraded,
@@ -277,7 +280,11 @@ func TestAuthStreamDelegateDowngradeRejected(t *testing.T) {
 	// Valid hybrid delegate key with forged signature calls Verify once and rejects.
 	hybEph, _ := mldsaed448.GenerateKey()
 	defer hybEph.Destroy()
-	forgedHybrid, _ := encodeDelegatePayload(pqc.SigIDMLDSA87Ed448, hybEph.PublicKey().Bytes(), make([]byte, s.Spec().SigSize))
+	hybridRaw, err := hybEph.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedHybrid, _ := encodeDelegatePayload(pqc.SigIDMLDSA87Ed448, hybridRaw, make([]byte, s.Spec().SigSize))
 	wireForged := craftRawAuthStream(t, rawStreamSpec{
 		senderVK: aliceSK.VerifyKey().rawBytes, recipPK: bobSK.PublicKey(),
 		aad: []byte("aad"), useDeleg: true, frameType: boxaead.FrameDelegate, inner: forgedHybrid,

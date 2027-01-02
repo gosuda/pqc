@@ -10,7 +10,7 @@ import (
 
 func TestSecurity(t *testing.T) {
 	wantFIPS := pqc.FIPSNone
-	if mldsa.MLDSA87().Security().IsFIPS() {
+	if mldsa.MLDSA87().Security().FIPS == pqc.FIPSDelegated {
 		wantFIPS = pqc.FIPSHybrid
 	}
 	want := pqc.Security{

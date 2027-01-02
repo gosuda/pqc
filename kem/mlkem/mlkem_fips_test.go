@@ -9,10 +9,16 @@ import (
 	"gosuda.org/pqc"
 )
 
+func (sk *PrivateKey) usesStdlib() bool {
+	sk.mu.RLock()
+	defer sk.mu.RUnlock()
+	return sk.std768 != nil || sk.std1k != nil
+}
+
 func (sk *PrivateKey) hasExpandedDK() bool {
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	return sk.dkLen > 0
+	return len(sk.dk) != 0
 }
 
 func verifyDefaultVerifiedCore(t *testing.T, params Parameters) {
@@ -25,21 +31,18 @@ func verifyDefaultVerifiedCore(t *testing.T, params Parameters) {
 	if sk.usesStdlib() || sk.PublicKey().usesStdlib() {
 		t.Fatalf("%s default key unexpectedly delegated to stdlib", params)
 	}
-	pkParsed, err := NewPublicKey(params, sk.PublicKey().Bytes())
+	raw, err := sk.PublicKey().ExportRaw()
 	if err != nil {
-		t.Fatalf("%s NewPublicKey: %v", params, err)
+		t.Fatal(err)
+	}
+	pkParsed, err := params.ImportPublicKey(raw)
+	if err != nil {
+		t.Fatalf("%s ImportPublicKey: %v", params, err)
 	}
 	if pkParsed.usesStdlib() {
 		t.Fatalf("%s parsed default public key unexpectedly delegated to stdlib", params)
 	}
-	ss1, ct := pkParsed.Encapsulate()
-	ss2, err := sk.Decapsulate(ct)
-	if err != nil {
-		t.Fatalf("%s Decapsulate: %v", params, err)
-	}
-	if !bytes.Equal(ss1, ss2) {
-		t.Fatalf("%s shared secret mismatch", params)
-	}
+	checkInternalMLKEMRoundTrip(t, pkParsed, sk)
 }
 
 func TestDefaultUsesVerifiedCore(t *testing.T) {
@@ -59,12 +62,12 @@ func verifyFIPSStdlibAttributes(t *testing.T, params Parameters, sk *PrivateKey)
 	if sk.hasExpandedDK() {
 		t.Fatalf("%s FIPS 140 key unexpectedly expanded cleanroom dk", params)
 	}
-	if _, err := sk.ExpandedBytes(); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s FIPS 140 ExpandedBytes err = %v, want ErrUnsupportedSuite", params, err)
+	if _, err := sk.ExportExpanded(); !errors.Is(err, pqc.ErrKeyNotExportable) {
+		t.Fatalf("%s FIPS 140 ExportExpanded err = %v, want ErrKeyNotExportable", params, err)
 	}
-	seed, err := sk.Seed()
+	seed, err := sk.ExportSeed()
 	if err != nil {
-		t.Fatalf("%s Seed: %v", params, err)
+		t.Fatalf("%s ExportSeed: %v", params, err)
 	}
 	return seed
 }
@@ -75,11 +78,11 @@ func verifyFIPSStdlibDestroy(t *testing.T, params Parameters, sk *PrivateKey) {
 	if sk.isAlive() {
 		t.Fatalf("%s key still alive after Destroy", params)
 	}
-	if _, err := sk.Seed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("%s destroyed Seed err = %v, want ErrKeyDestroyed", params, err)
+	if _, err := sk.ExportSeed(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("%s destroyed ExportSeed err = %v, want ErrKeyDestroyed", params, err)
 	}
-	if _, err := sk.ExpandedBytes(); !errors.Is(err, pqc.ErrKeyDestroyed) {
-		t.Fatalf("%s destroyed ExpandedBytes err = %v, want ErrKeyDestroyed", params, err)
+	if _, err := sk.ExportExpanded(); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("%s destroyed ExportExpanded err = %v, want ErrKeyDestroyed", params, err)
 	}
 }
 
@@ -89,65 +92,47 @@ func verifyFIPSStdlibKey(t *testing.T, params Parameters) {
 	if err != nil {
 		t.Fatalf("%s GenerateKey: %v", params, err)
 	}
+	defer sk.Destroy()
 	seed := verifyFIPSStdlibAttributes(t, params, sk)
-	sk2, err := NewPrivateKey(params, seed)
-	if err != nil {
-		t.Fatalf("%s NewPrivateKey: %v", params, err)
-	}
-	defer sk2.Destroy()
-	if !sk2.usesStdlib() || sk2.hasExpandedDK() || !sk.Equal(sk2) || !sk2.Equal(sk) {
-		t.Fatalf("%s FIPS NewPrivateKey delegation or Equal mismatch", params)
-	}
-	verifyFIPSCrossFormEqual(t, params, sk, seed)
-
-	ss1, ct := sk.PublicKey().Encapsulate()
-	if ss2, err := sk.Decapsulate(ct); err != nil || !bytes.Equal(ss1, ss2) {
-		t.Fatalf("%s Decapsulate mismatch: err=%v", params, err)
-	}
+	checkFIPSStdlibImportedSeed(t, sk, seed)
+	verifyFIPSUnrelatedNotEqual(t, params, sk)
+	checkInternalMLKEMRoundTrip(t, sk.PublicKey(), sk)
 	verifyFIPSStdlibDestroy(t, params, sk)
 }
 
-func verifyFIPSExpandedDecapRejected(t *testing.T, params Parameters, skExp *PrivateKey) {
+func checkFIPSStdlibImportedSeed(t *testing.T, sk *PrivateKey, seed []byte) {
 	t.Helper()
-	_, ct := skExp.PublicKey().Encapsulate()
-	if _, err := skExp.Decapsulate(ct); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s FIPS expanded-only Decapsulate err = %v, want ErrUnsupportedSuite", params, err)
+	params := sk.Parameters()
+	sk2, err := params.ImportSeed(seed)
+	if err != nil {
+		t.Fatalf("%s ImportSeed: %v", params, err)
 	}
-	var ssBuf [SharedKeySize]byte
-	if err := skExp.DecapsulateTo(ssBuf[:], ct); !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("%s FIPS expanded-only DecapsulateTo err = %v, want ErrUnsupportedSuite", params, err)
+	defer sk2.Destroy()
+	if !sk2.usesStdlib() || sk2.hasExpandedDK() || !sk.Equal(sk2) || !sk2.Equal(sk) {
+		t.Fatalf("%s FIPS ImportSeed delegation or Equal mismatch", params)
 	}
 }
 
-func verifyFIPSCrossFormEqual(t *testing.T, params Parameters, skStd *PrivateKey, seed []byte) {
+func checkInternalMLKEMRoundTrip(t *testing.T, pk *PublicKey, sk *PrivateKey) {
 	t.Helper()
-	spec, err := params.spec()
+	ss1, ct, err := pk.Encapsulate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var seedArr [SeedSize]byte
-	copy(seedArr[:], seed)
-	ekBuf := make([]byte, spec.pkSize)
-	dkBuf := make([]byte, spec.dkSize)
-	keyGenInternal(spec, &seedArr, ekBuf, dkBuf)
-
-	skExp, err := NewPrivateKeyFromExpanded(params, dkBuf)
-	if err != nil {
-		t.Fatalf("%s NewPrivateKeyFromExpanded: %v", params, err)
+	if ss2, err := sk.Decapsulate(ct); err != nil || !bytes.Equal(ss1, ss2) {
+		t.Fatalf("%s Decapsulate mismatch: err=%v", sk.Parameters(), err)
 	}
-	defer skExp.Destroy()
-	if !skStd.Equal(skExp) || !skExp.Equal(skStd) {
-		t.Fatalf("%s cross-form Equal(std, expanded) returned false", params)
-	}
-	verifyFIPSExpandedDecapRejected(t, params, skExp)
+}
 
+func verifyFIPSUnrelatedNotEqual(t *testing.T, params Parameters, sk *PrivateKey) {
+	t.Helper()
 	otherSK, err := GenerateKey(params)
 	if err != nil {
 		t.Fatalf("%s GenerateKey(other): %v", params, err)
 	}
 	defer otherSK.Destroy()
-	if otherSK.Equal(skExp) || skExp.Equal(otherSK) {
-		t.Fatalf("%s cross-form Equal matched unrelated key", params)
+	if otherSK.Equal(sk) || sk.Equal(otherSK) {
+		t.Fatalf("%s Equal matched unrelated key", params)
 	}
 }
 
@@ -221,6 +206,12 @@ func TestKEMInterfaceAndSecurity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		verifyKEMSecurity(t, tc)
+		if tc.p == MLKEM512() && fips140.Enforced() {
+			if dec, err := tc.p.GenerateKey(); dec != nil || !errors.Is(err, pqc.ErrPolicyViolation) {
+				t.Fatalf("%s GenerateKey denied incorrectly: %v", tc.p, err)
+			}
+			continue
+		}
 		verifyKEMRoundTrip(t, tc.p)
 	}
 }

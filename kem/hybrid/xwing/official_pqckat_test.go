@@ -14,11 +14,11 @@ func TestOfficialXWingDraft11Encapsulation(t *testing.T) {
 	for i, v := range officialXWingVectors(t) {
 		t.Run(fmt.Sprint(i+1), func(t *testing.T) {
 			wantPK := xwingVectorBytes(t, v.PK)
-			pk, err := xwing.NewPublicKey(wantPK)
+			pk, err := xwing.ImportPublicKey(wantPK)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(pk.Bytes(), wantPK) {
+			if raw, err := pk.ExportRaw(); err != nil || !bytes.Equal(raw, wantPK) {
 				t.Fatal("parsed public key differs from Appendix C")
 			}
 			ss, ct, err := pk.EncapsulateWithSeedForKAT(xwingVectorBytes(t, v.EncSeed))

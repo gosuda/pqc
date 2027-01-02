@@ -2,11 +2,7 @@
 
 Post-quantum cryptography and hybrid transport boxes for Go (`gosuda.org/pqc`).
 
-Start with one of the high-level box packages (`secretbox`, `sealbox`, `authbox`, or `cascade`) unless you need a raw primitive or wire compatibility with another peer. Hand-rolling KEM combiners, transcript hashes, and AEAD nonces is where most integration bugs show up.
-
-Wire v3 rejects v2 packets and serialized box keys. Upgrade peers together and provision v3 keys before writing v3 data. HPKE and stateful signature storage are unchanged.
-
-The default ML-KEM and ML-DSA implementations let `Destroy()` wipe private key buffers directly. See [FIPS 140 runtime modes](docs/security-models.md#fips-140-runtime-modes) before enabling delegation with `GODEBUG=fips140=on`.
+For two programs that already share a key, start with `secretbox`. Both sides must supply the same associated data. Here the invoice number is authenticated but doesn’t appear in the ciphertext.
 
 ```go
 key, err := secretbox.GenerateKey()
@@ -28,7 +24,7 @@ println(string(pt))
 
 ## Install
 
-Requires Go 1.26+. On Go 1.27+, `sign/mldsa/stdinterop` converts keys to and from `crypto/mldsa`.
+Requires Go 1.26 or later. The [v0.4 migration guide](docs/migration.md) covers the source changes since v0.3. Wire v3 packets and keys are unchanged. Readers still reject v2.
 
 ```sh
 go get gosuda.org/pqc
@@ -43,7 +39,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 
 	"gosuda.org/pqc/authbox"
 )
@@ -51,24 +46,24 @@ import (
 func main() {
 	sender, err := authbox.GenerateSigningKey()
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer sender.Destroy()
 
 	recipient, err := authbox.GenerateRecipientKey()
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer recipient.Destroy()
 
 	ct, err := sender.SealTo(recipient.PublicKey(), []byte("hello"), []byte("meta"))
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 
 	pt, err := recipient.OpenFrom(sender.VerifyKey(), ct, []byte("meta"))
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	fmt.Println(string(pt))
 }
@@ -80,7 +75,7 @@ func main() {
 | --- | --- |
 | `secretbox` | Encrypt messages or streams when both parties already share a key |
 | `sealbox` | Anonymous (`Seal`) and PSK-gated (`SealWithPSK`) public-key encryption plus streaming. Wrong PSKs fail before PQ decapsulation. |
-| `authbox` | Inside-bound signcryption (`SealTo`/`OpenFrom` with AEAD-first verification) and chunked streams with optional `WithEphemeralDelegate()` |
+| `authbox` | Inside-bound signcryption (`SealTo`/`OpenFrom` with AEAD-first verification) and chunked streams with optional `WriterConfig.EphemeralDelegate` |
 | `cascade` | Provisional CascadePQS v3 sessions for datagrams or streams |
 | `hpke` | Interop with external RFC 9180bis peers |
 
@@ -94,16 +89,92 @@ Experimental signers under `sign/exp/*` track FIPS 206 (`fndsa`) and NIST Round 
 
 ## Usage
 
-### Opting into a conservative 3-stage suite
+### Connecting to a known Cascade peer
 
-`registry.NewDefault()` registers nine suites. This example adds `suites.All()` to select `0x34`, the X448 → ML-KEM-1024 → HQC-5 SealBox profile.
+Here both peers know each other’s static keys before connecting. In a service, provision the public keys through a trusted channel.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"time"
+
+	"gosuda.org/pqc/cascade"
+	"gosuda.org/pqc/cascade/netconn"
+)
+
+func main() {
+	server, err := cascade.GenerateIdentity()
+	if err != nil {
+		panic(err)
+	}
+	defer server.Destroy()
+	client, err := cascade.GenerateIdentity()
+	if err != nil {
+		panic(err)
+	}
+	defer client.Destroy()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		raw, err := listener.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		conn, err := netconn.AcceptContext(ctx, raw, cascade.ServerConfig{
+			Identity: server,
+			Peer:     cascade.PinnedPeer(client.PublicKey()),
+		})
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		_, err = conn.Write([]byte("ready"))
+		done <- err
+	}()
+
+	conn, err := netconn.DialContext(ctx, "tcp", listener.Addr().String(), cascade.ClientConfig{
+		Identity: client,
+		Peer:     cascade.PinnedPeer(server.PublicKey()),
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer conn.Close()
+	var reply [5]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		panic(err)
+	}
+	if err := <-done; err != nil {
+		panic(err)
+	}
+	fmt.Println(string(reply[:]))
+}
+```
+
+The [CascadePQS spec](docs/cascade-pqs-spec.md) covers client confirmation and resumption.
+
+### Opting into a conservative 3-stage suite
+`Builder.AddBaseline()` registers nine suites. This example adds `suites.All()` to select `0x34`, the X448 → ML-KEM-1024 → HQC-5 SealBox profile.
 
 ```go
 package main
 
 import (
 	"fmt"
-	"log"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/registry"
@@ -111,164 +182,42 @@ import (
 )
 
 func main() {
-	reg := registry.NewDefault()
-	if err := reg.Add(suites.All()...); err != nil {
-		log.Fatal(err)
+	b := registry.NewBuilder()
+	if err := b.AddBaseline(); err != nil {
+		panic(err)
 	}
+	if err := b.Add(suites.All()...); err != nil {
+		panic(err)
+	}
+	reg := b.Build()
 	s, ok := reg.LookupSealBox(pqc.SuiteSealBoxX448MLKEM1024HQC5)
 	if !ok {
-		log.Fatal("missing HQC-5 suite")
+		panic("missing HQC-5 suite")
 	}
 
 	sk, err := s.GenerateKey()
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	defer sk.Destroy()
 
 	ct, err := sk.PublicKey().Seal([]byte("payload"), nil)
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	pt, err := sk.Open(ct, nil)
 	if err != nil {
-		log.Fatal(err)
+		panic(err)
 	}
 	fmt.Println(string(pt))
 }
 ```
 
-### Stateless resumption tickets with CascadePQS
-
-After a `PatternXX` handshake and peer confirmation, both peers can export a resumption PSK with `Session.NextPSK()`. A stateless server can seal it with `secretbox.NIST()`, use the client's serialized static public key as AAD, and give the client the result as a `PSKHint` for `PatternIK` resumption. Return `cascade.ErrPSKNotFound` from `PSKResolver` for an invalid ticket. Cascade then substitutes a random 32-byte dummy PSK instead of aborting on the hint.
-
-```go
-package main
-
-import (
-	"crypto/rand"
-	"fmt"
-	"log"
-
-	"gosuda.org/pqc/cascade"
-	"gosuda.org/pqc/secretbox"
-)
-
-func main() {
-	serverID, err := cascade.GenerateIdentity()
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer serverID.Destroy()
-
-	clientID, err := cascade.GenerateIdentity()
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer clientID.Destroy()
-
-	ticketKey, err := secretbox.NIST().GenerateKey()
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer ticketKey.Destroy()
-
-	// This stands in for the PSK exported by the previous session.
-	rawPSK := make([]byte, 32)
-	if _, err := rand.Read(rawPSK); err != nil {
-		log.Fatal(err)
-	}
-
-	clientPK, err := clientID.PublicKey().MarshalBinary()
-	if err != nil {
-		log.Fatal(err)
-	}
-	ticket, err := ticketKey.Seal(rawPSK, clientPK)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	resPSK, err := cascade.NewPSK(rawPSK)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer resPSK.Destroy()
-
-	cli, err := cascade.NewClient(&cascade.Config{
-		LocalIdentity: clientID,
-		RemoteStatic:  serverID.PublicKey(),
-		PSK:           resPSK,
-		PSKHint:       ticket,
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer cli.Destroy()
-
-	srv, err := cascade.NewServer(&cascade.Config{
-		LocalIdentity: serverID,
-		RequirePSK:    true,
-		PSKResolver: func(remote *cascade.StaticPublicKey, hint []byte) ([]byte, error) {
-			pk, err := remote.MarshalBinary()
-			if err != nil {
-				return nil, cascade.ErrPSKNotFound
-			}
-			psk, err := ticketKey.Open(hint, pk)
-			if err != nil {
-				return nil, cascade.ErrPSKNotFound
-			}
-			return psk, nil
-		},
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer srv.Destroy()
-
-	// 1-RTT IK handshake (2 flights).
-	f1, err := cli.WriteFlight(nil, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if _, err := srv.ReadFlight(f1); err != nil {
-		log.Fatal(err)
-	}
-	f2, err := srv.WriteFlight(nil, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	if _, err := cli.ReadFlight(f2); err != nil {
-		log.Fatal(err)
-	}
-
-	cliSess, cliInfo, err := cli.Finish()
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer cliSess.Destroy()
-
-	srvSess, _, err := srv.Finish()
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer srvSess.Destroy()
-
-	pkt, err := cliSess.Seal([]byte("ping"), nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	_, msg, err := srvSess.Open(pkt, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("psk=%v msg=%s\n", cliInfo.UsedPSK, msg)
-}
-```
-
 ## Packages
 
-Core primitives and interop:
+Use `pqcfile` for atomic file output. `rng` and `rng/drbg` are optional for applications with their own randomness policy.
 
+Core primitives and interop:
 - `curve/x448`, `curve/ed448`, `curve/decaf448`
 - `aead/aegis256`, `aead/xaes256gcm`, `aead/aesgcmsiv`
 - `kem/mlkem` (FIPS 203), `sign/mldsa` (FIPS 204), `sign/slhdsa` (FIPS 205)
@@ -293,6 +242,7 @@ Experimental signers (`ConstantTime: false`):
 - [Wire spec](docs/wire-spec.md): Wire v3 packets and keys, plus independent stateful key storage
 - [CascadePQS spec](docs/cascade-pqs-spec.md): interactive session protocol
 - [SECURITY.md](SECURITY.md): operational hazards, formal verification TCBs, and vulnerability reporting
+- [Release evidence](docs/release-evidence.md): reproducing consumer runs and checking the independent review pin
 - [CHANGELOG.md](CHANGELOG.md)
 
 ## Development

@@ -47,6 +47,10 @@ type Conn struct {
 	hsMu sync.Mutex
 	// +checklocks:hsMu
 	hsErr error
+	// +checklocks:hsMu
+	hsWait chan struct{}
+	// +checklocks:hsMu
+	hsCancel context.CancelFunc
 
 	stateMu sync.RWMutex
 	// +checklocks:stateMu
@@ -64,7 +68,6 @@ type Conn struct {
 }
 
 type establishedSession struct {
-	hs   *cascade.Handshake
 	sess *cascade.Session
 	info *cascade.SessionInfo
 	sw   *cascade.StreamWriter
@@ -72,8 +75,8 @@ type establishedSession struct {
 }
 
 // Client wraps conn as a CascadePQS v3 client connection configured by cfg.
-// Setting cfg.RemoteStatic to nil selects PatternXX; setting it non-nil selects PatternIK.
-func Client(conn net.Conn, cfg *cascade.Config) (*Conn, error) {
+// A pinned peer selects IK; other peer policies select XX.
+func Client(conn net.Conn, cfg cascade.ClientConfig) (*Conn, error) {
 	if conn == nil {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -86,7 +89,7 @@ func Client(conn net.Conn, cfg *cascade.Config) (*Conn, error) {
 
 // Server wraps conn as a CascadePQS v3 server connection configured by cfg.
 // The server auto-dispatches PatternXX vs PatternIK from Flight 1.
-func Server(conn net.Conn, cfg *cascade.Config) (*Conn, error) {
+func Server(conn net.Conn, cfg cascade.ServerConfig) (*Conn, error) {
 	if conn == nil {
 		return nil, pqc.ErrInvalidInput
 	}
@@ -95,6 +98,64 @@ func Server(conn net.Conn, cfg *cascade.Config) (*Conn, error) {
 		return nil, err
 	}
 	return newConn(conn, false, hs), nil
+}
+
+// DialContext dials a transport and returns it only after the Cascade handshake
+// and peer policy succeed. It closes the transport on failure.
+func DialContext(ctx context.Context, network, address string, cfg cascade.ClientConfig) (*Conn, error) {
+	if ctx == nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hs, err := cascade.NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var dialer net.Dialer
+	raw, err := dialer.DialContext(ctx, network, address)
+	if err != nil {
+		hs.Destroy()
+		return nil, err
+	}
+	return establish(ctx, newConn(raw, true, hs))
+}
+
+// AcceptContext takes ownership of raw and returns it only after the Cascade
+// handshake and peer policy succeed. It closes raw on failure.
+func AcceptContext(ctx context.Context, raw net.Conn, cfg cascade.ServerConfig) (*Conn, error) {
+	if raw == nil {
+		return nil, pqc.ErrInvalidInput
+	}
+	if ctx == nil {
+		_ = raw.Close()
+		return nil, pqc.ErrInvalidInput
+	}
+	if err := ctx.Err(); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	c, err := Server(raw, cfg)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return establish(ctx, c)
+}
+
+func establish(ctx context.Context, c *Conn) (*Conn, error) {
+	ok := false
+	defer func() {
+		if !ok {
+			_ = c.Close()
+		}
+	}()
+	if err := c.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	ok = true
+	return c, nil
 }
 
 func newConn(conn net.Conn, isClient bool, hs *cascade.Handshake) *Conn {
@@ -106,20 +167,37 @@ func newConn(conn net.Conn, isClient bool, hs *cascade.Handshake) *Conn {
 }
 
 // HandshakeContext runs the CascadePQS v3 handshake if it has not yet completed,
-// honoring ctx cancellation and deadlines via the underlying net.Conn deadline
-// and restoring a zero deadline afterward when ctx installed a deadline or
-// canceled the handshake. On any error or cancellation, the handshake secret
-// state is immediately destroyed.
+// passing ctx to peer lookups and interrupting transport I/O on cancellation.
+// If cancellation interrupted I/O, the connection's deadline is cleared.
+// A failed handshake destroys the handshake secrets and cannot be retried.
 func (c *Conn) HandshakeContext(ctx context.Context) error {
 	if err := c.checkHandshakeArgs(ctx); err != nil {
 		return err
 	}
+	return c.ensureHandshake(ctx)
+}
+
+func (c *Conn) ensureHandshake(ctx context.Context) error {
 	if c.hsDoneAtomic.Load() {
 		return nil
 	}
-	c.hsMu.Lock()
-	defer c.hsMu.Unlock()
-	return c.handshakeLocked(ctx)
+	for {
+		wait, runCtx, err := c.claimHandshake(ctx)
+		if err != nil {
+			return err
+		}
+		if runCtx != nil {
+			return c.runHandshake(runCtx)
+		}
+		if wait == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wait:
+		}
+	}
 }
 
 func (c *Conn) checkHandshakeArgs(ctx context.Context) error {
@@ -135,26 +213,53 @@ func (c *Conn) checkHandshakeArgs(ctx context.Context) error {
 	return nil
 }
 
-// +checklocks:c.hsMu
-func (c *Conn) handshakeLocked(ctx context.Context) error {
+func (c *Conn) claimHandshake(ctx context.Context) (wait <-chan struct{}, runCtx context.Context, err error) {
+	c.hsMu.Lock()
+	defer c.hsMu.Unlock()
 	if c.hsErr != nil {
-		return c.hsErr
+		return nil, nil, c.hsErr
 	}
 	if c.closedAtomic.Load() {
-		return net.ErrClosed
+		return nil, nil, net.ErrClosed
 	}
 	if c.hsDoneAtomic.Load() {
-		return nil
+		return nil, nil, nil
 	}
-	if err := c.executeHandshakeLocked(ctx); err != nil {
+	if c.hsWait != nil {
+		return c.hsWait, nil, nil
+	}
+	c.hsWait = make(chan struct{})
+	runCtx, c.hsCancel = context.WithCancel(ctx)
+	return nil, runCtx, nil
+}
+
+func (c *Conn) runHandshake(ctx context.Context) (err error) {
+	completed := false
+	defer func() {
+		c.hsMu.Lock()
+		defer c.hsMu.Unlock()
+		c.cancelHandshakeLocked()
+		if !completed {
+			err = pqc.ErrKeyDestroyed
+		}
 		c.hsErr = err
-		return err
-	}
-	return nil
+		close(c.hsWait)
+		c.hsWait = nil
+	}()
+	err = c.executeHandshake(ctx)
+	completed = true
+	return err
 }
 
 // +checklocks:c.hsMu
-func (c *Conn) executeHandshakeLocked(ctx context.Context) error {
+func (c *Conn) cancelHandshakeLocked() {
+	if c.hsCancel != nil {
+		c.hsCancel()
+		c.hsCancel = nil
+	}
+}
+
+func (c *Conn) executeHandshake(ctx context.Context) error {
 	c.stateMu.RLock()
 	closed := c.closed
 	hs := c.hs
@@ -162,22 +267,23 @@ func (c *Conn) executeHandshakeLocked(ctx context.Context) error {
 	if closed || hs == nil {
 		return net.ErrClosed
 	}
+	defer c.abortHandshake(hs)
 	if err := ctx.Err(); err != nil {
-		c.abortHandshake(hs)
 		return err
 	}
-	cleanup := c.bindContextDeadline(ctx)
-	loopErr := c.runFlightLoop(hs)
-	cleanup()
-	if loopErr != nil {
-		c.abortHandshake(hs)
-		return preferContextErr(ctx, loopErr)
+	if err := c.exchangeFlights(ctx, hs); err != nil {
+		return preferContextErr(ctx, err)
 	}
 	if err := ctx.Err(); err != nil {
-		c.abortHandshake(hs)
 		return err
 	}
 	return c.commitHandshake(hs)
+}
+
+func (c *Conn) exchangeFlights(ctx context.Context, hs *cascade.Handshake) error {
+	cleanup := c.bindContextDeadline(ctx)
+	defer cleanup()
+	return c.runFlightLoop(ctx, hs)
 }
 
 func preferContextErr(ctx context.Context, err error) error {
@@ -188,14 +294,6 @@ func preferContextErr(ctx context.Context, err error) error {
 }
 
 func (c *Conn) bindContextDeadline(ctx context.Context) func() {
-	dl, hasDL := ctx.Deadline()
-	if ctx.Done() == nil {
-		if !hasDL {
-			return func() {}
-		}
-		_ = c.raw.SetDeadline(dl)
-		return func() { _ = c.raw.SetDeadline(time.Time{}) }
-	}
 	cancelDone := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(cancelDone)
@@ -209,14 +307,17 @@ func (c *Conn) bindContextDeadline(ctx context.Context) func() {
 	}
 }
 
-func (c *Conn) runFlightLoop(hs *cascade.Handshake) error {
+func (c *Conn) runFlightLoop(ctx context.Context, hs *cascade.Handshake) error {
 	sendTurn := c.isClient
 	for !hs.Done() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var err error
 		if sendTurn {
 			err = sendFlight(c.raw, hs)
 		} else {
-			err = recvFlight(c.raw, hs)
+			err = recvFlight(ctx, c.raw, hs)
 		}
 		if err != nil {
 			return err
@@ -229,24 +330,20 @@ func (c *Conn) runFlightLoop(hs *cascade.Handshake) error {
 func (c *Conn) commitHandshake(hs *cascade.Handshake) error {
 	sess, info, err := hs.Finish()
 	if err != nil {
-		c.abortHandshake(hs)
 		return err
 	}
 	sw, err := sess.NewWriter(c.raw, nil)
 	if err != nil {
 		sess.Destroy()
-		c.abortHandshake(hs)
 		return err
 	}
 	sr, err := sess.NewReader(c.raw, nil)
 	if err != nil {
-		sw.Destroy()
+		_ = sw.Abort()
 		sess.Destroy()
-		c.abortHandshake(hs)
 		return err
 	}
 	return c.installSession(establishedSession{
-		hs:   hs,
 		sess: sess,
 		info: info,
 		sw:   sw,
@@ -258,10 +355,9 @@ func (c *Conn) installSession(est establishedSession) error {
 	c.stateMu.Lock()
 	if c.closed {
 		c.stateMu.Unlock()
-		est.sw.Destroy()
-		est.sr.Destroy()
+		_ = est.sw.Abort()
+		_ = est.sr.Abort()
 		est.sess.Destroy()
-		est.hs.Destroy()
 		return net.ErrClosed
 	}
 	c.hs = nil
@@ -271,7 +367,6 @@ func (c *Conn) installSession(est establishedSession) error {
 	c.sr = est.sr
 	c.hsDoneAtomic.Store(true)
 	c.stateMu.Unlock()
-	est.hs.Destroy()
 	return nil
 }
 
@@ -413,14 +508,22 @@ func (c *Conn) Close() error {
 	c.sr = nil
 	c.stateMu.Unlock()
 
+	c.hsMu.Lock()
+	c.cancelHandshakeLocked()
+	c.hsMu.Unlock()
+
 	if sw != nil && inFlightWrites == 0 {
 		_ = c.raw.SetWriteDeadline(time.Now().Add(closeWriteTimeout))
 		_ = sw.Close()
 		_ = c.raw.SetWriteDeadline(time.Time{})
 	}
 	rawErr := c.raw.Close()
-	sw.Destroy()
-	sr.Destroy()
+	if sw != nil {
+		_ = sw.Abort()
+	}
+	if sr != nil {
+		_ = sr.Abort()
+	}
 	sess.Destroy()
 	hs.Destroy()
 	return rawErr
@@ -508,7 +611,7 @@ func sendFlight(w io.Writer, hs *cascade.Handshake) error {
 	return writeFull(w, frame)
 }
 
-func recvFlight(r io.Reader, hs *cascade.Handshake) error {
+func recvFlight(ctx context.Context, r io.Reader, hs *cascade.Handshake) error {
 	var hdr [flightLenPrefixSize]byte
 	if err := readFullHandshake(r, hdr[:]); err != nil {
 		return err
@@ -524,7 +627,7 @@ func recvFlight(r io.Reader, hs *cascade.Handshake) error {
 	if err := readFullHandshake(r, buf); err != nil {
 		return err
 	}
-	appPayload, err := hs.ReadFlight(buf)
+	appPayload, err := hs.ReadFlightContext(ctx, buf)
 	if err != nil {
 		return err
 	}

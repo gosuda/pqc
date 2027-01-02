@@ -2,14 +2,13 @@ package x509key_test
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"testing"
-	"testing/cryptotest"
 
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/kem/mlkem"
@@ -37,25 +36,23 @@ func TestOfficialPKIXExamples(t *testing.T) {
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) != 7 {
 		t.Fatalf("expected seven sets: %v", err)
 	}
+	dsa := [...]mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()}
+	kem := [...]mlkem.Parameters{mlkem.MLKEM512(), mlkem.MLKEM768(), mlkem.MLKEM1024()}
 	for i, tc := range cases {
 		t.Run(fmt.Sprintf("RFC%d/%d", tc.RFC, i), func(t *testing.T) {
 			checkPublishedCounts(t, i, tc)
-			issuer := tc.SPKI
-			if tc.RFC == 9935 {
-				issuer = cases[i-3].SPKI
-			}
-			checkCertificateSignature(t, tc, issuer)
-			for _, der := range tc.Keys {
-				checkPublishedPrivate(t, tc.SPKI, der)
-			}
-			for j, der := range tc.Invalid {
-				if tc.RFC == 9935 && j == 1 {
-					t.Run("structural-only", func(t *testing.T) { checkPairwiseMismatch(t, tc.Keys[1], der) })
-					continue
+			switch tc.RFC {
+			case 9881:
+				checkMLDSACertificate(t, tc, tc.SPKI, dsa[i])
+				checkPublishedPrivate(t, tc, x509key.MLDSA(dsa[i]), dsaPolicy(dsa[i]))
+			case 9935:
+				checkMLDSACertificate(t, tc, cases[i-3].SPKI, dsa[i-3])
+				checkPublishedPrivate(t, tc, x509key.MLKEM(kem[i-3]), kemPolicy(kem[i-3]))
+				if i == 3 {
+					checkPairwiseControls(t, tc)
 				}
-				if _, err := x509key.ParsePKCS8PrivateKey(der); !errors.Is(err, pqc.ErrInvalidKey) {
-					t.Fatalf("inconsistent key %d: got %v, want ErrInvalidKey", j+1, err)
-				}
+			case 9909:
+				checkSLHCertificate(t, tc)
 			}
 		})
 	}
@@ -69,83 +66,171 @@ func checkPublishedCounts(t *testing.T, i int, tc publishedExample) {
 	}
 }
 
-func checkCertificateSignature(t *testing.T, tc publishedExample, issuer []byte) {
+func checkMLDSACertificate(t *testing.T, tc publishedExample, issuer []byte, p mldsa.Parameters) {
+	t.Helper()
+	cert := publishedCertificate(t, tc)
+	pk, err := x509key.MLDSA(p).ParseSPKI(issuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pk.Verify(cert.RawTBSCertificate, cert.Signature); err != nil {
+		t.Fatalf("published certificate signature: %v", err)
+	}
+}
+
+func checkSLHCertificate(t *testing.T, tc publishedExample) {
+	t.Helper()
+	cert := publishedCertificate(t, tc)
+	codec := x509key.SLHDSA(slhdsa.SLHDSASHA2_128s())
+	pk, err := codec.ParseSPKI(tc.SPKI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pk.Verify(cert.RawTBSCertificate, cert.Signature); err != nil {
+		t.Fatalf("published certificate signature: %v", err)
+	}
+	checkPublishedPrivate(t, tc, codec, func(x509key.PrivateMaterial) error { return nil })
+}
+
+func publishedCertificate(t *testing.T, tc publishedExample) *x509.Certificate {
 	t.Helper()
 	cert, err := x509.ParseCertificate(tc.Cert)
 	if err != nil || !bytes.Equal(cert.RawSubjectPublicKeyInfo, tc.SPKI) {
 		t.Fatalf("certificate SPKI mismatch: %v", err)
 	}
-	pub, err := x509key.ParsePKIXPublicKey(issuer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	switch pk := pub.(type) {
-	case *mldsa.PublicKey:
-		err = mldsa.Verify(pk, cert.RawTBSCertificate, cert.Signature, nil)
-	case *slhdsa.PublicKey:
-		err = slhdsa.Verify(pk, cert.RawTBSCertificate, cert.Signature, nil)
-	default:
-		t.Fatalf("unsupported issuer %T", pk)
-	}
-	if err != nil {
-		t.Fatalf("published certificate signature: %v", err)
+	return cert
+}
+
+func dsaPolicy(p mldsa.Parameters) func(x509key.PrivateMaterial) error {
+	return func(material x509key.PrivateMaterial) error {
+		if material == x509key.Both && p.Support(pqc.OpImportSeed).Backend == pqc.BackendStandard {
+			return pqc.ErrKeyNotExportable
+		}
+		return nil
 	}
 }
 
-func checkPublishedPrivate(t *testing.T, spki, der []byte) {
+func kemPolicy(p mlkem.Parameters) func(x509key.PrivateMaterial) error {
+	return func(material x509key.PrivateMaterial) error {
+		if material == x509key.ExpandedOnly {
+			return p.Support(pqc.OpImportExpandedKey).Reason
+		}
+		seed := p.Support(pqc.OpImportSeed)
+		if material == x509key.Both && seed.Backend == pqc.BackendStandard {
+			return pqc.ErrKeyNotExportable
+		}
+		return seed.Reason
+	}
+}
+
+func checkPublishedPrivate[P testPublic, S testPrivate[P]](t *testing.T, tc publishedExample, c x509key.Codec[P, S], policy func(x509key.PrivateMaterial) error) {
 	t.Helper()
-	k, err := x509key.ParsePKCS8PrivateKey(der)
+	for i, der := range tc.Keys {
+		info := inspectPrivate(t, der)
+		if want := policy(info.Material); want != nil {
+			assertParseError(t, c, der, want)
+			continue
+		}
+		checkPublishedSPKI(t, c, der, tc.SPKI)
+		if tc.RFC != 9909 && info.Material != [...]x509key.PrivateMaterial{x509key.SeedOnly, x509key.ExpandedOnly, x509key.Both}[i] {
+			t.Fatalf("published key %d material: %v", i+1, info.Material)
+		}
+	}
+	for _, der := range tc.Invalid {
+		info := inspectPrivate(t, der)
+		want := policy(info.Material)
+		if want == nil {
+			want = pqc.ErrInvalidKey
+		}
+		assertParseError(t, c, der, want)
+	}
+}
+
+func inspectPrivate(t *testing.T, der []byte) x509key.KeyInfo {
+	t.Helper()
+	info, err := x509key.InspectPKCS8(der)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer k.(interface{ Destroy() }).Destroy()
-	var public any
-	switch sk := k.(type) {
-	case crypto.Signer:
-		public = sk.Public()
-	case *mlkem.PrivateKey:
-		public = sk.PublicKey()
-	default:
-		t.Fatalf("unexpected key %T", sk)
+	return info
+}
+
+func assertParseError[P testPublic, S testPrivate[P]](t *testing.T, c x509key.Codec[P, S], der []byte, want error) {
+	t.Helper()
+	sk, err := c.ParsePKCS8(der)
+	var zero S
+	if sk != zero {
+		sk.Destroy()
 	}
-	got, err := x509key.MarshalPKIXPublicKey(public)
+	if sk != zero || !errors.Is(err, want) {
+		t.Fatalf("ParsePKCS8: key=%t err=%v, want no key and %v", sk != zero, err, want)
+	}
+}
+
+func checkPublishedSPKI[P testPublic, S testPrivate[P]](t *testing.T, c x509key.Codec[P, S], der, spki []byte) {
+	t.Helper()
+	sk, err := c.ParsePKCS8(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sk.Destroy()
+	got, err := c.MarshalSPKI(sk.PublicKey())
 	if err != nil || !bytes.Equal(got, spki) {
 		t.Fatalf("published private key produced wrong SPKI: %v", err)
 	}
 }
 
-// RFC 9935 C.4.1 #2 passes the documented structural checks but fails
-// a separate pairwise consistency check.
-func checkPairwiseMismatch(t *testing.T, valid, inconsistent []byte) {
+// RFC 9935 C.4.1 #2 shares the positive control's encapsulation key but
+// must fail the operational import, without yielding a key to the caller.
+func checkPairwiseControls(t *testing.T, tc publishedExample) {
 	t.Helper()
-	cryptotest.SetGlobalRandom(t, 9935)
-	good := parsePublishedMLKEM(t, valid)
-	bad := parsePublishedMLKEM(t, inconsistent)
-	if !good.PublicKey().Equal(bad.PublicKey()) {
-		t.Fatal("RFC 9935 controls must share the same public key")
+	p := mlkem.MLKEM512()
+	positive, negative := tc.Keys[1], tc.Invalid[1]
+	if !bytes.Equal(publishedExpandedEK(t, positive), publishedExpandedEK(t, negative)) {
+		t.Fatal("RFC controls do not share the encapsulation key")
 	}
-	ss, ct := good.PublicKey().Encapsulate()
-	if len(ct) != mlkem.MLKEM512CiphertextSize {
-		t.Fatalf("ciphertext length = %d", len(ct))
+	c := x509key.MLKEM(p)
+	if err := p.Support(pqc.OpImportExpandedKey).Reason; err != nil {
+		assertParseError(t, c, positive, err)
+		assertParseError(t, c, negative, err)
+		return
 	}
-	if got, err := good.Decapsulate(ct); err != nil || !bytes.Equal(got, ss) {
-		t.Fatalf("valid expanded key failed pairwise check: %v", err)
+	assertParseError(t, c, negative, pqc.ErrInvalidKey)
+	source := bytes.Clone(positive)
+	sk, err := c.ParsePKCS8(source)
+	pqc.ClearBytes(source)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, err := bad.Decapsulate(ct); err != nil || bytes.Equal(got, ss) {
-		t.Fatalf("expected pairwise inconsistency: %v", err)
-	}
+	defer sk.Destroy()
+	checkEncapDecap(t, sk)
 }
 
-func parsePublishedMLKEM(t *testing.T, der []byte) *mlkem.PrivateKey {
+func publishedExpandedEK(t *testing.T, der []byte) []byte {
 	t.Helper()
-	key, err := x509key.ParsePKCS8PrivateKey(der)
+	var outer struct {
+		Version int
+		Algo    asn1.RawValue
+		Private []byte
+	}
+	if _, err := asn1.Unmarshal(der, &outer); err != nil {
+		t.Fatal(err)
+	}
+	var dk []byte
+	if _, err := asn1.Unmarshal(outer.Private, &dk); err != nil || len(dk) != mlkem.MLKEM512ExpandedKeySize {
+		t.Fatalf("invalid expanded RFC fixture: %v", err)
+	}
+	end := len(dk) - 64 // Exclude H(ek) and z.
+	return dk[end-mlkem.MLKEM512PublicKeySize : end]
+}
+
+func checkEncapDecap(t *testing.T, sk *mlkem.PrivateKey) {
+	t.Helper()
+	ss, ct, err := sk.PublicKey().Encapsulate()
 	if err != nil {
-		t.Fatalf("structural import: %v", err)
+		t.Fatal(err)
 	}
-	sk, ok := key.(*mlkem.PrivateKey)
-	if !ok {
-		t.Fatalf("expected ML-KEM key, got %T", key)
+	if got, err := sk.Decapsulate(ct); err != nil || !bytes.Equal(got, ss) {
+		t.Fatalf("decapsulation did not reproduce the shared secret: %v", err)
 	}
-	t.Cleanup(sk.Destroy)
-	return sk
 }

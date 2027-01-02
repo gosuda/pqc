@@ -117,7 +117,7 @@ const pvHybridSignTemplate = `%s
 (* Domain constants encoded from spec/protocol/hybrid_sign.yml *)
 __CONST_DECL__
 
-(* Domain-separated master seed expansion matching mldsaed25519/mldsaed448 NewPrivateKey *)
+(* Domain-separated master seed expansion matching mldsaed25519/mldsaed448 ImportSeed *)
 fun skgen_pq(bitstring, bitstring, bitstring) : sig_sk.
 fun skgen_cl(bitstring, bitstring, bitstring) : sig_sk.
 

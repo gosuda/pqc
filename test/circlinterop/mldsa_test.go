@@ -2,7 +2,6 @@ package circlinterop_test
 
 import (
 	"bytes"
-	"crypto/rand"
 	"strings"
 	"testing"
 
@@ -14,11 +13,11 @@ import (
 	"gosuda.org/pqc/sign/mldsa"
 )
 
-type zeroReader struct{}
+type zeroProvider struct{}
 
-func (zeroReader) Read(p []byte) (int, error) {
+func (zeroProvider) GenerateRandom(p []byte) error {
 	clear(p)
-	return len(p), nil
+	return nil
 }
 
 type circlMLDSAKey[T any] interface {
@@ -86,36 +85,29 @@ func mldsaSuites() []mldsaInteropSuite {
 	}
 }
 
-func mldsaSignOpts(ctxStr string) *pqc.SignOptions {
-	if ctxStr == "" {
-		return nil
-	}
-	return &pqc.SignOptions{Context: ctxStr}
-}
-
 func deriveMLDSABundle(t *testing.T, suite mldsaInteropSuite, idx uint64) mldsaKeyBundle {
 	t.Helper()
 	var seed [mldsa.SeedSize]byte
 	copy(seed[:], deterministicBytes("mldsa-seed-"+suite.name, idx, mldsa.SeedSize))
 
-	pqcSK, err := mldsa.NewPrivateKey(suite.params, seed[:])
-	mustOK(t, err, "pqc NewPrivateKey")
+	pqcSK, err := suite.params.ImportSeed(seed[:])
+	mustOK(t, err, "pqc ImportSeed")
 
 	circlPK, circlSK := suite.newFromSeed(&seed)
-	pqcPKRaw := pqcSK.PublicKey().Bytes()
+	pqcPKRaw := exportPublic(t, pqcSK.PublicKey())
 	if !bytes.Equal(pqcPKRaw, circlPK) {
 		pqcSK.Destroy()
 		t.Fatalf("iter %d public key mismatch", idx)
 	}
-	pqcExpanded, err := pqcSK.ExpandedBytes()
+	pqcExpanded, err := pqcSK.ExportExpanded()
 	mustOK(t, err, "pqc ExpandedBytes")
 	if !bytes.Equal(pqcExpanded, circlSK) {
 		pqcSK.Destroy()
 		t.Fatalf("iter %d expanded private key mismatch", idx)
 	}
 
-	pqcPKFromCircl, err := mldsa.NewPublicKey(suite.params, circlPK)
-	mustOK(t, err, "pqc NewPublicKey from circl")
+	pqcPKFromCircl, err := suite.params.ImportPublicKey(circlPK)
+	mustOK(t, err, "pqc ImportPublicKey from circl")
 
 	return mldsaKeyBundle{
 		suite:          suite,
@@ -128,14 +120,13 @@ func deriveMLDSABundle(t *testing.T, suite mldsaInteropSuite, idx uint64) mldsaK
 
 func verifyMLDSAContextCase(t *testing.T, kb mldsaKeyBundle, msg []byte, ctxStr string) {
 	t.Helper()
-	opts := mldsaSignOpts(ctxStr)
 	ctxBytes := []byte(ctxStr)
 
 	// Deterministic signature byte-for-byte identity.
-	sigPQCDeter, err := kb.pqcSK.SignDeterministic(msg, opts)
+	sigPQCDeter, err := kb.pqcSK.SignDeterministicWithOptions(msg, mldsa.Options{Context: ctxStr})
 	mustOK(t, err, "pqc SignDeterministic")
-	sigPQCZeroRand, err := kb.pqcSK.Sign(zeroReader{}, msg, opts)
-	mustOK(t, err, "pqc Sign(zeroReader)")
+	sigPQCZeroRand, err := kb.pqcSK.SignWithOptions(msg, mldsa.Options{Context: ctxStr, RNG: zeroProvider{}})
+	mustOK(t, err, "pqc Sign(zeroProvider)")
 	sigCirclDeter, err := kb.suite.signTo(kb.circlSK, msg, ctxBytes, false)
 	mustOK(t, err, "circl SignTo(deterministic)")
 
@@ -144,7 +135,7 @@ func verifyMLDSAContextCase(t *testing.T, kb mldsaKeyBundle, msg []byte, ctxStr 
 	}
 
 	// Randomized signing and bidirectional cross-verification.
-	sigPQCRand, err := kb.pqcSK.Sign(rand.Reader, msg, opts)
+	sigPQCRand, err := kb.pqcSK.SignWithOptions(msg, mldsa.Options{Context: ctxStr})
 	mustOK(t, err, "pqc Sign(rand)")
 	sigCirclRand, err := kb.suite.signTo(kb.circlSK, msg, ctxBytes, true)
 	mustOK(t, err, "circl SignTo(randomized)")
@@ -155,10 +146,9 @@ func verifyMLDSAContextCase(t *testing.T, kb mldsaKeyBundle, msg []byte, ctxStr 
 
 func (kb mldsaKeyBundle) verifyBidirectional(t *testing.T, msg []byte, ctxStr string, sigs [][]byte) {
 	t.Helper()
-	opts := mldsaSignOpts(ctxStr)
 	ctxBytes := []byte(ctxStr)
 	for _, sig := range sigs {
-		mustOK(t, mldsa.Verify(kb.pqcPKFromCircl, msg, sig, opts), "pqc Verify valid sig")
+		mustOK(t, kb.pqcPKFromCircl.VerifyContext(msg, sig, ctxStr), "pqc Verify valid sig")
 		ok, err := kb.suite.verify(kb.pqcPKRaw, msg, ctxBytes, sig)
 		if err != nil || !ok {
 			t.Fatalf("circl Verify rejected valid sig: ok=%v err=%v", ok, err)
@@ -168,7 +158,7 @@ func (kb mldsaKeyBundle) verifyBidirectional(t *testing.T, msg []byte, ctxStr st
 
 func (kb mldsaKeyBundle) assertRejects(t *testing.T, msg []byte, ctxStr string, sig []byte) {
 	t.Helper()
-	if err := mldsa.Verify(kb.pqcPKFromCircl, msg, sig, mldsaSignOpts(ctxStr)); err == nil {
+	if err := kb.pqcPKFromCircl.VerifyContext(msg, sig, ctxStr); err == nil {
 		t.Fatal("pqc Verify accepted tampered input")
 	}
 	if ok, err := kb.suite.verify(kb.pqcPKRaw, msg, []byte(ctxStr), sig); err != nil || ok {

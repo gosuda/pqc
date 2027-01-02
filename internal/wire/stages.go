@@ -1,6 +1,9 @@
 package wire
 
-import "gosuda.org/pqc"
+import (
+	"gosuda.org/pqc"
+	"gosuda.org/pqc/internal/policy"
+)
 
 // MatchesKEMStages checks the advertised algorithm and dimensions of each PQ
 // stage in wire order. The caller remains responsible for trusting the KEM
@@ -32,6 +35,6 @@ func MatchesKEMStages(spec pqc.SuiteSpec, stages []pqc.KEM) bool {
 type kemSizes struct{ seed, pk, ct int }
 
 func matchesStage(k pqc.KEM, name string, size kemSizes) bool {
-	return k != nil && k.Name() == name && k.SeedSize() == size.seed && k.PublicKeySize() == size.pk &&
+	return !policy.IsNil(k) && k.Name() == name && k.SeedSize() == size.seed && k.PublicKeySize() == size.pk &&
 		k.CiphertextSize() == size.ct && k.SharedKeySize() == 32
 }

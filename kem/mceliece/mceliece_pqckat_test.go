@@ -24,7 +24,11 @@ func TestMcElieceMetaDigest(t *testing.T) {
 		EncapsSeedLen: mceliece.EncapsSeedSize,
 	}
 	keygen := func(seed []byte) (crypto.Decapsulator, error) {
-		return mceliece.NewPrivateKeyWithWorkspace(ws, seed)
+		sk, err := mceliece.NewPrivateKeyWithWorkspace(ws, seed)
+		if err != nil {
+			return nil, err
+		}
+		return sk.AsDecapsulator(), nil
 	}
 	if testing.Short() {
 		spec.Rounds = 2

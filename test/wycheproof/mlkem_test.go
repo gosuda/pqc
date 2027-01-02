@@ -45,18 +45,24 @@ func TestMLKEM(t *testing.T) {
 	} {
 		p := suite.params
 		runVectors(t, suite.decaps, mlkemCases[mlkemDecapsCase], func(t *testing.T, _ *mlkemGroup[mlkemDecapsCase], tc *mlkemDecapsCase) {
-			sk, err := mlkem.NewPrivateKey(p, tc.Seed)
+			sk, err := p.ImportSeed(tc.Seed)
 			if checkMLKEMDecapsKey(t, err, tc.Result == "invalid" && len(tc.Seed) != mlkem.SeedSize) {
-				checkMLKEMDecaps(t, sk, tc, false)
+				checkMLKEMDecaps(t, sk, tc)
 			}
 		})
 		runVectors(t, suite.keygen, mlkemCases[mlkemKeygenCase], func(t *testing.T, _ *mlkemGroup[mlkemKeygenCase], tc *mlkemKeygenCase) {
 			checkMLKEMKeygen(t, p, tc)
 		})
 		runVectors(t, suite.semi, mlkemCases[mlkemDecapsCase], func(t *testing.T, _ *mlkemGroup[mlkemDecapsCase], tc *mlkemDecapsCase) {
-			sk, err := mlkem.NewPrivateKeyFromExpanded(p, tc.DK)
+			sk, err := p.ImportExpandedKey(tc.DK)
+			if mlkemUsesStdlib(p) {
+				if sk != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+					t.Fatalf("delegated expanded import: %v", err)
+				}
+				return
+			}
 			if checkMLKEMDecapsKey(t, err, tc.Result == "invalid" && len(tc.C) == p.CiphertextSize()) {
-				checkMLKEMDecaps(t, sk, tc, mlkemUsesStdlib(p))
+				checkMLKEMDecaps(t, sk, tc)
 			}
 		})
 	}
@@ -78,10 +84,10 @@ func checkMLKEMDecapsKey(t *testing.T, err error, invalid bool) bool {
 	return !invalid
 }
 
-func checkMLKEMDecaps(t *testing.T, sk *mlkem.PrivateKey, tc *mlkemDecapsCase, fipsRestricted bool) {
+func checkMLKEMDecaps(t *testing.T, sk *mlkem.PrivateKey, tc *mlkemDecapsCase) {
 	t.Helper()
 	defer sk.Destroy()
-	pk, err := mlkem.NewPublicKey(sk.Parameters(), tc.EK)
+	pk, err := sk.Parameters().ImportPublicKey(tc.EK)
 	if err != nil {
 		t.Fatalf("NewPublicKey: %v", err)
 	}
@@ -89,10 +95,7 @@ func checkMLKEMDecaps(t *testing.T, sk *mlkem.PrivateKey, tc *mlkemDecapsCase, f
 		t.Fatal("derived encapsulation key differs from vector")
 	}
 	var wantErr error
-	switch {
-	case fipsRestricted:
-		wantErr = pqc.ErrUnsupportedSuite
-	case tc.Result == "invalid":
+	if tc.Result == "invalid" {
 		wantErr = pqc.ErrInvalidCiphertext
 	}
 	k, err := sk.Decapsulate(tc.C)
@@ -106,7 +109,7 @@ func checkMLKEMDecaps(t *testing.T, sk *mlkem.PrivateKey, tc *mlkemDecapsCase, f
 
 func checkMLKEMKeygen(t *testing.T, p mlkem.Parameters, tc *mlkemKeygenCase) {
 	t.Helper()
-	sk, err := mlkem.NewPrivateKey(p, tc.Seed)
+	sk, err := p.ImportSeed(tc.Seed)
 	if tc.Result == "invalid" {
 		if err == nil {
 			sk.Destroy()
@@ -118,7 +121,7 @@ func checkMLKEMKeygen(t *testing.T, p mlkem.Parameters, tc *mlkemKeygenCase) {
 		t.Fatalf("NewPrivateKey: %v", err)
 	}
 	defer sk.Destroy()
-	if !bytes.Equal(sk.PublicKey().Bytes(), tc.EK) {
+	if !bytes.Equal(exportPublic(t, sk.PublicKey()), tc.EK) {
 		t.Fatal("generated encapsulation key differs from vector")
 	}
 	checkMLKEMExpanded(t, sk, tc.DK)
@@ -127,7 +130,7 @@ func checkMLKEMKeygen(t *testing.T, p mlkem.Parameters, tc *mlkemKeygenCase) {
 func checkMLKEMExpanded(t *testing.T, sk *mlkem.PrivateKey, wantDK []byte) {
 	t.Helper()
 	p := sk.Parameters()
-	dk, err := sk.ExpandedBytes()
+	dk, err := sk.ExportExpanded()
 	if !mlkemUsesStdlib(p) {
 		if err != nil {
 			t.Fatalf("ExpandedBytes: %v", err)
@@ -137,15 +140,19 @@ func checkMLKEMExpanded(t *testing.T, sk *mlkem.PrivateKey, wantDK []byte) {
 		}
 		return
 	}
-	if !errors.Is(err, pqc.ErrUnsupportedSuite) {
-		t.Fatalf("ExpandedBytes: got %v, want %v", err, pqc.ErrUnsupportedSuite)
+	if !errors.Is(err, pqc.ErrKeyNotExportable) {
+		t.Fatalf("delegated ExportExpanded: %v", err)
 	}
-	expanded, err := mlkem.NewPrivateKeyFromExpanded(p, wantDK)
+	if expanded, err := p.ImportExpandedKey(wantDK); expanded != nil || !errors.Is(err, pqc.ErrUnsupportedSuite) {
+		t.Fatalf("delegated expanded import: %v", err)
+	}
+}
+
+func exportPublic(t testing.TB, pk interface{ ExportRaw() ([]byte, error) }) []byte {
+	t.Helper()
+	raw, err := pk.ExportRaw()
 	if err != nil {
-		t.Fatalf("NewPrivateKeyFromExpanded: %v", err)
+		t.Fatal(err)
 	}
-	defer expanded.Destroy()
-	if !sk.Equal(expanded) {
-		t.Fatal("generated decapsulation key differs from vector expanded key")
-	}
+	return raw
 }

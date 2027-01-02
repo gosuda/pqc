@@ -102,6 +102,22 @@ func (a *aeadCipher) Overhead() int { return TagSize }
 
 func (a *aeadCipher) Security() pqc.Security { return Security() }
 
+// Support reports the backend for a live cipher without performing an operation.
+func (a *aeadCipher) Support(op pqc.Operation) pqc.OperationSupport {
+	if op != pqc.OpSeal && op != pqc.OpOpen {
+		return pqc.OperationSupport{Reason: pqc.ErrUnsupportedSuite}
+	}
+	if a == nil {
+		return pqc.OperationSupport{Reason: pqc.ErrInvalidKey}
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.destroyed {
+		return pqc.OperationSupport{Reason: pqc.ErrKeyDestroyed}
+	}
+	return pqc.OperationSupport{Backend: pqc.BackendMixed, Allowed: true}
+}
+
 // Seal implements cipher.AEAD. It panics if a is nil or destroyed, len(nonce) != NonceSize,
 // or the inputs violate RFC 8452 length or overlap rules.
 //

@@ -13,6 +13,7 @@ import (
 	"gosuda.org/pqc"
 	"gosuda.org/pqc/internal/boxaead"
 	"gosuda.org/pqc/internal/cascade"
+	"gosuda.org/pqc/internal/policy"
 	"gosuda.org/pqc/internal/slicealias"
 	"gosuda.org/pqc/internal/subtleext"
 	"gosuda.org/pqc/internal/wire"
@@ -28,7 +29,8 @@ const (
 
 // Suite represents a validated serial cascaded sealbox cryptographic suite.
 type Suite struct {
-	prof cascade.Profile
+	prof     cascade.Profile
+	injected bool
 }
 
 func builtInSuite(id pqc.SuiteID) Suite {
@@ -80,7 +82,16 @@ func NewCascadedSuite(id pqc.SuiteID, stages ...pqc.KEM) (Suite, error) {
 	if !wire.MatchesKEMStages(spec, prof.Stages) {
 		return Suite{}, pqc.ErrSuiteMismatch
 	}
-	return Suite{prof: prof}, nil
+	return Suite{prof: prof, injected: hasInjectedStage(prof.Stages)}, nil
+}
+
+func hasInjectedStage(stages []pqc.KEM) bool {
+	for _, stage := range stages {
+		if !policy.BuiltinStage(stage) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s Suite) valid() bool {
@@ -119,24 +130,20 @@ func (s Suite) SealOverhead() int {
 
 // GenerateKey generates a fresh sealbox recipient keypair for suite s.
 func (s Suite) GenerateKey() (*PrivateKey, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+	if err := s.Support(pqc.OpGenerateKey).Reason; err != nil {
+		return nil, err
 	}
 	raw, err := cascade.GeneratePrivateKey(s.prof)
 	if err != nil {
 		return nil, err
 	}
-	return &PrivateKey{
-		suite: s,
-		raw:   raw,
-		pub:   &PublicKey{suite: s, raw: raw.PublicKey()},
-	}, nil
+	return s.recipientKey(raw)
 }
 
-// UnmarshalPublicKey parses a v3 KeyHeader-encoded sealbox public key for suite s.
-func (s Suite) UnmarshalPublicKey(encoded []byte) (*PublicKey, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+// ParsePublicKey parses a Wire v3 public key for suite s.
+func (s Suite) ParsePublicKey(encoded []byte) (*PublicKey, error) {
+	if err := s.Support(pqc.OpImportPublicKey).Reason; err != nil {
+		return nil, err
 	}
 	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSealPK, s.prof.Spec.ID)
 	if err != nil {
@@ -149,10 +156,10 @@ func (s Suite) UnmarshalPublicKey(encoded []byte) (*PublicKey, error) {
 	return &PublicKey{suite: s, raw: raw}, nil
 }
 
-// UnmarshalPrivateKey parses a 34-byte v3 KeyHeader-encoded master-seed sealbox private key for suite s.
-func (s Suite) UnmarshalPrivateKey(encoded []byte) (*PrivateKey, error) {
-	if !s.valid() {
-		return nil, pqc.ErrUnsupportedSuite
+// ParsePrivateKey parses a 34-byte Wire v3 master-seed private key for suite s.
+func (s Suite) ParsePrivateKey(encoded []byte) (*PrivateKey, error) {
+	if err := s.Support(pqc.OpParseKey).Reason; err != nil {
+		return nil, err
 	}
 	rawBytes, err := wire.DecodeKeyHeader(encoded, pqc.KeyKindSealSK, s.prof.Spec.ID)
 	if err != nil {
@@ -162,11 +169,24 @@ func (s Suite) UnmarshalPrivateKey(encoded []byte) (*PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &PrivateKey{
-		suite: s,
-		raw:   raw,
-		pub:   &PublicKey{suite: s, raw: raw.PublicKey()},
-	}, nil
+	return s.recipientKey(raw)
+}
+
+func (s Suite) recipientKey(raw *cascade.PrivateKey) (*PrivateKey, error) {
+	sk := &PrivateKey{suite: s, pub: &PublicKey{suite: s, raw: raw.PublicKey()}}
+	if !s.injected {
+		sk.raw = raw
+		return sk, nil
+	}
+	// Keep only the seed for injected stages. Their expanded keys must never be
+	// used or destroyed while a SealBox key lock is held.
+	seed, err := raw.MasterSeed()
+	raw.Destroy()
+	if err != nil {
+		return nil, err
+	}
+	sk.injectedSeed = &seed
+	return sk, nil
 }
 
 // GenerateKey generates a fresh sealbox recipient keypair for the Default() suite (0x31).
@@ -191,8 +211,8 @@ func GeneratePSK() (*PSK, error) {
 	return &PSK{raw: raw}, nil
 }
 
-// NewPSK copies raw into a new suite-agnostic PSK, rejecting inputs shorter than 32 bytes.
-func NewPSK(raw []byte) (*PSK, error) {
+// ImportPSK copies a high-entropy, suite-agnostic PSK of at least 32 bytes.
+func ImportPSK(raw []byte) (*PSK, error) {
 	if len(raw) < MinPSKSize {
 		return nil, pqc.ErrInvalidKey
 	}
@@ -201,9 +221,8 @@ func NewPSK(raw []byte) (*PSK, error) {
 	return &PSK{raw: cp}, nil
 }
 
-// Bytes returns a fresh copy of the raw PSK bytes, returning ErrInvalidKey if p is nil or invalid,
-// or ErrKeyDestroyed if p has been destroyed.
-func (p *PSK) Bytes() ([]byte, error) {
+// ExportRaw returns a caller-owned copy of the raw PSK bytes.
+func (p *PSK) ExportRaw() ([]byte, error) {
 	return p.snapshot()
 }
 
@@ -213,11 +232,8 @@ func (p *PSK) snapshot() ([]byte, error) {
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	if p.destroyed {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if len(p.raw) < MinPSKSize {
-		return nil, pqc.ErrInvalidKey
+	if err := p.checkAliveLocked(); err != nil {
+		return nil, err
 	}
 	out := make([]byte, len(p.raw))
 	copy(out, p.raw)
@@ -359,13 +375,13 @@ type sealOpArgs struct {
 }
 
 func (pk *PublicKey) appendSeal(dst []byte, args sealOpArgs) ([]byte, error) {
-	if pk == nil || !pk.suite.valid() || pk.raw == nil {
+	if pk == nil || pk.raw == nil {
 		return nil, pqc.ErrInvalidKey
 	}
-	spec := pk.suite.prof.Spec
-	if err := boxaead.CheckRuntimeSupport(spec.AEAD); err != nil {
+	if err := pk.suite.Support(pqc.OpSeal).Reason; err != nil {
 		return nil, err
 	}
+	spec := pk.suite.prof.Spec
 	needed, err := singleSealSize(spec, args.plaintext)
 	if err != nil {
 		return nil, err
@@ -460,7 +476,9 @@ type PrivateKey struct {
 	suite     Suite
 	// +checklocks:mu
 	raw *cascade.PrivateKey
-	pub *PublicKey
+	// +checklocks:mu
+	injectedSeed *[32]byte
+	pub          *PublicKey
 }
 
 // Suite returns the Suite bound to sk.
@@ -495,25 +513,9 @@ func (sk *PrivateKey) PublicKey() *PublicKey {
 	return sk.pub
 }
 
-// MarshalBinary encodes sk in 34-byte v3 KeyHeader master-seed format (KeyKindSealSK = 0x3).
-func (sk *PrivateKey) MarshalBinary() ([]byte, error) {
-	return sk.AppendBinary(nil)
-}
-
-// AppendBinary appends the 34-byte v3 KeyHeader master-seed encoding of sk to dst.
-func (sk *PrivateKey) AppendBinary(dst []byte) ([]byte, error) {
-	if sk == nil || !sk.suite.valid() {
-		return nil, pqc.ErrInvalidKey
-	}
-	sk.mu.RLock()
-	defer sk.mu.RUnlock()
-	if sk.destroyed {
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if sk.raw == nil {
-		return nil, pqc.ErrInvalidKey
-	}
-	seed, err := sk.raw.MasterSeed()
+// ExportBinary returns a caller-owned 34-byte Wire v3 master-seed private key.
+func (sk *PrivateKey) ExportBinary() ([]byte, error) {
+	seed, err := sk.snapshotSeed()
 	if err != nil {
 		return nil, err
 	}
@@ -523,8 +525,10 @@ func (sk *PrivateKey) AppendBinary(dst []byte) ([]byte, error) {
 		KeyKind: pqc.KeyKindSealSK,
 		SuiteID: sk.suite.prof.Spec.ID,
 	})
-	dst = append(dst, hdr[:]...)
-	return append(dst, seed[:]...), nil
+	out := make([]byte, wire.KeyHeaderSize+len(seed))
+	copy(out, hdr[:])
+	copy(out[wire.KeyHeaderSize:], seed[:])
+	return out, nil
 }
 
 // Destroy wipes private key material from sk. Repeated calls are idempotent.
@@ -541,6 +545,10 @@ func (sk *PrivateKey) Destroy() {
 		sk.raw.Destroy()
 		sk.raw = nil
 	}
+	if sk.injectedSeed != nil {
+		subtleext.Clear32(sk.injectedSeed)
+		sk.injectedSeed = nil
+	}
 	sk.destroyed = true
 }
 
@@ -551,34 +559,36 @@ func (sk *PrivateKey) Equal(x crypto.PrivateKey) bool {
 		return false
 	}
 	if sk == other {
-		sk.mu.RLock()
-		alive := !sk.destroyed && sk.raw != nil
-		sk.mu.RUnlock()
-		return alive
+		return sk.checkAlive() == nil
 	}
 	if sk.suite.prof.Spec.ID != other.suite.prof.Spec.ID {
 		return false
 	}
-	seedA, okA := sk.snapshotSeed()
-	seedB, okB := other.snapshotSeed()
-	eq := okA && okB && subtleext.Equal32(&seedA, &seedB) == 1
+	seedA, errA := sk.snapshotSeed()
+	seedB, errB := other.snapshotSeed()
+	eq := errA == nil && errB == nil && subtleext.Equal32(&seedA, &seedB) == 1
 	subtleext.Clear32(&seedA)
 	subtleext.Clear32(&seedB)
 	return eq
 }
 
-func (sk *PrivateKey) snapshotSeed() ([32]byte, bool) {
+func (sk *PrivateKey) snapshotSeed() ([32]byte, error) {
+	if sk == nil || sk.pub == nil {
+		return [32]byte{}, pqc.ErrInvalidKey
+	}
 	sk.mu.RLock()
 	defer sk.mu.RUnlock()
-	if sk.destroyed || sk.raw == nil {
-		return [32]byte{}, false
+	if sk.destroyed {
+		return [32]byte{}, pqc.ErrKeyDestroyed
 	}
-	seed, err := sk.raw.MasterSeed()
-	return seed, err == nil
+	if sk.injectedSeed != nil {
+		return *sk.injectedSeed, nil
+	}
+	return sk.raw.MasterSeed()
 }
 
 func (sk *PrivateKey) checkAlive() error {
-	if sk == nil || !sk.suite.valid() {
+	if sk == nil || sk.pub == nil {
 		return pqc.ErrInvalidKey
 	}
 	sk.mu.RLock()
@@ -586,10 +596,34 @@ func (sk *PrivateKey) checkAlive() error {
 	if sk.destroyed {
 		return pqc.ErrKeyDestroyed
 	}
-	if sk.raw == nil {
-		return pqc.ErrInvalidKey
-	}
 	return nil
+}
+
+// openEnvelope checks the key's lifetime before accessing key material,
+// since a stream header read can call user code.
+func (sk *PrivateKey) openEnvelope(enc []byte, params cascade.HeaderParams) (cascade.OpenResult, error) {
+	if sk == nil {
+		return cascade.OpenResult{}, pqc.ErrInvalidKey
+	}
+	sk.mu.RLock()
+	if sk.destroyed {
+		sk.mu.RUnlock()
+		return cascade.OpenResult{}, pqc.ErrKeyDestroyed
+	}
+	if sk.injectedSeed == nil {
+		res, err := cascade.OpenHeader(sk.raw, enc, params)
+		sk.mu.RUnlock()
+		return res, err
+	}
+	seed := *sk.injectedSeed
+	sk.mu.RUnlock()
+	raw, err := cascade.ExpandPrivateKey(sk.suite.prof, seed[:])
+	subtleext.Clear32(&seed)
+	if err != nil {
+		return cascade.OpenResult{}, err
+	}
+	defer raw.Destroy()
+	return cascade.OpenHeader(raw, enc, params)
 }
 
 type openOpArgs struct {
@@ -600,13 +634,10 @@ type openOpArgs struct {
 }
 
 func (sk *PrivateKey) appendOpen(dst []byte, args openOpArgs) ([]byte, error) {
-	if err := sk.checkAlive(); err != nil {
+	if err := sk.Support(pqc.OpOpen).Reason; err != nil {
 		return nil, err
 	}
 	spec := sk.suite.prof.Spec
-	if err := boxaead.CheckRuntimeSupport(spec.AEAD); err != nil {
-		return nil, err
-	}
 	headerLen, ptLen, err := singleOpenSizes(spec, args.mode, args.ciphertext)
 	if err != nil {
 		return nil, err
@@ -618,21 +649,11 @@ func (sk *PrivateKey) appendOpen(dst []byte, args openOpArgs) ([]byte, error) {
 	enc := header[wire.StartHeaderSize:]
 	body := args.ciphertext[headerLen:]
 
-	sk.mu.RLock()
-	if sk.destroyed {
-		sk.mu.RUnlock()
-		return nil, pqc.ErrKeyDestroyed
-	}
-	if sk.raw == nil {
-		sk.mu.RUnlock()
-		return nil, pqc.ErrInvalidKey
-	}
-	or, err := cascade.OpenHeader(sk.raw, enc, cascade.HeaderParams{
+	or, err := sk.openEnvelope(enc, cascade.HeaderParams{
 		Header2: header[:wire.StartHeaderSize],
 		UserAAD: args.aad,
 		PSK:     args.pskRaw,
 	})
-	sk.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}

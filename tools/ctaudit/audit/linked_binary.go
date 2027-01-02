@@ -98,7 +98,8 @@ func runMLKEM() byte {
 		return 1
 	}
 	defer sk.Destroy()
-	ss1, ct := sk.PublicKey().Encapsulate()
+	ss1, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil { return 1 }
 	ss2, err := sk.Decapsulate(ct)
 	if err != nil || len(ss1) == 0 || len(ss2) == 0 {
 		return 2
@@ -112,11 +113,11 @@ func runMLDSA(msg []byte) byte {
 		return 1
 	}
 	defer sk.Destroy()
-	sig, err := sk.SignDeterministic(msg, nil)
+	sig, err := sk.SignDeterministic(msg)
 	if err != nil || len(sig) == 0 {
 		return 2
 	}
-	if err := mldsa.Verify(sk.PublicKey(), msg, sig, nil); err != nil {
+	if err := sk.PublicKey().Verify(msg, sig); err != nil {
 		return 3
 	}
 	return sig[0]
@@ -204,7 +205,8 @@ func runSNTRUPAndHQC() byte {
 		return 1
 	}
 	defer ssk.Destroy()
-	sss1, sct := ssk.PublicKey().Encapsulate()
+	sss1, sct, err := ssk.PublicKey().Encapsulate()
+	if err != nil { return 1 }
 	sss2, err := ssk.Decapsulate(sct)
 	if err != nil || len(sss1) == 0 || len(sss2) == 0 {
 		return 2
@@ -215,7 +217,8 @@ func runSNTRUPAndHQC() byte {
 		return 3
 	}
 	defer hsk.Destroy()
-	hss1, hct := hsk.PublicKey().Encapsulate()
+	hss1, hct, err := hsk.PublicKey().Encapsulate()
+	if err != nil { return 1 }
 	hss2, err := hsk.Decapsulate(hct)
 	if err != nil || len(hss1) == 0 || len(hss2) == 0 {
 		return 4

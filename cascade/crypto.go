@@ -19,9 +19,9 @@ import (
 const aesGCMHSTagSize = ctxaead.WireTagSize
 
 func destroyKEMSlice(dks []pqc.KEMDecapsulator) {
-	for i := range dks {
-		if dks[i] != nil {
-			dks[i].Destroy()
+	for i, dk := range dks {
+		if dk != nil {
+			dk.Destroy()
 			dks[i] = nil
 		}
 	}

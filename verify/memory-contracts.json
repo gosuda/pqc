@@ -1,0 +1,1011 @@
+{
+  "contracts": {
+    "aead/aegis256": {
+      "assumption": "A checked nonce becomes a fixed array. State words and overlap windows refer to live buffers for the duration of Seal or Open.",
+      "evidence": [
+        "aead/aegis256/aegis256_test.go",
+        "aead/aegis256/official_test.go"
+      ]
+    },
+    "aead/aesgcmsiv": {
+      "assumption": "The raw nonce and derived-key buffers have the fixed suite lengths; the destination region includes the complete tag before slicing.",
+      "evidence": [
+        "aead/aesgcmsiv/aesgcmsiv_test.go"
+      ]
+    },
+    "aead/xaes256gcm": {
+      "assumption": "AES blocks are used only after successful construction and are retained until key destruction. Strict mode rejects construction before use.",
+      "evidence": [
+        "aead/xaes256gcm/xaes256gcm_test.go",
+        "aead/xaes256gcm/fips_test.go"
+      ]
+    },
+    "authbox": {
+      "assumption": "Suite construction fixes the signature implementation and component widths. Public recipient and verification keys must match the suite. Open validates envelope and signature lengths before splitting.",
+      "evidence": [
+        "authbox/authbox_test.go",
+        "suites/wire_boxes_test.go"
+      ]
+    },
+    "authbox/stream": {
+      "assumption": "The header binds delegate mode. The signature size, frame limit and delegate-key length bound each payload split. The reader releases only authenticated data.",
+      "evidence": [
+        "authbox/slhdsa_stream_test.go",
+        "suites/wire_boxes_test.go",
+        "scripts/check_protocol_traces.py"
+      ]
+    },
+    "cascade": {
+      "assumption": "A validated identity owns every KEM stage and the matching stage sizes. Key and transcript references are borrowed only while the handshake or session owns a live state.",
+      "evidence": [
+        "cascade/cascade_test.go",
+        "cascade/whitebox_test.go",
+        "suites/wire_cascade_test.go"
+      ]
+    },
+    "cascade/cookie": {
+      "assumption": "The configured slot count bounds ring indices; capacity and timestamp checks precede insertion or eviction.",
+      "evidence": [
+        "cascade/cookie/cookie_test.go"
+      ]
+    },
+    "cascade/epoch": {
+      "assumption": "Epoch slots and their segment ciphers remain under the direction lock. The current and previous slots are checked before promotion or retirement.",
+      "evidence": [
+        "cascade/transport_test.go",
+        "scripts/cv_datagrams.py"
+      ]
+    },
+    "cascade/handshake": {
+      "assumption": "Length checks precede flight parsing. Stage lists, ciphertext offsets and ephemeral slots come from the same profile. Context and hint lengths are bounded before encoding.",
+      "evidence": [
+        "suites/wire_cascade_test.go",
+        "cascade/cascade_test.go",
+        "scripts/check_cascade_schedule.py"
+      ]
+    },
+    "cascade/netconn": {
+      "assumption": "A live connection supplies the transport. Read and write counts obey the Go I/O contract; cancellation releases the handshake deadline.",
+      "evidence": [
+        "cascade/netconn/netconn_test.go"
+      ]
+    },
+    "cascade/ratchet": {
+      "assumption": "The pending exchange owns the selected stage list. Frame shape and stage ciphertext lengths must agree with the suite before decapsulation.",
+      "evidence": [
+        "cascade/transport_test.go",
+        "scripts/cv_datagrams.py"
+      ]
+    },
+    "cascade/session": {
+      "assumption": "Session construction binds direction and locks to live state. Header, ciphertext and frame checks gate slicing and replay updates.",
+      "evidence": [
+        "cascade/transport_test.go",
+        "scripts/cv_datagrams.py"
+      ]
+    },
+    "cascade/stream": {
+      "assumption": "The receiver rejects lengths outside the frame limit before allocation. The writer slices at most its configured chunk size, and both directions own their buffers.",
+      "evidence": [
+        "cascade/transport_test.go"
+      ]
+    },
+    "curve/decaf448": {
+      "assumption": "The digest is exactly two field-element encodings before either half is mapped.",
+      "evidence": [
+        "curve/decaf448/official_test.go",
+        "curve/decaf448/decaf448_test.go"
+      ]
+    },
+    "hpke": {
+      "assumption": "The selected suite supplies secret and nonce sizes; message and exporter lengths must be valid before allocation or slicing.",
+      "evidence": [
+        "hpke/hpke_test.go",
+        "hpke/official_test.go"
+      ]
+    },
+    "hpke/kem_pq.go": {
+      "assumption": "Only NewPrivateKEM installs a private descriptor. It validates GenerateKey, NewPrivateKey and NewPublicKey together and retains a private copy before any dispatch. Native KEMs use concrete constructors instead.",
+      "evidence": [
+        "hpke/fips_test.go",
+        "hpke/hpke_test.go",
+        "hpke/callback_test.go",
+        "hpke/encoding_test.go"
+      ]
+    },
+    "hpke/keys.go": {
+      "assumption": "validatedEncapsulator rejects nil and typed nil providers, checks the public size and snapshots the raw bytes before storing the provider. The provider must honor crypto.Encapsulator for the lifetime of the public key.",
+      "evidence": [
+        "hpke/callback_test.go",
+        "hpke/encoding_test.go",
+        "hpke/dropin_test.go"
+      ]
+    },
+    "hpke/stdlib.go": {
+      "assumption": "The copying adapter captures Bytes only after a successful interface assertion on a live decapsulator. Its return is copied before use outside the adapter.",
+      "evidence": [
+        "hpke/dropin_test.go",
+        "hpke/hpke_test.go"
+      ]
+    },
+    "internal/boxaead": {
+      "assumption": "Successful initialization fixes tag, nonce and payload sizes. Per-frame checks bound the slices used to authenticate, clear and rekey.",
+      "evidence": [
+        "internal/boxaead/boxaead_test.go",
+        "internal/boxaead/completion_test.go"
+      ]
+    },
+    "internal/cascade": {
+      "assumption": "The suite fixes one or two PQ stages after the classical stage. Parsing checks total and component lengths before splitting encapsulations or calling each KEM.",
+      "evidence": [
+        "internal/cascade/cascade_test.go",
+        "internal/cascade/statemachine_core_test.go"
+      ]
+    },
+    "internal/ctxaead": {
+      "assumption": "The wrapper constructor requires an inner AEAD. Calls hold the read lock and reject a destroyed wrapper before using it.",
+      "evidence": [
+        "internal/ctxaead/ctxaead_test.go"
+      ]
+    },
+    "internal/ed448": {
+      "assumption": "Internal field, comb and point operations take live array pointers. The caller supplies the fixed field width and valid comb indices.",
+      "evidence": [
+        "internal/ed448/field_test.go",
+        "internal/ed448/comb_test.go",
+        "internal/ed448/adversarial_test.go"
+      ]
+    },
+    "internal/keccak": {
+      "assumption": "Four-lane calls require initialized sponges, equal lane lengths and a supported rate. The squeeze and absorb helpers use checked lane capacities.",
+      "evidence": [
+        "internal/keccak/keccak_test.go"
+      ]
+    },
+    "internal/kemtest": {
+      "assumption": "Only test callers use the digest checks. Synthetic iterator calls use the range callback supplied by the compiler.",
+      "evidence": [
+        "kem/mlkem/mlkem_pqckat_test.go",
+        "scripts/test_official_vectors.sh"
+      ]
+    },
+    "internal/kernels": {
+      "assumption": "The generated kernels receive fixed-width limb or block arrays. Callers pass live pointers for all lanes.",
+      "evidence": [
+        "internal/kernels/x448_test.go",
+        "internal/kernels/mvp_test.go",
+        "verify/pqctv.yml"
+      ]
+    },
+    "internal/wire": {
+      "assumption": "The validated header tuple bounds the exact key or EncOrSalt view. Its storage aliases the original packet.",
+      "evidence": [
+        "internal/wire/bounds_test.go",
+        "internal/wire/wire_test.go"
+      ]
+    },
+    "kem/frodo": {
+      "assumption": "Matrix dimensions and byte counts come from the same checked parameter set. Key expansion and decapsulation validate the received buffer lengths.",
+      "evidence": [
+        "kem/frodo/frodo_test.go",
+        "kem/frodo/frodo_pqckat_test.go"
+      ]
+    },
+    "kem/hqc": {
+      "assumption": "HQC parameter tables bind public key, polynomial and ciphertext sizes. The selected code parameters constrain the decoder loops and recursive multiplication splits.",
+      "evidence": [
+        "kem/hqc/rmrs_edge_test.go",
+        "kem/hqc/hqc_pqckat_test.go"
+      ]
+    },
+    "kem/hybrid/mlkemecdh/api.go": {
+      "assumption": "The unexported adapter stores a validated ML-KEM encapsulator only on successful conversion. Delegated ECDH configurations reject conversion before an adapter can be issued.",
+      "evidence": [
+        "kem/hybrid/api_test.go",
+        "kem/mlkem/api_test.go"
+      ]
+    },
+    "kem/hybrid/openssh/api.go": {
+      "assumption": "The private adapter owns the result of a successful sntrup public key conversion. Strict policy rejects X25519 before conversion.",
+      "evidence": [
+        "kem/hybrid/api_test.go",
+        "kem/api_test.go"
+      ]
+    },
+    "kem/hybrid/xwing/api.go": {
+      "assumption": "The unexported adapter retains the successful ML-KEM-768 adapter and validated X25519 peer. Both generation and import reject disallowed combinations.",
+      "evidence": [
+        "kem/hybrid/api_test.go",
+        "kem/mlkem/api_test.go"
+      ]
+    },
+    "kem/mceliece": {
+      "assumption": "The selected parameter set determines field sizes, workspace geometry and permutation limits. The workspace remains owned for the whole operation.",
+      "evidence": [
+        "kem/mceliece/mceliece_test.go",
+        "kem/mceliece/official_test.go"
+      ]
+    },
+    "kem/mlkem": {
+      "assumption": "The parameter dimension bounds the polynomial vector loop used for clearing local secret material.",
+      "evidence": [
+        "kem/mlkem/mlkem_test.go",
+        "kem/mlkem/lifetime_test.go"
+      ]
+    },
+    "kem/sntrup": {
+      "assumption": "Input lengths match the chosen parameter row. Polynomial scratch space and the padded transform ranges follow that same row.",
+      "evidence": [
+        "kem/sntrup/jumpdivsteps_test.go",
+        "kem/sntrup/official_test.go"
+      ]
+    },
+    "pqcfile": {
+      "assumption": "A successful create returns a concrete open file. stageFile installs Close and requests Sync only after that success. Fault injection exercises errors on both operations and checks that no partial output is published.",
+      "evidence": [
+        "pqcfile/fault_unix_test.go",
+        "pqcfile/file_unix_test.go",
+        "pqcfile/secretbox_test.go",
+        "pqcfile/file_test.go"
+      ]
+    },
+    "sealbox": {
+      "assumption": "Suite lengths determine the encapsulation and tag ranges; validate the envelope before using either and retain the original append prefix on failure.",
+      "evidence": [
+        "sealbox/sealbox_test.go",
+        "suites/wire_boxes_test.go"
+      ]
+    },
+    "secretbox": {
+      "assumption": "Check packet overhead and destination headroom before writing. Opening failures clear only the attempted extension, not the caller prefix.",
+      "evidence": [
+        "secretbox/secretbox_test.go",
+        "suites/wire_boxes_test.go"
+      ]
+    },
+    "sign/exp": {
+      "assumption": "Outside the production profiles. These experimental implementations assume parameter-sized workspaces. Their existing counts remain bounded separately; no constant-time or deployment approval follows.",
+      "evidence": [
+        "sign/exp/faest/faest_test.go",
+        "sign/exp/fndsa/fndsa_test.go",
+        "sign/exp/mayo/mayo_test.go",
+        "sign/exp/sdith/sdith_test.go",
+        "sign/exp/uov/uov_test.go"
+      ]
+    },
+    "sign/mldsa": {
+      "assumption": "The K and L dimensions from the parameter set fit the fixed hint and polynomial arrays. Destruction retains exclusive access through clearing.",
+      "evidence": [
+        "sign/mldsa/zeroize_test.go",
+        "sign/mldsa/lifetime_test.go"
+      ]
+    },
+    "sign/slhdsa": {
+      "assumption": "The bound parameters fix the address, hash block and tree sizes. The key snapshot must contain the complete private material for that parameter set.",
+      "evidence": [
+        "sign/slhdsa/contract_test.go",
+        "sign/slhdsa/official_pqckat_test.go"
+      ]
+    },
+    "sign/stateful": {
+      "assumption": "Outside these thirteen profiles. Store and lease lifetimes govern access; the checked parameter set determines tree and WOTS component lengths.",
+      "evidence": [
+        "sign/stateful/file_recovery_test.go",
+        "sign/stateful/internal/statecore/blob_core_verified_test.go"
+      ]
+    },
+    "x509key": {
+      "assumption": "Length and algorithm checks constrain DER component slicing. Codec selection binds public and private key roles before conversion.",
+      "evidence": [
+        "x509key/published_test.go",
+        "x509key/rfc10073_test.go"
+      ]
+    }
+  },
+  "files": {
+    "aead/aegis256/aegis256.go": {
+      "contract": "aead/aegis256",
+      "fingerprint": {
+        "count": 6,
+        "obligations": "335bd81a3d8f3f6b7fed9ee12481261a843eb9e8760da3aa8304696e6ba5c741",
+        "source": "8b0bb8d155e6f42930640586686b6f334b90e6c1c8f596d8a4c149aafbc6ab02"
+      }
+    },
+    "aead/aesgcmsiv/aesgcmsiv.go": {
+      "contract": "aead/aesgcmsiv",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "2054b6fa5b40f1c398ad41592c5a320c69a0d4ab99f932a6bc7a813946b2fbc0",
+        "source": "385d3fc205d11cd524d3159cea370fd588756a9333bfe208802779a1debc98e5"
+      }
+    },
+    "aead/xaes256gcm/xaes256gcm.go": {
+      "contract": "aead/xaes256gcm",
+      "fingerprint": {
+        "count": 3,
+        "obligations": "53037e1f6b7784e58498ab246338b1d070c6c86c48b3da7f08453ab839de6d78",
+        "source": "273d79b454d18443b83bffe1ecf6262357baa0e9c38db41c8e03a775c56acef7"
+      }
+    },
+    "authbox/authbox.go": {
+      "contract": "authbox",
+      "fingerprint": {
+        "count": 8,
+        "obligations": "14bd19d5319726949eac431bb4150d0774319844af98980af523a7c0f579cb26",
+        "source": "8cea711e0f7a59c7da66f790f1d2998528559e7201d7ae95285394b7faebb5bc"
+      }
+    },
+    "authbox/keys.go": {
+      "contract": "authbox",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "4fac541b1f98e4a81bf26c5d02e36896af5ed6fa4590d8087ac82910d35d1a3a",
+        "source": "d32bb330538d03307557c2f3be97c0e535f36a35ea525d119f342eafbf13eaa1"
+      }
+    },
+    "authbox/stream.go": {
+      "contract": "authbox/stream",
+      "fingerprint": {
+        "count": 8,
+        "obligations": "5bf90cc046a017cc144efcd3e7d91b06c02bc7905f7ef5c5fa344dea931168ba",
+        "source": "bbd8661774b9c7ddf8d41329f40b03dc8f73c6cbb5ade09743b2e888fd7518f0"
+      }
+    },
+    "authbox/stream_reader.go": {
+      "contract": "authbox/stream",
+      "fingerprint": {
+        "count": 11,
+        "obligations": "f9685f570da5441c6ddacb78199ae68fa62fc9aea9a17db0c6dac7d7c0a3f29e",
+        "source": "9cb5ff4fbb75faa43e77e59b3114711a77d62e6e4b1809fc76c158df18aaedea"
+      }
+    },
+    "cascade/cookie/cookie.go": {
+      "contract": "cascade/cookie",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "970f6e58ceef20427e5d0c29240c38be4e7cbbe5edc63be7ab08cd31cfa5d23d",
+        "source": "7f3d344035fbc78582c4ac337f75194686f7159fa85508224c6bfeac9b4efcbf"
+      }
+    },
+    "cascade/crypto.go": {
+      "contract": "cascade",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "84c39295ba2fa687183a268d49356058f247beeff3393520476c43255b1be4c0",
+        "source": "3edd9ac1e4e12d364bf2e198d6e2440f93fd3b9107732035ed75901345f23fcf"
+      }
+    },
+    "cascade/epoch.go": {
+      "contract": "cascade/epoch",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "b875b49a6bb8ed73a2edd83829648083c32fb9a4fd1cc1b0744afc720349f259",
+        "source": "f6d23af2d7750b0fdcd6c745bac12c8698dc0bb0fbc8bfe3444f78221b1c34af"
+      }
+    },
+    "cascade/handshake.go": {
+      "contract": "cascade/handshake",
+      "fingerprint": {
+        "count": 24,
+        "obligations": "79585da1e81d316dd2a44f8913f9961a8c71e5774544d4baec34edb58aff89d2",
+        "source": "11512ed64c76b581af554e9dea9deddf24102fe777cc2c83b87ecdd8d881621a"
+      }
+    },
+    "cascade/handshake_ik.go": {
+      "contract": "cascade/handshake",
+      "fingerprint": {
+        "count": 32,
+        "obligations": "a89875a956cdd9906b18782d9f38946476244957a7ed5aad24db432952ed3d5c",
+        "source": "27f6e66001ebcb73a92d5888880257186740a5b84fefbb248d25672859d855af"
+      }
+    },
+    "cascade/handshake_ik_f2.go": {
+      "contract": "cascade/handshake",
+      "fingerprint": {
+        "count": 10,
+        "obligations": "edbae692aa0c280c321cc1e130420f54a6fd193d96be929d14609b248eba3928",
+        "source": "45b343a6431bb7de41dc5385ca052bb78c32bde21e1fbf673c7069cbea47d842"
+      }
+    },
+    "cascade/handshake_xx.go": {
+      "contract": "cascade/handshake",
+      "fingerprint": {
+        "count": 17,
+        "obligations": "112a8e969fb94ffa60e624961c7ef2eccb738500229077c43a1d96e0310b425e",
+        "source": "5741ef6ccc7a8a3ffcc0ed927055b673870868f89873c89d8853437d1bf6b931"
+      }
+    },
+    "cascade/handshake_xx_f34.go": {
+      "contract": "cascade/handshake",
+      "fingerprint": {
+        "count": 20,
+        "obligations": "180e0c66eafa3e5d394a4d027027d176749ad115f00e6b69c269cee360977938",
+        "source": "28060455ee7f50f9f54a4c6e3b38304df10683812257922457a98e64974c6d3b"
+      }
+    },
+    "cascade/identity.go": {
+      "contract": "cascade",
+      "fingerprint": {
+        "count": 17,
+        "obligations": "a1a2e7d8409951c4cb2590b858b5e0d13c35dc06df342dae430df1cbeaee24c7",
+        "source": "2d53f076244345004922771c6665fd096c17664af906031c748729558460d87c"
+      }
+    },
+    "cascade/netconn/netconn.go": {
+      "contract": "cascade/netconn",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "62394a1b5753a341dda1cb80e7942b8c021548baaefb364feb73146272d49ced",
+        "source": "72aea5c1ef04f9c1d7d5865baf4752f116db434725614e431d458a035019507b"
+      }
+    },
+    "cascade/protocol_gen.go": {
+      "contract": "cascade",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "1a0ef27063fc035fa23f7a334878a7a5d378858814ebbf7b963c219d256f5b89",
+        "source": "c12680603b347ce2d091494e089f37965b85946960d3aea7a020ba8ed14b7f68"
+      }
+    },
+    "cascade/ratchet.go": {
+      "contract": "cascade/ratchet",
+      "fingerprint": {
+        "count": 29,
+        "obligations": "60b248f83f81e6979ab046a70eecaf5dc66ee30e4f589c45100653f7a5491541",
+        "source": "fea87b180e37107e18d036738bad0dc771d2f984a5832613146cddcb9652d29c"
+      }
+    },
+    "cascade/session.go": {
+      "contract": "cascade/session",
+      "fingerprint": {
+        "count": 5,
+        "obligations": "a7ab4110b5444f90933fabdd85398f2a82532b1a93575f7f10b37b4523d07a6f",
+        "source": "2a2994f7cff1339cdaaf0e7b2644ae6b43251f89a9af208474b33d4eec869b66"
+      }
+    },
+    "cascade/spec.go": {
+      "contract": "cascade",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "a08629603dadb8182fcdaac160fc232301c1c9800ecd0046876b0ffc0d3cab5d",
+        "source": "9189ea595674eeacc90c37497fd18ed5a78180ef0a79e9e26ee347e18339b702"
+      }
+    },
+    "cascade/stream.go": {
+      "contract": "cascade/stream",
+      "fingerprint": {
+        "count": 3,
+        "obligations": "77a871d105a4649738b6a2a53a5c11e34baf69ee2e2201ab4b09cca364d6fb3f",
+        "source": "638842cd727ce07b877950c147b773f67187dec8271aab8692d8c857a0743b29"
+      }
+    },
+    "curve/decaf448/decaf448.go": {
+      "contract": "curve/decaf448",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "1a7a87c124d0ee7cb956bf8afb0bcdb25787155fe136a883634db97699d949b4",
+        "source": "064f67e7730188178fd6d13e942febc938f3cc93302f55be31b478be3a459223"
+      }
+    },
+    "hpke/hpke.go": {
+      "contract": "hpke",
+      "fingerprint": {
+        "count": 7,
+        "obligations": "31dc9c57e408aef6d7a5e2b98e46cadb6b433badc3afc577d237174ce9e5bbf1",
+        "source": "60fe9cbfaea1e9654caf43efa05087f104271c200fae8b976e6366e3a59c9135"
+      }
+    },
+    "hpke/kem_pq.go": {
+      "contract": "hpke/kem_pq.go",
+      "fingerprint": {
+        "count": 3,
+        "obligations": "f9dc02685ebc0040008d0c3287a25385758f8d6a900cf249f54d8511a7e0e7a5",
+        "source": "b97c6cf08a61f95fc2656c5fef903992aedfe61572da7663d2fc7cd2c539a7d3"
+      }
+    },
+    "hpke/keys.go": {
+      "contract": "hpke/keys.go",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "8ac7ede7319aace6940ecce4782e3756d7667578830c5d48457f0232ff02d9ab",
+        "source": "01222908b3dc3b680ba1223115556fd353ccecf3604d92521647db70adfad78e"
+      }
+    },
+    "hpke/stdlib.go": {
+      "contract": "hpke/stdlib.go",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "52956359b413f48f4d281e1d17c56c877dc82c1aac733692ad760cf12fd74d46",
+        "source": "52b6c44acf81cc63ff1a7acbc82fef761db65f8c1ac34e83f7ed9092d83a8b50"
+      }
+    },
+    "internal/boxaead/boxaead.go": {
+      "contract": "internal/boxaead",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "f67007d8da8b9c48d93b91b09820a19db656fe70aff0109ade8cb27112bd923e",
+        "source": "d5f5d0ea7b36e420485f54b0c31a97cadf5c71e677cacb6ffe1e3e405e548f59"
+      }
+    },
+    "internal/boxaead/stream.go": {
+      "contract": "internal/boxaead",
+      "fingerprint": {
+        "count": 19,
+        "obligations": "263823e89154e351cedb540f4637fbce26044c4c0d8cdadb59a6714b61b851c2",
+        "source": "1b122ed60ab13b24c522dd5424d69a0ae2eb0a028665307548e70e58e4d2b89e"
+      }
+    },
+    "internal/cascade/cascade.go": {
+      "contract": "internal/cascade",
+      "fingerprint": {
+        "count": 15,
+        "obligations": "e85648949dd370481471e50662df926903db811e9f291b06290b6ced5c7a545d",
+        "source": "7aff05b97ce7d8a67a51f1e030a3477e193ea8673f452ce0175d9c153b9d1e77"
+      }
+    },
+    "internal/cascade/cascade_gen.go": {
+      "contract": "internal/cascade",
+      "fingerprint": {
+        "count": 5,
+        "obligations": "f9c4788be524f8d66906386211f8282b2702d754d22c46865dee7ca429867354",
+        "source": "96acd9fd4427dc0765d5ac058fae65a3cc5f015065a5ccfcdad767f428ca98ed"
+      }
+    },
+    "internal/cascade/header.go": {
+      "contract": "internal/cascade",
+      "fingerprint": {
+        "count": 27,
+        "obligations": "c60422e2b4c2a02ccdf0a916f3f27cc2f8c2d85643d55b31fc83e8a10ac4007c",
+        "source": "ae29ad32b044599361e0fb73822b99abc98396387a01052872c3b7d36a492ec5"
+      }
+    },
+    "internal/ctxaead/ctxaead.go": {
+      "contract": "internal/ctxaead",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "487cf00f8b511bb5a72b2cc9b87d9fe8312dfd7dae65bc2d3dd9382f10da69c3",
+        "source": "d2b7be19ef385250b1a76be8a1360e924770f7951e99b37ae2ab7b7297055ced"
+      }
+    },
+    "internal/ed448/comb.go": {
+      "contract": "internal/ed448",
+      "fingerprint": {
+        "count": 3,
+        "obligations": "3196017c9b9dd5f6b0a4e2d10696f6860ff185b2751a88fda3458cca0a263f5a",
+        "source": "4e43120ac54ee6218339af0d4321a070b5d67a19a8d9f6749904bb1bfe7d8e5a"
+      }
+    },
+    "internal/ed448/ed448.go": {
+      "contract": "internal/ed448",
+      "fingerprint": {
+        "count": 17,
+        "obligations": "92fa920925d947880ee280152f9a5dfff6e822e66b022701076d5c9b1b887d68",
+        "source": "f9d20b75cc57ac1a05da0a9ae6a496a6acbe135a538c106db200701a192107a4"
+      }
+    },
+    "internal/ed448/field.go": {
+      "contract": "internal/ed448",
+      "fingerprint": {
+        "count": 16,
+        "obligations": "dfd15da99ff234378b047e7867fcf14a3f4e13921062d13f17d7cd3436a9249d",
+        "source": "4adaff7cf8b2a4ef85917516224bca8f96ae2e309ac36f4c6de66d29c71acd56"
+      }
+    },
+    "internal/ed448/scalar.go": {
+      "contract": "internal/ed448",
+      "fingerprint": {
+        "count": 6,
+        "obligations": "8c95e524df32f51d7e32c9877dd6bda04efff294a8bec79b8390818dac7ea97a",
+        "source": "f2c857c6c1af38a11fbe1a1fab4cf709e1e31d957cc2a7ae64cb71d37a32d72a"
+      }
+    },
+    "internal/keccak/keccak4x.go": {
+      "contract": "internal/keccak",
+      "fingerprint": {
+        "count": 41,
+        "obligations": "fc1e056dbbbfa617fb5f09545c35cd0fada2b60d5014bdc8efbc3aa8e287fba8",
+        "source": "f585b88e2a4032bc459700b6c5c4fc69324851256a3c8bfd0b9ba09d18f374ad"
+      }
+    },
+    "internal/keccak/shake4x.go": {
+      "contract": "internal/keccak",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "c56dc127b4ad9032e3c8f5d731f707bbf7325bd820170a141670c2dfdbe63c6c",
+        "source": "d402877ef835d3faf1b902c625c7a24e9601c2e64b076d67ebd0137ab0843aab"
+      }
+    },
+    "internal/kemtest/meta.go": {
+      "contract": "internal/kemtest",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "1e2cadf5541679e8a8896f07474456f2b27de983dc668a7255518d05cfd742ab",
+        "source": "f74be15a0722883728ef31b35c7000d9d86eb0a75d9a739d07b4c0511bb6d9d8"
+      }
+    },
+    "internal/kernels/mvp_purego_gen.go": {
+      "contract": "internal/kernels",
+      "fingerprint": {
+        "count": 24,
+        "obligations": "a8374074f4975b0bc971374d680208aaa09b51bdf1aab83e2e9e31fb66de23db",
+        "source": "da0c3c6540ea96acfe8cb55de3f2b2779f2a6762eb01dea8a46d41828758e786"
+      }
+    },
+    "internal/kernels/x448_ops.go": {
+      "contract": "internal/kernels",
+      "fingerprint": {
+        "count": 25,
+        "obligations": "76fedc6659c4390db98511b3d5931f47acc0b583bc6be796a2258391b0ddebee",
+        "source": "e5881c9cecbfa0b5b8d3c0c976a5952ef96d9f5f57dd71c9cdd5af6359855b8a"
+      }
+    },
+    "internal/wire/wire.go": {
+      "contract": "internal/wire",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "b0db5729a7976732df0d8dd4171160ba26861a1f37612acfff1b71e323754e4f",
+        "source": "6e9934e8e6971317a324dac224ef67aedafb0efdc976496338f1a0d5e367147c"
+      }
+    },
+    "kem/frodo/frodo.go": {
+      "contract": "kem/frodo",
+      "fingerprint": {
+        "count": 19,
+        "obligations": "ea7a28177552f5d3c66760a71900be71afcad116e9419675a4f482743aa953d5",
+        "source": "82f5da2e2070a8579ce92a357e8738bf1f48e902d6a3a13ec8677a2577615410"
+      }
+    },
+    "kem/frodo/matrix.go": {
+      "contract": "kem/frodo",
+      "fingerprint": {
+        "count": 13,
+        "obligations": "f22f86831ee0b5bb6d65ced3daf3a9563d35a6211d2bf85ae41a693769baecfa",
+        "source": "327bcbf5b0e037ec2eff73a8e2cbb05f9922562cb1d10a6a8b5195382744c833"
+      }
+    },
+    "kem/hqc/code.go": {
+      "contract": "kem/hqc",
+      "fingerprint": {
+        "count": 6,
+        "obligations": "ed5447fbd573099f597435defbc26fa553a0835b0b45e01c5a6dd0f5efab6e7f",
+        "source": "583b06116ecec9a4aac928601da56c5d50259514bf3b91daa568285b214c85c1"
+      }
+    },
+    "kem/hqc/gf2x.go": {
+      "contract": "kem/hqc",
+      "fingerprint": {
+        "count": 11,
+        "obligations": "5fbe60822150f75adeb60dd6c912483fa8f64cf26c5edc0aa0dce19670194b12",
+        "source": "263d11774b88ec30497650681a1a09a571204a80397cab948481b164053f6f00"
+      }
+    },
+    "kem/hqc/hqc.go": {
+      "contract": "kem/hqc",
+      "fingerprint": {
+        "count": 14,
+        "obligations": "7ba2b3dc6b53936e680dfb00025950033247d2ae70040d70c35a7d58bb9feff0",
+        "source": "26d053b8c0b484db647b8e17409bbd3d59988a4a554b3d340d87750eff171747"
+      }
+    },
+    "kem/hybrid/mlkemecdh/api.go": {
+      "contract": "kem/hybrid/mlkemecdh/api.go",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "ddcbbdcab5817ef9e76030a96e79ab35e8c0973b8d8b76dc3adb7e58901fc112",
+        "source": "c3f0eb82431330abe47aa4567f1e9c21f96e9715a70a16029a02f689a001274d"
+      }
+    },
+    "kem/hybrid/openssh/api.go": {
+      "contract": "kem/hybrid/openssh/api.go",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "c6b8e5f3e576d752e14f1428914e570f5f573aded92658914e84489e7374ce6c",
+        "source": "07ad6c99fb923efe45673d83de5054b0a7f5dbb6942b03ef56585b19e1da7d28"
+      }
+    },
+    "kem/hybrid/xwing/api.go": {
+      "contract": "kem/hybrid/xwing/api.go",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "5b740a09009a76acc25f57a41f8f32a2de012a9ee9fabb3829b36ade4bc235f9",
+        "source": "dc10b0dbbfefcda0a516bebfd6d9d219664ddeea5f8a1b7a0cddb7f274a7b940"
+      }
+    },
+    "kem/mceliece/gf.go": {
+      "contract": "kem/mceliece",
+      "fingerprint": {
+        "count": 13,
+        "obligations": "eb1ac1ca965ee4c30835170db07c0a7faf090d3b593fd9c0dfc9672a4e27b362",
+        "source": "0a9689b1caa12e06c84ae9a5cc11afb6b86fd81a9cc333e3264ef7b2f9b48e51"
+      }
+    },
+    "kem/mceliece/mceliece.go": {
+      "contract": "kem/mceliece",
+      "fingerprint": {
+        "count": 5,
+        "obligations": "6c31572c9287987567f5ff351d3a85cc341795e15f2fa74229ef472eb95f3e7d",
+        "source": "4a25d0f00a54817a6f856716a0a9ab3d88f5a2001ae24deaec1e76cdccfccbc6"
+      }
+    },
+    "kem/mceliece/ops.go": {
+      "contract": "kem/mceliece",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "0bb43c557cd09d8357fbc291fc169e5d91976cddccbbe7c2588182d3c93128fa",
+        "source": "062ac08e838a936d02586b4db2289c3756cd6a6c516d9779abe5b3dcf3d7729d"
+      }
+    },
+    "kem/mceliece/workspace.go": {
+      "contract": "kem/mceliece",
+      "fingerprint": {
+        "count": 10,
+        "obligations": "f80db8b2ec7c78b2aa243eea66bc9f2566e6c4ef97e15f5d717860c51332c146",
+        "source": "fadb661599d1ddb58166bb57279cc181df524d3df4322363115a3b7d3e567813"
+      }
+    },
+    "kem/mlkem/zeroize.go": {
+      "contract": "kem/mlkem",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "33350268ee944f1fc07615edca6a167672e7d8be2fcabf75e5732faf8c048131",
+        "source": "93628cb275c24d0573208db31f0df8153f46f140570b39ebc1203d767e5193e5"
+      }
+    },
+    "kem/sntrup/jumpdivsteps.go": {
+      "contract": "kem/sntrup",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "62b1da192500eaa22da91dfe8e2fa840062e663e4672b668f250c6794b8231bc",
+        "source": "62d8ad7d436220adf39438e869b1121e544a1082c3364a7dfc8dfb63e822943c"
+      }
+    },
+    "kem/sntrup/poly.go": {
+      "contract": "kem/sntrup",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "154bafc7a7cd2955206d5b8cf56eb688c5612f4e1f7a8f93ac478c88ce98bff9",
+        "source": "9ed76947528de0268f261bfeba6fbfb5df147bbaeea0d0e931b862a5fb857379"
+      }
+    },
+    "kem/sntrup/sntrup.go": {
+      "contract": "kem/sntrup",
+      "fingerprint": {
+        "count": 13,
+        "obligations": "7bf717bc5e244867909e299883ed3b5e237f048f1f5ac7e9888066e3481cacc7",
+        "source": "0492ba0cecdb7f811298ec333dff948e1703fb5110ab176c9b80137190173859"
+      }
+    },
+    "pqcfile/file.go": {
+      "contract": "pqcfile",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "93f9934ab50aae641bf65661517209089bb32bf369df7a63f5cd153ba52bda78",
+        "source": "9920f0641995e77f71e61fdc11b1e60dd84417f206dc0af01ba550921ef5c209"
+      }
+    },
+    "sealbox/sealbox.go": {
+      "contract": "sealbox",
+      "fingerprint": {
+        "count": 6,
+        "obligations": "526fb8bcabbae5b5856fbe871122b16f76a8856157b2efa97408eacebc3302b4",
+        "source": "adb427a87140eae12f7be980d7c2241357e0b127c147842a1996c08ec1ac4651"
+      }
+    },
+    "sealbox/stream.go": {
+      "contract": "sealbox",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "2fe4aabedb16d566d6520e5e7ea87aac8073337111e5cea708731b2a41da6297",
+        "source": "66dfc1519a6cb88be18282dffa4a31cb7b4fd279bae4270a5f486eb0cd84653e"
+      }
+    },
+    "secretbox/secretbox.go": {
+      "contract": "secretbox",
+      "fingerprint": {
+        "count": 7,
+        "obligations": "018c75637fcc2fca3387285bf871d1f5d68344401a682ead1d4f83f8116d6bde",
+        "source": "42aff344071cd529d6242891b8d94f8cc31eec87dddfe8b1c8ebdf783ab11522"
+      }
+    },
+    "sign/exp/faest/circuit.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 17,
+        "obligations": "ee3dfe365f65d214291ef15724e0e1e4be3afb96e71556f3673dbc352120cc78",
+        "source": "2f77cdf31c8177b8d3743559d1803dadd50ba96f858ff8dfbcee07250da1f380"
+      }
+    },
+    "sign/exp/faest/faest.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 5,
+        "obligations": "ae016e04b1699868f36dd22780f2b496de78d160a26d8af103c8ab8f3dba763b",
+        "source": "9095c79884af35b4d4321f2b9768e50916720a0cf8dccadf9e5b6c1123ab6a56"
+      }
+    },
+    "sign/exp/fndsa/fft.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 42,
+        "obligations": "c41f093d03a1651605c54f0745cb9d01047ade3634a09e194be36eaa752a1124",
+        "source": "d2490ff8895cfc89d2ae801c67523cf6f6beca0d9018a5a3d1a79ec4e3e05f99"
+      }
+    },
+    "sign/exp/fndsa/fndsa.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 15,
+        "obligations": "0d40ce818f4c3bfe15625f6e21aa6c40d7a5d4e9ac9f8b972894559221479c14",
+        "source": "1891eb730641596c6b3c9a2017b9ba9fff9c20e96b394aa718020ab0d39cf2cb"
+      }
+    },
+    "sign/exp/fndsa/ntrugen.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 33,
+        "obligations": "9ed2ec819b8e293c16d4be10ec085b9be6e0089f47e841d3934f86f582ea60a5",
+        "source": "40332fc6dbc76f992d3567ffc0b777af11ead90c8ec78af12d16196cc77fb231"
+      }
+    },
+    "sign/exp/fndsa/ntt.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 3,
+        "obligations": "4c58f6330df0be178efcac181fde24b5f551a2fe5de16d88e9bb72f7e747e05c",
+        "source": "605a5493e14136ebdacd00cf630230749731e7d5886d8ee4d31ac02d7c840bb6"
+      }
+    },
+    "sign/exp/internal/fndsaint/ntt.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 14,
+        "obligations": "6fea121258be0585b7f328017fddcee061d0de4d335146e52b16dc371e1298e9",
+        "source": "9fac1d44427ebb7b37c8b3733e65dd0e44760ca957d1327476a33746b65abdba"
+      }
+    },
+    "sign/exp/internal/voleith/gf.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 6,
+        "obligations": "9ea61d44165b5b2c9937f6b84ad27ec85211b13e19ab281a240aaefb1b5f1c4a",
+        "source": "7aa6b590ef7f6b72f8ae49a96e0876a788d3f240ea7b84b4f1d3e03ef026c5a5"
+      }
+    },
+    "sign/exp/internal/voleith/voleith.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 54,
+        "obligations": "c8d19cc07497173efc2cea93c2785d3a35537b9ad27fd7f7293e02edfe67c760",
+        "source": "90052c1d86b47cb649f89cf7d15e91df6856635ef25e4935cf9b5e81801300be"
+      }
+    },
+    "sign/exp/mayo/math.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 87,
+        "obligations": "cf4cc26f55cf34b2e28e4e70dbbd04b8469beb28b56d9fc4fe7d3017f33167d2",
+        "source": "de2887b0aa3d3738780ba0a4d453c099a0a0ac18313d25c9d52bf6b07cea17dc"
+      }
+    },
+    "sign/exp/mayo/mayo.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 28,
+        "obligations": "ae08e8bd1a1b6fa6179b5511d0dc8b313dc48f64799a8195bb8e80b2869fa04b",
+        "source": "bc452bb516025f99f9f47013f923295ee3dcfa72e7d328d75c8c96f9872a4855"
+      }
+    },
+    "sign/exp/sdith/sdith.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 38,
+        "obligations": "b788bb54735b5133964e67b90d493dfe1ca64ad393f4e3d141ce98288c4492e3",
+        "source": "1eca8d2eaad9251e9b132a62fe3f12d0d508e626ee47fe88516ecd5f01b24d8b"
+      }
+    },
+    "sign/exp/uov/field.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 37,
+        "obligations": "7bdba950383614a65f863cc54dcef1501296ec714372e9bd6380ccc87f4d1114",
+        "source": "e9270dc018764ec0fddb1db1e3d3a514ca4c11ef1d31868c34e0cc9afbcd880c"
+      }
+    },
+    "sign/exp/uov/uov.go": {
+      "contract": "sign/exp",
+      "fingerprint": {
+        "count": 26,
+        "obligations": "a53b949b977c63e515184c7d1203db26c8e65fedb57401b712557d19184a0cf3",
+        "source": "c77edf07ef7ff36796b15ee417b8dc69b08d15441450c7e33f19c5ab4eb9960d"
+      }
+    },
+    "sign/mldsa/zeroize.go": {
+      "contract": "sign/mldsa",
+      "fingerprint": {
+        "count": 3,
+        "obligations": "b2fc67e68cf2fbb0f4745515987f8de1f4cc2ceb8e3e82a10e5c6eb7b1a9dd06",
+        "source": "e2b27c6fa862131c0cf144abd08f62f98535f7bcb55c2d206267268d0e814621"
+      }
+    },
+    "sign/slhdsa/core.go": {
+      "contract": "sign/slhdsa",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "3d7c9adca5ecf7c4303fb40bc4544c262fd47b71db8c47201bd462c70d80c3aa",
+        "source": "d568dd2c88a635a1ac9d7255dfe5775796bc2027974d009f83e6cdebdf95b5fb"
+      }
+    },
+    "sign/slhdsa/hash.go": {
+      "contract": "sign/slhdsa",
+      "fingerprint": {
+        "count": 5,
+        "obligations": "6c7879aad4405660f0e5aae42cec081893d1e945db3e9e1247f7650a4c9196d7",
+        "source": "6eec62f89166cfb56fa90cb0d2f665ef3953bd16c527198b8dfaf8c340a7ef22"
+      }
+    },
+    "sign/stateful/file_store.go": {
+      "contract": "sign/stateful",
+      "fingerprint": {
+        "count": 20,
+        "obligations": "a3ce50d5dd9892e2f2fee2d826845d395c71094ee1479e0f6c6d5036c001a6df",
+        "source": "ef7828aabe8ce04fb48284f78f794c624018894549f418b7886b817e0c03fa22"
+      }
+    },
+    "sign/stateful/internal/statecore/blob.go": {
+      "contract": "sign/stateful",
+      "fingerprint": {
+        "count": 3,
+        "obligations": "1864abd7c4cd66a9449d7c6d3473505e10df90dd9d6dce691403505a7e6f8b09",
+        "source": "c341913f06bb7287fcc9906221d790afe6bdd68fb374dfe31ac6a028bd24684a"
+      }
+    },
+    "sign/stateful/lms/lms.go": {
+      "contract": "sign/stateful",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "2f40a0cc7ebdda95c8707103898736e9bad7dcbc58b1ac79b9527048831af944",
+        "source": "103eae9b3727f0f7d6c321ce06eb65d236cfc37bdc42c1a1635fb9e312a081b5"
+      }
+    },
+    "sign/stateful/xmss/wots.go": {
+      "contract": "sign/stateful",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "daf14bc553f74dc387fda02a2690013ac6f955d4394c47c762ad7c4586238e21",
+        "source": "fb967d6f2e02e31d096aafabc45dd4b6f2fb2d2df25e55f688652ccf92396c8d"
+      }
+    },
+    "sign/stateful/xmss/xmss.go": {
+      "contract": "sign/stateful",
+      "fingerprint": {
+        "count": 1,
+        "obligations": "50907e5448069e527bce4c6610065737d7a375ae5f4433011f7dec1d76cb9137",
+        "source": "61a6453addd10dceb1f3ad1747d3a834c7b79d2cc41d44aa31c6087fdc95c5d3"
+      }
+    },
+    "x509key/der.go": {
+      "contract": "x509key",
+      "fingerprint": {
+        "count": 4,
+        "obligations": "5c78721e92438d5701fea118c0bd73fc5c35b9884295ec35ae2385caf90ebe0d",
+        "source": "2c42306c2b65c08b4fa5ac47f2175382b8a84c52096b1eb127dbd1401aadb40d"
+      }
+    },
+    "x509key/inspect.go": {
+      "contract": "x509key",
+      "fingerprint": {
+        "count": 5,
+        "obligations": "2692d2fa9953ce9eeb761e60c407130f2e33e5821ca822635a4182428e724297",
+        "source": "315071e2e2d8444aab862c3988507c2190d3937ba561dff77243cda53c9709bd"
+      }
+    },
+    "x509key/material.go": {
+      "contract": "x509key",
+      "fingerprint": {
+        "count": 2,
+        "obligations": "b910010c51fe31b676ea30c130577d3e932c87fb90fc9d36e4c3c174453b78e2",
+        "source": "24b11c7c76e65f9d387e3c1d33f7a20684e290ce663b5186024f391567d715a3"
+      }
+    }
+  }
+}

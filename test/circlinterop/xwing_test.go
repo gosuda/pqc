@@ -24,8 +24,8 @@ func deriveXWingBundle(t *testing.T, idx uint64) xwingKeyBundle {
 	t.Helper()
 	seed := deterministicBytes("xwing-seed", idx, xwing.SeedSize)
 
-	pqcSK, err := xwing.NewPrivateKey(seed)
-	mustOK(t, err, "pqc NewPrivateKey")
+	pqcSK, err := xwing.ImportSeed(seed)
+	mustOK(t, err, "pqc ImportSeed")
 
 	cSK, cPK := circlxwing.DeriveKeyPair(seed)
 	var kb xwingKeyBundle
@@ -39,7 +39,7 @@ func deriveXWingBundle(t *testing.T, idx uint64) xwingKeyBundle {
 		pqcSK.Destroy()
 		t.Fatalf("iter %d circl DeriveKeyPairPacked mismatch", idx)
 	}
-	if !bytes.Equal(pqcSK.PublicKey().Bytes(), kb.cPKPacked[:]) {
+	if !bytes.Equal(exportPublic(t, pqcSK.PublicKey()), kb.cPKPacked[:]) {
 		pqcSK.Destroy()
 		t.Fatalf("iter %d public key mismatch", idx)
 	}
@@ -62,9 +62,10 @@ func verifyXWingCrossEncap(t *testing.T, kb xwingKeyBundle, idx uint64) (ct, ss 
 	}
 
 	// Direction 2: PQC Encapsulate -> CIRCL DecapsulateTo.
-	pqcPKFromCircl, err := xwing.NewPublicKey(kb.cPKPacked[:])
-	mustOK(t, err, "pqc NewPublicKey from circl")
-	ssFromPQC, ctFromPQC := pqcPKFromCircl.Encapsulate()
+	pqcPKFromCircl, err := xwing.ImportPublicKey(kb.cPKPacked[:])
+	mustOK(t, err, "pqc ImportPublicKey from circl")
+	ssFromPQC, ctFromPQC, err := pqcPKFromCircl.Encapsulate()
+	mustOK(t, err, "pqc Encapsulate")
 
 	var ssDecapCircl [circlxwing.SharedKeySize]byte
 	kb.cSK.DecapsulateTo(ssDecapCircl[:], ctFromPQC)

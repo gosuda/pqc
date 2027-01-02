@@ -75,23 +75,25 @@ func TestXWingRoundTripAndStdlibHPKEInterop(t *testing.T) {
 
 func verifyXWingInteropRound(t *testing.T, seed, encSeed []byte) {
 	t.Helper()
-	sk, err := xwing.NewPrivateKey(seed)
+	sk, err := xwing.ImportSeed(seed)
 	if err != nil {
-		t.Fatalf("NewPrivateKey: %v", err)
+		t.Fatalf("ImportSeed: %v", err)
 	}
 	defer sk.Destroy()
-	var _ crypto.Decapsulator = sk
-	var _ crypto.Encapsulator = sk.PublicKey()
+	enc, err := sk.PublicKey().AsEncapsulator()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	stdPriv, err := stdhpke.MLKEM768X25519().NewPrivateKey(seed)
 	if err != nil {
 		t.Fatalf("stdlib NewPrivateKey: %v", err)
 	}
-	if !bytes.Equal(sk.PublicKey().Bytes(), stdPriv.PublicKey().Bytes()) {
+	if !bytes.Equal(enc.Bytes(), stdPriv.PublicKey().Bytes()) {
 		t.Fatal("X-Wing public key mismatch vs Go stdlib crypto/hpke.MLKEM768X25519")
 	}
 
-	ss1, ct, err := kemtest.EncapsulateDeterministic(sk.PublicKey(), encSeed)
+	ss1, ct, err := kemtest.EncapsulateDeterministic(enc, encSeed)
 	if err != nil {
 		t.Fatalf("EncapsulateDeterministic: %v", err)
 	}
@@ -112,9 +114,17 @@ type xwingParityCtx struct {
 func verifyStdlibHPKEBidirectionalParity(t *testing.T, p xwingParityCtx) {
 	t.Helper()
 	info := []byte("interop")
-	kemID := stdhpke.MLKEM768X25519().ID()
+	p.verifyStdlibSender(t, info)
+	p.verifyStdlibRecipient(t, info)
+}
 
-	stdPK, err := stdhpke.MLKEM768X25519().NewPublicKey(p.sk.PublicKey().Bytes())
+func (p xwingParityCtx) verifyStdlibSender(t *testing.T, info []byte) {
+	t.Helper()
+	raw, err := p.sk.PublicKey().ExportRaw()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdPK, err := stdhpke.MLKEM768X25519().NewPublicKey(raw)
 	if err != nil {
 		t.Fatalf("stdlib NewPublicKey: %v", err)
 	}
@@ -130,11 +140,14 @@ func verifyStdlibHPKEBidirectionalParity(t *testing.T, p xwingParityCtx) {
 	if err != nil {
 		t.Fatalf("our Decapsulate on stdlib enc failed: %v", err)
 	}
-	expOurR := hpkeSHAKE256Export(hpkeExportReq{kemID: kemID, sharedSecret: gotSS, info: info, exporterCtx: "label", length: 32})
+	expOurR := hpkeSHAKE256Export(hpkeExportReq{kemID: stdhpke.MLKEM768X25519().ID(), sharedSecret: gotSS, info: info, exporterCtx: "label", length: 32})
 	if !bytes.Equal(expStdS, expOurR) {
 		t.Fatal("stdlib Sender -> our Decapsulate shared secret divergence")
 	}
+}
 
+func (p xwingParityCtx) verifyStdlibRecipient(t *testing.T, info []byte) {
+	t.Helper()
 	recip, err := stdhpke.NewRecipient(p.ourCT, p.stdPriv, stdhpke.SHAKE256(), stdhpke.ExportOnly(), info)
 	if err != nil {
 		t.Fatalf("stdlib NewRecipient on our ct failed: %v", err)
@@ -143,7 +156,7 @@ func verifyStdlibHPKEBidirectionalParity(t *testing.T, p xwingParityCtx) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expOurS := hpkeSHAKE256Export(hpkeExportReq{kemID: kemID, sharedSecret: p.ourSS, info: info, exporterCtx: "label", length: 32})
+	expOurS := hpkeSHAKE256Export(hpkeExportReq{kemID: stdhpke.MLKEM768X25519().ID(), sharedSecret: p.ourSS, info: info, exporterCtx: "label", length: 32})
 	if !bytes.Equal(expOurS, expStdR) {
 		t.Fatal("our Encapsulate -> stdlib Recipient shared secret divergence")
 	}
@@ -151,7 +164,11 @@ func verifyStdlibHPKEBidirectionalParity(t *testing.T, p xwingParityCtx) {
 
 func TestXWingMetaDigest(t *testing.T) {
 	got, err := kemtest.ComputeKEMTestVectorsSHA256("MLKEM768-X25519", func(seed []byte) (crypto.Decapsulator, error) {
-		return xwing.NewPrivateKey(seed)
+		sk, err := xwing.ImportSeed(seed)
+		if err != nil {
+			return nil, err
+		}
+		return sk.AsDecapsulator(), nil
 	}, xwing.SeedSize, xwing.EncapsulationSeedSize)
 	if err != nil {
 		t.Fatalf("ComputeKEMTestVectorsSHA256: %v", err)

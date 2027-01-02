@@ -14,9 +14,9 @@ func newDeterministicMLKEMKey(f *testing.F, params mlkem.Parameters) *mlkem.Priv
 	for i := range seed {
 		seed[i] = byte(i + 31)
 	}
-	sk, err := mlkem.NewPrivateKey(params, seed[:])
+	sk, err := params.ImportSeed(seed[:])
 	if err != nil {
-		f.Fatalf("NewPrivateKey: %v", err)
+		f.Fatalf("ImportSeed: %v", err)
 	}
 	return sk
 }
@@ -40,14 +40,21 @@ func seedMLKEMCorpus(f *testing.F, params mlkem.Parameters, sk *mlkem.PrivateKey
 	// All-0xFF ciphertext triggering implicit rejection.
 	f.Add(filledBytes(params.CiphertextSize(), 0xff))
 	// Valid public key, seed, expanded private key, and ciphertext.
-	f.Add(sk.PublicKey().Bytes())
-	if seed, err := sk.Seed(); err == nil {
+	raw, err := sk.PublicKey().ExportRaw()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(raw)
+	if seed, err := sk.ExportSeed(); err == nil {
 		f.Add(seed)
 	}
-	if exp, err := sk.ExpandedBytes(); err == nil {
+	if exp, err := sk.ExportExpanded(); err == nil {
 		f.Add(exp)
 	}
-	_, ct := sk.PublicKey().Encapsulate()
+	_, ct, err := sk.PublicKey().Encapsulate()
+	if err != nil {
+		f.Fatal(err)
+	}
 	f.Add(ct)
 }
 
@@ -61,13 +68,13 @@ func FuzzMLKEMDecoders(f *testing.F) {
 		if len(data) > maxFuzzInput {
 			return
 		}
-		_, _ = mlkem.NewPublicKey(mlkem.MLKEM512(), data)
-		_, _ = mlkem.NewPublicKey(params, data)
-		_, _ = mlkem.NewPublicKey(mlkem.MLKEM1024(), data)
-		if k, err := mlkem.NewPrivateKey(params, data); err == nil {
+		_, _ = mlkem.MLKEM512().ImportPublicKey(data)
+		_, _ = params.ImportPublicKey(data)
+		_, _ = mlkem.MLKEM1024().ImportPublicKey(data)
+		if k, err := params.ImportSeed(data); err == nil {
 			k.Destroy()
 		}
-		if k, err := mlkem.NewPrivateKeyFromExpanded(params, data); err == nil {
+		if k, err := params.ImportExpandedKey(data); err == nil {
 			k.Destroy()
 		}
 		_, _ = sk.Decapsulate(data)

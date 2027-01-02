@@ -53,7 +53,7 @@ func TestVerifyInternalMalformedRejection(t *testing.T) {
 	var seed [SeedSize]byte
 	seed[0] = 0x7A
 	msg := []byte("mldsa-verified-core-boundary-check")
-	sk, err := NewPrivateKey(MLDSA44(), seed[:])
+	sk, err := MLDSA44().ImportSeed(seed[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +63,8 @@ func TestVerifyInternalMalformedRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 	pk := sk.PublicKey()
-	pkRaw := pk.Bytes()
-	sig, err := sk.SignDeterministic(msg, nil)
+	pkRaw := pk.rawBytes()
+	sig, err := sk.SignDeterministic(msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestDecodeSigForVerifyClearsDirtyHints(t *testing.T) {
 	var seed [SeedSize]byte
 	seed[0] = 0x5B
 	msg := []byte("mldsa-dirty-hints-reset")
-	sk, err := NewPrivateKey(MLDSA44(), seed[:])
+	sk, err := MLDSA44().ImportSeed(seed[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestDecodeSigForVerifyClearsDirtyHints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := sk.SignDeterministic(msg, nil)
+	sig, err := sk.SignDeterministic(msg)
 	if err != nil {
 		t.Fatal(err)
 	}

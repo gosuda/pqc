@@ -23,3 +23,10 @@ func (pk *PublicKey) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, cipherte
 	subtleext.Clear32(&seedArr)
 	return ss, ct, nil
 }
+
+func (a encapAdapter) EncapsulateWithSeedForKAT(seed []byte) (sharedKey, ciphertext []byte, err error) {
+	return a.pk.EncapsulateWithSeedForKAT(seed)
+}
+
+// Destroy lets the tagged KAT driver clean up a key it generated.
+func (a decapAdapter) Destroy() { a.sk.Destroy() }

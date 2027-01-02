@@ -13,7 +13,6 @@ import (
 	"gosuda.org/pqc/cascade"
 	"gosuda.org/pqc/registry"
 	"gosuda.org/pqc/sealbox"
-	"gosuda.org/pqc/suites"
 )
 
 // The limit applies to the whole packet, including the cascade, delegation,
@@ -44,8 +43,7 @@ func FuzzV3Profiles(f *testing.F) {
 
 func collectFuzzV3Profiles(f *testing.F) []fuzzV3Profile {
 	f.Helper()
-	r := registry.NewDefault()
-	wireNoError(f, r.Add(suites.All()...))
+	r := wireRegistry(f)
 	var targets []fuzzV3Profile
 	for _, box := range loadWireFixtures(f, wireBoxesFile) {
 		id := box.Spec.ID
@@ -71,26 +69,26 @@ func fuzzV3SealBox(f *testing.F, r *registry.Registry, box wireFixture) []fuzzV3
 		f.Fatalf("missing SealBox suite %02x", box.Spec.ID)
 	}
 	raw := box.Keys[pqc.KeyKindSealSK]
-	key := wireOK(s.UnmarshalPrivateKey(raw)).must(f)
+	key := wireOK(s.ParsePrivateKey(raw)).must(f)
 	f.Cleanup(key.Destroy)
-	wrong := wireOK(s.UnmarshalPrivateKey(fuzzV3OtherKey(raw))).must(f)
+	wrong := wireOK(s.ParsePrivateKey(fuzzV3OtherKey(raw))).must(f)
 	defer wrong.Destroy()
 	packet := box.Packets[pqc.ModeStream]
 	checkFuzzV3Stream(f, func(src io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(wrong.NewReader(src, aad, sealbox.WithChunkSize(wireChunk)))
+		return wireReader(wrong.NewReaderWithConfig(src, aad, sealbox.ReaderConfig{MaxChunkSize: wireChunk}))
 	}, packet, &fuzzV3StreamCase{err: pqc.ErrOpenFailed})
 
 	out := []fuzzV3Profile{newFuzzV3Stream(f, fuzzV3StreamSeed{spec: box.Spec, packet: packet, first: wirePlain},
 		func(src io.Reader, aad []byte) (wireStreamReader, error) {
-			return wireReader(key.NewReader(src, aad, sealbox.WithChunkSize(wireChunk)))
+			return wireReader(key.NewReaderWithConfig(src, aad, sealbox.ReaderConfig{MaxChunkSize: wireChunk}))
 		})}
 	if box.Spec.ID == 0x35 {
-		psk := wireOK(sealbox.NewPSK(wirePSKBytes)).must(f)
+		psk := wireOK(sealbox.ImportPSK(wirePSKBytes)).must(f)
 		f.Cleanup(psk.Destroy)
 		seed := fuzzV3StreamSeed{spec: box.Spec, packet: box.Packets[pqc.ModeStreamPSK], first: wirePlain}
 		out = append(out, newFuzzV3Stream(f, seed,
 			func(src io.Reader, aad []byte) (wireStreamReader, error) {
-				return wireReader(key.NewReaderWithPSK(src, psk, aad, sealbox.WithChunkSize(wireChunk)))
+				return wireReader(key.NewReaderWithPSKWithConfig(src, psk, aad, sealbox.ReaderConfig{MaxChunkSize: wireChunk}))
 			}))
 	}
 	return out
@@ -102,28 +100,25 @@ func fuzzV3AuthBox(f *testing.F, r *registry.Registry, box wireFixture) []fuzzV3
 	if !ok {
 		f.Fatalf("missing AuthBox suite %02x", box.Spec.ID)
 	}
-	vk := wireOK(s.UnmarshalVerifyKey(box.Keys[pqc.KeyKindAuthVK])).must(f)
+	vk := wireOK(s.ParseVerifyKey(box.Keys[pqc.KeyKindAuthVK])).must(f)
 	raw := box.Keys[pqc.KeyKindAuthRecipSK]
-	key := wireOK(s.UnmarshalRecipientPrivateKey(raw)).must(f)
+	key := wireOK(s.ParseRecipientPrivateKey(raw)).must(f)
 	f.Cleanup(key.Destroy)
-	wrong := wireOK(s.UnmarshalRecipientPrivateKey(fuzzV3OtherKey(raw))).must(f)
+	wrong := wireOK(s.ParseRecipientPrivateKey(fuzzV3OtherKey(raw))).must(f)
 	defer wrong.Destroy()
 	direct := box.Packets[pqc.ModeStream]
 	checkFuzzV3Stream(f, func(src io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(wrong.NewReaderFrom(src, vk, aad, authbox.WithChunkSize(wireChunk)))
+		return wireReader(wrong.NewReaderFromWithConfig(src, vk, aad, authbox.ReaderConfig{MaxChunkSize: wireChunk}))
 	}, direct, &fuzzV3StreamCase{err: pqc.ErrOpenFailed})
 
 	full := wireStreamFirst(box.Spec.ID, pqc.ModeStream)
-	openDirect := func(src io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(key.NewReaderFrom(src, vk, aad, authbox.WithChunkSize(wireChunk)))
-	}
-	openDelegate := func(src io.Reader, aad []byte) (wireStreamReader, error) {
-		return wireReader(key.NewReaderFrom(src, vk, aad, authbox.WithChunkSize(wireChunk), authbox.WithEphemeralDelegate()))
+	open := func(src io.Reader, aad []byte) (wireStreamReader, error) {
+		return wireReader(key.NewReaderFromWithConfig(src, vk, aad, authbox.ReaderConfig{MaxChunkSize: wireChunk}))
 	}
 	return []fuzzV3Profile{
-		newFuzzV3Stream(f, fuzzV3StreamSeed{box.Spec, direct, full, false}, openDirect),
-		newFuzzV3Stream(f, fuzzV3StreamSeed{box.Spec, box.Packets[pqc.ModeStreamDelegate], wirePlain, true}, openDelegate),
-		newFuzzV3Stream(f, fuzzV3StreamSeed{box.Spec, box.FullDelegate, full, true}, openDelegate),
+		newFuzzV3Stream(f, fuzzV3StreamSeed{box.Spec, direct, full, false}, open),
+		newFuzzV3Stream(f, fuzzV3StreamSeed{box.Spec, box.Packets[pqc.ModeStreamDelegate], wirePlain, true}, open),
+		newFuzzV3Stream(f, fuzzV3StreamSeed{box.Spec, box.FullDelegate, full, true}, open),
 	}
 }
 
@@ -205,7 +200,7 @@ func newFuzzV3Stream(f *testing.F, seed fuzzV3StreamSeed, open wireOpenStream) f
 }
 
 // Locate mutation boundaries only in the trusted seed, never in fuzz input.
-func (s fuzzV3StreamSeed) nextFrame(f *testing.F, off int, kind byte) int {
+func (s fuzzV3StreamSeed) nextFrame(f testing.TB, off int, kind byte) int {
 	f.Helper()
 	packet := s.packet
 	if len(packet)-off < 5 || packet[off+4] != kind {
@@ -223,7 +218,7 @@ func checkFuzzV3Stream(t testing.TB, open wireOpenStream, packet []byte, want *f
 	src := bytes.NewReader(packet)
 	r, err := open(src, wireAAD)
 	if r != nil {
-		defer r.Destroy()
+		defer r.Abort()
 	}
 	var received int
 	if err == nil {
@@ -281,9 +276,9 @@ func fuzzV3Cascade(f *testing.F, r *registry.Registry, history wireCascadeFixtur
 	// The archive's responder seed and context are fixed. IK Flight 1 opens
 	// the nested envelopes before the archive PSK is needed for Flight 2.
 	seed := bytes.Repeat([]byte{0xb2}, len(history.Keys[pqc.KeyKindCascadeStaticSK])-2)
-	bob := wireOK(s.ParseIdentitySeed(seed)).must(f)
+	bob := wireOK(s.ImportIdentitySeed(seed)).must(f)
 	f.Cleanup(bob.Destroy)
-	cfg := cascade.Config{Suite: s, LocalIdentity: bob, Context: []byte("archive channel\x00")}
+	cfg := cascade.ServerConfig{Identity: bob, Peer: cascade.AnyPeer(), Context: []byte("archive channel\x00")}
 	xx, ik := history.XX.Flights[0], history.IK.Flights[0]
 	shortXX, shortIK := xx[:len(xx)-1], ik[:len(ik)-1]
 	wrongSuite := []byte{ik[0], ik[1] ^ 1}
@@ -291,7 +286,7 @@ func fuzzV3Cascade(f *testing.F, r *registry.Registry, history wireCascadeFixtur
 		seeds: [][]byte{nil, xx, ik, shortXX, shortIK, wrongSuite},
 		run: func(t *testing.T, packet []byte) {
 			t.Helper()
-			srv := wireOK(cascade.NewServer(&cfg)).must(t)
+			srv := wireOK(cascade.NewServer(cfg)).must(t)
 			defer srv.Destroy()
 			payload, err := srv.ReadFlight(packet)
 			if len(payload) != 0 || srv.Done() {

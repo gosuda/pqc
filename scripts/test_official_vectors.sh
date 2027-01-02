@@ -33,7 +33,7 @@ export PQC_ACVP_DIR PQC_FULL_KAT=1 CGO_ENABLED=0 GODEBUG=fips140=off
 (cd "$PQC_ACVP_DIR" && sha256sum -c "$manifest")
 
 go test -count=1 -timeout=45m -tags=pqckat -json -run '^(TestOfficial|TestHQCOfficial|TestRFC10073|TestSLHDSA256sPublished|TestPublishedNISTLMS|TestReference(LMS|XMSS)Vectors)' \
-    ./kem/... ./sign/... ./curve/... ./aead/... ./hpke ./x509key ./internal/acvptest > "$work/tests.jsonl" || {
+    ./kem/... ./sign/... ./curve/... ./aead/... ./hpke ./x509key ./rng/drbg ./internal/acvptest > "$work/tests.jsonl" || {
     jq -r 'select(.Action=="output") | .Output' "$work/tests.jsonl" >&2
     exit 1
 }
@@ -56,6 +56,7 @@ TestOfficialFAEST128Keys TestOfficialFalconPublicKeys
 TestOfficialHPKEPQDeterministicEncapsulation TestOfficialHPKEPQDraftVectors
 TestOfficialHPKERFC9180Vectors TestOfficialOpenSSHAppendixA
 TestOfficialXWingDraft11 TestOfficialXWingDraft11Encapsulation
+TestOfficialDRBG
 """.split())
 passed = set()
 counts = {

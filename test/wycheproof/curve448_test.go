@@ -3,7 +3,6 @@ package wycheproof
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"slices"
 	"testing"
 
@@ -25,49 +24,17 @@ type x448Group[Wire hexBytes | string] struct {
 }
 
 func TestX448Vectors(t *testing.T) {
-	runX448[hexBytes](t, vectorFile{"x448_test.json", 510}, x448.NewPrivateKey, x448.NewPublicKey)
+	runX448[hexBytes](t, vectorFile{"x448_test.json", 510}, x448.ImportSeed, x448.ImportPublicKey)
 }
 
 func TestX448ASNVectors(t *testing.T) {
 	runX448[hexBytes](t, vectorFile{"x448_asn_test.json", 529},
-		loadX448Seed(x509key.ParsePKCS8PrivateKey), parseCurveKey[*x448.PublicKey](x509key.ParsePKIXPublicKey))
+		x509key.X448().ParsePKCS8, x509key.X448().ParseSPKI)
 }
 
 func TestX448PEMVectors(t *testing.T) {
 	runX448[string](t, vectorFile{"x448_pem_test.json", 510},
-		loadX448Seed(x509key.ParsePrivateKeyPEM), parseCurveKey[*x448.PublicKey](x509key.ParsePublicKeyPEM))
-}
-
-func parseCurveKey[K any](parse func([]byte) (any, error)) func([]byte) (K, error) {
-	return func(wire []byte) (K, error) {
-		key, err := parse(wire)
-		if err != nil {
-			var zero K
-			return zero, err
-		}
-		parsed, ok := key.(K)
-		if !ok {
-			return parsed, fmt.Errorf("decoded %T, want %T", key, parsed)
-		}
-		return parsed, nil
-	}
-}
-
-func loadX448Seed(parse func([]byte) (any, error)) func([]byte) (*x448.PrivateKey, error) {
-	decode := parseCurveKey[*x448.PrivateKey](parse)
-	return func(wire []byte) (*x448.PrivateKey, error) {
-		// The ASN.1 and PEM suites wrap the raw seed in PKCS#8.
-		key, err := decode(wire)
-		if err != nil {
-			return nil, err
-		}
-		defer key.Destroy()
-		var seed [x448.SeedSize]byte
-		if err := key.SeedTo(seed[:]); err != nil {
-			return nil, err
-		}
-		return x448.NewPrivateKey(seed[:])
-	}
+		x509key.X448().ParsePrivatePEM, x509key.X448().ParsePublicPEM)
 }
 
 func runX448[Wire hexBytes | string](t *testing.T, file vectorFile,
@@ -135,11 +102,11 @@ type ed448Group struct {
 }
 
 func TestEd448Vectors(t *testing.T) {
-	parseDER := parseCurveKey[*ed448.PublicKey](x509key.ParsePKIXPublicKey)
-	parsePEM := parseCurveKey[*ed448.PublicKey](x509key.ParsePublicKeyPEM)
+	parseDER := x509key.Ed448().ParseSPKI
+	parsePEM := x509key.Ed448().ParsePublicPEM
 	runVectors(t, vectorFile{"ed448_test.json", 87}, func(g *ed448Group) []ed448Case { return g.Tests },
 		func(t *testing.T, g *ed448Group, tc *ed448Case) {
-			pk, err := ed448.NewPublicKey(g.PublicKey.PK)
+			pk, err := ed448.ImportPublicKey(g.PublicKey.PK)
 			if err != nil {
 				t.Fatalf("load raw Ed448 public key: %v", err)
 			}
@@ -152,7 +119,7 @@ func TestEd448Vectors(t *testing.T) {
 				t.Fatalf("PEM public key differs from raw Ed448 key (parse error: %v)", err)
 			}
 			want := tc.Result == "valid"
-			if got := pk.Verify(tc.Msg, tc.Sig); got != want {
+			if got := pk.Verify(tc.Msg, tc.Sig) == nil; got != want {
 				t.Fatalf("Verify = %t, want %t", got, want)
 			}
 		})

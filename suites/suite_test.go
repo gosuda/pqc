@@ -15,10 +15,14 @@ import (
 )
 
 func ExampleAll() {
-	reg := registry.NewDefault()
-	if err := reg.Add(suites.All()...); err != nil {
+	b := registry.NewBuilder()
+	if err := b.AddBaseline(); err != nil {
 		panic(err)
 	}
+	if err := b.Add(suites.All()...); err != nil {
+		panic(err)
+	}
+	reg := b.Build()
 	s, ok := reg.LookupSealBox(pqc.SuiteSealBoxX448MLKEM1024HQC5)
 	fmt.Println(ok, s.Name())
 	// Output:
@@ -161,7 +165,7 @@ func verifySealBoxStreamMode(t *testing.T, sk *sealbox.PrivateKey, psk *sealbox.
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}
-	defer sw.Destroy()
+	defer sw.Abort()
 	payload := bytes.Repeat([]byte("Q"), 2500)
 	if _, err := sw.Write(payload); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -170,7 +174,7 @@ func verifySealBoxStreamMode(t *testing.T, sk *sealbox.PrivateKey, psk *sealbox.
 		t.Fatalf("Close: %v", err)
 	}
 	sr := openSealBoxTestStream(t, sk, psk, buf.Bytes())
-	defer sr.Destroy()
+	defer sr.Abort()
 	got, err := io.ReadAll(sr)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("stream mismatch: %v", err)
@@ -179,9 +183,9 @@ func verifySealBoxStreamMode(t *testing.T, sk *sealbox.PrivateKey, psk *sealbox.
 
 func newSealBoxTestWriter(dst io.Writer, pk *sealbox.PublicKey, psk *sealbox.PSK) (*sealbox.StreamWriter, error) {
 	if psk == nil {
-		return pk.NewWriter(dst, []byte("st"), sealbox.WithChunkSize(1024))
+		return pk.NewWriterWithConfig(dst, []byte("st"), sealbox.WriterConfig{ChunkSize: 1024})
 	}
-	return pk.NewWriterWithPSK(dst, psk, []byte("st"), sealbox.WithChunkSize(1024))
+	return pk.NewWriterWithPSKWithConfig(dst, psk, []byte("st"), sealbox.WriterConfig{ChunkSize: 1024})
 }
 
 func openSealBoxTestStream(t *testing.T, sk *sealbox.PrivateKey, psk *sealbox.PSK, ct []byte) *sealbox.StreamReader {
@@ -211,10 +215,7 @@ func openSealBoxTestStream(t *testing.T, sk *sealbox.PrivateKey, psk *sealbox.PS
 func TestAuthBoxPresetsAndRegistryIntegration(t *testing.T) {
 	all := suites.All()
 	verifyPresetMetadata(t, all)
-	reg := registry.NewDefault()
-	if err := reg.Add(all...); err != nil {
-		t.Fatalf("reg.Add: %v", err)
-	}
+	reg := wireRegistry(t)
 	if got := len(reg.List()); got != 20 {
 		t.Fatalf("combined registry count = %d, want 20", got)
 	}
@@ -459,12 +460,12 @@ func verifyCascadePreset(t *testing.T, reg *registry.Registry, id pqc.SuiteID) {
 
 func verifyCascadePresetXX(t *testing.T, p cascadePeers) ([32]byte, [8]byte) {
 	t.Helper()
-	cliXX, err := cascade.NewClient(&cascade.Config{Suite: p.suite, LocalIdentity: p.alice, HeaderMask: true})
+	cliXX, err := cascade.NewClient(cascade.ClientConfig{Identity: p.alice, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: true}})
 	if err != nil {
 		t.Fatalf("NewClient XX (%s): %v", p.suite.Name(), err)
 	}
 	defer cliXX.Destroy()
-	srvXX, err := cascade.NewServer(&cascade.Config{Suite: p.suite, LocalIdentity: p.bob, HeaderMask: true})
+	srvXX, err := cascade.NewServer(cascade.ServerConfig{Identity: p.bob, Peer: cascade.AnyPeer(), Datagram: cascade.DatagramConfig{HeaderMask: true}})
 	if err != nil {
 		t.Fatalf("NewServer XX (%s): %v", p.suite.Name(), err)
 	}
@@ -481,22 +482,22 @@ func verifyCascadePresetXX(t *testing.T, p cascadePeers) ([32]byte, [8]byte) {
 
 func verifyCascadePresetIK(t *testing.T, p cascadePeers, pskRaw [32]byte, pskID [8]byte) {
 	t.Helper()
-	resPSK, err := cascade.NewPSK(pskRaw[:])
+	resPSK, err := cascade.ImportPSK(pskRaw[:])
 	if err != nil {
-		t.Fatalf("NewPSK: %v", err)
+		t.Fatalf("ImportPSK: %v", err)
 	}
 	defer resPSK.Destroy()
 
-	cliIK, err := cascade.NewClient(&cascade.Config{
-		Suite: p.suite, LocalIdentity: p.alice, RemoteStatic: p.bob.PublicKey(),
-		PSK: resPSK, PSKHint: pskID[:],
+	cliIK, err := cascade.NewClient(cascade.ClientConfig{
+		Identity: p.alice, Peer: cascade.PinnedPeer(p.bob.PublicKey()),
+		Auth: cascade.ResumeWith(resPSK, pskID[:]),
 	})
 	if err != nil {
 		t.Fatalf("NewClient IK (%s): %v", p.suite.Name(), err)
 	}
 	defer cliIK.Destroy()
-	srvIK, err := cascade.NewServer(&cascade.Config{
-		Suite: p.suite, LocalIdentity: p.bob, PSK: resPSK, RequirePSK: true,
+	srvIK, err := cascade.NewServer(cascade.ServerConfig{
+		Identity: p.bob, Peer: cascade.AnyPeer(), Auth: cascade.SharedPSK(resPSK),
 	})
 	if err != nil {
 		t.Fatalf("NewServer IK (%s): %v", p.suite.Name(), err)
@@ -508,12 +509,12 @@ func verifyCascadePresetIK(t *testing.T, p cascadePeers, pskRaw [32]byte, pskID 
 
 func verifyConservativeCascadeStream(t *testing.T, p cascadePeers) {
 	t.Helper()
-	cli, err := cascade.NewClient(&cascade.Config{Suite: p.suite, LocalIdentity: p.alice, RemoteStatic: p.bob.PublicKey()})
+	cli, err := cascade.NewClient(cascade.ClientConfig{Identity: p.alice, Peer: cascade.PinnedPeer(p.bob.PublicKey())})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cli.Destroy()
-	srv, err := cascade.NewServer(&cascade.Config{Suite: p.suite, LocalIdentity: p.bob})
+	srv, err := cascade.NewServer(cascade.ServerConfig{Identity: p.bob, Peer: cascade.AnyPeer()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +526,7 @@ func verifyConservativeCascadeStream(t *testing.T, p cascadePeers) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sr.Destroy()
+	defer sr.Abort()
 	got, err := io.ReadAll(sr)
 	if err != nil || string(got) != "beforeafter" {
 		t.Fatalf("rekeyed stream: %q, %v", got, err)
@@ -538,7 +539,7 @@ func writeConservativeCascadeStream(t *testing.T, iSess *cascade.Session, buf io
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sw.Destroy()
+	defer sw.Abort()
 	if _, err := iSess.Seal(nil, nil); !errors.Is(err, pqc.ErrInvalidInput) {
 		t.Fatalf("datagram Seal after stream setup: %v", err)
 	}
