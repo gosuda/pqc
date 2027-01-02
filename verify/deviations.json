@@ -398,6 +398,24 @@
       "status": "open_accepted"
     },
     {
+      "id": "pv.cascade.cmt4_plaintext_transcript_digest",
+      "layer": "L5",
+      "component": "cascade",
+      "model_or_gate": "verify/proverif/generated/cascade_v3_{3stage,ik_crqc_stage0,ik_normal_fs,xx_normal_fs,xx_to_ik_resume}.pv",
+      "production_code": "cascade/handshake_xx.go, cascade/handshake_xx_f34.go, cascade/handshake_ik.go, cascade/handshake_ik_f2.go",
+      "repo_paths": [
+        "verify/proverif/generated/cascade_v3_3stage.pv",
+        "verify/proverif/generated/cascade_v3_ik_crqc_stage0.pv",
+        "verify/proverif/generated/cascade_v3_ik_normal_fs.pv",
+        "verify/proverif/generated/cascade_v3_xx_normal_fs.pv",
+        "verify/proverif/generated/cascade_v3_xx_to_ik_resume.pv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "To prevent exponential 2^N symbolic tree-term duplication under phase-1 static compromise and equational DH while preserving exact equational DH and phase-1 FS, these five phased Cascade models pass the CMT-4-authenticated decrypted flight plaintext tuple into the cumulative mix_h chain rather than nesting the raw aead_enc_* constructor tree inside mix_h.",
+      "mitigation": "Because handshake AEAD is deterministic and CMT-4 key/context-committing (proved in aead_cmt4_key_context_binding.pv) and every mixHash(..., ct) in Go executes after hsOpen succeeds, the authenticated plaintext together with the chaining key ck and prior transcript h uniquely determines the wire ciphertext; literal wire-ciphertext mix_h inputs are also directly proved in cascade_v3_downgrade.pv, cascade_v3_ik_3stage.pv, cascade_v3_ik_psk_resolver.pv, cascade_v3_xx_crqc_stage0.pv, cascade_v3_xx_pq1_broken.pv, cascade_v3_xx_auth_before_decaps.pv, and the weak-PSK models.",
+      "status": "mitigated"
+    },
+    {
       "id": "pv.cascade.ik_psk_resolver_symbolic_scope",
       "layer": "L5",
       "component": "cascade",

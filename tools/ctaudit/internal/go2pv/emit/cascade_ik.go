@@ -57,7 +57,7 @@ func cascadeIKEmitters() []scenarioEmitter {
 
 const pvV3IKNormalFSTemplate = `%s
 (* SSA-extracted CascadePQS v3 Pattern IK normal hybrid FS:
-   cumulative mix_h chain including ik.f1c = mix_h(outerCT) and ik.f2c = mix_h(f2_outer),
+   cumulative mix_h chain (CMT-4 plaintext-equivalent digest at ik.f1c/ik.f2c),
    h1b inputs (ek_i, ct_sr), and NOPSK k_sym derived from ZERO_PSK. *)
 __CONST_DECL__
 
@@ -95,7 +95,7 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let inner_enc = aead_enc_hs(k_f1i, __DOM_CTX_HS__, LBL_IK_F1I, (pk_dh(is0), kem_pk_of(is1))) in
   let f1_outer = aead_enc_hs(k_f1o, __DOM_CTX_HS__, LBL_IK_F1O, (kem_pk_of(ek_i), ct_sr, inner_enc)) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (pk_dh(is0), kem_pk_of(is1))) in
   out(c, (HDR_IK, pk_dh(e_i), f1_outer));
 
   in(c, (e_r : dh_pk, ct_ei : bitstring, f2_outer : bitstring));
@@ -110,7 +110,7 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let h2s = mix_h(__DOM_H__, LBL_IK_F2S, h2b, ct_si) in
   let k_f2post = hkdf_k(__DOM_K__, LBL_IK_F2POST, ck_fin, h2s) in
   let cf_ok = aead_verify_cf(f2_inner, k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   event InitAccepted(pk_dh(is0), kem_pk_of(is1), rpk0, rpk1, ki2r, kr2i);
@@ -134,7 +134,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk) =
   let ck1b = mix_k(ck1a, TAG_IK_KSR, ss_sr) in
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let (ipk0 : dh_pk, ipk1 : kem_pk) = aead_dec_hs(inner_enc, k_f1i, __DOM_CTX_HS__, LBL_IK_F1I) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (ipk0, ipk1)) in
   if ipk0 = exp_ipk0 && ipk1 = exp_ipk1 then
 
   let ct_ei = kem_ct(ek_i_pub, r_ei) in
@@ -151,7 +151,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk) =
   let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s) in
   let f2_inner = aead_enc_cf(k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, conf_r) in
   let f2_outer = aead_enc_hs(k_f2pre, __DOM_CTX_HS__, LBL_IK_F2PRE, (ct_si, f2_inner)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   event RespFinished(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);
@@ -178,7 +178,8 @@ process
 
 const pvV3IKCRQCTemplate = `%s
 (* SSA-extracted CascadePQS v3 Pattern IK under CRQC with bidirectional PQ KCI,
-   cumulative mix_h chain (ik.f1c / ik.f2c), and NOPSK k_sym mixing. *)
+   cumulative mix_h chain (CMT-4 plaintext-equivalent digest at ik.f1c/ik.f2c),
+   and NOPSK k_sym mixing. *)
 __CONST_DECL__
 
 nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).
@@ -226,7 +227,7 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk, peer_kind 
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let inner_enc = aead_enc_hs(k_f1i, __DOM_CTX_HS__, LBL_IK_F1I, (pk_dh(is0), kem_pk_of(is1))) in
   let f1_outer = aead_enc_hs(k_f1o, __DOM_CTX_HS__, LBL_IK_F1O, (kem_pk_of(ek_i), ct_sr, inner_enc)) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (pk_dh(is0), kem_pk_of(is1))) in
   out(c, (HDR_IK, pk_dh(e_i), f1_outer));
 
   in(c, (e_r : dh_pk, ct_ei : bitstring, f2_outer : bitstring));
@@ -241,7 +242,7 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk, peer_kind 
   let h2s = mix_h(__DOM_H__, LBL_IK_F2S, h2b, ct_si) in
   let k_f2post = hkdf_k(__DOM_K__, LBL_IK_F2POST, ck_fin, h2s) in
   let cf_ok = aead_verify_cf(f2_inner, k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   if peer_kind = PEER_HONEST then
@@ -268,7 +269,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk, pe
   let ck1b = mix_k(ck1a, TAG_IK_KSR, ss_sr) in
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let (ipk0 : dh_pk, ipk1 : kem_pk) = aead_dec_hs(inner_enc, k_f1i, __DOM_CTX_HS__, LBL_IK_F1I) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (ipk0, ipk1)) in
   if ipk0 = exp_ipk0 && ipk1 = exp_ipk1 then
 
   let ct_ei = kem_ct(ek_i_pub, r_ei) in
@@ -285,7 +286,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk, pe
   let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s) in
   let f2_inner = aead_enc_cf(k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, conf_r) in
   let f2_outer = aead_enc_hs(k_f2pre, __DOM_CTX_HS__, LBL_IK_F2PRE, (ct_si, f2_inner)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   if peer_kind = PEER_HONEST then
@@ -319,7 +320,7 @@ let InitiatorKCI(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let inner_enc = aead_enc_hs(k_f1i, __DOM_CTX_HS__, LBL_IK_F1I, (pk_dh(is0), kem_pk_of(is1))) in
   let f1_outer = aead_enc_hs(k_f1o, __DOM_CTX_HS__, LBL_IK_F1O, (kem_pk_of(ek_i), ct_sr, inner_enc)) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (pk_dh(is0), kem_pk_of(is1))) in
   out(c, (HDR_IK, pk_dh(e_i), f1_outer));
 
   in(c, (e_r : dh_pk, ct_ei : bitstring, f2_outer : bitstring));
@@ -334,7 +335,7 @@ let InitiatorKCI(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let h2s = mix_h(__DOM_H__, LBL_IK_F2S, h2b, ct_si) in
   let k_f2post = hkdf_k(__DOM_K__, LBL_IK_F2POST, ck_fin, h2s) in
   let cf_ok = aead_verify_cf(f2_inner, k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   event InitKCISent(pk_dh(is0), kem_pk_of(is1), rpk0, rpk1, ki2r, kr2i);
@@ -358,7 +359,7 @@ let ResponderKCI(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk)
   let ck1b = mix_k(ck1a, TAG_IK_KSR, ss_sr) in
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let (ipk0 : dh_pk, ipk1 : kem_pk) = aead_dec_hs(inner_enc, k_f1i, __DOM_CTX_HS__, LBL_IK_F1I) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (ipk0, ipk1)) in
   if ipk0 = exp_ipk0 && ipk1 = exp_ipk1 then
 
   let ct_ei = kem_ct(ek_i_pub, r_ei) in
@@ -375,7 +376,7 @@ let ResponderKCI(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk)
   let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s) in
   let f2_inner = aead_enc_cf(k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, conf_r) in
   let f2_outer = aead_enc_hs(k_f2pre, __DOM_CTX_HS__, LBL_IK_F2PRE, (ct_si, f2_inner)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   out(c, (pk_dh(e_r), ct_ei, f2_outer));
@@ -403,7 +404,7 @@ let InitiatorIKCI(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let inner_enc = aead_enc_hs(k_f1i, __DOM_CTX_HS__, LBL_IK_F1I, (pk_dh(is0), kem_pk_of(is1))) in
   let f1_outer = aead_enc_hs(k_f1o, __DOM_CTX_HS__, LBL_IK_F1O, (kem_pk_of(ek_i), ct_sr, inner_enc)) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (pk_dh(is0), kem_pk_of(is1))) in
   out(c, (HDR_IK, pk_dh(e_i), f1_outer));
 
   in(c, (e_r : dh_pk, ct_ei : bitstring, f2_outer : bitstring));
@@ -418,7 +419,7 @@ let InitiatorIKCI(is0 : dh_sk, is1 : kem_sk, rpk0 : dh_pk, rpk1 : kem_pk) =
   let h2s = mix_h(__DOM_H__, LBL_IK_F2S, h2b, ct_si) in
   let k_f2post = hkdf_k(__DOM_K__, LBL_IK_F2POST, ck_fin, h2s) in
   let cf_ok = aead_verify_cf(f2_inner, k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   event InitKCIAccepted(pk_dh(is0), kem_pk_of(is1), rpk0, rpk1, ki2r, kr2i);
@@ -442,7 +443,7 @@ let ResponderIKCI(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk
   let ck1b = mix_k(ck1a, TAG_IK_KSR, ss_sr) in
   let k_f1i = hkdf_k(__DOM_K__, LBL_IK_F1I, ck1b, h1b) in
   let (ipk0 : dh_pk, ipk1 : kem_pk) = aead_dec_hs(inner_enc, k_f1i, __DOM_CTX_HS__, LBL_IK_F1I) in
-  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, f1_outer) in
+  let h1c = mix_h(__DOM_H__, LBL_IK_F1C, h1b, (ipk0, ipk1)) in
   if ipk0 = exp_ipk0 && ipk1 = exp_ipk1 then
 
   let ct_ei = kem_ct(ek_i_pub, r_ei) in
@@ -459,7 +460,7 @@ let ResponderIKCI(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk
   let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck_fin, h2s) in
   let f2_inner = aead_enc_cf(k_f2post, __DOM_CTX_HS__, LBL_IK_F2POST, conf_r) in
   let f2_outer = aead_enc_hs(k_f2pre, __DOM_CTX_HS__, LBL_IK_F2PRE, (ct_si, f2_inner)) in
-  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, f2_outer) in
+  let h_fin = mix_h(__DOM_H__, LBL_IK_F2C, h2s, LBL_IK_F2POST) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h_fin) in
   let kr2i = hkdf_tr(__DOM_TR_R2I__, ck_fin, h_fin) in
   event RespKCIFinished(ipk0, ipk1, pk_dh(rs0), kem_pk_of(rs1), ki2r, kr2i);

@@ -71,7 +71,7 @@ const (
 const pvV3XXTemplate = `%s
 (* SSA-extracted CascadePQS v3 Pattern XX: cumulative mix_h transcript chain
    (h0 -> xx.f1 -> xx.f2a -> mode -> xx.f2c -> xx.f3a -> xx.f3b -> xx.f4),
-   wire-ciphertext binding, and NOPSK k_sym derived from ZERO_PSK. *)
+   __TRANSCRIPT_BINDING_DOC__, and NOPSK k_sym derived from ZERO_PSK. *)
 __CONST_DECL__
 
 nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).
@@ -112,27 +112,27 @@ let Initiator(is0 : dh_sk, is1 : kem_sk, exp_rpk0 : dh_pk, exp_rpk1 : kem_pk, pe
   let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
   let (rpk0 : dh_pk, rpk1 : kem_pk) = aead_dec_2cf(f2_ct, k_hyb1, __DOM_CTX_HS__, LBL_XX_F2, hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b)) in
   if rpk0 = exp_rpk0 && rpk1 = exp_rpk1 then
-  let h2c = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
+  let h2c = mix_h(__DOM_H__, LBL_XX_F2C, h2b, __INIT_H2C__) in
 
   (* Flight 3: Block 3A then Block 3B *)
   let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2c) in
   let ct_sr = kem_ct(rpk1, r_sr) in
   let ss_sr = kem_ss(rpk1, r_sr) in
   let block3a = aead_enc_hs(k_hyb2, __DOM_CTX_HS__, LBL_XX_F3A, ct_sr) in
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2c, block3a) in
+  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2c, __INIT_H3A__) in
   let ss_es = __INIT_ES__ in
   let ck2 = mix_k(mix_k(ck1, TAG_XX_ES, ss_es), TAG_XX_KSR, ss_sr) in
   let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
   let conf_i = hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a) in
   let block3b = aead_enc_2cf(k_hyb2a, __DOM_CTX_HS__, LBL_XX_F3B, pk_dh(is0), kem_pk_of(is1), conf_i) in
-  let h3b = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
+  let h3b = mix_h(__DOM_H__, LBL_XX_F3B, h3a, __INIT_H3B__) in
   out(c, (block3a, block3b));
 
   (* Flight 4 *)
   in(c, f4_ct : bitstring);
   let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3b) in
   let ct_si = aead_dec_1cf(f4_ct, k_hyb3, __DOM_CTX_HS__, LBL_XX_F4, hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3b)) in
-  let h4 = mix_h(__DOM_H__, LBL_XX_F4, h3b, f4_ct) in
+  let h4 = mix_h(__DOM_H__, LBL_XX_F4, h3b, __INIT_H4__) in
   let ss_se = __INIT_SE__ in
   let ss_si = kem_dec(ct_si, is1) in
   let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, ss_se), TAG_XX_KSI, ss_si) in
@@ -165,21 +165,21 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk, pe
   let k_hyb1 = hkdf_k(__DOM_K__, LBL_XX_F2, ck1, h2b) in
   let conf_r = hkdf_cf(__DOM_CONFIRM__, ROLE_R1, ck1, h2b) in
   let f2_ct = aead_enc_2cf(k_hyb1, __DOM_CTX_HS__, LBL_XX_F2, pk_dh(rs0), kem_pk_of(rs1), conf_r) in
-  let h2c = mix_h(__DOM_H__, LBL_XX_F2C, h2b, f2_ct) in
+  let h2c = mix_h(__DOM_H__, LBL_XX_F2C, h2b, __RESP_H2C__) in
   out(c, (pk_dh(e_r), ct_ei, f2_ct));
 
   (* Flight 3 *)
   in(c, (block3a : bitstring, block3b : bitstring));
   let k_hyb2 = hkdf_k(__DOM_K__, LBL_XX_F3A, ck1, h2c) in
   let ct_sr = aead_dec_hs(block3a, k_hyb2, __DOM_CTX_HS__, LBL_XX_F3A) in
-  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2c, block3a) in
+  let h3a = mix_h(__DOM_H__, LBL_XX_F3A, h2c, __RESP_H3A__) in
   let ss_es = __RESP_ES__ in
   let ss_sr = kem_dec(ct_sr, rs1) in
   let ck2 = mix_k(mix_k(ck1, TAG_XX_ES, ss_es), TAG_XX_KSR, ss_sr) in
   let k_hyb2a = hkdf_k(__DOM_K__, LBL_XX_F3B, ck2, h3a) in
   let (ipk0 : dh_pk, ipk1 : kem_pk) = aead_dec_2cf(block3b, k_hyb2a, __DOM_CTX_HS__, LBL_XX_F3B, hkdf_cf(__DOM_CONFIRM__, ROLE_I1, ck2, h3a)) in
   if ipk0 = exp_ipk0 && ipk1 = exp_ipk1 then
-  let h3b = mix_h(__DOM_H__, LBL_XX_F3B, h3a, block3b) in
+  let h3b = mix_h(__DOM_H__, LBL_XX_F3B, h3a, __RESP_H3B__) in
 
   (* Flight 4 *)
   let k_hyb3 = hkdf_k(__DOM_K__, LBL_XX_F4, ck2, h3b) in
@@ -187,7 +187,7 @@ let Responder(rs0 : dh_sk, rs1 : kem_sk, exp_ipk0 : dh_pk, exp_ipk1 : kem_pk, pe
   let ss_si = kem_ss(ipk1, r_si) in
   let conf_r2 = hkdf_cf(__DOM_CONFIRM__, ROLE_R2, ck2, h3b) in
   let f4_ct = aead_enc_1cf(k_hyb3, __DOM_CTX_HS__, LBL_XX_F4, ct_si, conf_r2) in
-  let h4 = mix_h(__DOM_H__, LBL_XX_F4, h3b, f4_ct) in
+  let h4 = mix_h(__DOM_H__, LBL_XX_F4, h3b, __RESP_H4__) in
   let ss_se = __RESP_SE__ in
   let ck_fin = mix_k(mix_k(ck2, TAG_XX_SE, ss_se), TAG_XX_KSI, ss_si) in
   let ki2r = hkdf_tr(__DOM_TR_I2R__, ck_fin, h4) in
@@ -627,6 +627,7 @@ func emitCascadeXX(prog *ir.ProgramIR, mode xxMode) (string, error) {
 	}, fam.GoFiles)
 	body := fmt.Sprintf(pvV3XXTemplate, hdr, leaks[0], leaks[1], leaks[2], leaks[3], leaks[4], phase1Leak)
 	body = replaceXXDH(body, mode == xxModeCRQC)
+	body = replaceXXTranscriptInputs(body, mode == xxModeNormalFS)
 	return replacePQSBaseDomains(body, ir.ConstDecl(consts...), dc), nil
 }
 
@@ -665,6 +666,33 @@ func replaceXXDH(body string, crqc bool) string {
 		"__RESP_EE__", "dh(e_r, e_i_pub)",
 		"__RESP_ES__", "dh(rs0, e_i_pub)",
 		"__RESP_SE__", "dh(e_r, ipk0)",
+	).Replace(body)
+}
+
+func replaceXXTranscriptInputs(body string, cmt4PlaintextDigest bool) string {
+	if cmt4PlaintextDigest {
+		return strings.NewReplacer(
+			"__TRANSCRIPT_BINDING_DOC__", "CMT-4 plaintext-equivalent transcript digest",
+			"__INIT_H2C__", "(rpk0, rpk1)",
+			"__INIT_H3A__", "ct_sr",
+			"__INIT_H3B__", "(pk_dh(is0), kem_pk_of(is1))",
+			"__INIT_H4__", "ct_si",
+			"__RESP_H2C__", "(pk_dh(rs0), kem_pk_of(rs1))",
+			"__RESP_H3A__", "ct_sr",
+			"__RESP_H3B__", "(ipk0, ipk1)",
+			"__RESP_H4__", "ct_si",
+		).Replace(body)
+	}
+	return strings.NewReplacer(
+		"__TRANSCRIPT_BINDING_DOC__", "wire-ciphertext binding",
+		"__INIT_H2C__", "f2_ct",
+		"__INIT_H3A__", "block3a",
+		"__INIT_H3B__", "block3b",
+		"__INIT_H4__", "f4_ct",
+		"__RESP_H2C__", "f2_ct",
+		"__RESP_H3A__", "block3a",
+		"__RESP_H3B__", "block3b",
+		"__RESP_H4__", "f4_ct",
 	).Replace(body)
 }
 

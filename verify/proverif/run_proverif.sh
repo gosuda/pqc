@@ -112,12 +112,12 @@ if not matches:
     raise SystemExit(0)
 
 # Strip original security queries (query, weaksecret, noninterf) and insert a combined reachability query.
-# For equational-DH models, check phase-0 reachability (replacing `(phase 1; ...)` with `0`):
+# For phased models, check phase-0 reachability (replacing `(phase 1; ...)` with `0`):
 # any concrete trace reaching acceptance events in phase 0 is strictly stronger (honest reachability
-# prior to static-key compromise) and valid in the full process, avoiding equational phase-1 blowup.
+# prior to static-key/epoch compromise) and valid in the full process, avoiding phase-1 blowup.
 stripped = re.sub(r"(?ms)^(?:query|weaksecret|noninterf)\b.*?\.\s*$", "", no_comments)
 m_top_proc = re.search(r"(?m)^process\b", stripped)
-if m_top_proc and "equation forall" in stripped:
+if m_top_proc and re.search(r"\bphase\s+1\b", stripped[m_top_proc.start() :]):
     proc_tail = stripped[m_top_proc.start() :]
     buf, i, n = [], 0, len(proc_tail)
     while i < n:
