@@ -50,6 +50,9 @@ func (s *Session) acquireStreamRole(isWriter bool) error {
 	}
 	s.recv.core = step.Next
 	s.send.core.Mode = modeCoreStream
+	s.metaCore.Mode = step.Next.Mode
+	s.metaCore.HasStreamWriter = step.Next.HasStreamWriter
+	s.metaCore.HasStreamReader = step.Next.HasStreamReader
 	s.mode = modeCoreStream
 	s.modeAtomic.Store(uint32(modeCoreStream))
 	return nil

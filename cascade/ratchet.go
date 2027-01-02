@@ -311,6 +311,7 @@ func (s *Session) encapsRatchetPQ(pks [][]byte) (ct []byte, ss [][]byte, err err
 }
 
 // +checklocks:s.recvMu
+// +checklocks:s.sendMu
 func (s *Session) installResponderPendingEpochLocked(step pqsSessionStep, newEpoch uint32, keys *ratchetStepKeys) error {
 	sendChain, recvChain := &keys.cI2R, &keys.cR2I
 	sendHP, recvHP := &keys.kHPI2R, &keys.kHPR2I
@@ -322,6 +323,9 @@ func (s *Session) installResponderPendingEpochLocked(step pqsSessionStep, newEpo
 		suite: s.suite, epoch: newEpoch, chain0: recvChain, hpKey: recvHP,
 		headerMask: s.headerMask, replayWin: s.replayWindow,
 	}); err != nil {
+		s.metaMu.Lock()
+		s.destroyAllLocked()
+		s.metaMu.Unlock()
 		return err
 	}
 	if step.EvictPrevEpoch {
@@ -599,17 +603,21 @@ func (s *Session) applyInitiatorRatchetCommitLocked(step pqsSessionStep, newEpoc
 		suite: s.suite, epoch: newEpoch, chain0: recvChain, hpKey: recvHP,
 		headerMask: s.headerMask, replayWin: s.replayWindow,
 	}); err != nil {
+		s.destroyFromRecvLocked()
 		return err
 	}
 	s.sendMu.Lock()
 	err := s.send.initEpoch(sendEpochInit{
 		suite: s.suite, epoch: newEpoch, chain0: sendChain, hpKey: sendHP, headerMask: s.headerMask,
 	})
-	s.sendMu.Unlock()
 	if err != nil {
-		s.recv.pendingSlot.destroy()
+		s.metaMu.Lock()
+		s.destroyAllLocked()
+		s.metaMu.Unlock()
+		s.sendMu.Unlock()
 		return err
 	}
+	s.sendMu.Unlock()
 	if step.EvictPrevEpoch {
 		s.recv.prevSlot.destroy()
 	}
@@ -617,6 +625,15 @@ func (s *Session) applyInitiatorRatchetCommitLocked(step pqsSessionStep, newEpoc
 	s.recv.rRoot = keys.rRootNext
 	s.recv.core = step.Next
 	return nil
+}
+
+// +checklocks:s.recvMu
+func (s *Session) destroyFromRecvLocked() {
+	s.sendMu.Lock()
+	s.metaMu.Lock()
+	s.destroyAllLocked()
+	s.metaMu.Unlock()
+	s.sendMu.Unlock()
 }
 
 // +checklocks:s.recvMu

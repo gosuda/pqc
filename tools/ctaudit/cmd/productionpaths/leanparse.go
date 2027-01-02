@@ -10,23 +10,26 @@ import (
 
 type leanTheorem struct {
 	FullName   string
-	Module     string
 	Signature  string
 	Conclusion string
 }
 
 type leanModule struct {
-	Name        string
 	OpenGoModel bool
 	OpenUnits   map[string]map[string]bool
 	Defs        map[string]string
 	Theorems    map[string]leanTheorem
 }
 
+type leanScope struct {
+	isSection bool
+	name      string
+}
+
 type leanParser struct {
 	lines    []string
 	targetNS string
-	nsStack  []string
+	scopes   []leanScope
 	mod      *leanModule
 }
 
@@ -43,7 +46,6 @@ func parseLeanModuleText(src, modName string) *leanModule {
 		lines:    strings.Split(stripLeanCommentsAndStrings(src), "\n"),
 		targetNS: refinementPrefix + modName,
 		mod: &leanModule{
-			Name:      modName,
 			OpenUnits: make(map[string]map[string]bool),
 			Defs:      make(map[string]string),
 			Theorems:  make(map[string]leanTheorem),
@@ -61,15 +63,10 @@ func (p *leanParser) stepLine(i int) int {
 		return i + 1
 	}
 	trimmed := strings.TrimSpace(line)
-	if ns, ok := cutKeywordArg(trimmed, "namespace"); ok {
-		p.nsStack = append(p.nsStack, strings.Split(ns, ".")...)
+	if p.updateScope(trimmed) {
 		return i + 1
 	}
-	if endArg, ok := cutEndDirective(trimmed); ok {
-		p.nsStack = popNamespace(p.nsStack, endArg)
-		return i + 1
-	}
-	if strings.Join(p.nsStack, ".") != p.targetNS {
+	if p.currentNamespace() != p.targetNS {
 		return i + 1
 	}
 	if strings.HasPrefix(trimmed, "open ") {
@@ -78,6 +75,42 @@ func (p *leanParser) stepLine(i int) int {
 		return next
 	}
 	return p.parseDeclAt(i, trimmed)
+}
+
+func (p *leanParser) updateScope(trimmed string) bool {
+	if ns, ok := cutKeywordArg(trimmed, "namespace"); ok {
+		p.pushScope(ns, false)
+		return true
+	}
+	if sec, ok := cutOptionalDirective(trimmed, "section"); ok {
+		p.pushScope(sec, true)
+		return true
+	}
+	if endArg, ok := cutOptionalDirective(trimmed, "end"); ok {
+		p.scopes = popScope(p.scopes, endArg)
+		return true
+	}
+	return false
+}
+
+func (p *leanParser) pushScope(arg string, isSection bool) {
+	if arg == "" {
+		p.scopes = append(p.scopes, leanScope{isSection: isSection})
+		return
+	}
+	for part := range strings.SplitSeq(arg, ".") {
+		p.scopes = append(p.scopes, leanScope{isSection: isSection, name: part})
+	}
+}
+
+func (p *leanParser) currentNamespace() string {
+	var parts []string
+	for _, sc := range p.scopes {
+		if !sc.isSection {
+			parts = append(parts, sc.name)
+		}
+	}
+	return strings.Join(parts, ".")
 }
 
 func (p *leanParser) parseDeclAt(i int, trimmed string) int {
@@ -102,7 +135,6 @@ func (p *leanParser) recordDecl(kind, name string, isPrivate bool, declText stri
 	fullName := p.targetNS + "." + name
 	p.mod.Theorems[fullName] = leanTheorem{
 		FullName:   fullName,
-		Module:     p.mod.Name,
 		Signature:  sig,
 		Conclusion: extractTheoremConclusion(sig),
 	}
@@ -209,14 +241,14 @@ func cutKeywordArg(line, kw string) (string, bool) {
 	return fields[0], true
 }
 
-func cutEndDirective(line string) (string, bool) {
-	if line == "end" {
+func cutOptionalDirective(line, kw string) (string, bool) {
+	if line == kw {
 		return "", true
 	}
-	return cutKeywordArg(line, "end")
+	return cutKeywordArg(line, kw)
 }
 
-func popNamespace(stack []string, arg string) []string {
+func popScope(stack []leanScope, arg string) []leanScope {
 	if len(stack) == 0 {
 		return stack
 	}
@@ -489,10 +521,38 @@ func skipDeclName(text string) int {
 }
 
 func findTheoremKeyword(text string) int {
-	if idx := strings.Index(text, "theorem"); idx >= 0 {
-		return idx
+	for i := skipLeadingAttributes(text); i < len(text); {
+		if !isLeanIdentStart(text[i]) {
+			i++
+			continue
+		}
+		j := scanLeanIdentEnd(text, i)
+		if word := text[i:j]; word == "theorem" || word == "lemma" {
+			return i
+		}
+		i = j
 	}
-	return strings.Index(text, "lemma")
+	return -1
+}
+
+func skipLeadingAttributes(text string) int {
+	i := skipSpace(text, 0)
+	for strings.HasPrefix(text[i:], "@[") {
+		end := strings.IndexByte(text[i+2:], ']')
+		if end < 0 {
+			return i
+		}
+		i = skipSpace(text, i+2+end+1)
+	}
+	return i
+}
+
+func scanLeanIdentEnd(text string, start int) int {
+	j := start + 1
+	for j < len(text) && isLeanIdentPart(text[j]) {
+		j++
+	}
+	return j
 }
 
 func skipNonSpace(s string, i int) int {

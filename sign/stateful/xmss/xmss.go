@@ -603,10 +603,10 @@ func (pk *PublicKey) Verify(msg, sig []byte) error {
 //
 // Destroy never blocks on StateStore I/O: it sets an atomic destroying flag
 // before acquiring sk.mu so subsequent signing calls fail with
-// pqc.ErrKeyDestroyed before invoking StateStore.Reserve. At most one
-// concurrent signing call that had already passed that check before Destroy
-// began may still reserve a leaf index in store before failing with
-// pqc.ErrKeyDestroyed during signing.
+// pqc.ErrKeyDestroyed before invoking StateStore.Reserve. Any concurrent
+// signing calls that had already passed that check before Destroy began may
+// still reserve leaf indices in store before failing with pqc.ErrKeyDestroyed
+// during signing.
 func (sk *PrivateKey) Destroy() {
 	if sk == nil {
 		return

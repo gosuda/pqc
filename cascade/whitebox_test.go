@@ -734,3 +734,50 @@ func verifyRejectedInactiveSlot(t *testing.T, rSess *Session, seq uint64) {
 		t.Fatal("rejected stepEpochRecvOpenCore mutated session core or replay window")
 	}
 }
+
+func TestWhiteboxFailedInitiatorRatchetCommitDestroysSession(t *testing.T) {
+	iSess, rSess := newWhiteboxSessions(t, Default(), DefaultReplayWindow, true)
+	aad := []byte("failed-init-commit")
+
+	rInit, err := iSess.AppendKEMRatchetInit(nil, aad)
+	if err != nil {
+		t.Fatalf("AppendKEMRatchetInit: %v", err)
+	}
+	evInit, _, err := rSess.Open(rInit, aad)
+	if err != nil {
+		t.Fatalf("Open init: %v", err)
+	}
+	rResp, err := rSess.AppendKEMRatchetResp(nil, evInit.RatchetInit, aad)
+	if err != nil {
+		t.Fatalf("AppendKEMRatchetResp: %v", err)
+	}
+
+	// Exhaust iSess send direction so send.initEpoch fails inside applyInitiatorRatchetCommitLocked.
+	setSendSeqForTest(iSess, maxTransportSeq)
+	if _, err := iSess.Seal([]byte("exhaust"), aad); !errors.Is(err, pqc.ErrMessageTooLarge) {
+		t.Fatalf("exhaust iSess send = %v, want ErrMessageTooLarge", err)
+	}
+
+	if _, _, err := iSess.Open(rResp, aad); !errors.Is(err, pqc.ErrKeyDestroyed) {
+		t.Fatalf("Open with failing initiator ratchet commit = %v, want ErrKeyDestroyed", err)
+	}
+	verifyFailedInitiatorCommitDestroyedAll(t, iSess, rResp, aad)
+}
+
+func verifyFailedInitiatorCommitDestroyedAll(t *testing.T, iSess *Session, rResp, aad []byte) {
+	t.Helper()
+	assertSessionZeroed(t, iSess)
+	iSess.recvMu.Lock()
+	iSess.sendMu.Lock()
+	iSess.metaMu.RLock()
+	destroyedAll := iSess.destroyed && iSess.destroyedAtomic.Load() &&
+		iSess.metaCore.Failed && iSess.send.core.Failed && iSess.recv.core.Failed &&
+		!iSess.recv.outbound.active && !iSess.recv.pendingSlot.core.Active
+	iSess.metaMu.RUnlock()
+	iSess.sendMu.Unlock()
+	iSess.recvMu.Unlock()
+	if !destroyedAll {
+		t.Fatal("failed initiator ratchet commit did not atomically destroy session and outbound ratchet")
+	}
+	verifyFailedPromotionRejectsOps(t, iSess, rResp, aad)
+}

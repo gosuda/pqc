@@ -363,7 +363,9 @@ func extractTheoremFuncs(mod *leanModule, thm leanTheorem, unitFuncs map[string]
 		seenDefs:  make(map[string]bool),
 		queue:     []string{thm.Signature},
 	}
-	u.run()
+	if err := u.run(); err != nil {
+		return extractedTheorem{}, fmt.Errorf("theorem %s: %w", thm.FullName, err)
+	}
 	if len(u.allInfos) == 0 {
 		return extractedTheorem{}, fmt.Errorf("theorem %s resolved to zero Go functions from verify/go2lean.yml", thm.FullName)
 	}
@@ -380,20 +382,27 @@ func extractTheoremFuncs(mod *leanModule, thm leanTheorem, unitFuncs map[string]
 	return ex, nil
 }
 
-func (u *theoremUnfolder) run() {
+func (u *theoremUnfolder) run() error {
 	for len(u.queue) > 0 {
 		text := u.queue[0]
 		u.queue = u.queue[1:]
-		u.scanText(text)
+		if err := u.scanText(text); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func (u *theoremUnfolder) scanText(text string) {
+func (u *theoremUnfolder) scanText(text string) error {
 	for _, tok := range scanLeanTokens(text) {
 		if strings.HasPrefix(tok, ".") {
 			continue
 		}
-		if info, ok := resolveGoModelToken(tok, u.mod, u.unitFuncs); ok {
+		info, ok, err := resolveGoModelToken(tok, u.mod, u.unitFuncs)
+		if err != nil {
+			return err
+		}
+		if ok {
 			u.allInfos[info.CanonicalName] = info
 		}
 		if body, ok := u.mod.Defs[tok]; ok && !u.seenDefs[tok] {
@@ -401,6 +410,7 @@ func (u *theoremUnfolder) scanText(text string) {
 			u.queue = append(u.queue, body)
 		}
 	}
+	return nil
 }
 
 func partitionPureAndCore(allInfos map[string]goFuncInfo) (map[string]bool, map[string]bool) {
@@ -418,15 +428,17 @@ func partitionPureAndCore(allInfos map[string]goFuncInfo) (map[string]bool, map[
 	return fAll, fCore
 }
 
-func resolveGoModelToken(tok string, mod *leanModule, unitFuncs map[string]map[string]goFuncInfo) (goFuncInfo, bool) {
+func resolveGoModelToken(tok string, mod *leanModule, unitFuncs map[string]map[string]goFuncInfo) (goFuncInfo, bool, error) {
 	if rest, ok := strings.CutPrefix(tok, "Spec.GoModel."); ok {
-		return lookupQualifiedUnitFunc(rest, unitFuncs)
+		info, exists := lookupQualifiedUnitFunc(rest, unitFuncs)
+		return info, exists, nil
 	}
 	if strings.Contains(tok, ".") {
 		if !mod.OpenGoModel {
-			return goFuncInfo{}, false
+			return goFuncInfo{}, false, nil
 		}
-		return lookupQualifiedUnitFunc(tok, unitFuncs)
+		info, exists := lookupQualifiedUnitFunc(tok, unitFuncs)
+		return info, exists, nil
 	}
 	return lookupOpenedUnitFunc(tok, mod.OpenUnits, unitFuncs)
 }
@@ -440,16 +452,23 @@ func lookupQualifiedUnitFunc(unitDotSym string, unitFuncs map[string]map[string]
 	return info, exists
 }
 
-func lookupOpenedUnitFunc(sym string, openUnits map[string]map[string]bool, unitFuncs map[string]map[string]goFuncInfo) (goFuncInfo, bool) {
-	for unit, selective := range openUnits {
+func lookupOpenedUnitFunc(sym string, openUnits map[string]map[string]bool, unitFuncs map[string]map[string]goFuncInfo) (goFuncInfo, bool, error) {
+	var matched goFuncInfo
+	var matchedUnits []string
+	for _, unit := range slices.Sorted(maps.Keys(openUnits)) {
+		selective := openUnits[unit]
 		if selective != nil && !selective[sym] {
 			continue
 		}
 		if info, exists := unitFuncs[unit][sym]; exists {
-			return info, true
+			matched = info
+			matchedUnits = append(matchedUnits, unit)
 		}
 	}
-	return goFuncInfo{}, false
+	if len(matchedUnits) > 1 {
+		return goFuncInfo{}, false, fmt.Errorf("ambiguous unqualified GoModel symbol %s across opened units %v", sym, matchedUnits)
+	}
+	return matched, len(matchedUnits) == 1, nil
 }
 
 func isCascadeTraceTheorem(fullName, sig string) bool {
@@ -501,6 +520,9 @@ var cascadeTokenTargets = map[string][]string{
 	"Input.streamFrame":  cascadeStreamTargets,
 }
 
+// extractCascadeTraceTargets maps surface tokens in a whole-session CascadeHistory
+// conclusion directly to production core targets so helper predicates like
+// confirmedDuring do not pull unrelated receive/stream transitions into NextPSK.
 func extractCascadeTraceTargets(conclusion string) map[string]bool {
 	targets := make(map[string]bool)
 	for _, tok := range scanLeanTokens(conclusion) {

@@ -451,16 +451,16 @@
       "contract": "cascade/ratchet",
       "fingerprint": {
         "count": 29,
-        "obligations": "60b248f83f81e6979ab046a70eecaf5dc66ee30e4f589c45100653f7a5491541",
-        "source": "94a58adfaa1937d3d011718d44cd707b8756ac0a9068016ab59e6fcc8d93e916"
+        "obligations": "d1805259fc2b31279c1fbd2f1cc6e9845e67e7db85afe4172df3c6a77d5729a4",
+        "source": "47fd2fc26096bfb2436a8c1cc547b1aeae0d9b90607be84eabf57b66923aa14b"
       }
     },
     "cascade/session.go": {
       "contract": "cascade/session",
       "fingerprint": {
         "count": 5,
-        "obligations": "4d249daac6005485ecf7e20cf141ee7e19a4c16eae087313452d41551e658502",
-        "source": "1b55c15e637dfdad6fa21d78726fc85741350f7b8858754227d81b8ed9ad1626"
+        "obligations": "40acf5bdbec5c9b7009dd75b6e1670e23d2cbde15af54662ab666712550d1fc3",
+        "source": "5a90b7793407d74711fc490e63a079753b5eb8aa3607442c6ef0d885f3fb02db"
       }
     },
     "cascade/spec.go": {
@@ -475,8 +475,8 @@
       "contract": "cascade/stream",
       "fingerprint": {
         "count": 3,
-        "obligations": "f290731267837265b7229dbcf5a99749793012bb4ed47038b2dcf7997afcce93",
-        "source": "3e71989be6a6f0aaebd607a5792570c67a42b777be8fe052f480de99230919d5"
+        "obligations": "1b40f7b11c695f7129d1d1d8472bb5d8f8e4e21aab30e654e75ed97753551f19",
+        "source": "59c11203f5618556c0e1adbde4bdc5b69dfdf6e920c96b037e3666ff60835217"
       }
     },
     "curve/decaf448/decaf448.go": {
@@ -947,8 +947,8 @@
       "contract": "sign/stateful",
       "fingerprint": {
         "count": 20,
-        "obligations": "159a2b741642ae77aeeb46b4000ff3545ea73e6a37e2cfb4345488824af54aa6",
-        "source": "e34b4110869d7614414a4d02de59426a9a545e58b4112f4480880dd0387aaeb9"
+        "obligations": "d859258de125c9792590bea7c08a7ddb256a5a03172ca0c417a481fedc07e7e5",
+        "source": "b759be89b3a4c1f172a2d7297f0059e989f2e1ab496bde56b24fae0751b9c445"
       }
     },
     "sign/stateful/internal/statecore/blob.go": {
@@ -964,7 +964,7 @@
       "fingerprint": {
         "count": 2,
         "obligations": "ebcee89402052118845d2a89b5a87ce434db4f9cbc89b069be7c3dba4dc25673",
-        "source": "4cdfacf31445f942264bdd8341940163ccb3ee19a3ca86adf698d090d1f062b3"
+        "source": "39cfa3cd7368f2ed355d0a9f864dfb3525cf69e08a10524ab68bab75d991fb7e"
       }
     },
     "sign/stateful/xmss/wots.go": {
@@ -980,7 +980,7 @@
       "fingerprint": {
         "count": 1,
         "obligations": "033fd0ac49d98c538e571104005023d78f42fdeb435b2f250e9dc8cc3020d1e6",
-        "source": "a683e45a8ed34888b379018340000d38314e69a346e0f0d6a852f1d08be9ab69"
+        "source": "984bd978eb2986f262604b2fecdfea665855acf683e287e5dd8b91701aee00d0"
       }
     },
     "x509key/der.go": {

@@ -23,10 +23,6 @@ type stubOracle struct {
 	edges map[string][]string
 }
 
-func (s *stubOracle) probeName() string {
-	return s.name
-}
-
 func (s *stubOracle) reachable(anchors []string) (map[string]bool, error) {
 	out := make(map[string]bool)
 	queue := make([]string, 0, len(anchors))
@@ -383,9 +379,60 @@ type reachExpectation struct {
 }
 
 func TestVTAContextSensitiveSecretmemDoIsolation(t *testing.T) {
-	g := buildSecretmemIsolationGraph(t)
+	g := buildSyntheticSampleGraph(t, "package sample\nimport \""+module+"/internal/secretmem\"\n"+
+		"func coreA() {}\nfunc coreB() {}\n"+
+		"func anchorA() { secretmem.Do(func() { coreA() }) }\n"+
+		"func anchorB() { secretmem.Do(func() { coreB() }) }\n")
 	assertReachesOnly(t, g, reachExpectation{"sample.anchorA", "sample.coreA", "sample.coreB"})
 	assertReachesOnly(t, g, reachExpectation{"sample.anchorB", "sample.coreB", "sample.coreA"})
+}
+
+func TestVTAIndirectSecretmemDoFailsClosed(t *testing.T) {
+	g := buildSyntheticSampleGraph(t, "package sample\nimport \""+module+"/internal/secretmem\"\n"+
+		"func coreA() {}\nfunc coreB() {}\n"+
+		"func helper(fn func()) { secretmem.Do(fn) }\n"+
+		"func anchorA() { helper(func() { coreA() }) }\n"+
+		"func anchorB() { helper(func() { coreB() }) }\n")
+	if _, err := g.reachable([]string{"sample.anchorA"}); err == nil || !strings.Contains(err.Error(), "unresolved indirect closure argument") {
+		t.Fatalf("indirect secretmem.Do must fail closed, got %v", err)
+	}
+}
+
+func TestLeanParserSectionsLemmaAndAmbiguousOpen(t *testing.T) {
+	leanSrc := `
+namespace Spec.Refinement.DemoRef
+
+open Spec.GoModel.Demo
+
+section Helpers
+def helperInside (x : UInt8) : UInt8 := stepDemoCore x
+end Helpers
+
+@[simp]
+lemma demo_theorem_alias (x : UInt8) : helperInside x = x := by
+  rfl
+
+end Spec.Refinement.DemoRef
+`
+	mod := parseLeanModuleText(leanSrc, "DemoRef")
+	thm, ok := mod.Theorems["Spec.Refinement.DemoRef.demo_theorem_alias"]
+	if !ok {
+		t.Fatalf("lemma after section ... end not parsed: %+v", mod.Theorems)
+	}
+	if !strings.Contains(thm.Conclusion, "helperInside") {
+		t.Fatalf("unexpected lemma conclusion: %q", thm.Conclusion)
+	}
+	unitFuncs := map[string]map[string]goFuncInfo{
+		"Demo":  {"stepDemoCore": {CanonicalName: module + "/demo.stepDemoCore"}},
+		"Other": {"stepDemoCore": {CanonicalName: module + "/other.stepDemoCore"}},
+	}
+	if _, err := extractTheoremFuncs(mod, thm, unitFuncs); err != nil {
+		t.Fatalf("extractTheoremFuncs single open unit: %v", err)
+	}
+	mod.OpenUnits["Other"] = nil
+	if _, err := extractTheoremFuncs(mod, thm, unitFuncs); err == nil || !strings.Contains(err.Error(), "ambiguous unqualified GoModel symbol") {
+		t.Fatalf("ambiguous opened GoModel units must fail closed, got %v", err)
+	}
 }
 
 func assertReachesOnly(t *testing.T, g *probeGraph, exp reachExpectation) {
@@ -405,14 +452,10 @@ type syntheticPkg struct {
 	imp        types.Importer
 }
 
-func buildSecretmemIsolationGraph(t *testing.T) *probeGraph {
+func buildSyntheticSampleGraph(t *testing.T, callerSrc string) *probeGraph {
 	t.Helper()
 	fset := token.NewFileSet()
 	secretFile := mustParseGo(t, fset, "secret.go", "package secretmem\nfunc Do(fn func()) { fn() }\n")
-	callerSrc := "package sample\nimport \"" + module + "/internal/secretmem\"\n" +
-		"func coreA() {}\nfunc coreB() {}\n" +
-		"func anchorA() { secretmem.Do(func() { coreA() }) }\n" +
-		"func anchorB() { secretmem.Do(func() { coreB() }) }\n"
 	callerFile := mustParseGo(t, fset, "sample.go", callerSrc)
 
 	prog := ssa.NewProgram(fset, ssa.InstantiateGenerics)
@@ -472,10 +515,6 @@ func (f importerFunc) Import(path string) (*types.Package, error) {
 type dropFuncOracle struct {
 	base callOracle
 	drop string
-}
-
-func (d *dropFuncOracle) probeName() string {
-	return d.base.probeName()
 }
 
 func (d *dropFuncOracle) reachable(anchors []string) (map[string]bool, error) {

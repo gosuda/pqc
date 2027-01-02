@@ -43,7 +43,6 @@ type componentReachRow struct {
 }
 
 type callOracle interface {
-	probeName() string
 	reachable(anchors []string) (map[string]bool, error)
 }
 
@@ -51,10 +50,6 @@ type probeGraph struct {
 	probe  string
 	cg     *callgraph.Graph
 	byName map[string][]*ssa.Function
-}
-
-func (g *probeGraph) probeName() string {
-	return g.probe
 }
 
 func (g *probeGraph) reachable(anchors []string) (map[string]bool, error) {
@@ -67,7 +62,10 @@ func (g *probeGraph) reachable(anchors []string) (map[string]bool, error) {
 		fn := queue[0]
 		queue = queue[1:]
 		recordCanonicalName(fn, reached)
-		queue = g.enqueueCallees(fn, visited, queue)
+		queue, err = g.enqueueCallees(fn, visited, queue)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return reached, nil
 }
@@ -104,34 +102,50 @@ func recordCanonicalName(fn *ssa.Function, reached map[string]bool) {
 	}
 }
 
-func (g *probeGraph) enqueueCallees(fn *ssa.Function, visited map[*ssa.Function]bool, queue []*ssa.Function) []*ssa.Function {
+func (g *probeGraph) enqueueCallees(fn *ssa.Function, visited map[*ssa.Function]bool, queue []*ssa.Function) ([]*ssa.Function, error) {
 	node := g.cg.Nodes[fn]
 	if node == nil {
-		return queue
+		return queue, nil
 	}
 	for _, edge := range node.Out {
-		next := resolveCallee(edge)
+		next, err := resolveCallee(edge)
+		if err != nil {
+			return nil, err
+		}
 		if next != nil && !visited[next] {
 			visited[next] = true
 			queue = append(queue, next)
 		}
 	}
-	return queue
+	return queue, nil
 }
 
 // resolveCallee preserves context sensitivity across secretmem.Do and
-// subtle.WithDataIndependentTiming when a literal or bound closure is passed directly.
-func resolveCallee(edge *callgraph.Edge) *ssa.Function {
+// subtle.WithDataIndependentTiming and fails closed if a reachable call passes
+// an indirect non-literal closure argument instead of falling back to global fan-out.
+func resolveCallee(edge *callgraph.Edge) (*ssa.Function, error) {
 	if edge.Callee == nil || edge.Callee.Func == nil {
-		return nil
+		return nil, nil
 	}
 	callee := edge.Callee.Func
 	if isTransparentClosureWrapper(callee) {
-		if target := directClosureArg(edge.Site); target != nil {
-			return target
+		target := directClosureArg(edge.Site)
+		if target == nil {
+			return nil, fmt.Errorf("unresolved indirect closure argument to %s from %s",
+				canonicalSSAName(callee), edgeCallerName(edge))
+		}
+		return target, nil
+	}
+	return callee, nil
+}
+
+func edgeCallerName(edge *callgraph.Edge) string {
+	if edge.Caller != nil && edge.Caller.Func != nil {
+		if name := canonicalSSAName(edge.Caller.Func); name != "" {
+			return name
 		}
 	}
-	return callee
+	return "<unknown>"
 }
 
 func isTransparentClosureWrapper(fn *ssa.Function) bool {
@@ -278,18 +292,20 @@ func hasRepoLayout(dir string) bool {
 }
 
 type reachabilityChecker struct {
-	policy    *policy
-	graphs    map[string]callOracle
-	extracted map[string]extractedTheorem
-	report    *reachabilityReport
+	policy      *policy
+	graphs      map[string]callOracle
+	extracted   map[string]extractedTheorem
+	compReached map[string]map[string]bool
+	report      *reachabilityReport
 }
 
 func evaluateReachability(m *policy, graphs map[string]callOracle, extracted map[string]extractedTheorem) (*reachabilityReport, error) {
 	c := &reachabilityChecker{
-		policy:    m,
-		graphs:    graphs,
-		extracted: extracted,
-		report:    &reachabilityReport{Schema: schema, Go: runtime.Version()},
+		policy:      m,
+		graphs:      graphs,
+		extracted:   extracted,
+		compReached: make(map[string]map[string]bool),
+		report:      &reachabilityReport{Schema: schema, Go: runtime.Version()},
 	}
 	if err := c.checkOperations(); err != nil {
 		return nil, err
@@ -420,9 +436,21 @@ func (c *reachabilityChecker) checkOneComponent(compName string, refTheorems []s
 	return nil
 }
 
+func (c *reachabilityChecker) componentReached(compName, binName string) (map[string]bool, error) {
+	key := binName + "\x00" + compName
+	if cached, ok := c.compReached[key]; ok {
+		return cached, nil
+	}
+	reached, err := c.graphs[binName].reachable(c.policy.Components[compName].Anchors)
+	if err != nil {
+		return nil, err
+	}
+	c.compReached[key] = reached
+	return reached, nil
+}
+
 func (c *reachabilityChecker) checkComponentInBinary(compName, binName string, refTheorems []string) (componentReachRow, error) {
-	comp := c.policy.Components[compName]
-	reached, err := c.graphs[binName].reachable(comp.Anchors)
+	reached, err := c.componentReached(compName, binName)
 	if err != nil {
 		return componentReachRow{}, fmt.Errorf("component %s (%s): %w", compName, binName, err)
 	}
@@ -451,6 +479,8 @@ func validateComponentTheorem(compName, label string, ex extractedTheorem, reach
 		return fmt.Errorf("%s theorem %s: component anchors reach none of %v",
 			label, ex.FullName, slices.Sorted(maps.Keys(ex.FAll)))
 	}
+	// The wire component anchors decoding without forcing //go:noinline on hot
+	// encode wrappers; encode core completeness is enforced by checkFamilyBundles.
 	if compName != "wire" {
 		if missing := missingFunctions(reached, ex.FCore); len(missing) > 0 {
 			return fmt.Errorf("%s theorem %s: component anchors missing core functions %v",
@@ -495,18 +525,24 @@ func (c *reachabilityChecker) checkOneFamilyBundle(family string, routedComps ma
 }
 
 func (c *reachabilityChecker) mergeBundleReached(family, thmName string, routedComps map[string]bool, base map[string]bool) (map[string]bool, error) {
-	graph := c.graphs[familyBinary(family)]
-	bundle := maps.Clone(base)
-	for compName := range routedComps {
+	binName := familyBinary(family)
+	var bundle map[string]bool
+	for _, compName := range slices.Sorted(maps.Keys(routedComps)) {
 		comp := c.policy.Components[compName]
 		if !slices.Contains(comp.Functional, thmName) {
 			continue
 		}
-		compReached, err := graph.reachable(comp.Anchors)
+		compReached, err := c.componentReached(compName, binName)
 		if err != nil {
 			return nil, fmt.Errorf("family %s component %s: %w", family, compName, err)
 		}
+		if bundle == nil {
+			bundle = maps.Clone(base)
+		}
 		maps.Copy(bundle, compReached)
+	}
+	if bundle == nil {
+		return base, nil
 	}
 	return bundle, nil
 }

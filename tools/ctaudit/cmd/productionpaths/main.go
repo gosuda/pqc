@@ -1,4 +1,5 @@
-// Command productionpaths inventories consumer builds and checks linked backend anchors.
+// Command productionpaths inventories consumer builds, checks linked backend anchors,
+// and verifies VTA SSA reachability from production entrypoints to Lean-verified cores.
 package main
 
 import (

@@ -285,6 +285,9 @@ func (s *Session) acquireDatagramMode() error {
 	}
 	s.recv.core = step.Next
 	s.send.core.Mode = modeCoreDatagram
+	s.metaCore.Mode = step.Next.Mode
+	s.metaCore.HasStreamWriter = step.Next.HasStreamWriter
+	s.metaCore.HasStreamReader = step.Next.HasStreamReader
 	s.mode = modeCoreDatagram
 	s.modeAtomic.Store(uint32(modeCoreDatagram))
 	return nil
