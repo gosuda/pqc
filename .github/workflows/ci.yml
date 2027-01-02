@@ -802,6 +802,7 @@ jobs:
       - name: Verify go2pv SSA freshness before cache restore
         run: |
           set -euo pipefail
+          go mod download
           make go2pv-check
           git diff --exit-code verify/proverif/generated/ verify/proverif/prospective/
           test -z "$(git status --porcelain -- verify/proverif/generated/ verify/proverif/prospective/)"
