@@ -29,7 +29,8 @@ GATES = ('Makefile', 'go.mod', 'go.sum', 'go.work', 'spec/lean4/Spec/GoModel.lea
          'scripts/check_api_surface.py', 'scripts/check_strict.py', 'scripts/check_snapshot.py',
          'scripts/collect_matrix.py', 'scripts/protocol_overlay.py', 'scripts/reproduce_audit.sh',
          'scripts/test_official_vectors.sh', 'scripts/bench_public.py', 'scripts/bench_destroy.py',
-         'verify/buffer-contracts.json', 'verify/consumer-histories.json', 'verify/target-inputs.json')
+         'verify/buffer-contracts.json', 'verify/consumer-histories.json', 'verify/target-inputs.json',
+         'verify/deviations.json', 'scripts/check_deviations.py')
 
 
 def unique(pairs):

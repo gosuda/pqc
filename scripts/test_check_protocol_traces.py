@@ -6,7 +6,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_protocol_traces import DELEGATE, DIRECT, IK, MODELS, check_go, compare, ik_flight, read_traces, stream_role
+from check_protocol_traces import (
+    DELEGATE,
+    DIRECT,
+    IK,
+    MODELS,
+    SEALBOX_STREAM,
+    check_go,
+    compare,
+    ik_flight,
+    read_traces,
+    sealbox_stream_role,
+    stream_role,
+)
 from protocol_overlay import ROOT, instrument
 from protocol_roles import check_roles
 
@@ -18,6 +30,8 @@ def role_trace(model, role, text):
     if model == IK:
         first = role == 'Initiator'
         expected = ik_flight(0, first) + ik_flight(1, not first)
+    elif model == SEALBOX_STREAM:
+        expected = sealbox_stream_role(role == 'SenderPSK')
     else:
         expected = stream_role(model == DELEGATE, role == 'Sender')
     compare(role, check_roles(text, model)[role], expected)
@@ -44,6 +58,9 @@ class RoleTests(unittest.TestCase):
             (DELEGATE, 'Recipient', 'digestData, ephVK)', 'digestData, senderVK)'),
             (DELEGATE, 'Sender', 'noncePrefix0, EPOCH0, SEQ2', 'noncePrefix0, EPOCH0, SEQ1'),
             (DELEGATE, 'Sender', 'EPOCH1, SEQ0, FT_FINAL', 'EPOCH0, SEQ0, FT_FINAL'),
+            (SEALBOX_STREAM, 'SenderPSK', 'h4(DOM_gosuda_2eorg_2fpqc_2fcascade_2fck0_2dpsk_2fv3, SUITE_ID', 'h4(DOM_other, SUITE_ID'),
+            (SEALBOX_STREAM, 'SenderPSK', 'EPOCH0, SEQ1)', 'EPOCH0, SEQ0)'),
+            (SEALBOX_STREAM, 'RecipientPSK', 'if tail = EMPTY_TAIL then\n  if lengthFinal = payloadLength(ptFinal) then', '(* if tail = EMPTY_TAIL then *)\n  if lengthFinal = payloadLength(ptFinal) then'),
         ]
         for model, role, old, new in cases:
             with self.subTest(model=model, edit=old):
@@ -108,5 +125,15 @@ class ManifestTests(unittest.TestCase):
             for changed in [text + '\nphase 1;', text.replace('DelegateAccepted', 'Sent'),
                             text + '\nevent DataAccepted(bitstring).']:
                 model.write_text(changed)
+                with self.assertRaises(ValueError):
+                    check(directory)
+            model.write_text(text)
+            resolver = directory / 'cascade_v3_ik_psk_resolver.pv'
+            rtext = resolver.read_text()
+            for changed in [
+                rtext.replace('FallbackSessionHijack', 'FallbackSessionAccepted'),
+                rtext.replace('query ipk0 : dh_pk, ipk1 : kem_pk, rpk0 : dh_pk, rpk1 : kem_pk, k1 : key, k2 : key;\n  event(FallbackSessionHijack(ipk0, ipk1, rpk0, rpk1, k1, k2)).', ''),
+            ]:
+                resolver.write_text(changed)
                 with self.assertRaises(ValueError):
                     check(directory)

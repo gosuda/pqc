@@ -229,7 +229,7 @@ def schedule(pattern: str, cpace: bool, *, kem_stages: tuple[str, ...] = ()) -> 
     return events
 
 
-def project(events: list[str], pattern: str, suite: int) -> dict[str, list[str]]:
+def project(events: list[str], pattern: str, suite: int, library: str = 'pq') -> dict[str, list[str]]:
     compare(f'{suite:02x} {pattern}', events, schedule(pattern, suite != 0x22))
     roles = {name: [] for name in ROLES}
     keys = []
@@ -241,14 +241,25 @@ def project(events: list[str], pattern: str, suite: int) -> dict[str, list[str]]
         elif event.startswith('derive '):
             label = event.split()[1].split('.')[1]
             keys.append(label)
-            if label == 'f2pre' and role == 'Responder':
-                out.append('ready:f2pre')
         elif event in ('seal', 'open'):
             label = keys.pop()
-            # IK outer F1 and inner F2 are not modeled. The responder seals
-            # F2PRE later in Go, so only key readiness has a common position.
-            if label not in ('f1o', 'f2post') and not (label == 'f2pre' and role == 'Responder'):
+            # IK outer F1 and inner F2 are not modeled.
+            if label not in ('f1o', 'f2post'):
                 out.append(f'{event}:{label}')
+        elif pattern == 'ik' and library == 'default':
+            if event == 'mix es':
+                out.append('mix:sr')
+            elif event == 'mix ee':
+                out.append('mix:e')
+            elif event == 'mix se':
+                out.append('mix:se')
+            elif event.startswith('split '):
+                out.append('split')
+            elif event == 'finish true false':
+                roles['Initiator'].append('accept')
+                roles['Responder'].append('finish')
+            elif event == 'peer confirmation false':
+                roles['Responder'].append('confirmed')
         elif event == 'mix static 0':
             out.append('mix:sr')
         elif event.endswith(' PQ'):

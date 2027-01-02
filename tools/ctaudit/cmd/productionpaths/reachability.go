@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"go/types"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,10 +11,9 @@ import (
 	"strings"
 
 	"golang.org/x/tools/go/callgraph"
-	"golang.org/x/tools/go/callgraph/vta"
-	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/ssa/ssautil"
+
+	"gosuda.org/pqc/tools/ctaudit/internal/ssagraph"
 )
 
 const refinementPrefix = "Spec.Refinement."
@@ -47,181 +45,24 @@ type callOracle interface {
 }
 
 type probeGraph struct {
-	probe  string
-	cg     *callgraph.Graph
-	byName map[string][]*ssa.Function
+	g *ssagraph.Graph
 }
 
-func (g *probeGraph) reachable(anchors []string) (map[string]bool, error) {
-	queue, visited, err := g.seedQueue(anchors)
-	if err != nil {
-		return nil, err
-	}
-	reached := make(map[string]bool)
-	for len(queue) > 0 {
-		fn := queue[0]
-		queue = queue[1:]
-		recordCanonicalName(fn, reached)
-		queue, err = g.enqueueCallees(fn, visited, queue)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return reached, nil
-}
-
-func (g *probeGraph) seedQueue(anchors []string) ([]*ssa.Function, map[*ssa.Function]bool, error) {
-	queue := make([]*ssa.Function, 0, len(anchors))
-	visited := make(map[*ssa.Function]bool)
-	for _, anchor := range anchors {
-		fns := g.byName[anchor]
-		if len(fns) == 0 {
-			return nil, nil, fmt.Errorf("anchor %s not found in %s SSA program", anchor, g.probe)
-		}
-		queue = enqueueUnique(fns, visited, queue)
-	}
-	return queue, visited, nil
-}
-
-func enqueueUnique(fns []*ssa.Function, visited map[*ssa.Function]bool, queue []*ssa.Function) []*ssa.Function {
-	for _, fn := range fns {
-		if !visited[fn] {
-			visited[fn] = true
-			queue = append(queue, fn)
-		}
-	}
-	return queue
-}
-
-func recordCanonicalName(fn *ssa.Function, reached map[string]bool) {
-	if fn.Synthetic != "" {
-		return
-	}
-	if name := canonicalSSAName(fn); name != "" {
-		reached[name] = true
-	}
-}
-
-func (g *probeGraph) enqueueCallees(fn *ssa.Function, visited map[*ssa.Function]bool, queue []*ssa.Function) ([]*ssa.Function, error) {
-	node := g.cg.Nodes[fn]
-	if node == nil {
-		return queue, nil
-	}
-	for _, edge := range node.Out {
-		next, err := resolveCallee(edge)
-		if err != nil {
-			return nil, err
-		}
-		if next != nil && !visited[next] {
-			visited[next] = true
-			queue = append(queue, next)
-		}
-	}
-	return queue, nil
-}
-
-// resolveCallee preserves context sensitivity across secretmem.Do and
-// subtle.WithDataIndependentTiming and fails closed if a reachable call passes
-// an indirect non-literal closure argument instead of falling back to global fan-out.
-func resolveCallee(edge *callgraph.Edge) (*ssa.Function, error) {
-	if edge.Callee == nil || edge.Callee.Func == nil {
-		return nil, nil
-	}
-	callee := edge.Callee.Func
-	if isTransparentClosureWrapper(callee) {
-		target := directClosureArg(edge.Site)
-		if target == nil {
-			return nil, fmt.Errorf("unresolved indirect closure argument to %s from %s",
-				canonicalSSAName(callee), edgeCallerName(edge))
-		}
-		return target, nil
-	}
-	return callee, nil
-}
-
-func edgeCallerName(edge *callgraph.Edge) string {
-	if edge.Caller != nil && edge.Caller.Func != nil {
-		if name := canonicalSSAName(edge.Caller.Func); name != "" {
-			return name
-		}
-	}
-	return "<unknown>"
-}
-
-func isTransparentClosureWrapper(fn *ssa.Function) bool {
-	name := canonicalSSAName(fn)
-	return name == module+"/internal/secretmem.Do" || name == "crypto/subtle.WithDataIndependentTiming"
-}
-
-func directClosureArg(site ssa.CallInstruction) *ssa.Function {
-	if site == nil || len(site.Common().Args) != 1 {
-		return nil
-	}
-	switch v := site.Common().Args[0].(type) {
-	case *ssa.MakeClosure:
-		fn, _ := v.Fn.(*ssa.Function)
-		return fn
-	case *ssa.Function:
-		return v
-	default:
-		return nil
-	}
-}
-
-func canonicalSSAName(fn *ssa.Function) string {
-	if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg == nil {
-		return ""
-	}
-	pkgPath := fn.Pkg.Pkg.Path()
-	recv := fn.Signature.Recv()
-	if recv == nil {
-		return pkgPath + "." + fn.Name()
-	}
-	return formatMethodName(pkgPath, recv.Type(), fn.Name())
-}
-
-func formatMethodName(pkgPath string, t types.Type, name string) string {
-	ptr := false
-	if p, ok := t.(*types.Pointer); ok {
-		ptr = true
-		t = p.Elem()
-	}
-	named, ok := t.(*types.Named)
-	if !ok {
-		return pkgPath + "." + name
-	}
-	if ptr {
-		return fmt.Sprintf("%s.(*%s).%s", pkgPath, named.Obj().Name(), name)
-	}
-	return fmt.Sprintf("%s.%s.%s", pkgPath, named.Obj().Name(), name)
+func (p *probeGraph) reachable(anchors []string) (map[string]bool, error) {
+	return p.g.Reachable(anchors)
 }
 
 func buildVTACallGraph(repoRoot, probe string) (*probeGraph, error) {
-	cfg := buildConfig(config("linux/amd64", ""))
-	cfg.Dir = filepath.Join(repoRoot, "scripts", "testdata", probe)
-	cfg.Mode = packages.LoadAllSyntax
-	pkgs, err := loadPackages(cfg, ".")
+	dir := filepath.Join(repoRoot, "scripts", "testdata", probe)
+	g, err := ssagraph.BuildVTA(probe, dir, buildConfig(config("linux/amd64", "")), ".")
 	if err != nil {
-		return nil, fmt.Errorf("load %s: %w", probe, err)
+		return nil, err
 	}
-	prog, _ := ssautil.AllPackages(pkgs, ssa.InstantiateGenerics)
-	prog.Build()
-	funcs := ssautil.AllFunctions(prog)
-	cg := vta.CallGraph(funcs, nil)
-	return indexVTACallGraph(probe, funcs, cg), nil
+	return &probeGraph{g: g}, nil
 }
 
 func indexVTACallGraph(probe string, funcs map[*ssa.Function]bool, cg *callgraph.Graph) *probeGraph {
-	byName := make(map[string][]*ssa.Function, len(funcs))
-	for fn := range funcs {
-		if fn == nil || fn.Synthetic != "" {
-			continue
-		}
-		if name := canonicalSSAName(fn); name != "" {
-			byName[name] = append(byName[name], fn)
-		}
-	}
-	return &probeGraph{probe: probe, cg: cg, byName: byName}
+	return &probeGraph{g: ssagraph.IndexVTA(probe, nil, funcs, cg)}
 }
 
 func checkReachability(m *policy, manifestPath string) (*reachabilityReport, error) {

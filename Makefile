@@ -1,6 +1,6 @@
 GO_BUILD_FLAGS ?=
 
-.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen go2lean go2lean-check pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci lean4-specs-ci lean4-refinement-ci gobra gobra-ci gobra-core-ci gobra-stateful-ci gobra-cascade-exp-ci cryptoline cryptoline-ci binsec binsec-ci binsec-core-ci binsec-conservative-ci binsec-exp-ci proverif proverif-ci cryptoverif cryptoverif-ci audit-reproduce
+.PHONY: build test test-purego test-race check-bce ctaudit edgegen pqcgen go2pv go2pv-check go2lean go2lean-check pqctv pqctv-ci smt-asm smt-asm-ci lean4 lean4-ci lean4-specs-ci lean4-refinement-ci gobra gobra-ci gobra-core-ci gobra-stateful-ci gobra-cascade-exp-ci cryptoline cryptoline-ci binsec binsec-ci binsec-core-ci binsec-conservative-ci binsec-exp-ci proverif proverif-ci cryptoverif cryptoverif-ci audit-reproduce
 
 build:
 	CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) ./...
@@ -32,6 +32,12 @@ pqcgen:
 	cd tools/pqcgen && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . ../..
 	cd tools/pqcgen && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . protocol --spec-dir ../../spec/protocol --repo-root ../..
 
+go2pv:
+	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) ./cmd/go2pv generate --repo-root ../..
+
+go2pv-check:
+	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) ./cmd/go2pv verify --repo-root ../..
+
 go2lean:
 	cd tools/go2lean && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . generate --config ../../verify/go2lean.yml --repo-root ../.. --out ../../spec/lean4/Spec/GoModel
 
@@ -44,6 +50,7 @@ check-bce:
 ctaudit:
 	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . all ../..
 	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) ./cmd/productionpaths -manifest ../../verify/production.yml -check-reachability
+	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) ./cmd/go2pv verify --repo-root ../..
 
 edgegen:
 	cd tools/ctaudit && CGO_ENABLED=0 go run $(GO_BUILD_FLAGS) . edgegen ../..

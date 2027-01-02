@@ -5,8 +5,37 @@ from pathlib import Path
 
 from bench_public import budgets, source as bench_source, validate_budget
 from check_api_surface import API_BASE, verify as verify_api_surface
+from check_cascade_schedule import STAGES
+from check_cryptoverif_traces import (
+    COMMON,
+    DIFFERENCES,
+    check_domains,
+    check_model_domain_comments,
+    check_oracle_distinctness,
+    check_ssa_projection,
+    match,
+    model_roles,
+)
+from check_protocol_traces import DELEGATE, DIRECT, IK, MODELS, SEALBOX_STREAM, ik_flight, sealbox_stream_role, stream_role
 from check_revision import BASE, fingerprint
-from check_release import EXCHANGE_FIELDS, external_contract, JOBS, PLATFORMS, check_jobs, check_review, check_target_inputs, check_targets, verify_api, verify_costs, verify_external
+from check_release import (
+    EXCHANGE_FIELDS,
+    JOBS,
+    PLATFORMS,
+    ROOT,
+    check_jobs,
+    check_review,
+    check_target_inputs,
+    check_targets,
+    external_contract,
+    verify_api,
+    verify_costs,
+    verify_external,
+    verify_protocols,
+)
+from cv_inventory import inventory
+from cv_replay import SUITES, schedule
+from protocol_roles import check_roles
 
 
 class ReleaseTests(unittest.TestCase):
@@ -185,3 +214,92 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('sk.ECDH(pk)', v100_src)
         self.assertIn('sk.SignWithOptions(msg,ed448.Options{Context:"pqc-bench-ctx"})', v100_src)
         self.assertIn('sk.SignPreHash(msg,ctx)', v100_src)
+
+    def test_verify_protocols_checks_four_models_ssa_schedule_and_cv_domains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pv_dir = root / 'protocol-correspondence'
+            cv_dir = root / 'cryptoverif-correspondence'
+            pv_dir.mkdir()
+            cv_dir.mkdir()
+
+            pv_models = {
+                name: check_roles((MODELS / (name + '.pv')).read_text(encoding='utf-8'), name)
+                for name in (IK, DIRECT, DELEGATE, SEALBOX_STREAM)
+            }
+            pv_exec = {}
+            for suite in (0x24, 0x25):
+                for step in (0, 1):
+                    for direction in ('send', 'receive'):
+                        pv_exec[f'{suite} ik {step} {direction}'] = [ik_flight(step, direction == 'send')]
+                    read = ik_flight(step, False)
+                    pv_exec[f'{suite} reject {step}'] = [read[:read.index('open') + 1]]
+            for suite in (0x44, 0x45):
+                for mode in ('direct', 'delegate'):
+                    prefix = f'{suite} {mode} '
+                    pv_exec[prefix + 'send'] = [stream_role(mode == 'delegate', True)]
+                    read = stream_role(mode == 'delegate', False)
+                    pv_exec[prefix + 'receive'] = [read, read]
+                    pv_exec[prefix + 'reject'] = [read[:read.index('frame 1 1 0 false')]]
+            for suite in (0x31, 0x32):
+                prefix = f'{suite} sealbox_psk '
+                pv_exec[prefix + 'send'] = [sealbox_stream_role(True)]
+                read = sealbox_stream_role(False)
+                pv_exec[prefix + 'receive'] = [read]
+                pv_exec[prefix + 'reject'] = [read[:read.index('frame 1 1 0 false')]]
+            (pv_dir / 'protocol-traces.json').write_text(json.dumps({'models': pv_models, 'executions': pv_exec}))
+
+            sched_bytes = (MODELS / 'ssa-schedule.json').read_bytes()
+            sched_dst = pv_dir / 'verify/proverif/generated/ssa-schedule.json'
+            sched_dst.parent.mkdir(parents=True, exist_ok=True)
+            sched_dst.write_bytes(sched_bytes)
+
+            cases = [
+                {'id': hex(sid), 'pattern': pat, 'stages': list(STAGES[sid]),
+                 'operations': schedule(pat, sid != 0x22, kem_stages=STAGES[sid])}
+                for sid in sorted(STAGES) for pat in ('xx', 'ik')
+            ]
+            (pv_dir / 'cascade-schedules.json').write_text(json.dumps({'build': 'instrumented-archive', 'cases': cases}))
+
+            cv_files = inventory()
+            go_domains = check_domains(
+                (ROOT / 'spec/protocol/cascade_pqs.yml').read_text(encoding='utf-8'),
+                (ROOT / 'cascade/protocol_gen.go').read_text(encoding='utf-8'),
+            )
+            model_domains = check_model_domain_comments(cv_files, go_domains)
+            oracles = check_oracle_distinctness(cv_files)
+            devs = json.loads((ROOT / 'verify/deviations.json').read_text(encoding='utf-8'))
+            ssa_proj = check_ssa_projection(json.loads(sched_bytes), oracles, devs, go_domains=go_domains)
+            cv_models = model_roles(cv_files)
+            flights = {f'{suite} {pat}': [schedule(pat, suite != 0x22)] for suite in SUITES for pat in ('xx', 'ik')}
+            header = {
+                suite: {d: {k: v.split() for k, v in COMMON['header'].items()} for d in ('i2r', 'r2i')}
+                for suite in SUITES
+            }
+            cv_exec = match(cv_models, flights, header)
+            cv_doc = {
+                'models': cv_models,
+                'executions': cv_exec,
+                'differences': DIFFERENCES,
+                'go_domains': go_domains,
+                'model_domains': model_domains,
+                'body_oracles': oracles,
+                'ssa_projection': ssa_proj,
+            }
+            (cv_dir / 'cryptoverif-traces.json').write_text(json.dumps(cv_doc))
+
+            verify_protocols(root)
+
+            # Mutated ssa-schedule.json must fail
+            bad_sched = json.loads(sched_bytes)
+            bad_sched['go_files'][0]['sha256'] = '0' * 64
+            sched_dst.write_text(json.dumps(bad_sched))
+            with self.assertRaisesRegex(ValueError, 'ssa-schedule.json'):
+                verify_protocols(root)
+            sched_dst.write_bytes(sched_bytes)
+
+            # Mutated model_domains must fail
+            bad_cv = dict(cv_doc, model_domains={})
+            (cv_dir / 'cryptoverif-traces.json').write_text(json.dumps(bad_cv))
+            with self.assertRaisesRegex(ValueError, 'CryptoVerif'):
+                verify_protocols(root)

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from proof_receipt import fingerprint, main, origin_receipt, restore, seal, verify
+from proof_receipt import fingerprint, main, origin_receipt, restore, seal, toolchain, verify
 
 
 class ProofReceiptTests(unittest.TestCase):
@@ -120,3 +120,37 @@ class ProofReceiptTests(unittest.TestCase):
         with patch('sys.argv', ['proof', 'verify']), patch('proof_receipt.tree_digest', return_value='f' * 64), \
                 patch.object(Path, 'read_bytes', return_value=b'{"tree_sha256":"stale"}'), self.assertRaisesRegex(ValueError, 'wrong source tree'):
             main()
+
+    def test_prover_binary_sha256_bound_in_toolchain(self):
+        with tempfile.TemporaryDirectory() as fake_home:
+            home = Path(fake_home)
+            pv_bin = home / '.local/pqc-proverif/proverif'
+            cv_dir = home / '.local/pqc-cryptoverif'
+            cv_bin = cv_dir / 'cryptoverif'
+            cv_def = cv_dir / 'default.ocvl'
+            cv_pq = cv_dir / 'pq.ocvl'
+            pv_bin.parent.mkdir(parents=True)
+            cv_dir.mkdir(parents=True)
+            pv_bin.write_bytes(b'proverif-bin-v1')
+            cv_bin.write_bytes(b'cryptoverif-bin-v1')
+            cv_def.write_bytes(b'default-ocvl-v1')
+            cv_pq.write_bytes(b'pq-ocvl-v1')
+            with patch.object(Path, 'home', return_value=home), \
+                    patch('subprocess.check_output', return_value='go1.27.5\n'):
+                pv_tc1 = toolchain('proverif')
+                cv_tc1 = toolchain('cryptoverif')
+                self.assertIn(':proverif:', pv_tc1)
+                self.assertIn(':cryptoverif:', cv_tc1)
+                pv_bin.write_bytes(b'proverif-bin-v2')
+                self.assertNotEqual(pv_tc1, toolchain('proverif'))
+                cv_def.write_bytes(b'default-ocvl-v2')
+                cv_tc2 = toolchain('cryptoverif')
+                self.assertNotEqual(cv_tc1, cv_tc2)
+                cv_pq.write_bytes(b'pq-ocvl-v2')
+                self.assertNotEqual(cv_tc2, toolchain('cryptoverif'))
+                cv_pq.unlink()
+                with self.assertRaisesRegex(ValueError, 'missing prover binary'):
+                    toolchain('cryptoverif')
+                pv_bin.unlink()
+                with self.assertRaisesRegex(ValueError, 'missing prover binary'):
+                    toolchain('proverif')

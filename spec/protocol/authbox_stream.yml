@@ -22,18 +22,15 @@ stages:
 modes:
   - stream_chunks
   - stream_rekey_fs
-  - stream_rekey_pcs
 transitions:
   - init_stream
   - seal_chunk
   - open_chunk_aead_first
   - verify_chunk_sig
   - rekey_sym
-  - rekey_kem_pcs
   - finalize_eof
 security_scenarios:
   - authbox_stream_chunks
   - authbox_stream_rekey_fs
-  - authbox_stream_rekey_pcs
   - authbox_stream_direct_rekey
   - authbox_stream_delegate_rekey

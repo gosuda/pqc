@@ -237,16 +237,6 @@ func verifyProtocolFreshness(t *testing.T, repoRoot string) {
 	for _, f := range goFiles {
 		assertFileMatches(t, filepath.Join(repoRoot, f.relPath), f.data)
 	}
-
-	arts, err := emit.ProVerifModels(loaded.scenarios, loaded.domainSet())
-	if err != nil {
-		t.Fatalf("ProVerifModels: %v", err)
-	}
-	pvDir := filepath.Join(repoRoot, "verify", "proverif", "generated")
-	for _, a := range arts {
-		assertFileMatches(t, filepath.Join(pvDir, a.Filename), a.Content)
-	}
-	assertFileMatches(t, filepath.Join(pvDir, "manifest.txt"), emit.ProVerifManifest(arts))
 	verifyCryptoVerifFreshness(t, repoRoot, loaded)
 }
 

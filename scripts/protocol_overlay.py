@@ -63,6 +63,14 @@ HOOKS = {
         'xof.Write([]byte(domStreamRekey))': '"rotate", epoch, seq, domStreamRekey',
         'if err := CheckNoTrailingData(r); err != nil {': '"eof"',
     },
+    'internal/cascade/cascade_gen.go': {
+        'xofCK.write([]byte(DomainCK0PSK))': '"ck0_psk", DomainCK0PSK',
+        'xof.write([]byte(DomainPSKFinal))': '"psk_final", DomainPSKFinal',
+    },
+    'sealbox/stream.go': {
+        'rootKey, noncePrefix := sr.State.DeriveStreamRoot()': '"stream_root", cascade.DomainStream',
+        'rootKey, noncePrefix := or.State.DeriveStreamRoot()': '"stream_root", cascade.DomainStream',
+    },
 }
 
 

@@ -1,0 +1,649 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "pv.prospective.hpke_auth",
+      "layer": "L5",
+      "component": "hpke",
+      "model_or_gate": "verify/proverif/prospective/hpke_auth.pv",
+      "production_code": "unshipped in v1.0.0 (hpke ships Base and PSK modes only)",
+      "repo_paths": [
+        "verify/proverif/prospective/hpke_auth.pv"
+      ],
+      "kind": "prospective",
+      "security_impact": "Prospective design model only; no shipped Go API claims HPKE Auth mode guarantees in v1.0.0.",
+      "mitigation": "Segregated from go2pv SSA-extracted generated models, excluded from the 40-model shipped count, and syntax/proof smoke-tested separately in CI.",
+      "status": "prospective"
+    },
+    {
+      "id": "pv.prospective.hpke_auth_psk",
+      "layer": "L5",
+      "component": "hpke",
+      "model_or_gate": "verify/proverif/prospective/hpke_auth_psk.pv",
+      "production_code": "unshipped in v1.0.0 (hpke ships Base and PSK modes only)",
+      "repo_paths": [
+        "verify/proverif/prospective/hpke_auth_psk.pv"
+      ],
+      "kind": "prospective",
+      "security_impact": "Prospective design model only; no shipped Go API claims HPKE AuthPSK mode guarantees in v1.0.0.",
+      "mitigation": "Segregated from go2pv SSA-extracted generated models, excluded from the 40-model shipped count, and syntax/proof smoke-tested separately in CI.",
+      "status": "prospective"
+    },
+    {
+      "id": "pv.prospective.authbox_stream_rekey_pcs",
+      "layer": "L5",
+      "component": "authbox",
+      "model_or_gate": "verify/proverif/prospective/authbox_stream_rekey_pcs.pv",
+      "production_code": "unshipped in v1.0.0 (authbox stream ships symmetric HKDF rekey only)",
+      "repo_paths": [
+        "verify/proverif/prospective/authbox_stream_rekey_pcs.pv"
+      ],
+      "kind": "prospective",
+      "security_impact": "Prospective interactive KEM PCS rekey design model; shipped AuthBox streams provide symmetric HKDF rekey forward secrecy without interactive PCS.",
+      "mitigation": "Segregated from go2pv SSA-extracted generated models, excluded from the 40-model shipped count, and syntax/proof smoke-tested separately in CI.",
+      "status": "prospective"
+    },
+    {
+      "id": "cv.diff.model_only.n_tr_conf",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_{xx,ik}_{classical,pq}_sound.ocv",
+      "production_code": "cascade/session.go (PeerConfirmed via first authenticated transport traffic)",
+      "repo_paths": [
+        "verify/cryptoverif/generated/cascade_v3_xx_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_xx_classical_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_classical_sound.ocv",
+        "cascade/session.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif models key confirmation as a dedicated AEAD ciphertext under N_TR_CONF rather than the first authenticated application traffic frame.",
+      "mitigation": "ProVerif models and live Go traces verify responder confirmation on authenticated traffic and NextPSK gating via Gobra/Lean no_psk_before_confirmation.",
+      "status": "open_accepted",
+      "cv_diff_ref": "model-only:N_TR_CONF is a separate confirmation ciphertext"
+    },
+    {
+      "id": "cv.diff.model_only.subexperiments_not_replayed",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_*.ocv (FS_Session, InitKCI, RespKCI, O_leak_ep0)",
+      "production_code": "cascade/handshake.go, cascade/ratchet.go (adversarial compromise sub-experiments)",
+      "repo_paths": [
+        "verify/cryptoverif/generated/cascade_v3_xx_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_header_mask.ocv",
+        "cascade/handshake.go",
+        "cascade/ratchet.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "Compromise oracles (FS, KCI, O_leak_ep0) are attacker capabilities in the CryptoVerif game and are not directly executed in normal Go handshakes.",
+      "mitigation": "Normal Initiator/Responder and header oracles are replayed against live Go executions; FS/KCI/ratchet-heal sub-experiments share the same key schedule primitives.",
+      "status": "open_accepted",
+      "cv_diff_ref": "model-only:FS, KCI and O_leak_ep0 are not replayed"
+    },
+    {
+      "id": "cv.diff.go_only.ik_f1o_f2post",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_ik_{classical,pq}_sound.ocv",
+      "production_code": "cascade/handshake_ik.go, cascade/handshake_ik_f2.go (outer F1O and inner F2POST envelopes)",
+      "repo_paths": [
+        "cascade/handshake_ik.go",
+        "cascade/handshake_ik_f2.go",
+        "verify/cryptoverif/generated/cascade_v3_ik_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_classical_sound.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif IK models omit the outer F1O metadata-hiding wrapper and inner F2POST confirmation wrapper to keep the computational reduction tractable.",
+      "mitigation": "Both F1O and F2POST envelopes and their ik.f1c/ik.f2c transcript bindings are SSA-extracted into ProVerif IK models and checked by runtime protocol traces.",
+      "status": "open_accepted",
+      "cv_diff_ref": "go-only:IK F1O and F2POST"
+    },
+    {
+      "id": "cv.diff.go_only.confirm_tags",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_{xx,ik}_{classical,pq}_sound.ocv",
+      "production_code": "cascade/protocol_gen.go (confirmTag), cascade/handshake_xx*.go, cascade/handshake_ik_f2.go",
+      "repo_paths": [
+        "cascade/protocol_gen.go",
+        "cascade/handshake_xx.go",
+        "cascade/handshake_xx_f34.go",
+        "cascade/handshake_ik_f2.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "Explicit HKDF handshake confirmation tags (r1, i1, r2) are omitted from the CryptoVerif reduction, which proves key confirmation via AEAD INT-CTXT.",
+      "mitigation": "Confirmation tags are SSA-extracted into ProVerif models and verified in live Go traces (check_cascade_schedule.py and check_protocol_traces.py).",
+      "status": "open_accepted",
+      "cv_diff_ref": "go-only:handshake confirmation tags"
+    },
+    {
+      "id": "cv.diff.go_only.recv_slots_promotion",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_header_mask.ocv",
+      "production_code": "cascade/session.go, cascade/epoch.go, cascade/ratchet.go (3-slot receive trial and pending promotion)",
+      "repo_paths": [
+        "cascade/session.go",
+        "cascade/epoch.go",
+        "cascade/ratchet.go",
+        "verify/cryptoverif/generated/cascade_v3_header_mask.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif models epoch 0 and epoch 1 as separate oracles rather than the Go 3-slot (cur/prev/pending) candidate unmask and promotion loop.",
+      "mitigation": "3-slot replay and promotion safety are verified by Gobra/Lean CascadeHistory theorems and live datagram traces (cv_datagrams.py).",
+      "status": "open_accepted",
+      "cv_diff_ref": "go-only:candidate receive slots and pending epoch promotion"
+    },
+    {
+      "id": "cv.diff.abstracted.dual_reductions",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_{xx,ik}_{classical,pq}_sound.ocv",
+      "production_code": "cascade/handshake_xx*.go, cascade/handshake_ik*.go",
+      "repo_paths": [
+        "verify/cryptoverif/generated/cascade_v3_xx_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_xx_classical_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_classical_sound.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "Each hybrid computational proof treats the opposite primitive family as broken (dh_broken in PQ models; kem_broken_ss in classical models) rather than proving a single combined reduction.",
+      "mitigation": "Both orthogonal reductions (PQ-soundness under broken DH and classical-soundness under broken KEM) are proved live in CryptoVerif 2.09.",
+      "status": "open_accepted",
+      "cv_diff_ref": "abstracted:classical and PQ reductions abstract opposite contributions"
+    },
+    {
+      "id": "cv.diff.abstracted.xx_cpace_ee",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_xx_{classical,pq}_sound.ocv",
+      "production_code": "cascade/handshake_xx.go, cascade/handshake_xx_f34.go",
+      "repo_paths": [
+        "cascade/handshake_xx.go",
+        "cascade/handshake_xx_f34.go",
+        "verify/cryptoverif/generated/cascade_v3_xx_classical_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_xx_pq_sound.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif XX models fold the flight-2 ephemeral DH/CPace contribution into one ephemeral step rather than distinguishing 0x21/0x26 CPace ISK (F2) + EE (F3) from 0x22 EE (F2).",
+      "mitigation": "CPace ISK and flight-3 EE branches are verified in SSA-extracted ProVerif models and live Go schedules across all 6 Cascade suites.",
+      "status": "open_accepted",
+      "cv_diff_ref": "abstracted:XX on 0x21 and 0x26 mixes CPace ISK in flight 2 and EE in flight 3; 0x22 mixes EE in flight 2"
+    },
+    {
+      "id": "cv.diff.abstracted.symbolic_tuples",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_{xx,ik}_{classical,pq}_sound.ocv",
+      "production_code": "cascade/crypto.go, cascade/protocol_gen.go",
+      "repo_paths": [
+        "cascade/crypto.go",
+        "cascade/protocol_gen.go",
+        "verify/cryptoverif/generated/cascade_v3_xx_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_pq_sound.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif represents transcript hashes and HKDF output splits as injective data tuples and random_split_* macros instead of byte-level length-prefixed SHA-512/HKDF encodings.",
+      "mitigation": "Domain strings are checked against cascade_pqs.yml and cascade/protocol_gen.go, and byte-level framing/wire encodings are verified via Gobra/Lean and KATs.",
+      "status": "open_accepted",
+      "cv_diff_ref": "abstracted:symbolic transcript tuples and key splits are not byte encodings"
+    },
+    {
+      "id": "cv.diff.abstracted.responder_confirmation",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_{xx,ik}_{classical,pq}_sound.ocv",
+      "production_code": "cascade/session.go (markPeerConfirmed on first authenticated traffic)",
+      "repo_paths": [
+        "cascade/session.go",
+        "verify/cryptoverif/generated/cascade_v3_xx_pq_sound.ocv",
+        "verify/cryptoverif/generated/cascade_v3_ik_pq_sound.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif emits RespConfirm on receiving conf_ct in O_R3/O_R2, whereas Go marks responder confirmation upon authenticating the first transport packet or stream frame.",
+      "mitigation": "Both mechanisms require a valid AEAD ciphertext under initiator-to-responder transport keys; live traces verify PeerConfirmed transitions in Go.",
+      "status": "open_accepted",
+      "cv_diff_ref": "abstracted:Go confirms the responder-side peer on authenticated traffic"
+    },
+    {
+      "id": "cv.diff.abstracted.header_blocks_vs_9b",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_header_mask.ocv",
+      "production_code": "cascade/session.go, cascade/epoch.go (9-byte datagram header and 64-bit packet sequence)",
+      "repo_paths": [
+        "cascade/session.go",
+        "cascade/epoch.go",
+        "verify/cryptoverif/generated/cascade_v3_header_mask.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif models headers as fixed block_t values and packet nonces as fresh random nonces rather than 9-byte masked headers with deterministic 64-bit sequence-derived nonces.",
+      "mitigation": "Nonce uniqueness and sequence bounds are enforced by Gobra/Lean datagram core proofs and verified in cv_datagrams.py.",
+      "status": "open_accepted",
+      "cv_diff_ref": "abstracted:fixed blocks and random nonces versus a 9-byte header and packet sequence"
+    },
+    {
+      "id": "cv.diff.abstracted.nonce_lookup_before_unmask",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_header_mask.ocv",
+      "production_code": "cascade/session.go (unmask header before checking decoded sequence against replay window)",
+      "repo_paths": [
+        "cascade/session.go",
+        "verify/cryptoverif/generated/cascade_v3_header_mask.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif queries recv_seen table by explicit nonce before unmasking, whereas Go unmasks the 9-byte header first to recover the sequence number and only marks replay state after AEAD open succeeds.",
+      "mitigation": "Gobra/Lean failed_receive_no_mark_or_promote and cv_datagrams.py verify Go never mutates replay state on unauthenticated packets.",
+      "status": "open_accepted",
+      "cv_diff_ref": "abstracted:model nonce lookup precedes unmasking; Go checks the decoded sequence"
+    },
+    {
+      "id": "cv.diff.abstracted.single_epoch_split",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_header_mask.ocv",
+      "production_code": "cascade/protocol_gen.go, cascade/ratchet.go (directional i2r and r2i key schedules)",
+      "repo_paths": [
+        "cascade/protocol_gen.go",
+        "cascade/ratchet.go",
+        "verify/cryptoverif/generated/cascade_v3_header_mask.ocv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "CryptoVerif represents both directional schedules (i2r and r2i) through one symmetric epoch split (k_seg, k_hp, r_root).",
+      "mitigation": "Directional domain separation (hp_i2r vs hp_r2i, r.c.i2r vs r.c.r2i, r.hp.i2r vs r.hp.r2i) is checked by check_cryptoverif_traces.py, cv_datagrams.py, and go2pv SSA extraction.",
+      "status": "open_accepted",
+      "cv_diff_ref": "abstracted:one model epoch split represents both directional Go key schedules"
+    },
+    {
+      "id": "cv.scope.cascade_3stage_out_of_scope",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/ (2-stage Cascade models only)",
+      "production_code": "cascade/handshake_ik.go, cascade/handshake_xx.go (3-stage HQC-5 suites 0x24 and 0x25)",
+      "repo_paths": [
+        "cascade/handshake_ik.go",
+        "cascade/handshake_xx.go",
+        "spec/protocol/cascade_pqs.yml"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "3-stage Cascade suites (0x24, 0x25) do not have dedicated CryptoVerif .ocv computational reductions.",
+      "mitigation": "3-stage suites remain StatusProvisional, are verified symbolically in SSA-extracted ProVerif models (cascade_v3_3stage.pv, cascade_v3_ik_3stage.pv), and are trace-checked in check_cascade_schedule.py.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "cv.scope.cpace_pake_out_of_scope",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/ (CPace-Decaf448 PAKE omitted)",
+      "production_code": "cascade/crypto.go (computeCPaceISK), cascade/handshake_xx.go, cascade/handshake_ik_f2.go",
+      "repo_paths": [
+        "cascade/crypto.go",
+        "cascade/handshake_xx.go",
+        "cascade/handshake_ik_f2.go"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "CPace-Decaf448 PAKE offline dictionary resistance is not reduced in CryptoVerif .ocv models.",
+      "mitigation": "CPace-Decaf448 is verified symbolically in SSA-extracted ProVerif weaksecret models (cascade_v3_xx_weakpsk.pv, cascade_v3_ik_weakpsk.pv) and Cascade remains StatusProvisional.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "cv.scope.sntrup1277_suites_out_of_scope",
+      "layer": "L6",
+      "component": "sntrup1277",
+      "model_or_gate": "verify/cryptoverif/generated/ (no CryptoVerif model for 0x33/0x43/0x23/0x25)",
+      "production_code": "suites/suite.go (non-NIST sntrup1277 suites 0x33, 0x43, 0x23, 0x25)",
+      "repo_paths": [
+        "suites/suite.go",
+        "spec/protocol/cascade_ies.yml"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "StatusFinal conservative suites 0x33/0x43 (and provisional 0x23/0x25) use non-NIST sntrup1277 without a CryptoVerif computational reduction.",
+      "mitigation": "Covered by SSA-extracted ProVerif symbolic models, Gobra/Lean/Binsec sntrup core proofs, and recorded in verify/deviations.json (with explicit SECURITY.md disclosure planned in Stage 4D).",
+      "status": "open_accepted"
+    },
+    {
+      "id": "cv.scope.cascade_stream_and_resolver_out_of_scope",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/ (handshake and datagram header only)",
+      "production_code": "cascade/stream.go, cascade/handshake_ik.go (applyResolvedPSKLocked), cascade/epoch.go, cascade/identity.go, cascade/protocol_gen.go (deriveSegmentMaterial, deriveIdentitySeed)",
+      "repo_paths": [
+        "cascade/stream.go",
+        "cascade/handshake_ik.go",
+        "cascade/epoch.go",
+        "cascade/identity.go",
+        "cascade/protocol_gen.go"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "Cascade OAE2 stream framing, PSK resolver fallback, datagram segment sub-keying, and identity seed derivation are not modeled in CryptoVerif .ocv files.",
+      "mitigation": "Verified by SSA-extracted ProVerif models (cascade_v3_stream.pv, cascade_v3_ik_psk_resolver.pv), Gobra/Lean core proofs, and Go boundary tests.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "cv.trust.header_mask_prp_vs_aes_ctr",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/cascade_v3_header_mask.ocv (PRP_cipher)",
+      "production_code": "cascade/session.go (AES-256-CTR single-block header mask over 16-byte ciphertext tail sample)",
+      "repo_paths": [
+        "cascade/session.go",
+        "verify/cryptoverif/generated/cascade_v3_header_mask.ocv"
+      ],
+      "kind": "trust_contract",
+      "security_impact": "Header masking IND$-CPA proof models single-block AES-256-CTR keystream generation over the 16-byte ciphertext sample as an idealized PRP.",
+      "mitigation": "Single-block AES-256-CTR on a unique 16-byte ciphertext tail block invokes one AES-256 block evaluation per packet; IND$-CPA guarantees fresh random sample blocks.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "cv.trust.comment_vs_oracle_boundary",
+      "layer": "L6",
+      "component": "cascade",
+      "model_or_gate": "verify/cryptoverif/generated/*.ocv ((* Bound domains: ... *) vs body ROM/PRF oracles)",
+      "production_code": "cascade/protocol_gen.go, scripts/check_cryptoverif_traces.py",
+      "repo_paths": [
+        "cascade/protocol_gen.go",
+        "scripts/check_cryptoverif_traces.py",
+        "verify/cryptoverif/generated/cascade_v3_xx_pq_sound.ocv"
+      ],
+      "kind": "trust_contract",
+      "security_impact": "CryptoVerif operates on distinct abstract ROM/PRF oracle symbols rather than literal ASCII domain bytes; (* Bound domains: ... *) comments do not enter the CryptoVerif prover.",
+      "mitigation": "check_cryptoverif_traces.py enforces both exact comment key/value parity with cascade_pqs.yml and cascade/protocol_gen.go and body-level distinctness of all ROM/PRF oracle symbols and hashkeys.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.go2pv.boilerplate_and_harness_boundary",
+      "layer": "L5",
+      "component": "go2pv",
+      "model_or_gate": "tools/ctaudit/cmd/go2pv (SSA extraction and declarative ScenarioSpec harness)",
+      "production_code": "tools/ctaudit/internal/go2pv/extract/allowlist.go, tools/ctaudit/internal/go2pv/ir/scenario.go",
+      "repo_paths": [
+        "tools/ctaudit/internal/go2pv/extract/allowlist.go",
+        "tools/ctaudit/internal/go2pv/ir/scenario.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "go2pv allowlists exact package-qualified non-cryptographic Go boilerplate (buffer/slice allocation, zeroization, framing, bounds checks, key lifecycle, I/O) and embeds verified ordered SSA schedules inside Dolev-Yao threat harnesses (using equational dh for hybrid models, public dh_pub for CRQC broken-DH models, and private role-oriented dh_pair only for the two registered models below).",
+      "mitigation": "Any unrecognized static/indirect/deferred callee, unresolved domain constant, FIPS dual-arm divergence, ordered SSA step-contract mismatch, or pre-guard acceptance event fails closed; allowlisted *Core state machines are separately proved in Gobra/Lean.",
+      "status": "mitigated"
+    },
+    {
+      "id": "pv.cascade.dh_pair_ik_3stage",
+      "layer": "L5",
+      "component": "cascade",
+      "model_or_gate": "verify/proverif/generated/cascade_v3_ik_3stage.pv (dh_pair encoding)",
+      "production_code": "cascade/handshake_ik.go, cascade/handshake_ik_f2.go, tools/ctaudit/internal/go2pv/ir/scenario.go",
+      "repo_paths": [
+        "verify/proverif/generated/cascade_v3_ik_3stage.pv",
+        "tools/ctaudit/internal/go2pv/ir/scenario.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "cascade_v3_ik_3stage.pv uses the private role-oriented dh_pair(dh_pk, dh_pk) abstraction (omitting equational DH commutativity and cross-role reflection) so the straight-line 3-stage IK correspondence subset terminates reliably in ProVerif 2.05.",
+      "mitigation": "Full equational DH commutativity and cross-role reflection for Pattern IK are verified in cascade_v3_ik_normal_fs.pv; dh_pair usage is restricted to registered models enforced by check_deviations.py against ssa-schedule.json.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.cascade.dh_pair_ik_psk_resolver",
+      "layer": "L5",
+      "component": "cascade",
+      "model_or_gate": "verify/proverif/generated/cascade_v3_ik_psk_resolver.pv (dh_pair encoding)",
+      "production_code": "cascade/handshake_ik.go (applyResolvedPSKLocked), tools/ctaudit/internal/go2pv/ir/scenario.go",
+      "repo_paths": [
+        "verify/proverif/generated/cascade_v3_ik_psk_resolver.pv",
+        "tools/ctaudit/internal/go2pv/ir/scenario.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "cascade_v3_ik_psk_resolver.pv uses the private role-oriented dh_pair(dh_pk, dh_pk) abstraction (omitting equational DH commutativity) for Horn-clause convergence while exposing fallback initiator static keys (is0_fb, is1_fb) to the attacker so fallback security relies strictly on fresh per-session psk_dummy.",
+      "mitigation": "Full equational DH commutativity for Pattern IK is verified in cascade_v3_ik_normal_fs.pv; dh_pair usage is restricted to registered models enforced by check_deviations.py against ssa-schedule.json.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.cascade.cmt4_plaintext_transcript_digest",
+      "layer": "L5",
+      "component": "cascade",
+      "model_or_gate": "verify/proverif/generated/cascade_v3_{3stage,ik_crqc_stage0,ik_normal_fs,xx_normal_fs,xx_to_ik_resume}.pv",
+      "production_code": "cascade/handshake_xx.go, cascade/handshake_xx_f34.go, cascade/handshake_ik.go, cascade/handshake_ik_f2.go",
+      "repo_paths": [
+        "verify/proverif/generated/cascade_v3_3stage.pv",
+        "verify/proverif/generated/cascade_v3_ik_crqc_stage0.pv",
+        "verify/proverif/generated/cascade_v3_ik_normal_fs.pv",
+        "verify/proverif/generated/cascade_v3_xx_normal_fs.pv",
+        "verify/proverif/generated/cascade_v3_xx_to_ik_resume.pv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "To prevent exponential 2^N symbolic tree-term duplication under phase-1 static compromise (and equational DH on the two normal-FS models), these five phased Cascade models pass the CMT-4-authenticated decrypted flight plaintext tuple into cumulative mix_h steps (and the constant label LBL_IK_F2POST at confirmation-only ik.f2c in the three IK models where ct_si is already bound in h2s and Flight 2 carries no application payload) rather than nesting the raw aead_enc_* constructor tree inside mix_h.",
+      "mitigation": "Both Cascade handshake AEADs are deterministic and ciphertext-unique, and every mixHash(..., ct) in Go executes after hsOpen succeeds; CMT-4 key/context commitment is proved for CTX-wrapped AES-256-GCM suites (0x22/0x24/0x26) in aead_cmt4_key_context_binding.pv and relies on the documented 256-bit AEGIS-256 tag assumption for AEGIS-256-CMT suites (0x21/0x23/0x25) per pv.aead.aegis256_tag_commitment_assumption. Literal wire-ciphertext mix_h inputs are also directly proved in the other nine Cascade handshake models (downgrade, ik_3stage, ik_psk_resolver, xx_crqc_stage0, xx_pq1_broken, xx_auth_before_decaps, and the three weak-PSK models), and check_deviations.py enforces exact bijection between this ledger entry and ssa-schedule.json.",
+      "status": "mitigated"
+    },
+    {
+      "id": "pv.cascade.ik_psk_resolver_symbolic_scope",
+      "layer": "L5",
+      "component": "cascade",
+      "model_or_gate": "verify/proverif/generated/cascade_v3_ik_psk_resolver.pv",
+      "production_code": "cascade/handshake_ik.go (applyResolvedPSKLocked)",
+      "repo_paths": [
+        "cascade/handshake_ik.go",
+        "verify/proverif/generated/cascade_v3_ik_psk_resolver.pv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "ProVerif proves symbolic non-aborting fallback, fallback transport key secrecy, and unreachability of FallbackSessionHijack under fresh per-session psk_dummy, which does not prove computational or timing indistinguishability or hide F2 decryption failure from a caller possessing a candidate PSK.",
+      "mitigation": "Constant-time scalar paths are checked by Binsec/Rel and ctaudit; behavioral limits are documented in cascade GoDoc and verify/deviations.json (with SECURITY.md disclosure planned in Stage 4D).",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.cascade.stream_symmetric_rekey_and_trailing",
+      "layer": "L5",
+      "component": "cascade",
+      "model_or_gate": "verify/proverif/generated/cascade_v3_stream.pv",
+      "production_code": "cascade/stream.go (sealStreamFrameLocked, readAndOpenFrameLocked, processStreamFrameLocked)",
+      "repo_paths": [
+        "cascade/stream.go",
+        "verify/proverif/generated/cascade_v3_stream.pv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "Symmetric HKDF segment rekeying provides forward secrecy but not post-compromise security (PCS) after segment key compromise, and Cascade StreamReader returns EOF on frameCoreClose without draining or rejecting trailing bytes on the underlying stream.",
+      "mitigation": "Documented as an explicit protocol boundary; applications requiring PCS use datagram KEMRatchet or a fresh handshake, and framing/EOF contracts are verified in cascade/stream_boundary_test.go.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.hybrid_kem.mlkem_fo_implicit_binding",
+      "layer": "L5",
+      "component": "hybrid_kem",
+      "model_or_gate": "verify/proverif/generated/hybrid_kem_pq_broken.pv",
+      "production_code": "kem/hybrid/xwing/xwing.go, kem/hybrid/mlkemecdh/mlkemecdh.go",
+      "repo_paths": [
+        "kem/hybrid/xwing/xwing.go",
+        "kem/hybrid/mlkemecdh/mlkemecdh.go",
+        "verify/proverif/generated/hybrid_kem_pq_broken.pv"
+      ],
+      "kind": "abstracted",
+      "security_impact": "hybrid_kem_pq_broken.pv models a broken PQ KEM as attacker-chosen ss1 without claiming unverified pk1 binding in the combiner, while ML-KEM's real Fujisaki-Okamoto implicit rejection binds H(ekPQ) internally inside ML-KEM decapsulation.",
+      "mitigation": "Matches the actual X-Wing and MLKEM-ECDH 5-tuple SHA3-256 combiners extracted from Go SSA without overstating combiner guarantees.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.hpke.stdlib_delegation_boundary",
+      "layer": "L5",
+      "component": "hpke",
+      "model_or_gate": "verify/proverif/generated/hpke_base.pv, verify/proverif/generated/hpke_psk.pv",
+      "production_code": "hpke/stdlib.go (tryStandardSender, tryStandardRecipient -> Go stdlib crypto/hpke)",
+      "repo_paths": [
+        "hpke/stdlib.go",
+        "hpke/hpke.go",
+        "verify/proverif/generated/hpke_base.pv",
+        "verify/proverif/generated/hpke_psk.pv"
+      ],
+      "kind": "trust_contract",
+      "security_impact": "Standard HPKE suites delegate to Go standard library crypto/hpke outside go2pv SSA extraction of hpke.newContextOneStage/newContextTwoStage.",
+      "mitigation": "Cross-checked by RFC 9180 / PQ HPKE official test vectors, drop-in parity tests (hpke/dropin_test.go), and FIPS tests.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.aead.aegis256_tag_commitment_assumption",
+      "layer": "L5",
+      "component": "aegis256",
+      "model_or_gate": "verify/proverif/generated/aead_cmt4_key_context_binding.pv, verify/proverif/generated/aead_cmt4_sealbox_authbox.pv",
+      "production_code": "aead/aegis256/aegis256.go (hashADForCMT -> SealRaw256)",
+      "repo_paths": [
+        "aead/aegis256/aegis256.go",
+        "verify/proverif/generated/aead_cmt4_key_context_binding.pv",
+        "verify/proverif/generated/aead_cmt4_sealbox_authbox.pv"
+      ],
+      "kind": "trust_contract",
+      "security_impact": "ProVerif proves SHA3-512 AD domain separation for aegis256.SealCMT, whereas full CMT-4 key/nonce/plaintext commitment relies on the 256-bit AEGIS-256 tag assumption rather than an outer SHA-512/256 CTX tag.",
+      "mitigation": "Explicitly separated from internal/ctxaead CTX-wrapped AEADs in both ProVerif models (aead_cmt4_key_context_binding.pv and aead_cmt4_sealbox_authbox.pv) and recorded in verify/deviations.json (with docs/security-models.md update planned in Stage 4D).",
+      "status": "open_accepted"
+    },
+    {
+      "id": "pv.scope.cookie_and_openssh_out_of_scope",
+      "layer": "L5",
+      "component": "adapters",
+      "model_or_gate": "verify/proverif/generated/ (40 shipped protocol models)",
+      "production_code": "cascade/cookie/cookie.go, kem/hybrid/openssh/kem.go",
+      "repo_paths": [
+        "cascade/cookie/cookie.go",
+        "kem/hybrid/openssh/kem.go"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "Stateless HMAC-SHA-512 anti-DoS retry cookies (cascade/cookie) and the OpenSSH sntrup761x25519 wire wrapper (kem/hybrid/openssh) have no ProVerif symbolic models.",
+      "mitigation": "Covered by Go unit, fuzz, KAT, and zeroization tests (and extendedmatrix execution in Stage 4A).",
+      "status": "open_accepted"
+    },
+    {
+      "id": "l1.cascade.metamu_sendmu_lock_projection",
+      "layer": "L1",
+      "component": "cascade",
+      "model_or_gate": "verify/gobra/shards/cascade_exp.json (pqsSessionCoreState)",
+      "production_code": "cascade/session.go (metaCore under metaMu), cascade/epoch.go (send.core under sendMu)",
+      "repo_paths": [
+        "cascade/session.go",
+        "cascade/epoch.go",
+        "cascade/ratchet.go",
+        "cascade/statemachine_core.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "Gobra verifies the pure single-struct pqsSessionCoreState transitions, while runtime concurrency projects PeerConfirmed/Failed into metaCore (metaMu) and send state into send.core (sendMu) to avoid blocking NextPSK() on StreamReader.Read() I/O.",
+      "mitigation": "All cross-lock updates follow canonical lock order (recvMu -> sendMu -> metaMu), invoke Gobra-verified core functions directly on live state, and are tested under go test -race.",
+      "status": "mitigated"
+    },
+    {
+      "id": "l1.authbox.boxaead_early_trailing_check",
+      "layer": "L1",
+      "component": "authbox",
+      "model_or_gate": "verify/gobra/shards/core.json (authbox/statemachine_core.go)",
+      "production_code": "authbox/stream_reader.go (mapFrameReadErrorLocked), internal/boxaead/stream.go",
+      "repo_paths": [
+        "authbox/stream_reader.go",
+        "authbox/statemachine_core.go",
+        "internal/boxaead/stream.go"
+      ],
+      "kind": "abstracted",
+      "security_impact": "internal/boxaead/stream.go detects and returns pqc.ErrTrailingData on the final frame before authbox advances sr.sm.FinalSeen, splitting trailing-data rejection from checkStreamEOF.",
+      "mitigation": "mapFrameReadErrorLocked maps ErrTrailingData directly without emitting plaintext, while resultLocked delegates incomplete-stream EOF verification to Gobra-verified checkStreamEOF(sr.sm, false).",
+      "status": "mitigated"
+    },
+    {
+      "id": "l0.authbox.byte_protocol_crypto_io_boundary",
+      "layer": "L0",
+      "component": "authbox",
+      "model_or_gate": "spec/lean4/Spec/Refinement/RootProtocols.lean (and Stage 4C AuthBoxByteProtocol.lean)",
+      "production_code": "authbox/authbox.go, authbox/stream_reader.go (Go crypto primitives and io.Reader/io.Writer)",
+      "repo_paths": [
+        "authbox/authbox.go",
+        "authbox/stream_reader.go",
+        "spec/lean4/Spec/Refinement/RootProtocols.lean"
+      ],
+      "kind": "trust_contract",
+      "security_impact": "Lean byte-protocol refinement composes go2lean-extracted pure framing/wire/state-machine cores against independent Lean specs; external Go AEAD/signature/hash primitives and io.Reader/io.Writer I/O remain outside the Lean model.",
+      "mitigation": "Cryptographic protocol binding is verified by SSA-extracted ProVerif models, official KAT/Wycheproof/interop tests, and Gobra/ctaudit runtime checks.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "l1.stateful.nonblocking_destroy_ttl_rollback",
+      "layer": "L1",
+      "component": "sign/stateful",
+      "model_or_gate": "verify/gobra/shards/stateful.json (statecore reservation invariants)",
+      "production_code": "sign/stateful/lms/lms.go, sign/stateful/xmss/xmss.go, sign/stateful/file_store.go",
+      "repo_paths": [
+        "sign/stateful/lms/lms.go",
+        "sign/stateful/xmss/xmss.go",
+        "sign/stateful/file_store.go"
+      ],
+      "kind": "trust_contract",
+      "security_impact": "Destroy() sets destroying atomic.Bool without blocking on external StateStore.Reserve I/O (at most one already in-flight reservation may consume a leaf index), FileStateStore GPST v0x01 264-byte slots do not persist ttl across restarts, and host VM/snapshot rollback protection depends on external storage.",
+      "mitigation": "Documented in GoDoc and verify/deviations.json (with expanded SECURITY.md disclosure planned in Stage 4D); verified by crash durability and concurrent destroy tests.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "ctaudit.memsafe.linux_arm64_arch_files",
+      "layer": "ctaudit",
+      "component": "memsafe",
+      "model_or_gate": "tools/ctaudit/audit/memsafe_ratchet.go (linux/amd64 baseline)",
+      "production_code": "linux/arm64-only Go wrapper files (*_arm64.go)",
+      "repo_paths": [
+        "tools/ctaudit/audit/memsafe_ratchet.go",
+        "verify/memory-contracts.json"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "ctaudit memsafe audits SSA memory-safety sites on linux/amd64 only; arm64-only Go dispatch wrappers are not separately ratcheted by memsafe.",
+      "mitigation": "arm64 builds and assembly kernels are verified by test-linux-arm64, production-matrix (arm64), and CryptoLine/pqctv assembly proofs.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "ctaudit.goexperiment_simd_out_of_scope",
+      "layer": "ctaudit",
+      "component": "keccak",
+      "model_or_gate": "verify/production.yml (default GOEXPERIMENT='' build matrix)",
+      "production_code": "internal/keccak/perm_simd_amd64.go, internal/keccak/perm_simd_arm64.go",
+      "repo_paths": [
+        "internal/keccak/perm_simd_amd64.go",
+        "internal/keccak/perm_simd_arm64.go"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "Opt-in experimental GOEXPERIMENT=simd Keccak paths are outside the default production verification matrix and assembly formal proofs.",
+      "mitigation": "Guarded by explicit //go:build goexperiment.simd tags; default and purego production builds never compile these files.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "governance.go_stdlib_xcrypto_trust_contract",
+      "layer": "governance",
+      "component": "toolchain",
+      "model_or_gate": "go.mod (Go 1.27+ stdlib crypto/* and golang.org/x/crypto)",
+      "production_code": "Go standard library crypto/* and golang.org/x/crypto dependencies",
+      "repo_paths": [
+        "go.mod"
+      ],
+      "kind": "trust_contract",
+      "security_impact": "Standard library primitives (crypto/aes, crypto/cipher, crypto/ecdh, crypto/hpke, crypto/mlkem, crypto/sha3, crypto/sha512, crypto/hkdf, crypto/rand, crypto/fips140) and golang.org/x/crypto are trusted external implementations not formally proved inside this repository.",
+      "mitigation": "Validated via official KATs, Wycheproof vectors, FIPS 140-3 mode tests, and external OpenSSL/Bouncy Castle/PQClean interoperability runs.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "governance.lean_external_kernel_followup",
+      "layer": "governance",
+      "component": "lean4",
+      "model_or_gate": "scripts/check_lean_closure.py, spec/lean4/TrustInventory.lean",
+      "production_code": "Lean 4 official kernel verification (no independent external kernel checker in v1.0.0)",
+      "repo_paths": [
+        "scripts/check_lean_closure.py",
+        "spec/lean4/TrustInventory.lean"
+      ],
+      "kind": "out_of_scope",
+      "security_impact": "Lean 4 theorem closures and axiom checks rely on the pinned official Lean 4 kernel without a second independent kernel implementation.",
+      "mitigation": "Tracked as a post-v1.0.0 follow-up; v1.0.0 enforces strict standard 3-axiom discipline ({propext, Classical.choice, Quot.sound}) on all additions and zero sorry/axiom/native_decide across Spec/.",
+      "status": "open_accepted"
+    },
+    {
+      "id": "governance.owner_ai_self_review_no_human_audit",
+      "layer": "governance",
+      "component": "release-governance",
+      "model_or_gate": "gosuda/pqc-review/approval.json (review_type=owner-ai-self-review, independent_human_audit=false)",
+      "production_code": "v1.0.0 release review and approval workflow",
+      "repo_paths": [],
+      "kind": "trust_contract",
+      "security_impact": "No external human cryptographic audit or independent organizational separation has been performed for v1.0.0; review approval is an owner-directed AI self-review.",
+      "mitigation": "Recorded in verify/deviations.json and planned for transparent machine-readable disclosure in approval.json/reviewed.json/release-evidence.json (Stage 4C) and README.md, SECURITY.md, docs/release-evidence.md, and release notes (Stage 4D); cascade remains StatusProvisional pending external human audit.",
+      "status": "open_accepted"
+    }
+  ]
+}

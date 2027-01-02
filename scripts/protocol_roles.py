@@ -1,4 +1,4 @@
-"""Read the straight-line role subset emitted by pqcgen, not its comments or declarations."""
+"""Read the straight-line role subset emitted by tools/ctaudit/cmd/go2pv, not its comments or declarations."""
 
 import re
 
@@ -145,8 +145,51 @@ def stream_role(lines: list[str]) -> list[str]:
     return events
 
 
+def sealbox_stream_role(lines: list[str]) -> list[str]:
+    events = []
+    nonces, frames = {}, {}
+    for i, line in enumerate(lines):
+        if m := re.fullmatch(r'letck0=h4\(([^,]+),SUITE_ID,h0,psk\)in', line):
+            events.append('ck0_psk ' + m[1])
+        elif m := re.fullmatch(r'letckFinal=kdf_psk_final_ck\(([^,]+),ck2,h1,psk\)in', line):
+            events.append('psk_final ' + m[1])
+        elif m := re.fullmatch(r'letstreamKey=derive_stream_root\(([^,]+),ckFinal,h1\)in', line):
+            events.append('stream_root ' + m[1])
+        elif m := re.fullmatch(r'letkeyMaterial0=streamInit\(([^,]+),streamHeader,streamKey\)in', line):
+            events.append('init ' + m[1])
+        elif m := re.fullmatch(r'letnonce(\w+)=frameNonce\(noncePrefix(\d+),SEQ(\d+),FT_(\w+)\)in', line):
+            require(m[4] == m[1].upper() and m[1] not in nonces, line)
+            nonces[m[1]] = (m[2], m[3])
+        elif m := re.fullmatch(r'letaad(\w+)=\(EPOCH(\d+),SEQ(\d+),FT_(\w+),(.+)\)in', line):
+            require(m[4] == m[1].upper() and nonces.pop(m[1], None) == (m[2], m[3]), line)
+            length = 'ZERO_LENGTH' if m[1] == 'Rekey' else 'length' + m[1]
+            first = ',streamHeader,userAAD' if m[2] == m[3] == '0' else ''
+            require(m[5] == length + first, line)
+            frames[m[1]] = (m[2], m[3])
+        elif m := re.search(r'=aead_(enc|dec)\((?:ct(\w+),)?key(\d+),nonce(\w+),\(gosuda\.pqc\.stream\.ctx\.v3,aad\4\)', line):
+            kind = m[4]
+            require(kind in frames and m[2] == (kind if m[1] == 'dec' else None), line)
+            epoch, seq = frames.pop(kind)
+            require(epoch == m[3], line)
+            empty = kind == 'Rekey'
+            if empty:
+                require(line.endswith(',EMPTY_PAYLOAD)in') if m[1] == 'enc'
+                        else lines[i+1:i+2] == ['ifptRekey=EMPTY_PAYLOADthen'], line)
+            events.append(f'frame {FRAMES[kind]} {epoch} {seq} {str(empty).lower()}')
+        elif m := re.fullmatch(r'letkeyMaterial1=streamRekey\(([^,]+),key0,noncePrefix0,EPOCH(\d+),SEQ(\d+)\)in', line):
+            events.append(f'rotate {m[2]} {m[3]} {m[1]}')
+        elif line == 'iftail=EMPTY_TAILthen':
+            events.append('eof')
+        elif re.search(r'=(streamRekey|streamInit|derive_stream_root|kdf_psk_final_ck|frameNonce)\(', line):
+            raise ValueError(f'unrecognized sealbox stream operation: {line}')
+    require(not frames and not nonces, 'unused sealbox stream frame inputs')
+    return events
+
+
 def check_roles(text: str, model: str) -> dict[str, list[str]]:
     body = re.sub(r'\(\*.*?\*\)', '', text, flags=re.S)
     if model.startswith('cascade_'):
         return {name: ik_role(role_body(body, name)) for name in ('Initiator', 'Responder')}
+    if model == 'sealbox_stream':
+        return {name: sealbox_stream_role(role_body(body, name)) for name in ('SenderPSK', 'RecipientPSK')}
     return {name: stream_role(role_body(body, name)) for name in ('Sender', 'Recipient')}

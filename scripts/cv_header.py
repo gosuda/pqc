@@ -149,3 +149,20 @@ def header_roles(text: str) -> dict[str, list[str]]:
     if process.pos != len(process.tokens):
         raise ValueError('header model has unexpected tokens after its oracles')
     return roles
+
+
+def header_oracles(text: str) -> dict[str, str]:
+    """Return the validated body KDF/PRP oracle symbols for header masking and ratcheting."""
+    header_roles(text)
+    tokens = TOKEN.findall(active(text))
+    expected = {
+        'epoch0_split': 'hkdf_ep0',
+        'epoch1_ratchet': 'hkdf_ep1',
+        'header_mask_prp': 'prp_enc',
+    }
+    for phase, sym in expected.items():
+        if sym not in tokens:
+            raise ValueError(f'missing header oracle symbol {sym} for {phase}')
+    if len(set(expected.values())) != len(expected):
+        raise ValueError('duplicate header oracle symbol')
+    return expected

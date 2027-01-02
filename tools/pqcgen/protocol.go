@@ -78,19 +78,6 @@ func (s *loadedProtocolSet) recordSpec(name string, spec ProtocolSpec, seen map[
 	return err
 }
 
-func (s loadedProtocolSet) domainSet() emit.ProtocolDomainSet {
-	return emit.ProtocolDomainSet{
-		IES:             s.iesSpec.Domains,
-		PQS:             s.pqsSpec.Domains,
-		HPKE:            s.hpkeSpec.Domains,
-		HybridKEM:       s.hybridKEMSpec.Domains,
-		HybridKEMPrefix: s.hybridKEMSpec.DomainPrefix,
-		HybridSign:      s.hybridSignSpec.Domains,
-		AEADCommit:      s.aeadCommitSpec.Domains,
-		AuthBoxStream:   s.authBoxStreamSpec.Domains,
-	}
-}
-
 func validateExactDomainKeys(file string, domains map[string]string, allowed ...string) error {
 	allowSet := make(map[string]bool, len(allowed))
 	for _, k := range allowed {
@@ -185,7 +172,7 @@ func discoverProtocolYAMLFiles(specDir string) ([]string, error) {
 func appendUniqueScenarios(dst []string, seen map[string]string, file string, scenarios []string) ([]string, error) {
 	for _, sc := range scenarios {
 		if prev, dup := seen[sc]; dup {
-			return nil, fmt.Errorf("duplicate proverif scenario %q in %s and %s", sc, prev, file)
+			return nil, fmt.Errorf("duplicate security scenario %q in %s and %s", sc, prev, file)
 		}
 		seen[sc] = file
 		dst = append(dst, sc)
@@ -284,27 +271,6 @@ func writeProtocolGoFiles(cleanRoot string, loaded loadedProtocolSet) error {
 	return nil
 }
 
-func writeProVerifModels(cleanRoot string, loaded loadedProtocolSet) (int, error) {
-	pvDir := filepath.Join(cleanRoot, "verify", "proverif", "generated")
-	if err := os.MkdirAll(pvDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
-		return 0, fmt.Errorf("mkdir %s: %w", pvDir, err)
-	}
-	arts, err := emit.ProVerifModels(loaded.scenarios, loaded.domainSet())
-	if err != nil {
-		return 0, fmt.Errorf("emit proverif models: %w", err)
-	}
-	for _, a := range arts {
-		if err := writeFileIfChanged(filepath.Join(pvDir, a.Filename), a.Content); err != nil {
-			return 0, fmt.Errorf("write %s: %w", a.Filename, err)
-		}
-	}
-	manifest := emit.ProVerifManifest(arts)
-	if err := writeFileIfChanged(filepath.Join(pvDir, "manifest.txt"), manifest); err != nil {
-		return 0, fmt.Errorf("write manifest.txt: %w", err)
-	}
-	return len(arts), nil
-}
-
 func writeCryptoVerifModels(cleanRoot string, loaded loadedProtocolSet) (int, error) {
 	cvDir := filepath.Join(cleanRoot, "verify", "cryptoverif", "generated")
 	if err := os.MkdirAll(cvDir, 0o750); err != nil { //nolint:gosec // CLI generator target directory
@@ -334,12 +300,9 @@ func generateProtocols(cleanRoot, specDir string) (int, error) {
 	if err := writeProtocolGoFiles(cleanRoot, loaded); err != nil {
 		return 0, err
 	}
-	nPV, err := writeProVerifModels(cleanRoot, loaded)
+	nCV, err := writeCryptoVerifModels(cleanRoot, loaded)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := writeCryptoVerifModels(cleanRoot, loaded); err != nil {
-		return 0, err
-	}
-	return nPV, nil
+	return nCV, nil
 }

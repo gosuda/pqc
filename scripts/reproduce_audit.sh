@@ -241,6 +241,52 @@ check_go2lean() {
 	done < "$generated_list"
 }
 
+check_go2pv() {
+	(cd "$REPO_ROOT" && make go2pv-check) || return 1
+
+	local drift_root="$WORK_TMP/go2pv-drift"
+	local gen_dir="$drift_root/generated"
+	rm -rf "$drift_root"
+	mkdir -p "$gen_dir"
+
+	(cd "$REPO_ROOT/tools/ctaudit" && CGO_ENABLED=0 GOWORK=off go run "${GO_BUILD_FLAGS[@]}" ./cmd/go2pv generate \
+		--repo-root "$REPO_ROOT" \
+		--out "$gen_dir") || return 1
+
+	local committed_list="$drift_root/committed.list"
+	local generated_list="$drift_root/generated.list"
+	(cd "$REPO_ROOT/verify/proverif/generated" && \
+		find . -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort) > "$committed_list"
+	(cd "$gen_dir" && \
+		find . -maxdepth 1 -type f -exec basename {} \; | LC_ALL=C sort) > "$generated_list"
+
+	if [ ! -s "$generated_list" ]; then
+		echo "reproduce_audit: go2pv generated 0 files" >&2
+		return 1
+	fi
+	if ! diff -u "$committed_list" "$generated_list"; then
+		echo "reproduce_audit: verify/proverif/generated/ file set mismatch (missing or orphan files)" >&2
+		return 1
+	fi
+
+	local nested_pv
+	nested_pv="$(find "$REPO_ROOT/verify/proverif/generated" -mindepth 2 -type f)"
+	if [ -n "$nested_pv" ]; then
+		echo "reproduce_audit: unexpected nested files under verify/proverif/generated: $nested_pv" >&2
+		return 1
+	fi
+
+	local fname
+	while IFS= read -r fname; do
+		if ! diff -u "$REPO_ROOT/verify/proverif/generated/$fname" "$gen_dir/$fname"; then
+			echo "reproduce_audit: drift detected in verify/proverif/generated/$fname" >&2
+			return 1
+		fi
+	done < "$generated_list"
+
+	PYTHONDONTWRITEBYTECODE=1 python3 "$REPO_ROOT/scripts/check_deviations.py" --root "$REPO_ROOT"
+}
+
 check_pqctv() {
 	if [ "$REQUIRE_EXTERNAL" -eq 1 ]; then
 		(cd "$REPO_ROOT" && make pqctv-ci)
@@ -590,6 +636,7 @@ run_layer() {
 
 run_layer "lean4" "Layer 0 Lean 4" "$(layer_mode lake)" check_lean4
 run_layer "go2lean" "Layer 0b tools/go2lean" "LIVE_PROVED" check_go2lean
+run_layer "go2pv" "Layer 5b tools/ctaudit/cmd/go2pv and deviations" "LIVE_PROVED" check_go2pv
 if [ "$SKIP_PQCTV" -eq 0 ]; then
 	run_layer "pqctv" "Layer 2 tools/pqctv" "$(layer_mode bitwuzla z3 clang)" check_pqctv
 fi
