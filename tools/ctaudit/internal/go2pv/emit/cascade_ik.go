@@ -11,7 +11,7 @@ func cascadeIKEmitters() []scenarioEmitter {
 		{
 			spec: ir.ScenarioSpec{
 				Name: "cascade_v3_ik_normal_fs", Family: "cascade_pqs", Topology: "pqs_ik_2role",
-				DHEncoding: ir.DHEquational, AllowPhase: true, Phase1Leak: "is0,is1,rs0,rs1",
+				DHEncoding: ir.DHEquational, TranscriptDigest: "cmt4_plaintext", AllowPhase: true, Phase1Leak: "is0,is1,rs0,rs1",
 				AcceptanceEvents: []string{"InitAccepted", "RespConfirmed"}, ExpectedTrues: 4,
 			},
 			emit: func(p *ir.ProgramIR, _ ir.ScenarioSpec) (string, error) { return emitCascadeIK(p, false) },
@@ -19,7 +19,7 @@ func cascadeIKEmitters() []scenarioEmitter {
 		{
 			spec: ir.ScenarioSpec{
 				Name: "cascade_v3_ik_crqc_stage0", Family: "cascade_pqs", Topology: "pqs_ik_6role",
-				DHEncoding: ir.DHPub, AllowPhase: true, Phase1Leak: "is1,rs1",
+				DHEncoding: ir.DHPub, TranscriptDigest: "cmt4_plaintext", AllowPhase: true, Phase1Leak: "is1,rs1",
 				AcceptanceEvents: []string{"InitAccepted", "RespConfirmed", "RespKCIConfirmed", "InitKCIAccepted"},
 				ExpectedTrues:    8,
 			},

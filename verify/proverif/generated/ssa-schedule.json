@@ -11812,6 +11812,7 @@
       "family": "cascade_pqs",
       "topology": "pqs_xx3_4role",
       "dh_encoding": "dh_pub",
+      "transcript_digest": "cmt4_plaintext",
       "phase1_leak": "is2,rs2",
       "expected_trues": 4,
       "acceptance_events": [
@@ -11882,6 +11883,7 @@
       "family": "cascade_pqs",
       "topology": "pqs_ik_6role",
       "dh_encoding": "dh_pub",
+      "transcript_digest": "cmt4_plaintext",
       "phase1_leak": "is1,rs1",
       "expected_trues": 8,
       "acceptance_events": [
@@ -11908,6 +11910,7 @@
       "family": "cascade_pqs",
       "topology": "pqs_ik_2role",
       "dh_encoding": "equational",
+      "transcript_digest": "cmt4_plaintext",
       "phase1_leak": "is0,is1,rs0,rs1",
       "expected_trues": 4,
       "acceptance_events": [
@@ -12069,6 +12072,7 @@
       "family": "cascade_pqs",
       "topology": "pqs_xx_4role",
       "dh_encoding": "equational",
+      "transcript_digest": "cmt4_plaintext",
       "phase1_leak": "is0,is1,rs0,rs1",
       "expected_trues": 4,
       "acceptance_events": [
@@ -12117,6 +12121,7 @@
       "family": "cascade_pqs",
       "topology": "pqs_resume_6role",
       "dh_encoding": "dh_pub",
+      "transcript_digest": "cmt4_plaintext",
       "phase1_leak": "is1,rs1",
       "expected_trues": 5,
       "acceptance_events": [

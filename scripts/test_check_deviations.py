@@ -144,6 +144,26 @@ class DeviationsLedgerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'dh_pair deviations mismatch'):
             check_deviations(root2)
 
+    def test_cmt4_transcript_bijection_against_ssa_schedule(self) -> None:
+        root = self._clone_root()
+        sched_path = root / 'verify/proverif/generated/ssa-schedule.json'
+        sched = json.loads(sched_path.read_text(encoding='utf-8'))
+        sched['models']['unregistered_cmt4_model'] = {'transcript_digest': 'cmt4_plaintext'}
+        sched_path.write_text(json.dumps(sched), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'cmt4_plaintext transcript deviations mismatch'):
+            check_deviations(root)
+
+        root2 = self._clone_root()
+        self._mutate(
+            root2,
+            lambda d: d.__setitem__(
+                'entries',
+                [e for e in d['entries'] if e['id'] != 'pv.cascade.cmt4_plaintext_transcript_digest'],
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, 'cmt4_plaintext transcript deviations mismatch'):
+            check_deviations(root2)
+
 
 if __name__ == '__main__':
     unittest.main()

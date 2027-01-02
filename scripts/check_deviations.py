@@ -194,6 +194,7 @@ def check_deviations(
             raise ValueError(f'{eid}: cv_diff_ref category {cat!r} requires kind={want_kind!r}, got {kind!r}')
 
     _check_dh_pair_bijection(root, entries)
+    _check_cmt4_transcript_bijection(root, entries)
 
     return {
         'schema_version': 1,
@@ -232,6 +233,36 @@ def _check_dh_pair_bijection(root: Path, entries: list[object]) -> None:
             f'dh_pair deviations mismatch ssa-schedule.json: '
             f'unregistered={sorted(sched_dh_pair - ledger_dh_pair)} '
             f'stale={sorted(ledger_dh_pair - sched_dh_pair)}'
+        )
+
+
+def _check_cmt4_transcript_bijection(root: Path, entries: list[object]) -> None:
+    sched_path = root / 'verify/proverif/generated/ssa-schedule.json'
+    if not sched_path.is_file():
+        raise ValueError(f'missing {sched_path.relative_to(root)} for cmt4_plaintext deviation cross-check')
+    sched = json.loads(sched_path.read_text(encoding='utf-8'))
+    models = sched.get('models', {})
+    if not isinstance(models, dict):
+        raise ValueError('ssa-schedule.json models must be a JSON object')
+    sched_cmt4: set[str] = set()
+    for name, m in models.items():
+        if isinstance(m, dict) and m.get('transcript_digest') == 'cmt4_plaintext':
+            fname = name if name.endswith('.pv') else f'{name}.pv'
+            sched_cmt4.add(f'verify/proverif/generated/{fname}')
+    ledger_cmt4: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        if item.get('id') != 'pv.cascade.cmt4_plaintext_transcript_digest':
+            continue
+        for p in item.get('repo_paths', []):
+            if str(p).startswith('verify/proverif/generated/') and str(p).endswith('.pv'):
+                ledger_cmt4.add(str(p))
+    if sched_cmt4 != ledger_cmt4:
+        raise ValueError(
+            f'cmt4_plaintext transcript deviations mismatch ssa-schedule.json: '
+            f'unregistered={sorted(sched_cmt4 - ledger_cmt4)} '
+            f'stale={sorted(ledger_cmt4 - sched_cmt4)}'
         )
 
 

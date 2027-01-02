@@ -20,7 +20,7 @@ func cascadeExtraEmitters() []scenarioEmitter {
 		{
 			spec: ir.ScenarioSpec{
 				Name: "cascade_v3_xx_to_ik_resume", Family: "cascade_pqs", Topology: "pqs_resume_6role",
-				DHEncoding: ir.DHPub, AllowPhase: true, Phase1Leak: "is1,rs1",
+				DHEncoding: ir.DHPub, TranscriptDigest: "cmt4_plaintext", AllowPhase: true, Phase1Leak: "is1,rs1",
 				AcceptanceEvents: []string{"InitResumeAccepted", "RespResumeConfirmed"}, ExpectedTrues: 5,
 			},
 			emit: emitCascadeXXToIKResume,
@@ -28,7 +28,7 @@ func cascadeExtraEmitters() []scenarioEmitter {
 		{
 			spec: ir.ScenarioSpec{
 				Name: "cascade_v3_3stage", Family: "cascade_pqs", Topology: "pqs_xx3_4role",
-				DHEncoding: ir.DHPub, PQ1Broken: true, AllowPhase: true, Phase1Leak: "is2,rs2",
+				DHEncoding: ir.DHPub, TranscriptDigest: "cmt4_plaintext", PQ1Broken: true, AllowPhase: true, Phase1Leak: "is2,rs2",
 				AcceptanceEvents: []string{"InitAccepted", "RespConfirmed"}, ExpectedTrues: 4,
 			},
 			emit: emitCascadeThreeStage,
@@ -306,7 +306,7 @@ process
 
 const pvV3XXToIKResumeTemplate = `%s
 (* SSA-extracted CascadePQS v3 XX -> IK session resumption model with cumulative
-   mix_h chains (CMT-4 plaintext-equivalent digest), and NOPSK k_sym mixing. *)
+   mix_h chains (CMT-4 plaintext-equivalent digest) and NOPSK k_sym mixing in the XX phase. *)
 __CONST_DECL__
 
 nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).

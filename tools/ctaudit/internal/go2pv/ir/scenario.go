@@ -27,6 +27,7 @@ type ScenarioSpec struct {
 	ExtraFamilies         []string
 	Topology              string
 	DHEncoding            DHEncoding
+	TranscriptDigest      string
 	PQ1Broken             bool
 	Phase1Leak            string
 	AcceptanceEvents      []string
@@ -64,6 +65,9 @@ func ValidateScenarioSpec(spec ScenarioSpec, fam *FamilyIR) error {
 	}
 	if spec.DHEncoding == DHPair && !allowedDHPairModels[spec.Name] {
 		return fmt.Errorf("scenario %q: dh_pair encoding forbidden outside justified deviations", spec.Name)
+	}
+	if spec.TranscriptDigest != "" && spec.TranscriptDigest != "cmt4_plaintext" {
+		return fmt.Errorf("scenario %q: unsupported transcript digest %q", spec.Name, spec.TranscriptDigest)
 	}
 	if len(spec.AcceptanceEvents) == 0 {
 		return fmt.Errorf("scenario %q: must declare at least one acceptance event", spec.Name)

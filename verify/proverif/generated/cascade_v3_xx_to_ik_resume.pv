@@ -86,7 +86,7 @@ nounif d : bitstring, t : bitstring, h : transcript; attacker(init_ck(d, t, h)).
 nounif p : kem_pk, r : kem_rand; attacker(kem_ct(p, r)).
 
 (* SSA-extracted CascadePQS v3 XX -> IK session resumption model with cumulative
-   mix_h chains (CMT-4 plaintext-equivalent digest), and NOPSK k_sym mixing. *)
+   mix_h chains (CMT-4 plaintext-equivalent digest) and NOPSK k_sym mixing in the XX phase. *)
 const DOM_cascade_2ev3_2eid, DOM_cascade_2ev3_2eh0, DOM_cascade_2ev3_2eck0, DOM_cascade_2ev3_2eh, DOM_cascade_2ev3_2ek, DOM_cascade_2ev3_2econfirm, DOM_gosuda_2epqc_2ectx_2ecascade_2ehs_2ev3, DOM_cascade_2ev3_2epsk_2esalt, DOM_cascade_2ev3_2esym, DOM_cascade_2ev3_2etr_2ei2r, DOM_cascade_2ev3_2etr_2er2i, DOM_cascade_2ev3_2epsk_2enext, DOM_cascade_2ev3_2epsk_2eid, HDR_XX, HDR_IK, MODE_NOPSK, MODE_PSK, ZERO_PSK, PEER_HONEST, PEER_DISHONEST, TAG_XX_CONFIRM, TAG_CK0, TAG_PSK_EX, TAG_SYM, TAG_XX_EE, TAG_XX_KE, TAG_XX_ES, TAG_XX_KSR, TAG_XX_SE, TAG_XX_KSI, TAG_IK_ES, TAG_IK_KSR, TAG_IK_EE, TAG_IK_SE, TAG_IK_KE, TAG_IK_KSI, TAG_TR_I2R, TAG_TR_R2I, LBL_XX_F1, LBL_XX_F2A, LBL_MODE, LBL_XX_F2, LBL_XX_F2C, LBL_XX_F3A, LBL_XX_F3B, LBL_XX_F4, LBL_IK_F1A, LBL_IK_F1O, LBL_IK_F1B, LBL_IK_F1I, LBL_IK_F1C, LBL_IK_F2A, LBL_IK_F2PRE, LBL_IK_F2S, LBL_IK_F2POST, LBL_IK_F2C, ROLE_R1, ROLE_I1, ROLE_R2 : bitstring.
 
 nounif d : bitstring, t : bitstring; attacker(hkdf_psk_prk(d, t, ZERO_PSK)).

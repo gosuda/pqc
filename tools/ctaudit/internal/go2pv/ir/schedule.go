@@ -35,6 +35,7 @@ type ModelSchedule struct {
 	Family           string   `json:"family"`
 	Topology         string   `json:"topology"`
 	DHEncoding       string   `json:"dh_encoding"`
+	TranscriptDigest string   `json:"transcript_digest,omitempty"`
 	Phase1Leak       string   `json:"phase1_leak,omitempty"`
 	ExpectedTrues    int      `json:"expected_trues"`
 	AcceptanceEvents []string `json:"acceptance_events"`
@@ -94,6 +95,7 @@ func MarshalScheduleJSON(prog *ProgramIR, specs []ScenarioSpec) ([]byte, error) 
 			Family:           sp.Family,
 			Topology:         sp.Topology,
 			DHEncoding:       string(sp.DHEncoding),
+			TranscriptDigest: sp.TranscriptDigest,
 			Phase1Leak:       sp.Phase1Leak,
 			ExpectedTrues:    sp.ExpectedTrues,
 			AcceptanceEvents: acceptEvs,

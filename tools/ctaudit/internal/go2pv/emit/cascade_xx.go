@@ -12,7 +12,7 @@ func cascadeXXEmitters() []scenarioEmitter {
 		{
 			spec: ir.ScenarioSpec{
 				Name: "cascade_v3_xx_normal_fs", Family: "cascade_pqs", Topology: "pqs_xx_4role",
-				DHEncoding: ir.DHEquational, AllowPhase: true, Phase1Leak: "is0,is1,rs0,rs1",
+				DHEncoding: ir.DHEquational, TranscriptDigest: "cmt4_plaintext", AllowPhase: true, Phase1Leak: "is0,is1,rs0,rs1",
 				AcceptanceEvents: []string{"InitAccepted", "RespConfirmed"}, ExpectedTrues: 4,
 			},
 			emit: func(p *ir.ProgramIR, _ ir.ScenarioSpec) (string, error) { return emitCascadeXX(p, xxModeNormalFS) },
