@@ -20,9 +20,7 @@ stages:
     optional: false
 modes:
   - base
-  - auth
   - psk
-  - auth_psk
 transitions:
   - setup_sender
   - setup_recipient
@@ -31,6 +29,4 @@ transitions:
   - aead_open
 security_scenarios:
   - hpke_base
-  - hpke_auth
   - hpke_psk
-  - hpke_auth_psk

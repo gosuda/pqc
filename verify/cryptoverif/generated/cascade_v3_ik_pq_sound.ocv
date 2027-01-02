@@ -137,8 +137,8 @@ let Initiator(si_seed: keyseed, pki: pkey, pkr: pkey, si_dh: dh_pk, sr_dh: dh_pk
     let mk_split2_f2(k_f2pre, ck2a) = split2_f2(hkdf_ck2(ck1b, ss_e, h2b, dh_broken(ei_dh, er_dh), k_sym)) in
     let aead_injbot(msg_f2pre(ct_si)) = aead_dec(f2_outer, h2b, k_f2pre, N_F2PRE) in
     let sk_injbot(ss_si) = sk_decap(ct_si, sk_skgen(si_seed)) in
+    let t_si = hkdf_si(ss_si, ck2a, h2b, dh_broken(si_dh, er_dh)) in
     let h_fin = tr_ik_fin(h2b, f2_outer) in
-    let t_si = hkdf_si(ss_si, ck2a, h_fin, dh_broken(si_dh, er_dh)) in
     let mk_tr_keys(k_conf, k_i2r_init: aead_key, k_r2i_init: aead_key) = split3_tr(hkdf_fin_s(t_si, ck2a, h_fin, LBL_FIN)) in
     let conf_ct = aead_enc(LBL_CONFIRM, h_fin, k_conf, N_TR_CONF) in
     event InitAccept(pki, pkr, h_fin, k_i2r_init, k_r2i_init);
@@ -156,9 +156,9 @@ let Responder(sr_seed: keyseed, pkr: pkey, pki: pkey, si_dh: dh_pk, sr_dh: dh_pk
     let ek_pair(ss_e, ct_ei) = ek_encap_r(ek_i, es_ei) in
     let h2b = tr_ik_f2(h1b, inner_enc, er_dh, ct_ei) in
     let mk_split2_f2(k_f2pre, ck2a) = split2_f2(hkdf_ck2(ck1b, ss_e, h2b, dh_broken(ei_dh, er_dh), k_sym)) in
+    let t_si = hkdf_si(ss_si, ck2a, h2b, dh_broken(si_dh, er_dh)) in
     let f2_outer = aead_enc(msg_f2pre(ct_si), h2b, k_f2pre, N_F2PRE) in
     let h_fin = tr_ik_fin(h2b, f2_outer) in
-    let t_si = hkdf_si(ss_si, ck2a, h_fin, dh_broken(si_dh, er_dh)) in
     let mk_tr_keys(k_conf, k_i2r_resp, k_r2i_resp) = split3_tr(hkdf_fin_s(t_si, ck2a, h_fin, LBL_FIN)) in
     event RespFinish(pki, pkr, h_fin, k_i2r_resp, k_r2i_resp);
     return(ct_ei, f2_outer);
@@ -180,7 +180,7 @@ let InitKCI(si_seed: keyseed, pki: pkey, pkr_kci: pkey, si_dh: dh_pk) =
     let ek_injbot(ss_e) = ek_decap(ct_ei, ek_skgen(ek_seed_kci)) in
     let ck2a = hkdf_e_kci(ss_e, ck1b_kci, h2b, dh_broken(ei_dh, er_dh), k_sym) in
     let sk_injbot(ss_si) = sk_decap(ct_si, sk_skgen(si_seed)) in
-    let t_si = hkdf_si(ss_si, ck2a, h_fin, dh_broken(si_dh, er_dh)) in
+    let t_si = hkdf_si(ss_si, ck2a, h2b, dh_broken(si_dh, er_dh)) in
     let mk_tr_keys(k_conf, k_i2r_kci, k_r2i_kci) = split3_tr(hkdf_fin_s(t_si, ck2a, h_fin, LBL_KCI)) in
     let conf_ct = aead_enc(LBL_CONFIRM, h_fin, k_conf, N_TR_CONF) in
     event InitKCISend(pki, pkr_kci, h_fin, k_i2r_kci, k_r2i_kci);
@@ -196,7 +196,7 @@ let RespKCI(pkr_kci: pkey, pki: pkey, si_dh: dh_pk) =
     let h2b = tr_ik_f2(h1b, inner_enc, er_dh, ct_ei) in
     let ck2a = hkdf_e_kci(ss_e, ck1b_kci, h2b, dh_broken(ei_dh, er_dh), k_sym) in
     let h_fin = tr_ik_fin(h2b, f2_outer) in
-    let t_si = hkdf_si(ss_si, ck2a, h_fin, dh_broken(si_dh, er_dh)) in
+    let t_si = hkdf_si(ss_si, ck2a, h2b, dh_broken(si_dh, er_dh)) in
     let mk_tr_keys(k_conf, k_i2r_kci_r, k_kci_r2i: aead_key) = split3_tr(hkdf_fin_s(t_si, ck2a, h_fin, LBL_KCI)) in
     return(ct_ei, ct_si);
   O_KR2(conf_ct: bitstring) :=

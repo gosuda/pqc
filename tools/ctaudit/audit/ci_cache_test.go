@@ -184,9 +184,58 @@ func TestCICacheNegativeMutations(t *testing.T) {
 		{
 			name: "remove_proverif_go_mod",
 			mutate: func(t *testing.T, y string) string {
-				return replaceInYAMLStep(t, y, stepReplacement{"cache-proverif-proofs", "'go.mod', ", ""})
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-proverif-proofs", ", 'go.mod'", ""})
 			},
 			wantContains: []string{"cache-proverif-proofs", "go.mod"},
+		},
+		{
+			name: "remove_proverif_go2pv_cmd",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-proverif-proofs", ", 'tools/ctaudit/cmd/go2pv/**'", ""})
+			},
+			wantContains: []string{"cache-proverif-proofs", "tools/ctaudit/cmd/go2pv/"},
+		},
+		{
+			name: "remove_proverif_go2pv_internal",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-proverif-proofs", ", 'tools/ctaudit/internal/go2pv/**'", ""})
+			},
+			wantContains: []string{"cache-proverif-proofs", "tools/ctaudit/internal/go2pv/"},
+		},
+		{
+			name: "remove_proverif_ssagraph_internal",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-proverif-proofs", ", 'tools/ctaudit/internal/ssagraph/**'", ""})
+			},
+			wantContains: []string{"cache-proverif-proofs", "tools/ctaudit/internal/ssagraph/"},
+		},
+		{
+			name: "remove_proverif_protocol_traces_script",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-proverif-proofs", ", 'scripts/check_protocol_traces.py'", ""})
+			},
+			wantContains: []string{"cache-proverif-proofs", "scripts/check_protocol_traces.py"},
+		},
+		{
+			name: "remove_cryptoverif_traces_script",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'scripts/check_cryptoverif_traces.py'", ""})
+			},
+			wantContains: []string{"cache-cryptoverif-proofs", "scripts/check_cryptoverif_traces.py"},
+		},
+		{
+			name: "remove_cryptoverif_ssa_schedule",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'verify/proverif/generated/ssa-schedule.json'", ""})
+			},
+			wantContains: []string{"cache-cryptoverif-proofs", "verify/proverif/generated/ssa-schedule.json"},
+		},
+		{
+			name: "remove_cryptoverif_deviations",
+			mutate: func(t *testing.T, y string) string {
+				return replaceInYAMLStep(t, y, stepReplacement{"cache-cryptoverif-proofs", ", 'verify/deviations.json'", ""})
+			},
+			wantContains: []string{"cache-cryptoverif-proofs", "verify/deviations.json"},
 		},
 		{
 			name: "remove_binsec_core_test_only_kemtest_import",

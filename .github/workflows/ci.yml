@@ -69,6 +69,8 @@ jobs:
           python3 -B -m unittest discover -s scripts -p test_cascade_histories.py
           python3 -B -m unittest discover -s scripts -p test_collect_matrix.py
           python3 -B -m unittest discover -s scripts -p test_check_release.py
+          python3 -B -m unittest discover -s scripts -p test_check_deviations.py
+          python3 -B scripts/check_deviations.py --root .
       - name: Run sloplint
         run: |
           export PATH="$HOME/.local/pqc-linters:$PATH"
@@ -769,7 +771,9 @@ jobs:
           go-version: "1.27.x"
           cache: true
           cache-dependency-path: |
+            go.sum
             tools/pqcgen/go.mod
+            tools/ctaudit/go.sum
 
       - name: Cache ProVerif 2.05
         id: cache-proverif
@@ -795,6 +799,13 @@ jobs:
             install -m 0755 "$(command -v proverif)" "$HOME/.local/pqc-proverif/proverif"
           fi
 
+      - name: Verify go2pv SSA freshness before cache restore
+        run: |
+          set -euo pipefail
+          make go2pv-check
+          git diff --exit-code verify/proverif/generated/ verify/proverif/prospective/
+          test -z "$(git status --porcelain -- verify/proverif/generated/ verify/proverif/prospective/)"
+
       - name: Fingerprint proof inputs
         run: python3 -B scripts/proof_receipt.py key proverif
 
@@ -803,7 +814,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-proverif-verified
-          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'aead/xaes256gcm/domains_gen.go', 'aead/aesgcmsiv/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go') }}-${{ env.PROOF_KEY }}
+          key: proverif-proofs-2.05-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'tools/ctaudit/go.mod', 'tools/ctaudit/go.sum', 'tools/ctaudit/cmd/go2pv/**', 'tools/ctaudit/internal/go2pv/**', 'tools/ctaudit/internal/ssagraph/**', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/proverif/**', 'internal/cascade/cascade_gen.go', 'cascade/protocol_gen.go', 'hpke/domains_gen.go', 'kem/hybrid/xwing/domains_gen.go', 'kem/hybrid/mlkemecdh/domains_gen.go', 'sign/hybrid/mldsaed25519/domains_gen.go', 'sign/hybrid/mldsaed448/domains_gen.go', 'aead/aegis256/domains_gen.go', 'aead/xaes256gcm/domains_gen.go', 'aead/aesgcmsiv/domains_gen.go', 'internal/boxaead/domains_gen.go', 'authbox/domains_gen.go', 'scripts/check_protocol_traces.py', 'scripts/test_check_protocol_traces.py', 'scripts/protocol_roles.py', 'scripts/protocol_overlay.py', 'scripts/check_cascade_schedule.py', 'scripts/test_check_cascade_schedule.py', 'scripts/cv_replay.py', 'scripts/testdata/protocol/**', 'suites/wire_cascade_test.go', 'verify/deviations.json') }}-${{ env.PROOF_KEY }}
 
       - name: Check cached outputs and producer identity
         env:
@@ -818,8 +829,11 @@ jobs:
           proverif -help | head -n 5
           proverif -help 2>&1 | grep -q "2\.05"
           (cd tools/pqcgen && CGO_ENABLED=0 go run . protocol --spec-dir ../../spec/protocol --repo-root ../..)
-          git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/
-          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/proverif/generated/ verify/cryptoverif/generated/)"
+          git diff --exit-code internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/cryptoverif/generated/
+          test -z "$(git status --porcelain -- internal/cascade/cascade_gen.go cascade/protocol_gen.go hpke/domains_gen.go kem/hybrid/xwing/domains_gen.go kem/hybrid/mlkemecdh/domains_gen.go sign/hybrid/mldsaed25519/domains_gen.go sign/hybrid/mldsaed448/domains_gen.go aead/aegis256/domains_gen.go aead/xaes256gcm/domains_gen.go aead/aesgcmsiv/domains_gen.go internal/boxaead/domains_gen.go authbox/domains_gen.go verify/cryptoverif/generated/)"
+          make go2pv-check
+          git diff --exit-code verify/proverif/generated/ verify/proverif/prospective/
+          test -z "$(git status --porcelain -- verify/proverif/generated/ verify/proverif/prospective/)"
           python3 -B -m unittest discover -s scripts -p test_check_protocol_traces.py
           python3 -B scripts/check_protocol_traces.py --out protocol-traces.json
           python3 -B -m unittest discover -s scripts -p test_check_cascade_schedule.py
@@ -841,6 +855,27 @@ jobs:
           EOF
           python3 -B scripts/proof_receipt.py seal proverif
 
+      - name: Smoke-check static prospective ProVerif design models (excluded from shipped count)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/pqc-proverif:$PATH"
+          count=0
+          for f in verify/proverif/prospective/*.pv; do
+            count=$((count + 1))
+            echo "=== prospective smoke: $f ==="
+            out="$(timeout 120 proverif "$f" 2>&1)" || {
+              printf '%s\n' "$out" >&2
+              echo "prospective smoke failed on $f" >&2
+              exit 1
+            }
+            if ! printf '%s\n' "$out" | grep -q 'RESULT ' || printf '%s\n' "$out" | grep -Eq 'Error:|Syntax error|is false\.|cannot be proved\.'; then
+              printf '%s\n' "$out" >&2
+              echo "prospective smoke failed on $f" >&2
+              exit 1
+            fi
+          done
+          test "$count" -eq 3
+
       - name: Upload protocol correspondence evidence
         uses: actions/upload-artifact@v4
         with:
@@ -850,6 +885,7 @@ jobs:
             protocol-traces.json
             cascade-schedules.json
             verify/proverif/generated/manifest.txt
+            verify/proverif/generated/ssa-schedule.json
           if-no-files-found: error
       - name: Upload proverif proof receipt
         uses: actions/upload-artifact@v4
@@ -870,7 +906,9 @@ jobs:
         with:
           go-version: "1.27.x"
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            tools/pqcgen/go.mod
 
       - name: Cache CryptoVerif 2.09
         id: cache-cryptoverif
@@ -878,7 +916,6 @@ jobs:
         with:
           path: ~/.local/pqc-cryptoverif
           key: pqc-cryptoverif-2.09-linux-x86_64-ubuntu24.04-v1
-          save-always: true
 
       - name: Install CryptoVerif 2.09
         if: steps.cache-cryptoverif.outputs.cache-hit != 'true'
@@ -907,7 +944,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pqc-cryptoverif
-          key: cryptoverif-proofs-2.09-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/cryptoverif/**', 'scripts/cv_inventory.py', 'scripts/cv_syntax.py', 'cascade/protocol_gen.go') }}-${{ env.PROOF_KEY }}
+          key: cryptoverif-proofs-2.09-linux-x86_64-${{ hashFiles('go.work', 'go.mod', 'go.sum', 'Makefile', 'spec/protocol/**', 'tools/pqcgen/**', 'verify/cryptoverif/**', 'verify/proverif/generated/ssa-schedule.json', 'verify/deviations.json', 'cascade/protocol_gen.go', 'scripts/check_cryptoverif_traces.py', 'scripts/test_check_cryptoverif_traces.py', 'scripts/check_deviations.py', 'scripts/cv_inventory.py', 'scripts/cv_syntax.py', 'scripts/cv_handshake.py', 'scripts/test_cv_handshake.py', 'scripts/cv_header.py', 'scripts/test_cv_header.py', 'scripts/cv_replay.py', 'scripts/cv_datagrams.py', 'scripts/test_cv_datagrams.py', 'scripts/protocol_overlay.py', 'scripts/check_protocol_traces.py', 'suites/wire_cascade_test.go') }}-${{ env.PROOF_KEY }}
 
       - name: Check cached outputs and producer identity
         env:

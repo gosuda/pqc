@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Compare selected operations, labels and counters, not payloads or every branch.
 
-Only bracketed IK flights and signed streams are sampled. The unbracketed XX
-exchange bootstraps the archived resumption PSK before the IK test starts.
+Only bracketed IK flights, signed AuthBox streams, and SealBox PSK streams are
+sampled. The unbracketed XX exchange bootstraps the archived resumption PSK
+before the IK test starts.
 """
 
 import argparse
@@ -14,6 +15,7 @@ from protocol_overlay import ROOT, replay
 IK = 'cascade_v3_ik_3stage'
 DIRECT = 'authbox_stream_direct_rekey'
 DELEGATE = 'authbox_stream_delegate_rekey'
+SEALBOX_STREAM = 'sealbox_stream'
 MODELS = ROOT / 'verify/proverif/generated'
 
 
@@ -97,6 +99,22 @@ def stream_role(delegated: bool, sending: bool) -> list[str]:
     return events
 
 
+def sealbox_stream_role(sending: bool) -> list[str]:
+    events = [
+        'ck0_psk gosuda.org/pqc/cascade/ck0-psk/v3',
+        'psk_final gosuda.org/pqc/cascade/psk-final/v3',
+        'stream_root gosuda.org/pqc/cascade/stream/v3',
+        'init gosuda.pqc.stream.init.v3',
+        'frame 0 0 0 false',
+        'frame 2 0 1 true',
+        'rotate 0 1 gosuda.pqc.stream.rekey.v3',
+        'frame 1 1 0 false',
+    ]
+    if not sending:
+        events.append('eof')
+    return events
+
+
 def read_traces(lines: list[str]) -> dict[str, list[list[str]]]:
     traces = {}
     active = None
@@ -148,6 +166,12 @@ def check_go(traces: dict[str, list[list[str]]]) -> None:
             read = stream_role(mode == 'delegate', False)
             take(prefix + 'receive', read, 2)  # current writer and archived writer
             take(prefix + 'reject', read[:read.index('frame 1 1 0 false')])
+    for suite in (0x31, 0x32):
+        prefix = f'{suite} sealbox_psk '
+        take(prefix + 'send', sealbox_stream_role(True))
+        read = sealbox_stream_role(False)
+        take(prefix + 'receive', read)
+        take(prefix + 'reject', read[:read.index('frame 1 1 0 false')])
     if traces:
         raise ValueError('unexpected protocol trace')
 
@@ -165,6 +189,7 @@ def main() -> None:
              'Responder': ik_flight(0, False) + ik_flight(1, True)},
         DIRECT: {'Sender': stream_role(False, True), 'Recipient': stream_role(False, False)},
         DELEGATE: {'Sender': stream_role(True, True), 'Recipient': stream_role(True, False)},
+        SEALBOX_STREAM: {'SenderPSK': sealbox_stream_role(True), 'RecipientPSK': sealbox_stream_role(False)},
     }
     for model, expected in roles.items():
         path = MODELS / (model + '.pv')
@@ -174,7 +199,7 @@ def main() -> None:
     if args.out:
         report = {'models': roles, 'executions': traces}
         args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    print(f'PASS: 6 model roles and {sum(map(len, traces.values()))} execution traces')
+    print(f'PASS: {sum(len(r) for r in roles.values())} model roles and {sum(map(len, traces.values()))} execution traces')
 
 
 if __name__ == '__main__':

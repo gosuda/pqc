@@ -2,7 +2,7 @@
 
 from cv_syntax import TOKEN, Reader, active
 _ROLES = ("Initiator", "Responder")
-_MIX = {"split3_f2": "e", "split3_f3": "sr", "split2_f1": "sr", "split2_f2": "e"}
+_MIX = {"split3_f2": "e", "split3_f3": "sr", "split2_f1": "sr"}
 _EVENT = {"InitAccept": "accept", "RespFinish": "finish", "RespConfirm": "confirmed"}
 
 
@@ -44,8 +44,12 @@ class _Role:
         fun = expr[0]
         if fun in _MIX:
             self.common.append(f"mix:{_MIX[fun]}")
-            if fun == "split2_f2" and not self.initiator:
-                self.common.append("ready:f2pre")
+        elif fun == "split2_f2" and self.pq:
+            self.common.append("mix:e")
+        elif fun == "rom_ee" and binding[1] == "ck_ee":
+            self.common.append("mix:e")
+        elif fun == "split2_se":
+            self.common.append("mix:se")
         elif binding[1] in {"t_se", "t_si"}:
             self.common.append("mix:si")
         elif fun == "split3_tr":
@@ -53,7 +57,7 @@ class _Role:
         elif fun in {"aead_enc", "aead_dec"}:
             nonce = expr[-2]
             # Check these model operations and their order without projecting them.
-            if nonce == "N_TR_CONF" or (nonce == "N_F2PRE" and fun == "aead_enc"):
+            if nonce == "N_TR_CONF":
                 return
             verb = "seal" if fun == "aead_enc" else "open"
             self.common.append(f"{verb}:{nonce.removeprefix('N_').lower()}")
@@ -217,17 +221,25 @@ def _ik(role: _Role) -> None:
         if i:
             role.decap("e")
         inputs = "ck1b, ss_e, h2b, dh_broken(ei_dh, er_dh), k_sym"
+        role.bind("mk_split2_f2(k_f2pre, ck2a)", f"split2_f2(hkdf_ck2({inputs}))")
+        if i:
+            role.frame("f2pre", "f2_outer", "msg_f2pre(ct_si)", "h2b", "k_f2pre", seal=False)
+            role.decap("si")
+            role.bind("t_si", "hkdf_si(ss_si, ck2a, h2b, dh_broken(si_dh, er_dh))")
+        else:
+            role.bind("t_si", "hkdf_si(ss_si, ck2a, h2b, dh_broken(si_dh, er_dh))")
+            role.frame("f2pre", "f2_outer", "msg_f2pre(ct_si)", "h2b", "k_f2pre", seal=True)
+        role.bind("h_fin", "tr_ik_fin(h2b, f2_outer)")
     else:
-        exp = "E_R, e_i" if i else "E_I, e_r"
-        role.bind("ss_ee", f"exp({exp})")
+        exp_ee = "E_R, e_i" if i else "E_I, e_r"
+        role.bind("ss_ee", f"exp({exp_ee})")
         role.bind("ck_ee", "rom_ee(hk_ee_p, ss_ee, h2b, kem_broken_ss(ct_ei), k_sym)")
-        inputs = "ck1b, ck_ee, h2b, LBL_F2PRE"
-    role.bind("mk_split2_f2(k_f2pre, ck2a)", f"split2_f2(hkdf_ck2({inputs}))")
-    role.frame("f2pre", "f2_outer", "msg_f2pre(ct_si)", "h2b", "k_f2pre", seal=not i)
-    if i and pq:
-        role.decap("si")
-    role.bind("h_fin", "tr_ik_fin(h2b, f2_outer)")
-    role.final_mix("ck2a")
+        exp_se = "E_R, si_p" if i else "pki, e_r"
+        role.bind("ss_se", f"exp({exp_se})")
+        role.bind("mk_split2_se(t_se_pre, t_se)", "split2_se(rom_se(hk_se_p, ss_se, h2b, LBL_SE))")
+        role.bind("mk_split2_f2(k_f2pre, ck2a)", "split2_f2(hkdf_ck2(ck1b, ck_ee, f2_pre_in(t_se_pre, h2b), LBL_F2PRE))")
+        role.frame("f2pre", "f2_outer", "msg_f2pre(ct_si)", "h2b", "k_f2pre", seal=not i)
+        role.bind("h_fin", "tr_ik_fin(h2b, f2_outer)")
     role.split("ck2a")
     if not i:
         role.ret("ct_ei, f2_outer" if pq else "E_R, f2_outer")
@@ -303,11 +315,17 @@ def _primitives(tokens: list[str], ik: bool, pq: bool) -> None:
         if ik:
             rom("es", 3, "bitstring, bitstring, split2_t")
             rom("ee", 4, "bitstring, bitstring, psk_sym, prf_key")
+            rom("se", 3, "bitstring, bitstring, split2_t")
+            require(
+                "split2_se",
+                "expand random_split_2(split2_t, prf_key, prf_key, tup2_se, mk_split2_se, split2_se)",
+            )
+            require("f2_pre_in", "fun f2_pre_in(prf_key, bitstring): bitstring [data]")
             prf("ck2", 3, "prf_key, prf_key, bitstring, bitstring, split2_t")
         else:
             rom("es", 4, "prf_key, bitstring, bitstring, split3_t")
             rom("ee", 4, "bitstring, bitstring, psk_sym, split3_t")
-        rom("se", 4, "prf_key, bitstring, bitstring, prf_key")
+            rom("se", 4, "prf_key, bitstring, bitstring, prf_key")
 
 
 def _start(tokens: list[str], ik: bool, pq: bool, roms: str) -> None:
@@ -350,6 +368,31 @@ def _start(tokens: list[str], ik: bool, pq: bool, roms: str) -> None:
         active_runs = [part for part in branches if any(a == "run" and b == role for a, b in zip(part, part[1:]))]
         if active_runs != [branch]:
             raise ValueError(f"Ostart: unexpected {role} run or bindings")
+
+
+def handshake_oracles(text: str, pattern: str, library: str) -> dict[str, str]:
+    """Return the validated body KDF/ROM oracle symbols for each logical phase."""
+    handshake_roles(text, pattern, library)
+    tokens = TOKEN.findall(active(text))
+    ik, pq = pattern == "ik", library == "pq"
+    if pq:
+        expected = (
+            {"sr": "hkdf_sr", "e": "hkdf_ck2", "si": "hkdf_si", "split": "hkdf_fin_s"}
+            if ik
+            else {"e": "hkdf_e", "sr": "hkdf_sr", "si": "hkdf_si", "split": "hkdf_fin_s"}
+        )
+    else:
+        expected = (
+            {"sr": "rom_es", "e": "rom_ee", "se": "rom_se", "f2pre": "hkdf_ck2", "split": "hkdf_fin_s"}
+            if ik
+            else {"e": "rom_ee", "sr": "rom_es", "si": "rom_se", "split": "hkdf_fin_s"}
+        )
+    for phase, sym in expected.items():
+        if sym not in tokens:
+            raise ValueError(f"missing body oracle symbol {sym} for phase {phase}")
+    if len(set(expected.values())) != len(expected):
+        raise ValueError("duplicate body oracle symbol across phases")
+    return expected
 
 
 def handshake_roles(text: str, pattern: str, library: str) -> dict[str, list[str]]:

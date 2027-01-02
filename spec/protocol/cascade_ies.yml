@@ -51,3 +51,4 @@ security_scenarios:
   - authbox_3stage_crqc_and_pq1
   - psk_2stage_normal
   - psk_2stage_crqc_stage0
+  - sealbox_stream

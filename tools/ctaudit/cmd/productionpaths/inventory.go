@@ -9,7 +9,6 @@ import (
 	"go/types"
 	"io"
 	"maps"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -19,6 +18,8 @@ import (
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
+
+	"gosuda.org/pqc/tools/ctaudit/internal/ssagraph"
 )
 
 type inventoryReport struct {
@@ -118,16 +119,7 @@ func checkInventoryGo() error {
 }
 
 func buildConfig(c configuration) *packages.Config {
-	cfg := &packages.Config{
-		Env: append(os.Environ(), "GOOS="+c.GOOS, "GOARCH="+c.GOARCH,
-			"CGO_ENABLED=0", "GOEXPERIMENT=", "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GOFIPS140=off",
-			"GOPACKAGESDRIVER=off", "GOPROXY=off", "GOAMD64=v1", "GOARM64=v8.0", "GO386=sse2", "GOPPC64=power8", "GORISCV64=rva20u64"),
-		BuildFlags: []string{"-mod=readonly"},
-	}
-	if len(c.Tags) != 0 {
-		cfg.BuildFlags = append(cfg.BuildFlags, "-tags="+strings.Join(c.Tags, ","))
-	}
-	return cfg
+	return ssagraph.BuildConfig(c.GOOS, c.GOARCH, c.Tags)
 }
 
 func inspectTarget(c configuration, m *policy) (targetInventory, error) {
@@ -192,21 +184,7 @@ func checkInventoryPackage(path, probe string, allowed packagePolicy) error {
 }
 
 func loadPackages(cfg *packages.Config, patterns ...string) ([]*packages.Package, error) {
-	pkgs, err := packages.Load(cfg, patterns...)
-	if err != nil {
-		return nil, err
-	}
-	var loadErr error
-	packages.Visit(pkgs, func(p *packages.Package) bool {
-		if loadErr != nil {
-			return false
-		}
-		if len(p.Errors) != 0 {
-			loadErr = fmt.Errorf("load %s: %s", p.PkgPath, p.Errors[0].Msg)
-		}
-		return loadErr == nil
-	}, nil)
-	return pkgs, loadErr
+	return ssagraph.LoadPackages(cfg, patterns...)
 }
 
 func inspectPackage(p *packages.Package, approvedModules map[string]string) (packageInventory, error) {

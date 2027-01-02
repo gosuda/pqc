@@ -606,7 +606,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "pqcgen protocol: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("pqcgen: generated cascaded Go protocols and %d ProVerif models\n", n)
+		fmt.Printf("pqcgen: generated protocol Go constants and %d CryptoVerif models\n", n)
 		return
 	}
 	if err := generateAll(os.Args[1]); err != nil {

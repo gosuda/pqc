@@ -156,6 +156,13 @@ def cache_path(layer):
     return Path.home() / '.cache' / f'pqc-{layer}{suffix}'
 
 
+def _prover_binary_digest(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'missing prover binary for toolchain fingerprint: {path}')
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
 def toolchain(layer):
     if layer.startswith('lean4-'):
         return Path('spec/lean4/lean-toolchain').read_text().strip()
@@ -166,6 +173,16 @@ def toolchain(layer):
         return go + ':' + os.environ['BINSEC_IMAGE']
     if layer == 'pqctv':
         return go + ':' + subprocess.check_output(['clang', '--version'], text=True).splitlines()[0]
+    if layer == 'proverif':
+        return go + ':proverif:' + _prover_binary_digest(Path.home() / '.local/pqc-proverif/proverif')
+    if layer == 'cryptoverif':
+        cv_dir = Path.home() / '.local/pqc-cryptoverif'
+        return ':'.join([
+            go, 'cryptoverif',
+            _prover_binary_digest(cv_dir / 'cryptoverif'),
+            _prover_binary_digest(cv_dir / 'default.ocvl'),
+            _prover_binary_digest(cv_dir / 'pq.ocvl'),
+        ])
     return go
 
 

@@ -9,9 +9,18 @@ import re
 
 from bench_public import validate_budget
 from check_cascade_schedule import STAGES, validate
-from check_cryptoverif_traces import DIFFERENCES, match, model_roles
+from check_cryptoverif_traces import (
+    DIFFERENCES,
+    check_domains,
+    check_model_domain_comments,
+    check_oracle_distinctness,
+    check_ssa_projection,
+    match,
+    model_roles,
+)
+from check_deviations import check_deviations
 from check_memory_sites import ROOT, verify as verify_sites
-from check_protocol_traces import DELEGATE, DIRECT, IK, MODELS, check_go
+from check_protocol_traces import DELEGATE, DIRECT, IK, MODELS, SEALBOX_STREAM, check_go
 from cv_inventory import inventory
 from protocol_roles import check_roles
 from check_revision import BASE, bindings, digest, fingerprint as inventory_digest, load, require_pin
@@ -54,11 +63,38 @@ def verify_protocols(root):
     pv = load(root / 'protocol-correspondence/protocol-traces.json')
     cv = load(root / 'cryptoverif-correspondence/cryptoverif-traces.json')
     check_go(pv['executions'].copy())
-    expected = {name: check_roles((MODELS / (name + '.pv')).read_text(), name) for name in (IK, DIRECT, DELEGATE)}
+    expected = {
+        name: check_roles((MODELS / (name + '.pv')).read_text(encoding='utf-8'), name)
+        for name in (IK, DIRECT, DELEGATE, SEALBOX_STREAM)
+    }
     if pv['models'] != expected:
         raise ValueError('ProVerif roles differ from committed models')
-    if cv['models'] != model_roles(inventory()) or cv['differences'] != DIFFERENCES:
-        raise ValueError('CryptoVerif roles or comparison scope differ from the release')
+
+    uploaded_sched = load(root / 'protocol-correspondence/verify/proverif/generated/ssa-schedule.json')
+    committed_sched = load(MODELS / 'ssa-schedule.json')
+    if uploaded_sched != committed_sched:
+        raise ValueError('uploaded ssa-schedule.json differs from committed verify/proverif/generated/ssa-schedule.json')
+    go_files = committed_sched.get('go_files', [])
+    if not go_files:
+        raise ValueError('ssa-schedule.json lists 0 Go source files')
+    for entry in go_files:
+        rel, want_sha = entry['path'], entry['sha256']
+        if digest(ROOT / rel) != want_sha:
+            raise ValueError(f'ssa-schedule.json Go source digest drift: {rel}')
+
+    cv_files = inventory()
+    go_domains = check_domains(
+        (ROOT / 'spec/protocol/cascade_pqs.yml').read_text(encoding='utf-8'),
+        (ROOT / 'cascade/protocol_gen.go').read_text(encoding='utf-8'),
+    )
+    model_domains = check_model_domain_comments(cv_files, go_domains)
+    oracles = check_oracle_distinctness(cv_files)
+    deviations_data = load(ROOT / 'verify/deviations.json')
+    ssa_proj = check_ssa_projection(committed_sched, oracles, deviations_data, go_domains=go_domains)
+    if (cv['models'] != model_roles(cv_files) or cv['differences'] != DIFFERENCES
+            or cv.get('go_domains') != go_domains or cv.get('model_domains') != model_domains
+            or cv.get('body_oracles') != oracles or cv.get('ssa_projection') != ssa_proj):
+        raise ValueError('CryptoVerif roles, domains, oracles, SSA projection or comparison scope differ from the release')
     flights, datagrams = {}, {}
     for suite, run in cv['executions'].items():
         sid = int(suite, 16)
@@ -387,10 +423,16 @@ def verify_reports(root, sha, tree, env):
 def decision(root, env):
     sha, tree = env['GITHUB_SHA'], tree_digest()
     builds = verify_reports(root, sha, tree, env)
-    print('Consumer, protocol, interoperability, proof and build evidence verified', flush=True)
+    deviations_summary = check_deviations(ROOT)
+    print('Consumer, protocol, interoperability, proof, deviations and build evidence verified', flush=True)
     check_jobs(json.loads(env['REQUIRED_JOBS']))
     return {'commit': sha, 'tree_sha256': tree, 'run_id': env['GITHUB_RUN_ID'],
             'attempt': env['GITHUB_RUN_ATTEMPT'], 'approval': check_review(root, env),
+            'deviations': {
+                'count': deviations_summary['count'],
+                'by_layer': deviations_summary['by_layer'],
+                'sha256': deviations_summary['sha256'],
+            },
             'reproducible': builds, 'jobs': sorted(JOBS),
             'artifacts': {p.relative_to(root).as_posix(): digest(p) for p in sorted(root.rglob('*')) if p.is_file()}}
 

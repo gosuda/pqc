@@ -6,13 +6,21 @@ from cv_handshake import handshake_roles
 
 _MODELS = Path(__file__).resolve().parents[1] / "verify" / "cryptoverif" / "generated"
 _EXPECTED = {
-    "xx": {
+    ("xx", "default"): {
         "Initiator": "mix:e open:f2 seal:f3a mix:sr seal:f3b open:f4 mix:si split accept".split(),
         "Responder": "mix:e seal:f2 open:f3a mix:sr open:f3b seal:f4 mix:si split finish confirmed".split(),
     },
-    "ik": {
+    ("xx", "pq"): {
+        "Initiator": "mix:e open:f2 seal:f3a mix:sr seal:f3b open:f4 mix:si split accept".split(),
+        "Responder": "mix:e seal:f2 open:f3a mix:sr open:f3b seal:f4 mix:si split finish confirmed".split(),
+    },
+    ("ik", "default"): {
+        "Initiator": "mix:sr seal:f1i mix:e mix:se open:f2pre split accept".split(),
+        "Responder": "mix:sr open:f1i mix:e mix:se seal:f2pre split finish confirmed".split(),
+    },
+    ("ik", "pq"): {
         "Initiator": "mix:sr seal:f1i mix:e open:f2pre mix:si split accept".split(),
-        "Responder": "mix:sr open:f1i mix:e ready:f2pre mix:si split finish confirmed".split(),
+        "Responder": "mix:sr open:f1i mix:e mix:si seal:f2pre split finish confirmed".split(),
     },
 }
 
@@ -27,14 +35,14 @@ class HandshakeRolesTest(unittest.TestCase):
         for pattern in ("xx", "ik"):
             for library in ("default", "pq"):
                 with self.subTest(pattern=pattern, library=library):
-                    self.assertEqual(handshake_roles(_model(pattern, library), pattern, library), _EXPECTED[pattern])
+                    self.assertEqual(handshake_roles(_model(pattern, library), pattern, library), _EXPECTED[(pattern, library)])
 
     def test_layout_and_experiments_do_not_change_projection(self) -> None:
         text = _model("ik", "pq")
         text = text.replace("h2b, k_f2pre, N_F2PRE", "h2b, (* outer (* nested *) *)\n k_f2pre, N_F2PRE")
         text = text.replace("return(ek_fs, ct_e_fs).", "return(ct_e_fs, ek_fs).")
         text = text.replace("LBL_KCI)) in", "LBL_FIN)) in")
-        self.assertEqual(handshake_roles(text, "ik", "pq"), _EXPECTED["ik"])
+        self.assertEqual(handshake_roles(text, "ik", "pq"), _EXPECTED[("ik", "pq")])
 
     def test_working_body_drift(self) -> None:
         open_f2 = "let aead_injbot(msg_f2(=pkr)) = aead_dec(f2_ct, h2, k_hyb1, N_F2) in"

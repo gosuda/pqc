@@ -14,7 +14,7 @@ for arg in "$@"; do
 done
 
 if [ ! -f "$MANIFEST" ]; then
-  echo "proverif FAIL: missing $MANIFEST (run make pqcgen)" >&2
+  echo "proverif FAIL: missing $MANIFEST (run make go2pv)" >&2
   exit 1
 fi
 
@@ -37,8 +37,8 @@ while IFS= read -r line; do
   QUERIES=$((QUERIES + expected))
 done < "$MANIFEST"
 
-if [ "$COUNT" -ne 40 ] || [ "$QUERIES" -ne 124 ]; then
-  echo "proverif FAIL: expected 40 generated models and 124 manifest queries, found $COUNT and $QUERIES" >&2
+if [ "$COUNT" -ne 40 ] || [ "$QUERIES" -ne 127 ]; then
+  echo "proverif FAIL: expected 40 generated models and 127 manifest queries, found $COUNT and $QUERIES" >&2
   exit 1
 fi
 
